@@ -1,0 +1,163 @@
+package ru.mailchat.app
+
+enum class McEmojiCategory(val title: String) {
+    RECENT("Недавние"),
+    SMILEYS("Смайлы"),
+    PEOPLE("Люди"),
+    ANIMALS("Животные"),
+    FOOD("Еда"),
+    ACTIVITIES("Спорт"),
+    TRAVEL("Путешествия"),
+    OBJECTS("Предметы"),
+    SYMBOLS("Символы")
+}
+
+data class McEmoji(
+    val symbol: String,
+    val name: String,
+    val category: McEmojiCategory,
+    val supportsSkinTone: Boolean = false,
+    val keywords: String = ""
+)
+
+object McEmojiCatalog {
+    val all = listOf(
+        McEmoji("😀", "улыбка", McEmojiCategory.SMILEYS, keywords = "радость веселье"),
+        McEmoji("😃", "широкая улыбка", McEmojiCategory.SMILEYS, keywords = "радость"),
+        McEmoji("😄", "смеётся", McEmojiCategory.SMILEYS, keywords = "смех"),
+        McEmoji("😁", "довольный", McEmojiCategory.SMILEYS, keywords = "зубы"),
+        McEmoji("😆", "хохот", McEmojiCategory.SMILEYS, keywords = "смех"),
+        McEmoji("😅", "улыбка с каплей", McEmojiCategory.SMILEYS, keywords = "неловкость"),
+        McEmoji("😂", "слёзы радости", McEmojiCategory.SMILEYS, keywords = "смех плачет"),
+        McEmoji("🤣", "катается от смеха", McEmojiCategory.SMILEYS, keywords = "смех"),
+        McEmoji("🙂", "слегка улыбается", McEmojiCategory.SMILEYS),
+        McEmoji("🙃", "перевёрнутая улыбка", McEmojiCategory.SMILEYS),
+        McEmoji("😉", "подмигивание", McEmojiCategory.SMILEYS, keywords = "глаз"),
+        McEmoji("😊", "довольная улыбка", McEmojiCategory.SMILEYS),
+        McEmoji("😍", "влюблён", McEmojiCategory.SMILEYS, keywords = "сердце любовь"),
+        McEmoji("🥰", "улыбка с сердцами", McEmojiCategory.SMILEYS, keywords = "сердце любовь"),
+        McEmoji("😘", "воздушный поцелуй", McEmojiCategory.SMILEYS, keywords = "любовь"),
+        McEmoji("😎", "в солнечных очках", McEmojiCategory.SMILEYS),
+        McEmoji("🤔", "думает", McEmojiCategory.SMILEYS, keywords = "вопрос"),
+        McEmoji("😴", "спит", McEmojiCategory.SMILEYS, keywords = "сон"),
+        McEmoji("😢", "плачет", McEmojiCategory.SMILEYS, keywords = "грусть"),
+        McEmoji("😡", "злость", McEmojiCategory.SMILEYS, keywords = "сердитый"),
+        McEmoji("👋", "машет рукой", McEmojiCategory.PEOPLE, true, "привет пока рука"),
+        McEmoji("🤚", "поднятая тыльная сторона руки", McEmojiCategory.PEOPLE, true),
+        McEmoji("🖐", "ладонь с растопыренными пальцами", McEmojiCategory.PEOPLE, true, "пять"),
+        McEmoji("✋", "поднятая ладонь", McEmojiCategory.PEOPLE, true, "стоп"),
+        McEmoji("👌", "окей", McEmojiCategory.PEOPLE, true),
+        McEmoji("🤌", "щепотка пальцами", McEmojiCategory.PEOPLE, true),
+        McEmoji("🤏", "щипок", McEmojiCategory.PEOPLE, true),
+        McEmoji("✌", "победа", McEmojiCategory.PEOPLE, true, "мир"),
+        McEmoji("🤞", "скрещённые пальцы", McEmojiCategory.PEOPLE, true),
+        McEmoji("🤟", "жест люблю", McEmojiCategory.PEOPLE, true),
+        McEmoji("🤘", "рок", McEmojiCategory.PEOPLE, true, "музыка"),
+        McEmoji("🤙", "позвони мне", McEmojiCategory.PEOPLE, true),
+        McEmoji("👏", "аплодисменты", McEmojiCategory.PEOPLE, true, "хлопки"),
+        McEmoji("🙌", "поднятые руки", McEmojiCategory.PEOPLE, true),
+        McEmoji("🙏", "сложенные руки", McEmojiCategory.PEOPLE, true, "спасибо пожалуйста"),
+        McEmoji("💪", "сильная рука", McEmojiCategory.PEOPLE, true, "сила мышцы"),
+        McEmoji("👍", "палец вверх", McEmojiCategory.PEOPLE, true, "лайк"),
+        McEmoji("👎", "палец вниз", McEmojiCategory.PEOPLE, true),
+        McEmoji("👊", "кулак", McEmojiCategory.PEOPLE, true),
+        McEmoji("🤝", "рукопожатие", McEmojiCategory.PEOPLE, true),
+        McEmoji("🫶", "сердце руками", McEmojiCategory.PEOPLE, true, "любовь сердце"),
+        McEmoji("🐶", "собака", McEmojiCategory.ANIMALS),
+        McEmoji("🐱", "кошка", McEmojiCategory.ANIMALS),
+        McEmoji("🐭", "мышь", McEmojiCategory.ANIMALS),
+        McEmoji("🐰", "кролик", McEmojiCategory.ANIMALS),
+        McEmoji("🦊", "лиса", McEmojiCategory.ANIMALS),
+        McEmoji("🐻", "медведь", McEmojiCategory.ANIMALS),
+        McEmoji("🐼", "панда", McEmojiCategory.ANIMALS),
+        McEmoji("🐨", "коала", McEmojiCategory.ANIMALS),
+        McEmoji("🐯", "тигр", McEmojiCategory.ANIMALS),
+        McEmoji("🦁", "лев", McEmojiCategory.ANIMALS),
+        McEmoji("🐮", "корова", McEmojiCategory.ANIMALS),
+        McEmoji("🐷", "свинья", McEmojiCategory.ANIMALS),
+        McEmoji("🐸", "лягушка", McEmojiCategory.ANIMALS),
+        McEmoji("🐵", "обезьяна", McEmojiCategory.ANIMALS),
+        McEmoji("🐧", "пингвин", McEmojiCategory.ANIMALS),
+        McEmoji("🦄", "единорог", McEmojiCategory.ANIMALS),
+        McEmoji("🐝", "пчела", McEmojiCategory.ANIMALS),
+        McEmoji("🦋", "бабочка", McEmojiCategory.ANIMALS),
+        McEmoji("🍏", "зелёное яблоко", McEmojiCategory.FOOD, keywords = "фрукты"),
+        McEmoji("🍎", "красное яблоко", McEmojiCategory.FOOD, keywords = "фрукты"),
+        McEmoji("🍊", "апельсин", McEmojiCategory.FOOD, keywords = "фрукты"),
+        McEmoji("🍋", "лимон", McEmojiCategory.FOOD, keywords = "фрукты"),
+        McEmoji("🍌", "банан", McEmojiCategory.FOOD, keywords = "фрукты"),
+        McEmoji("🍉", "арбуз", McEmojiCategory.FOOD, keywords = "фрукты"),
+        McEmoji("🍇", "виноград", McEmojiCategory.FOOD, keywords = "фрукты"),
+        McEmoji("🍓", "клубника", McEmojiCategory.FOOD, keywords = "ягоды"),
+        McEmoji("🍒", "вишня", McEmojiCategory.FOOD, keywords = "ягоды"),
+        McEmoji("🍑", "персик", McEmojiCategory.FOOD, keywords = "фрукты"),
+        McEmoji("🥑", "авокадо", McEmojiCategory.FOOD),
+        McEmoji("🍕", "пицца", McEmojiCategory.FOOD),
+        McEmoji("🍔", "бургер", McEmojiCategory.FOOD, keywords = "гамбургер"),
+        McEmoji("🍟", "картофель фри", McEmojiCategory.FOOD),
+        McEmoji("🍩", "пончик", McEmojiCategory.FOOD),
+        McEmoji("🍪", "печенье", McEmojiCategory.FOOD),
+        McEmoji("🎂", "торт", McEmojiCategory.FOOD, keywords = "день рождения"),
+        McEmoji("☕", "кофе", McEmojiCategory.FOOD, keywords = "напиток"),
+        McEmoji("⚽", "футбол", McEmojiCategory.ACTIVITIES, keywords = "мяч спорт"),
+        McEmoji("🏀", "баскетбол", McEmojiCategory.ACTIVITIES, keywords = "мяч спорт"),
+        McEmoji("🎾", "теннис", McEmojiCategory.ACTIVITIES, keywords = "мяч спорт ракетка"),
+        McEmoji("🏓", "настольный теннис", McEmojiCategory.ACTIVITIES, keywords = "спорт"),
+        McEmoji("🏆", "кубок", McEmojiCategory.ACTIVITIES, keywords = "победа награда"),
+        McEmoji("🎮", "видеоигра", McEmojiCategory.ACTIVITIES, keywords = "игры"),
+        McEmoji("🎸", "гитара", McEmojiCategory.ACTIVITIES, keywords = "музыка"),
+        McEmoji("🎹", "пианино", McEmojiCategory.ACTIVITIES, keywords = "музыка клавиши"),
+        McEmoji("🎧", "наушники", McEmojiCategory.ACTIVITIES, keywords = "музыка"),
+        McEmoji("🚗", "автомобиль", McEmojiCategory.TRAVEL, keywords = "машина транспорт"),
+        McEmoji("🚕", "такси", McEmojiCategory.TRAVEL),
+        McEmoji("🚌", "автобус", McEmojiCategory.TRAVEL),
+        McEmoji("🚆", "поезд", McEmojiCategory.TRAVEL),
+        McEmoji("✈", "самолёт", McEmojiCategory.TRAVEL, keywords = "полет"),
+        McEmoji("🚀", "ракета", McEmojiCategory.TRAVEL, keywords = "космос"),
+        McEmoji("🏠", "дом", McEmojiCategory.TRAVEL),
+        McEmoji("🏖", "пляж", McEmojiCategory.TRAVEL, keywords = "море отпуск"),
+        McEmoji("🌍", "земной шар", McEmojiCategory.TRAVEL, keywords = "планета мир"),
+        McEmoji("💡", "лампочка", McEmojiCategory.OBJECTS, keywords = "идея"),
+        McEmoji("📱", "телефон", McEmojiCategory.OBJECTS, keywords = "смартфон"),
+        McEmoji("💻", "ноутбук", McEmojiCategory.OBJECTS, keywords = "компьютер"),
+        McEmoji("🔧", "гаечный ключ", McEmojiCategory.OBJECTS, keywords = "инструмент ремонт"),
+        McEmoji("🔨", "молоток", McEmojiCategory.OBJECTS, keywords = "инструмент"),
+        McEmoji("📷", "фотоаппарат", McEmojiCategory.OBJECTS, keywords = "камера"),
+        McEmoji("🔋", "батарея", McEmojiCategory.OBJECTS, keywords = "аккумулятор"),
+        McEmoji("📚", "книги", McEmojiCategory.OBJECTS, keywords = "чтение"),
+        McEmoji("🎁", "подарок", McEmojiCategory.OBJECTS),
+        McEmoji("❤️", "красное сердце", McEmojiCategory.SYMBOLS, keywords = "любовь"),
+        McEmoji("🧡", "оранжевое сердце", McEmojiCategory.SYMBOLS),
+        McEmoji("💛", "жёлтое сердце", McEmojiCategory.SYMBOLS),
+        McEmoji("💚", "зелёное сердце", McEmojiCategory.SYMBOLS),
+        McEmoji("💙", "синее сердце", McEmojiCategory.SYMBOLS),
+        McEmoji("💜", "фиолетовое сердце", McEmojiCategory.SYMBOLS),
+        McEmoji("🖤", "чёрное сердце", McEmojiCategory.SYMBOLS),
+        McEmoji("🤍", "белое сердце", McEmojiCategory.SYMBOLS),
+        McEmoji("💔", "разбитое сердце", McEmojiCategory.SYMBOLS),
+        McEmoji("💯", "сто баллов", McEmojiCategory.SYMBOLS, keywords = "отлично"),
+        McEmoji("🔥", "огонь", McEmojiCategory.SYMBOLS),
+        McEmoji("⭐", "звезда", McEmojiCategory.SYMBOLS),
+        McEmoji("✨", "искры", McEmojiCategory.SYMBOLS),
+        McEmoji("🎉", "праздник", McEmojiCategory.SYMBOLS, keywords = "конфетти"),
+        McEmoji("✅", "галочка", McEmojiCategory.SYMBOLS, keywords = "готово правильно"),
+        McEmoji("❌", "крестик", McEmojiCategory.SYMBOLS, keywords = "ошибка нет"),
+        McEmoji("⚠️", "предупреждение", McEmojiCategory.SYMBOLS, keywords = "внимание")
+    )
+
+    fun filter(category: McEmojiCategory?, query: String): List<McEmoji> {
+        val normalized = query.trim().lowercase(java.util.Locale.ROOT)
+        return all.filter { emoji ->
+            (category == null || emoji.category == category) &&
+                (normalized.isEmpty() ||
+                    emoji.name.lowercase(java.util.Locale.ROOT).contains(normalized) ||
+                    emoji.keywords.lowercase(java.util.Locale.ROOT).contains(normalized))
+        }
+    }
+
+    fun withSkinTone(emoji: McEmoji, tone: String): String =
+        if (emoji.supportsSkinTone && tone.isNotEmpty()) emoji.symbol + tone else emoji.symbol
+
+    fun updateRecent(current: List<String>, selected: String, limit: Int = 24): List<String> =
+        (listOf(selected) + current.filterNot { it == selected }).take(limit.coerceAtLeast(1))
+}

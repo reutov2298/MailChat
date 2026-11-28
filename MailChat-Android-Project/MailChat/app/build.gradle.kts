@@ -13,8 +13,8 @@ android {
         minSdk = 26
         targetSdk = 35
         // Material Design 3 new-chat interface.
-        versionCode = 50
-        versionName = "1.1.17"
+        versionCode = 51
+        versionName = "1.1.18"
         val oauthClientId = providers.gradleProperty("googleOAuthClientId").orElse(providers.environmentVariable("GOOGLE_OAUTH_CLIENT_ID")).getOrElse("REPLACE_WITH_GOOGLE_OAUTH_CLIENT_ID")
         buildConfigField("String", "GOOGLE_OAUTH_CLIENT_ID", "\"$oauthClientId\"")
     }
