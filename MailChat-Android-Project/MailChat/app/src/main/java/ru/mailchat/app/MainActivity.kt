@@ -1272,7 +1272,7 @@ class MainActivity : ComponentActivity() {
         val listState = rememberLazyListState()
         val clipboardManager = LocalClipboardManager.current
         val keyboardController = LocalSoftwareKeyboardController.current
-backhandler        val messageInputFocusRequester = remember { FocusRequester() }
+        val messageInputFocusRequester = remember { FocusRequester() }
         LaunchedEffect(editingMessage) {
             if (editingMessage != null) {
                 messageInputFocusRequester.requestFocus()
@@ -1482,7 +1482,7 @@ backhandler        val messageInputFocusRequester = remember { FocusRequester() 
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = composerBottomPadding + keyboardComposerGap)
             ) {
-panel UI            if (editingMessage != null) {
+            if (editingMessage != null) {
                 Row(Modifier.fillMaxWidth().padding(bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Редактирование сообщения", modifier = Modifier.weight(1f), color = Blue, fontSize = 12.sp)
                     TextButton(onClick = { editingMessage = null; draft = TextFieldValue("") }) { Text("Отмена") }
