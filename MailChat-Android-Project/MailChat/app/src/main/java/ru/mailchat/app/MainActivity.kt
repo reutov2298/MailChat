@@ -631,6 +631,7 @@ class MainActivity : ComponentActivity() {
         val selectedChat = chats.firstOrNull { selected != null && it.email.equals(selected, true) }
         val layoutDirection = LocalLayoutDirection.current
         val systemBarDensity = LocalDensity.current
+        val systemNavigationBarHeightPx = WindowInsets.navigationBars.getBottom(systemBarDensity).toFloat()
 
         LaunchedEffect(logs) {
             while (logs) {
@@ -684,12 +685,11 @@ class MainActivity : ComponentActivity() {
             Scaffold(
                 modifier = Modifier.drawWithContent {
                     drawContent()
-                    val navigationBarHeight = WindowInsets.navigationBars.getBottom(systemBarDensity).toFloat()
-                    if (navigationBarHeight > 0f) {
+                    if (systemNavigationBarHeightPx > 0f) {
                         drawRect(
                             color = Color.Black.copy(alpha = 0.8f),
-                            topLeft = Offset(0f, size.height - navigationBarHeight),
-                            size = Size(size.width, navigationBarHeight)
+                            topLeft = Offset(0f, size.height - systemNavigationBarHeightPx),
+                            size = Size(size.width, systemNavigationBarHeightPx)
                         )
                     }
                 },
