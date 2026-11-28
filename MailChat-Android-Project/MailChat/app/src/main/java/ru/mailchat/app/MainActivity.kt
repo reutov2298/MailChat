@@ -598,7 +598,8 @@ class MainActivity : ComponentActivity() {
         var chatMetadataFontSizeSp by remember { mutableIntStateOf(repo.chatMetadataFontSizeSp()) }
         var chatCardAlphaPercent by remember { mutableIntStateOf(repo.chatCardAlphaPercent()) }
         var chatMessageFontSizeSp by remember { mutableIntStateOf(repo.chatMessageFontSizeSp()) }
-        var logs by remember { mutableStateOf(false) }        var showNew by remember { mutableStateOf(false) }
+        var logs by remember { mutableStateOf(false) }
+        var showNew by remember { mutableStateOf(false) }
         var editContactProfile by remember { mutableStateOf(false) }
         var contactName by remember { mutableStateOf("") }
         var status by remember { mutableStateOf("") }
