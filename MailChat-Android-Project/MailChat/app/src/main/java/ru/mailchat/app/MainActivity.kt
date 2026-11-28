@@ -1404,7 +1404,7 @@ class MainActivity : ComponentActivity() {
                                     if (message.recoveredFromSpam) Text("Сообщение попало в спам и было автоматически добавлено как не спам", fontSize = 10.sp, color = Color(0xFFFFC56B))
                                     Text(
                                         message.text,
-                                        modifier = if (message.incoming) Modifier else Modifier.fillMaxWidth(),
+                                        modifier = if (message.incoming) Modifier else Modifier.align(Alignment.End),
                                         fontSize = chatMessageFontSizeSp.sp,
                                         lineHeight = (chatMessageFontSizeSp * 1.125f).sp,
                                         textAlign = if (message.incoming) TextAlign.Start else TextAlign.End
