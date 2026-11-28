@@ -263,3 +263,11 @@ GitHub Actions workflow: `.github/workflows/android-build.yml`.
 9. Network/API/storage failures remain retryable and do not become quarantined terminal errors.
 10. Foreground and WorkManager synchronization produce the same result.
 11. Run all unit tests before APK assembly; verify the APK package, version and permanent signing certificate.
+
+
+## MC 1.1.15 — build 48
+
+- Поле ввода сообщения стало компактнее: высота растёт по мере набора текста до четырёх строк, после чего текст прокручивается внутри поля.
+- Убраны лишние вертикальные отступы вокруг поля ввода и пустой зазор над экранной клавиатурой.
+- В шапке списка чатов и отдельного чата уменьшен размер первой строки; две строки выровнены по верхнему и нижнему краям аватара.
+- Логика отправки, редактирования сообщений, прокрутки истории и загрузки аватаров не менялась.
