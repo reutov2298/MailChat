@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.clip
 import coil.compose.AsyncImage
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -43,6 +44,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -297,8 +299,7 @@ class MainActivity : ComponentActivity() {
                     withContext(Dispatchers.IO) {
                         val pair = identity.keyPair()
                         gmail.send(
-                            fresh, account, to, message.text,
-                            message.chatId, identity.publicKey(),
+                            fresh, account, to, message.text,                            message.chatId, identity.publicKey(),
                             messageId = message.id, sequence = message.sequence,
                             messageVersion = message.version, messageType = messageType,
                             messageTimestamp = message.timestamp,
@@ -597,8 +598,7 @@ class MainActivity : ComponentActivity() {
         var chatMetadataFontSizeSp by remember { mutableIntStateOf(repo.chatMetadataFontSizeSp()) }
         var chatCardAlphaPercent by remember { mutableIntStateOf(repo.chatCardAlphaPercent()) }
         var chatMessageFontSizeSp by remember { mutableIntStateOf(repo.chatMessageFontSizeSp()) }
-        var logs by remember { mutableStateOf(false) }
-        var showNew by remember { mutableStateOf(false) }
+        var logs by remember { mutableStateOf(false) }        var showNew by remember { mutableStateOf(false) }
         var editContactProfile by remember { mutableStateOf(false) }
         var contactName by remember { mutableStateOf("") }
         var status by remember { mutableStateOf("") }
@@ -711,7 +711,10 @@ class MainActivity : ComponentActivity() {
                                 HeaderAvatar(repo.ownProfileAvatar(), ownName)
                             }
                         }
-                        Column(Modifier.weight(1f)) {
+                        Column(
+                            Modifier.weight(1f).height(40.dp),
+                            verticalArrangement = Arrangement.SpaceBetween
+                        ) {
                             Text(
                                 when {
                                     logs -> "Логирование"
@@ -720,12 +723,23 @@ class MainActivity : ComponentActivity() {
                                     authResolving -> "Подключение..."
                                     else -> selectedChat?.title ?: "MC"
                                 },
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                lineHeight = 19.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             val subtitle = if (selectedChat != null) {
                                 selectedChat.email.takeIf { !selectedChat.title.equals(selectedChat.email, true) }.orEmpty()
                             } else if (token != null) accountEmail.ifBlank { repo.myEmail() } else "Мессенджер на Gmail"
-                            if (subtitle.isNotBlank()) Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (subtitle.isNotBlank()) Text(
+                                subtitle,
+                                fontSize = 12.sp,
+                                lineHeight = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }, navigationIcon = {
@@ -897,8 +911,7 @@ class MainActivity : ComponentActivity() {
                         Text("Отправка сообщений", fontWeight = FontWeight.Bold)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = showTechnicalInfo, onCheckedChange = { showTechnicalInfo = it })
-                            Text("Показывать техническую информацию в письме", fontSize = 14.sp)
-                        }
+                            Text("Показывать техническую информацию в письме", fontSize = 14.sp)                        }
                         Text("Если флажок снят, в теле письма будет только текст сообщения. Служебные данные MC всё равно передаются в MIME-заголовках и используются для проверки и синхронизации.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         HorizontalDivider()
                         Text("Автоматическая проверка почты", fontWeight = FontWeight.Bold)
@@ -1074,13 +1087,14 @@ class MainActivity : ComponentActivity() {
                                             )
                                             Spacer(Modifier.width(10.dp))
                                             Column(
-                                                Modifier.weight(1f).fillMaxWidth().padding(end = 8.dp),
-                                                verticalArrangement = Arrangement.spacedBy(0.dp)
+                                                Modifier.weight(1f).fillMaxWidth().height(44.dp).padding(end = 8.dp),
+                                                verticalArrangement = Arrangement.SpaceBetween
                                             ) {
                                                 Text(
                                                     chat.title,
                                                     fontWeight = FontWeight.SemiBold,
-                                                    fontSize = 15.sp,
+                                                    fontSize = 14.sp,
+                                                    lineHeight = 17.sp,
                                                     color = Color(0xFFF1F5F9),
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
@@ -1197,8 +1211,7 @@ class MainActivity : ComponentActivity() {
                 confirmButton = {
                     TextButton(onClick = {
                         val name = contactName.trim()
-                        val updated = chats.map { chat ->
-                            if (chat.email.equals(selectedChat.email, true)) {
+                        val updated = chats.map { chat ->                            if (chat.email.equals(selectedChat.email, true)) {
                                 if (name.isBlank()) chat.copy(title = chat.senderName ?: chat.email, nameManuallySet = false)
                                 else chat.copy(title = name, nameManuallySet = true)
                             } else chat
@@ -1282,7 +1295,7 @@ class MainActivity : ComponentActivity() {
                 scrollAfterSend = false
             }
         }
-        Column(modifier.fillMaxSize().imePadding().padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Column(modifier.fillMaxSize().imePadding().padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 0.dp)) {
             Box(
                 Modifier.weight(1f).fillMaxWidth().pointerInput(listState, onRefresh) {
                     awaitEachGesture {
@@ -1431,20 +1444,34 @@ class MainActivity : ComponentActivity() {
                 color = Color(0xFF1A2A39),
                 shape = RoundedCornerShape(26.dp)
             ) {
-                Row(Modifier.padding(start = 12.dp, end = 5.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
+                Row(Modifier.padding(start = 12.dp, end = 5.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    BasicTextField(
                         value = draft,
                         onValueChange = { draft = it },
                         modifier = Modifier.weight(1f).focusRequester(messageInputFocusRequester),
-                        placeholder = { Text("Сообщение...") },
-                        shape = RoundedCornerShape(22.dp),
+                        textStyle = LocalTextStyle.current.copy(
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            lineHeight = 20.sp
+                        ),
+                        cursorBrush = SolidColor(Blue),
                         maxLines = 4,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            unfocusedBorderColor = Color.Transparent,
-                            focusedBorderColor = Color.Transparent,
-                            unfocusedContainerColor = Color.Transparent,
-                            focusedContainerColor = Color.Transparent
-                        )
+                        decorationBox = { innerTextField ->
+                            Box(
+                                Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                if (draft.text.isEmpty()) {
+                                    Text(
+                                        "Сообщение...",
+                                        color = Color(0xFF9EADBC),
+                                        fontSize = 16.sp,
+                                        lineHeight = 20.sp
+                                    )
+                                }
+                                innerTextField()
+                            }
+                        }
                     )
                     IconButton(onClick = {
                         if (draft.text.isNotBlank()) {
@@ -1497,8 +1524,7 @@ class MainActivity : ComponentActivity() {
                         if (!selectedMessage.incoming) {
                             DropdownMenuItem(
                                 text = { Text("Редактировать") },
-                                leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
-                                onClick = {
+                                leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },                                onClick = {
                                     draft = TextFieldValue(selectedMessage.text, selection = TextRange(selectedMessage.text.length))
                                     editingMessage = selectedMessage
                                     actionMessage = null
