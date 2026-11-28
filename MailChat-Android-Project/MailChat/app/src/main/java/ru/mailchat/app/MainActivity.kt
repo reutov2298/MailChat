@@ -48,9 +48,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.IntOffset
@@ -630,8 +627,6 @@ class MainActivity : ComponentActivity() {
         val logLines = remember(logText) { logText.lineSequence().filter { it.isNotBlank() }.toList() }
         val selectedChat = chats.firstOrNull { selected != null && it.email.equals(selected, true) }
         val layoutDirection = LocalLayoutDirection.current
-        val systemBarDensity = LocalDensity.current
-        val systemNavigationBarHeightPx = WindowInsets.navigationBars.getBottom(systemBarDensity).toFloat()
 
         LaunchedEffect(logs) {
             while (logs) {
@@ -683,16 +678,7 @@ class MainActivity : ComponentActivity() {
         }
         MaterialTheme(colorScheme = darkColorScheme(primary = Blue, background = Color(0xFF101820), surface = Color(0xFF172330), onSurface = Color(0xFFEAF0F6))) {
             Scaffold(
-                modifier = Modifier.drawWithContent {
-                    drawContent()
-                    if (systemNavigationBarHeightPx > 0f) {
-                        drawRect(
-                            color = Color.Black.copy(alpha = 0.8f),
-                            topLeft = Offset(0f, size.height - systemNavigationBarHeightPx),
-                            size = Size(size.width, systemNavigationBarHeightPx)
-                        )
-                    }
-                },
+                modifier = Modifier,
                 floatingActionButton = {
                     if (!settings && !logs && !chatAppearanceSettings && selected == null) {
                         FloatingActionButton(onClick = { showNew = true }, shape = CircleShape) {
@@ -1293,7 +1279,8 @@ class MainActivity : ComponentActivity() {
         val imeInsets = WindowInsets.ime
         val isImeVisible = imeInsets.getBottom(density) > 0
         val composerBottomPadding = if (isImeVisible) 0.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        val chatListBottomPadding = 64.dp + composerBottomPadding + if (editingMessage != null) 40.dp else 0.dp
+        val keyboardComposerGap = if (isImeVisible) 17.dp else 0.dp
+        val chatListBottomPadding = 64.dp + composerBottomPadding + keyboardComposerGap + if (editingMessage != null) 40.dp else 0.dp
         val baseViewConfiguration = LocalViewConfiguration.current
         val longPressViewConfiguration = remember(baseViewConfiguration) {
             object : ViewConfiguration by baseViewConfiguration {
@@ -1417,6 +1404,7 @@ class MainActivity : ComponentActivity() {
                                     if (message.recoveredFromSpam) Text("Сообщение попало в спам и было автоматически добавлено как не спам", fontSize = 10.sp, color = Color(0xFFFFC56B))
                                     Text(
                                         message.text,
+                                        modifier = if (message.incoming) Modifier else Modifier.fillMaxWidth(),
                                         fontSize = chatMessageFontSizeSp.sp,
                                         lineHeight = (chatMessageFontSizeSp * 1.125f).sp,
                                         textAlign = if (message.incoming) TextAlign.Start else TextAlign.End
@@ -1483,7 +1471,7 @@ class MainActivity : ComponentActivity() {
             }
             }
             Column(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = composerBottomPadding)
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = composerBottomPadding + keyboardComposerGap)
             ) {
             if (editingMessage != null) {
                 Row(Modifier.fillMaxWidth().padding(bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
