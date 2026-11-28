@@ -40,6 +40,8 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EmojiEmotions
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
@@ -50,6 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.IntrinsicSize
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -93,99 +96,6 @@ import kotlin.math.roundToInt
 
 private val Navy = Color(0xFF17283B)
 private val Blue = Color(0xFF3390EC)
-
-@Composable
-private fun EmojiPickerPanel(
-    selectedCategory: McEmojiCategory,
-    onCategoryChange: (McEmojiCategory) -> Unit,
-    query: String,
-    onQueryChange: (String) -> Unit,
-    recentEmojis: List<String>,
-    selectedSkinTone: String,
-    onSkinToneChange: (String) -> Unit,
-    onEmojiSelected: (String) -> Unit
-) {
-    val visibleEmojis = remember(selectedCategory, query, recentEmojis) {
-        when {
-            query.isNotBlank() -> McEmojiCatalog.filter(null, query)
-            selectedCategory == McEmojiCategory.RECENT -> recentEmojis.map { symbol ->
-                McEmojiCatalog.all.firstOrNull { symbol.startsWith(it.symbol) }?.copy(symbol = symbol, supportsSkinTone = false)
-                    ?: McEmoji(symbol, symbol, McEmojiCategory.SMILEYS, false)
-            }
-            else -> McEmojiCatalog.filter(selectedCategory, "")
-        }
-    }
-    Surface(
-        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-        color = Color(0xFF1F3040),
-        shape = RoundedCornerShape(18.dp)
-    ) {
-        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                placeholder = { Text("Поиск эмодзи по названию", fontSize = 13.sp) },
-                textStyle = LocalTextStyle.current.copy(fontSize = 14.sp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = Color.White,
-                    focusedBorderColor = Blue,
-                    unfocusedBorderColor = Color(0xFF607487),
-                    cursorColor = Blue
-                )
-            )
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 6.dp, bottom = 5.dp)) {
-                McEmojiCategory.values().forEach { category ->
-                    FilterChip(
-                        selected = selectedCategory == category && query.isBlank(),
-                        onClick = { onCategoryChange(category); onQueryChange("") },
-                        label = { Text(category.title, fontSize = 11.sp) },
-                        modifier = Modifier.padding(end = 5.dp)
-                    )
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 4.dp)) {
-                Text("Тон кожи", color = Color(0xFFB8C6D3), fontSize = 11.sp)
-                Spacer(Modifier.width(8.dp))
-                listOf("", "🏻", "🏼", "🏽", "🏾", "🏿").forEach { tone ->
-                    val label = if (tone.isEmpty()) "🖐" else "🖐$tone"
-                    Text(
-                        label,
-                        modifier = Modifier.padding(horizontal = 3.dp).clip(RoundedCornerShape(8.dp))
-                            .clickable { onSkinToneChange(tone) }.padding(3.dp),
-                        fontSize = 18.sp
-                    )
-                }
-            }
-            Column(Modifier.fillMaxWidth().heightIn(max = 184.dp).verticalScroll(rememberScrollState())) {
-                if (visibleEmojis.isEmpty()) {
-                    Text(
-                        if (selectedCategory == McEmojiCategory.RECENT && query.isBlank()) "Недавно использованные эмодзи появятся здесь" else "Ничего не найдено",
-                        color = Color(0xFFB8C6D3), fontSize = 12.sp,
-                        modifier = Modifier.padding(vertical = 14.dp)
-                    )
-                } else {
-                    visibleEmojis.chunked(8).forEach { emojiRow ->
-                        Row(Modifier.fillMaxWidth()) {
-                            emojiRow.forEach { item ->
-                                Box(
-                                    Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(8.dp))
-                                        .clickable {
-                                            onEmojiSelected(McEmojiCatalog.withSkinTone(item, selectedSkinTone))
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) { Text(item.symbol, fontSize = 24.sp) }
-                            }
-                            repeat(8 - emojiRow.size) { Spacer(Modifier.weight(1f)) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
 
 private fun profileInitials(name: String): String {
     val normalized = name.substringBefore('@').replace(Regex("[._-]+"), " ").trim()
@@ -1356,22 +1266,14 @@ class MainActivity : ComponentActivity() {
         onDeleteMessage: (McMessage) -> Unit
     ) {
         var draft by remember(chat.email) { mutableStateOf(TextFieldValue("")) }
-        var emojiPanelVisible by remember(chat.email) { mutableStateOf(false) }
-        var emojiCategory by remember(chat.email) { mutableStateOf(McEmojiCategory.RECENT) }
-        var emojiSearch by remember(chat.email) { mutableStateOf("") }
-        var selectedSkinTone by remember(chat.email) { mutableStateOf("") }
-        var recentEmojis by remember(chat.email) { mutableStateOf(emptyList<String>()) }
+        var emojiKeyboardRequested by remember(chat.email) { mutableStateOf(false) }
         var editingMessage by remember(chat.email) { mutableStateOf<McMessage?>(null) }
         var actionMessage by remember(chat.email) { mutableStateOf<McMessage?>(null) }
         var actionMenuPosition by remember(chat.email) { mutableStateOf(IntOffset.Zero) }
         val listState = rememberLazyListState()
         val clipboardManager = LocalClipboardManager.current
         val keyboardController = LocalSoftwareKeyboardController.current
-        BackHandler(enabled = emojiPanelVisible) {
-            emojiPanelVisible = false
-            keyboardController?.hide()
-        }
-        val messageInputFocusRequester = remember { FocusRequester() }
+backhandler        val messageInputFocusRequester = remember { FocusRequester() }
         LaunchedEffect(editingMessage) {
             if (editingMessage != null) {
                 messageInputFocusRequester.requestFocus()
@@ -1384,7 +1286,7 @@ class MainActivity : ComponentActivity() {
         val composerBottomPadding = if (isImeVisible) 0.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val keyboardComposerGap = if (isImeVisible) 17.dp else 0.dp
         val chatListBottomPadding = 64.dp + composerBottomPadding + keyboardComposerGap +
-            (if (editingMessage != null) 40.dp else 0.dp) + (if (emojiPanelVisible) 340.dp else 0.dp)
+            (if (editingMessage != null) 40.dp else 0.dp)
         val baseViewConfiguration = LocalViewConfiguration.current
         val longPressViewConfiguration = remember(baseViewConfiguration) {
             object : ViewConfiguration by baseViewConfiguration {
@@ -1504,7 +1406,11 @@ class MainActivity : ComponentActivity() {
                                     fontSize = 12.sp
                                 )
                             } else {
-                                Column(Modifier.widthIn(max = 320.dp).padding(start = 13.dp, end = 13.dp, top = 6.dp, bottom = 3.dp)) {
+                                Column(
+                                    Modifier.widthIn(max = 320.dp)
+                                        .width(IntrinsicSize.Max)
+                                        .padding(start = 13.dp, end = 13.dp, top = 6.dp, bottom = 3.dp)
+                                ) {
                                     if (message.recoveredFromSpam) Text("Сообщение попало в спам и было автоматически добавлено как не спам", fontSize = 10.sp, color = Color(0xFFFFC56B))
                                     Text(
                                         message.text,
@@ -1514,7 +1420,7 @@ class MainActivity : ComponentActivity() {
                                         textAlign = if (message.incoming) TextAlign.Start else TextAlign.End
                                     )
                                     Row(
-                                        modifier = Modifier.wrapContentWidth(Alignment.End),
+                                        modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.End,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
@@ -1577,25 +1483,7 @@ class MainActivity : ComponentActivity() {
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = composerBottomPadding + keyboardComposerGap)
             ) {
-            if (emojiPanelVisible) {
-                EmojiPickerPanel(
-                    selectedCategory = emojiCategory,
-                    onCategoryChange = { emojiCategory = it },
-                    query = emojiSearch,
-                    onQueryChange = { emojiSearch = it },
-                    recentEmojis = recentEmojis,
-                    selectedSkinTone = selectedSkinTone,
-                    onSkinToneChange = { selectedSkinTone = it },
-                    onEmojiSelected = { emoji ->
-                        val start = draft.selection.min.coerceIn(0, draft.text.length)
-                        val end = draft.selection.max.coerceIn(start, draft.text.length)
-                        val updated = draft.text.replaceRange(start, end, emoji)
-                        draft = TextFieldValue(updated, selection = TextRange(start + emoji.length))
-                        recentEmojis = McEmojiCatalog.updateRecent(recentEmojis, emoji)
-                    }
-                )
-            }
-            if (editingMessage != null) {
+panel UI            if (editingMessage != null) {
                 Row(Modifier.fillMaxWidth().padding(bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Редактирование сообщения", modifier = Modifier.weight(1f), color = Blue, fontSize = 12.sp)
                     TextButton(onClick = { editingMessage = null; draft = TextFieldValue("") }) { Text("Отмена") }
@@ -1607,17 +1495,20 @@ class MainActivity : ComponentActivity() {
                 shape = RoundedCornerShape(26.dp)
             ) {
                 Row(Modifier.padding(start = 5.dp, end = 5.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = {
-                        if (emojiPanelVisible) {
-                            emojiPanelVisible = false
+                    IconButton(
+                        onClick = {
+                            // Android exposes no public API for forcing an arbitrary IME into its emoji sub-layout.
+                            // Keep the text field active and request the system IME; the icon reflects the requested mode.
+                            emojiKeyboardRequested = !emojiKeyboardRequested
                             messageInputFocusRequester.requestFocus()
                             keyboardController?.show()
-                        } else {
-                            keyboardController?.hide()
-                            emojiPanelVisible = true
                         }
-                    }) {
-                        Text("☻", color = Color(0xFFB8C6D3), fontSize = 23.sp)
+                    ) {
+                        Icon(
+                            imageVector = if (emojiKeyboardRequested) Icons.Filled.Keyboard else Icons.Filled.EmojiEmotions,
+                            contentDescription = if (emojiKeyboardRequested) "Обычная клавиатура" else "Эмодзи",
+                            tint = Color(0xFFB8C6D3)
+                        )
                     }
                     BasicTextField(
                         value = draft,
