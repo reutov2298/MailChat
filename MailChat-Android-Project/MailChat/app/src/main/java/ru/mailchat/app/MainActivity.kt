@@ -11,6 +11,8 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -46,7 +48,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.IntOffset
@@ -57,6 +61,7 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
@@ -68,6 +73,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
@@ -166,6 +172,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
+        WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightNavigationBars = false
         Security.setProperty("crypto.policy", "unlimited")
         auth = McAuth(this); repo = McRepository(this); logger = McLogger(this); identity = McIdentity(this)
         gmail.onRequestStarted = { if (repo.diagnosticClickEnabled()) playDiagnosticClick() }
@@ -615,6 +625,8 @@ class MainActivity : ComponentActivity() {
         val logListState = rememberLazyListState()
         val logLines = remember(logText) { logText.lineSequence().filter { it.isNotBlank() }.toList() }
         val selectedChat = chats.firstOrNull { selected != null && it.email.equals(selected, true) }
+        val layoutDirection = LocalLayoutDirection.current
+        val systemBarDensity = LocalDensity.current
 
         LaunchedEffect(logs) {
             while (logs) {
@@ -666,6 +678,17 @@ class MainActivity : ComponentActivity() {
         }
         MaterialTheme(colorScheme = darkColorScheme(primary = Blue, background = Color(0xFF101820), surface = Color(0xFF172330), onSurface = Color(0xFFEAF0F6))) {
             Scaffold(
+                modifier = Modifier.drawWithContent {
+                    drawContent()
+                    val navigationBarHeight = WindowInsets.navigationBars.getBottom(systemBarDensity).toFloat()
+                    if (navigationBarHeight > 0f) {
+                        drawRect(
+                            color = Color.Black.copy(alpha = 0.8f),
+                            topLeft = Offset(0f, size.height - navigationBarHeight),
+                            size = Size(size.width, navigationBarHeight)
+                        )
+                    }
+                },
                 floatingActionButton = {
                     if (!settings && !logs && !chatAppearanceSettings && selected == null) {
                         FloatingActionButton(onClick = { showNew = true }, shape = CircleShape) {
@@ -933,8 +956,17 @@ class MainActivity : ComponentActivity() {
                     selected != null -> {
                         val email = selected!!
                         val chat = chats.firstOrNull { it.email.equals(email, true) } ?: McChat(email)
+                        val navigationBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                        val nonNavigationBottomPadding = (padding.calculateBottomPadding() - navigationBarPadding).coerceAtLeast(0.dp)
                         Conversation(
-                            chat, Modifier.padding(padding), isSyncing = syncInProgress,
+                            chat,
+                            Modifier.padding(
+                                start = padding.calculateStartPadding(layoutDirection),
+                                top = padding.calculateTopPadding(),
+                                end = padding.calculateEndPadding(layoutDirection),
+                                bottom = nonNavigationBottomPadding
+                            ),
+                            isSyncing = syncInProgress,
                             chatMetadataAlphaPercent = chatMetadataAlphaPercent,
                             chatMetadataFontSizeSp = chatMetadataFontSizeSp,
                             chatCardAlphaPercent = chatCardAlphaPercent,
@@ -1255,6 +1287,9 @@ class MainActivity : ComponentActivity() {
         }
         val density = LocalDensity.current
         val imeInsets = WindowInsets.ime
+        val isImeVisible = imeInsets.getBottom(density) > 0
+        val composerBottomPadding = if (isImeVisible) 0.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val chatListBottomPadding = 64.dp + composerBottomPadding + if (editingMessage != null) 40.dp else 0.dp
         val baseViewConfiguration = LocalViewConfiguration.current
         val longPressViewConfiguration = remember(baseViewConfiguration) {
             object : ViewConfiguration by baseViewConfiguration {
@@ -1296,9 +1331,9 @@ class MainActivity : ComponentActivity() {
                 scrollAfterSend = false
             }
         }
-        Column(modifier.fillMaxSize().imePadding().padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 0.dp)) {
+        Box(modifier.fillMaxSize().imePadding().padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 0.dp)) {
             Box(
-                Modifier.weight(1f).fillMaxWidth().pointerInput(listState, onRefresh) {
+                Modifier.fillMaxSize().pointerInput(listState, onRefresh) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                         val startedAtNewestEnd = !listState.canScrollForward
@@ -1318,7 +1353,11 @@ class MainActivity : ComponentActivity() {
                 }
             ) {
             CompositionLocalProvider(LocalViewConfiguration provides longPressViewConfiguration) {
-            LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = chatListBottomPadding)
+            ) {
                 items(orderedMessages, key = { it.id }) { message ->
                     var messageCoordinates by remember(message.id) { mutableStateOf<LayoutCoordinates?>(null) }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (message.incoming) Arrangement.Start else Arrangement.End) {
@@ -1372,7 +1411,12 @@ class MainActivity : ComponentActivity() {
                             } else {
                                 Column(Modifier.widthIn(max = 320.dp).padding(start = 13.dp, end = 13.dp, top = 6.dp, bottom = 3.dp)) {
                                     if (message.recoveredFromSpam) Text("Сообщение попало в спам и было автоматически добавлено как не спам", fontSize = 10.sp, color = Color(0xFFFFC56B))
-                                    Text(message.text, fontSize = chatMessageFontSizeSp.sp, lineHeight = (chatMessageFontSizeSp * 1.125f).sp)
+                                    Text(
+                                        message.text,
+                                        fontSize = chatMessageFontSizeSp.sp,
+                                        lineHeight = (chatMessageFontSizeSp * 1.125f).sp,
+                                        textAlign = if (message.incoming) TextAlign.Start else TextAlign.End
+                                    )
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.End,
@@ -1434,6 +1478,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
             }
+            Column(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = composerBottomPadding)
+            ) {
             if (editingMessage != null) {
                 Row(Modifier.fillMaxWidth().padding(bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Редактирование сообщения", modifier = Modifier.weight(1f), color = Blue, fontSize = 12.sp)
@@ -1485,6 +1532,7 @@ class MainActivity : ComponentActivity() {
                         Icon(Icons.Default.Send, "Отправить", tint = if (draft.text.isNotBlank()) Blue else Color.Gray)
                     }
                 }
+            }
             }
         }
         actionMessage?.let { selectedMessage ->
