@@ -109,7 +109,7 @@ private fun EmojiPickerPanel(
         when {
             query.isNotBlank() -> McEmojiCatalog.filter(null, query)
             selectedCategory == McEmojiCategory.RECENT -> recentEmojis.map { symbol ->
-                McEmojiCatalog.all.firstOrNull { symbol.startsWith(it.symbol) }?.copy(symbol = symbol)
+                McEmojiCatalog.all.firstOrNull { symbol.startsWith(it.symbol) }?.copy(symbol = symbol, supportsSkinTone = false)
                     ?: McEmoji(symbol, symbol, McEmojiCategory.SMILEYS, false)
             }
             else -> McEmojiCatalog.filter(selectedCategory, "")
@@ -1587,8 +1587,8 @@ class MainActivity : ComponentActivity() {
                     selectedSkinTone = selectedSkinTone,
                     onSkinToneChange = { selectedSkinTone = it },
                     onEmojiSelected = { emoji ->
-                        val start = draft.selection.start.coerceIn(0, draft.text.length)
-                        val end = draft.selection.end.coerceIn(start, draft.text.length)
+                        val start = draft.selection.min.coerceIn(0, draft.text.length)
+                        val end = draft.selection.max.coerceIn(start, draft.text.length)
                         val updated = draft.text.replaceRange(start, end, emoji)
                         draft = TextFieldValue(updated, selection = TextRange(start + emoji.length))
                         recentEmojis = McEmojiCatalog.updateRecent(recentEmojis, emoji)
