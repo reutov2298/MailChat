@@ -1114,7 +1114,7 @@ class MainActivity : ComponentActivity() {
                                             Spacer(Modifier.width(10.dp))
                                             Column(
                                                 Modifier.weight(1f).fillMaxWidth().height(44.dp).padding(end = 8.dp),
-                                                verticalArrangement = Arrangement.SpaceBetween
+                                                verticalArrangement = Arrangement.Top
                                             ) {
                                                 Text(
                                                     chat.title,
@@ -1131,8 +1131,8 @@ class MainActivity : ComponentActivity() {
                                                     color = Color(0xFF9EADBC).copy(alpha = 0.85f),
                                                     maxLines = 2,
                                                     overflow = TextOverflow.Ellipsis,
-                                                    fontSize = 12.sp,
-                                                    lineHeight = 14.sp
+                                                    fontSize = 10.sp,
+                                                    lineHeight = 11.sp
                                                 )
                                             }
                                             Column(
