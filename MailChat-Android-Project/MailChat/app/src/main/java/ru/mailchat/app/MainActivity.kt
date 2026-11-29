@@ -1293,13 +1293,13 @@ class MainActivity : ComponentActivity() {
                                             Spacer(Modifier.width(4.dp))
                                             val statusColor = if (message.state == DeliveryState.FAILED) Color(0xFFFF6262) else Color(0xFF55D68B)
                                             when (message.state) {
-                                                DeliveryState.QUEUED -> Text("◷", color = statusColor, fontSize = 10.sp, lineHeight = 10.sp)
+                                                DeliveryState.QUEUED -> Text("◷", color = statusColor, fontSize = 12.sp, lineHeight = 12.sp, fontWeight = FontWeight.SemiBold)
                                                 DeliveryState.SENT_TO_GMAIL -> Text("✓", color = statusColor, fontSize = 10.sp, lineHeight = 10.sp)
                                                 DeliveryState.DELIVERED -> Box(Modifier.width(13.dp).height(10.dp)) {
                                                     Text("✓", color = statusColor, fontSize = 10.sp, lineHeight = 10.sp)
                                                     Text("✓", modifier = Modifier.offset(x = 3.dp), color = statusColor, fontSize = 10.sp, lineHeight = 10.sp)
                                                 }
-                                                DeliveryState.FAILED -> Text("!", color = statusColor, fontSize = 10.sp, lineHeight = 10.sp)
+                                                DeliveryState.FAILED -> Text("!", color = statusColor, fontSize = 12.sp, lineHeight = 12.sp, fontWeight = FontWeight.SemiBold)
                                             }
                                         }
                                     }
