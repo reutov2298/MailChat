@@ -38,6 +38,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEmotions
@@ -1502,20 +1506,24 @@ class MainActivity : ComponentActivity() {
                                         if (!message.incoming) {
                                             Spacer(Modifier.width(4.dp))
                                             val statusColor = if (message.state == DeliveryState.FAILED) Color(0xFFFF6262) else Color(0xFF55D68B)
+                                            val statusIconModifier = Modifier.size(14.dp)
                                             when (message.state) {
-                                                DeliveryState.QUEUED -> Box(Modifier.size(12.dp), contentAlignment = Alignment.Center) {
-                                                    Text("◷", color = statusColor, fontSize = 10.sp, lineHeight = 10.sp, fontWeight = FontWeight.SemiBold)
-                                                }
-                                                DeliveryState.SENT_TO_GMAIL -> Box(Modifier.size(12.dp), contentAlignment = Alignment.Center) {
-                                                    Text("✓", color = statusColor, fontSize = 10.sp, lineHeight = 10.sp, fontWeight = FontWeight.SemiBold)
-                                                }
-                                                DeliveryState.DELIVERED -> Box(Modifier.size(width = 13.dp, height = 12.dp), contentAlignment = Alignment.Center) {
-                                                    Text("✓", color = statusColor, fontSize = 10.sp, lineHeight = 10.sp, fontWeight = FontWeight.SemiBold)
-                                                    Text("✓", modifier = Modifier.offset(x = 3.dp), color = statusColor, fontSize = 10.sp, lineHeight = 10.sp, fontWeight = FontWeight.SemiBold)
-                                                }
-                                                DeliveryState.FAILED -> Box(Modifier.size(12.dp), contentAlignment = Alignment.Center) {
-                                                    Text("!", color = statusColor, fontSize = 10.sp, lineHeight = 10.sp, fontWeight = FontWeight.SemiBold)
-                                                }
+                                                DeliveryState.QUEUED -> Icon(
+                                                    Icons.Filled.Schedule, contentDescription = "Ожидает отправки",
+                                                    modifier = statusIconModifier, tint = statusColor
+                                                )
+                                                DeliveryState.SENT_TO_GMAIL -> Icon(
+                                                    Icons.Filled.Check, contentDescription = "Принято Gmail",
+                                                    modifier = statusIconModifier, tint = statusColor
+                                                )
+                                                DeliveryState.DELIVERED -> Icon(
+                                                    Icons.Filled.DoneAll, contentDescription = "Доставлено",
+                                                    modifier = statusIconModifier, tint = statusColor
+                                                )
+                                                DeliveryState.FAILED -> Icon(
+                                                    Icons.Filled.ErrorOutline, contentDescription = "Ошибка доставки",
+                                                    modifier = statusIconModifier, tint = statusColor
+                                                )
                                             }
                                         }
                                     }
