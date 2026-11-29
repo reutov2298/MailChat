@@ -74,6 +74,30 @@ class McDiagnostics(context: Context) {
             }
         }
         prefs.edit().putString("github_token", token).apply()
+        McDiagnosticsScheduler.scheduleImmediate(appContext)
+    }
+
+    /** Returns the previous app version when this launch follows an update. */
+    fun recordAppStart(appVersion: String, versionCode: Int): String? {
+        val previousCode = prefs.getInt("last_version_code", -1)
+        val previousName = prefs.getString("last_version_name", "").orEmpty()
+        prefs.edit()
+            .putInt("last_version_code", versionCode)
+            .putString("last_version_name", appVersion)
+            .apply()
+        return if (previousCode > 0 && (previousCode != versionCode || previousName != appVersion)) {
+            "$previousName (build $previousCode)"
+        } else null
+    }
+
+    fun markCrash() {
+        prefs.edit().putBoolean("pending_crash", true).commit()
+    }
+
+    fun consumeCrashMarker(): Boolean {
+        val crashed = prefs.getBoolean("pending_crash", false)
+        if (crashed) prefs.edit().remove("pending_crash").commit()
+        return crashed
     }
 
     fun disconnect() {
