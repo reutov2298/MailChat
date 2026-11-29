@@ -109,4 +109,42 @@ class DeliveryFailureProcessorTest {
             "<original@example.local>"
         ))
     }
+
+    @Test fun parsesGmailHumanReadableFailureNotification() {
+        val failure = DeliveryFailureProcessor.parse(
+            """
+            Delivery Status Notification (Failure)
+            Your message wasn't delivered to missing@example.com because the address couldn't be found.
+            550 5.1.1 The email account that you tried to reach does not exist.
+            """.trimIndent(),
+            "<original-human-readable@example.local>"
+        )
+        assertNotNull(failure)
+        assertEquals("missing@example.com", failure!!.recipient)
+        assertEquals("5.1.1", failure.status)
+        assertTrue(DeliveryFailureProcessor.isNonexistentRecipient(failure))
+    }
+
+    @Test fun parsesFoldedDsnFields() {
+        val failure = DeliveryFailureProcessor.parse(
+            "Final-Recipient: rfc822; missing@example.com\\r\\n" +
+                "Action: failed\\r\\nStatus: 5.1.1\\r\\n" +
+                "Diagnostic-Code: smtp; 550 5.1.1\\r\\n User unknown",
+            "<folded@example.local>"
+        )
+        assertNotNull(failure)
+        assertTrue(DeliveryFailureProcessor.isNonexistentRecipient(failure!!))
+    }
+
+    @Test fun doesNotInferRecipientWhenHumanReadableBounceContainsSeveralAddresses() {
+        val failure = DeliveryFailureProcessor.parse(
+            """
+            Delivery Status Notification (Failure)
+            Your message wasn't delivered. Contact sender@example.com or recipient@example.com.
+            550 5.1.1 User unknown
+            """.trimIndent(),
+            "<original@example.local>"
+        )
+        assertNull(failure)
+    }
 }
