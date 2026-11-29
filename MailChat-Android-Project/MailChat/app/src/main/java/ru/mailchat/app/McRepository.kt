@@ -20,6 +20,17 @@ class McRepository(context: Context) {
                 .putBoolean("chat_appearance_defaults_1_1_14_applied", true)
                 .commit()
         }
+        // One-time migration: messages already present before this feature are not new.
+        if (!prefs.getBoolean("unread_tracking_initialized", false)) {
+            val existingReadIds = chats().flatMap { chat ->
+                chat.messages.filter { it.incoming }
+                    .map { message -> readMessageKey(chat.email, message.id) }
+            }.toSet()
+            check(prefs.edit()
+                .putStringSet("read_message_ids", existingReadIds)
+                .putBoolean("unread_tracking_initialized", true)
+                .commit()) { "Не удалось инициализировать счётчики непрочитанных сообщений" }
+        }
     }
 
     fun pendingChatDeletions(): Map<String, Long> {
@@ -506,6 +517,11 @@ class McRepository(context: Context) {
     /** Number of incoming, non-deleted messages not yet read in this conversation. */
     fun unreadCount(chatEmail: String): Int {
         val chat = chats().firstOrNull { it.email.equals(chatEmail.trim(), true) } ?: return 0
+        return unreadCount(chat)
+    }
+
+    /** Counts against the already-loaded chat to avoid reparsing the full chat database per row. */
+    fun unreadCount(chat: McChat): Int {
         val readIds = prefs.getStringSet("read_message_ids", emptySet()).orEmpty()
         return chat.messages.count { message ->
             message.incoming &&
