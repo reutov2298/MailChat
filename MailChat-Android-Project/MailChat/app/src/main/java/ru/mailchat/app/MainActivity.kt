@@ -11,10 +11,13 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -28,14 +31,21 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.clip
 import coil.compose.AsyncImage
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EmojiEmotions
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
@@ -43,8 +53,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.IntOffset
@@ -55,6 +65,7 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
@@ -64,8 +75,10 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
@@ -83,6 +96,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 private val Navy = Color(0xFF17283B)
 private val Blue = Color(0xFF3390EC)
@@ -150,6 +164,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var repo: McRepository
     private lateinit var logger: McLogger
     private lateinit var identity: McIdentity
+    private lateinit var diagnostics: McDiagnostics
     private val gmail = GmailTransport()
     private var token: String? = null
     private var accountEmail: String = ""
@@ -163,18 +178,35 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
         Security.setProperty("crypto.policy", "unlimited")
-        auth = McAuth(this); repo = McRepository(this); logger = McLogger(this); identity = McIdentity(this)
+        auth = McAuth(this); repo = McRepository(this); logger = McLogger(this); identity = McIdentity(this); diagnostics = McDiagnostics(this)
+        logger.onErrorLogged = { McDiagnosticsScheduler.scheduleImmediate(applicationContext) }
+        McCrashHandler.install(logger, diagnostics)
+        val previousAppVersion = diagnostics.recordAppStart(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+        if (diagnostics.consumeCrashMarker()) logger.error("Обнаружено аварийное завершение предыдущего сеанса")
+        if (previousAppVersion != null) {
+            logger.warn("Обновление приложения: $previousAppVersion -> ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})")
+        }
         gmail.onRequestStarted = { if (repo.diagnosticClickEnabled()) playDiagnosticClick() }
         gmail.onServerRequest = { logger.server("Запрос Gmail API: $it") }
         gmail.onDiagnostic = { logger.debug(it) }
         McSyncScheduler.schedule(this, repo.closedIntervalSeconds())
+        McDiagnosticsScheduler.schedule(this)
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4102)
         }
         repo.finalizeExpiredChatDeletions()
         chats = repo.chats()
         logger.add("Приложение запущено. Восстановлено чатов: ${chats.size}")
+        McDiagnosticsScheduler.scheduleImmediate(this, 60)
         if (!handleAuthIntent(intent) && auth.isConnected()) refreshToken()
         setContent { McApp() }
         restartAutoSyncLoop()
@@ -183,6 +215,9 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.action == "ru.mailchat.app.OPEN_FROM_NOTIFICATION") {
+            syncNow(source = "после нажатия уведомления")
+        }
         handleAuthIntent(intent)
     }
 
@@ -296,8 +331,7 @@ class MainActivity : ComponentActivity() {
                     withContext(Dispatchers.IO) {
                         val pair = identity.keyPair()
                         gmail.send(
-                            fresh, account, to, message.text,
-                            message.chatId, identity.publicKey(),
+                            fresh, account, to, message.text,                            message.chatId, identity.publicKey(),
                             messageId = message.id, sequence = message.sequence,
                             messageVersion = message.version, messageType = messageType,
                             messageTimestamp = message.timestamp,
@@ -312,6 +346,13 @@ class MainActivity : ComponentActivity() {
                 // Persist the successful send before the independent label request. A label failure
                 // must never cause gmailRequest to resend the already delivered message.
                 repo.saveGmailThread(account, to, sent.threadId, sent.rfcMessageId)
+                repo.saveOutgoingRfcMessageReference(
+                    chatEmail = to,
+                    messageId = message.id,
+                    version = message.version,
+                    recipient = to,
+                    rfcMessageId = sent.rfcMessageId
+                )
                 repo.markProcessed(sent.id)
                 runCatching {
                     gmailRequest { fresh ->
@@ -377,7 +418,7 @@ class MainActivity : ComponentActivity() {
                     gmailRequest { fresh -> withContext(Dispatchers.IO) { gmail.ensureMcLabel(fresh) } }.also(repo::setMcLabelId)
                 }
                 logger.add("Получение изменений Gmail через History API")
-                val incoming = gmailRequest { fresh ->
+                val historyIncoming = gmailRequest { fresh ->
                     withContext(Dispatchers.IO) {
                         val completedPending = repo.pendingHistoryIds().filter(repo::isProcessed)
                         repo.removePendingHistoryIds(completedPending)
@@ -393,9 +434,20 @@ class MainActivity : ComponentActivity() {
                                     repo.removePendingHistoryIds(listOf(id))
                                 }
                                 repo.addPendingHistoryIds(plan.idsToFetch)
-                                val pendingIds = repo.pendingHistoryIds()
+                                val alreadyProcessedFromThisHistory = plan.idsToFetch.count(repo::isProcessed)
+                                val allPending = repo.pendingHistoryIds()
+                                val pendingIds = allPending
                                     .filterNot(repo::isProcessed)
                                     .filter(repo::isPendingHistoryRetryDue)
+                                val waitingRetry = allPending.count {
+                                    !repo.isProcessed(it) && !repo.isPendingHistoryRetryDue(it)
+                                }
+                                logger.debug(
+                                    "Gmail History: новых ID в текущем окне=${plan.idsToFetch.size}; " +
+                                        "из них уже обработано=$alreadyProcessedFromThisHistory; " +
+                                        "в очереди всего=${allPending.size}; ожидают повтора=$waitingRetry; " +
+                                        "к загрузке сейчас=${pendingIds.size}"
+                                )
                                 val fetched = gmail.getMessages(fresh, pendingIds)
                                 val fetchedIds = fetched.map { it.id }.toSet()
                                 val disappeared = GmailHistorySyncPolicy.confirmedNotFoundIds(pendingIds, fetchedIds)
@@ -429,6 +481,23 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+                val recoveryIncoming = if (!repo.dsnRecoveryCompleted()) {
+                    logger.info("Выполняется однократное восстановление уведомлений Gmail о недоставке за последние 30 дней")
+                    gmailRequest { fresh ->
+                        withContext(Dispatchers.IO) {
+                            gmail.list(
+                                fresh,
+                                "newer_than:30d {from:mailer-daemon from:postmaster}",
+                                50,
+                                emptySet()
+                            )
+                        }
+                    }.also {
+                        repo.markDsnRecoveryCompleted()
+                        logger.info("Однократная выборка уведомлений о недоставке завершена; найдено писем: ${it.size}")
+                    }
+                } else emptyList()
+                val incoming = (historyIncoming + recoveryIncoming).distinctBy { it.id }
                 suspend fun labelIncomingOrAcceptDeletion(messageId: String): String? {
                     return try {
                         withContext(Dispatchers.IO) {
@@ -447,7 +516,34 @@ class MainActivity : ComponentActivity() {
                 var skipped = 0
 
                 for (mail in incoming) {
-                    if (repo.isProcessed(mail.id)) {
+                    if (repo.isProcessed(mail.id) && !mail.isDeliveryStatusNotification) {
+                        repo.removePendingHistoryIds(listOf(mail.id))
+                        skipped++
+                        continue
+                    }
+
+                    if (mail.isDeliveryStatusNotification) {
+                        val failure = DeliveryFailureProcessor.parse(
+                            mail.deliveryStatusText,
+                            mail.embeddedMessageId
+                        )
+                        if (failure != null && DeliveryFailureProcessor.isNonexistentRecipient(failure)) {
+                            val reason = "Адрес электронной почты не существует. Проверьте правильность адреса получателя."
+                            val updated = repo.recordUnknownRecipientFailure(
+                                failure.originalMessageId,
+                                failure.recipient,
+                                reason,
+                                mail.id
+                            )
+                            if (updated) {
+                                logger.error("Подтверждена недоставка на несуществующий адрес: ${failure.recipient}; исходный RFC Message-ID сопоставлен")
+                            } else {
+                                logger.debug("DSN для несуществующего адреса не сопоставлен однозначно; локальные сообщения не изменены. Gmail ID=${mail.id}")
+                            }
+                        } else {
+                            logger.debug("DSN обработан без изменения статуса MC: причина не подтверждает несуществующий адрес или отсутствует точное сопоставление")
+                        }
+                        repo.markProcessed(mail.id)
                         repo.removePendingHistoryIds(listOf(mail.id))
                         skipped++
                         continue
@@ -591,6 +687,11 @@ class MainActivity : ComponentActivity() {
             mutableStateOf(repo.lastChat().takeIf { saved -> saved.isNotBlank() && chats.any { it.email.equals(saved, true) } })
         }
         var settings by remember { mutableStateOf(false) }
+        var chatAppearanceSettings by remember { mutableStateOf(false) }
+        var chatMetadataAlphaPercent by remember { mutableIntStateOf(repo.chatMetadataAlphaPercent()) }
+        var chatMetadataFontSizeSp by remember { mutableIntStateOf(repo.chatMetadataFontSizeSp()) }
+        var chatCardAlphaPercent by remember { mutableIntStateOf(repo.chatCardAlphaPercent()) }
+        var chatMessageFontSizeSp by remember { mutableIntStateOf(repo.chatMessageFontSizeSp()) }
         var logs by remember { mutableStateOf(false) }
         var showNew by remember { mutableStateOf(false) }
         var editContactProfile by remember { mutableStateOf(false) }
@@ -598,6 +699,10 @@ class MainActivity : ComponentActivity() {
         var status by remember { mutableStateOf("") }
         var logText by remember { mutableStateOf(logger.read()) }
         var logSize by remember { mutableLongStateOf(logger.sizeBytes()) }
+        var githubTokenInput by remember { mutableStateOf("") }
+        var diagnosticsStatus by remember { mutableStateOf("") }
+        var uploadingLogs by remember { mutableStateOf(false) }
+        var connectingGithub by remember { mutableStateOf(false) }
         var openSeconds by remember { mutableStateOf(repo.openIntervalSeconds().toString()) }
         var minimizedSeconds by remember { mutableStateOf(repo.minimizedIntervalSeconds().toString()) }
         var closedSeconds by remember { mutableStateOf(repo.closedIntervalSeconds().toString()) }
@@ -608,6 +713,13 @@ class MainActivity : ComponentActivity() {
         val logListState = rememberLazyListState()
         val logLines = remember(logText) { logText.lineSequence().filter { it.isNotBlank() }.toList() }
         val selectedChat = chats.firstOrNull { selected != null && it.email.equals(selected, true) }
+        // Opening a conversation marks its current incoming messages as read.
+        // This effect also catches messages arriving while the conversation is already open.
+        LaunchedEffect(selected, chats) {
+            val activeEmail = selected ?: return@LaunchedEffect
+            if (repo.markChatRead(activeEmail)) chats = repo.chats()
+        }
+        val layoutDirection = LocalLayoutDirection.current
 
         LaunchedEffect(logs) {
             while (logs) {
@@ -635,7 +747,7 @@ class MainActivity : ComponentActivity() {
         }
         val applySyncSettings = {
             repo.saveSyncSettings(
-                openSeconds.toIntOrNull() ?: repo.openIntervalSeconds(),
+                (openSeconds.toIntOrNull() ?: repo.openIntervalSeconds()).coerceAtLeast(60),
                 minimizedSeconds.toIntOrNull() ?: repo.minimizedIntervalSeconds(),
                 closedSeconds.toIntOrNull() ?: repo.closedIntervalSeconds(),
                 diagnosticClick,
@@ -649,14 +761,19 @@ class MainActivity : ComponentActivity() {
             getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
         }
         val refresh = authChanged
-        BackHandler(enabled = settings || logs || selected != null) {
-            if (settings) applySyncSettings()
-            if (logs) logs = false else { settings = false; selected = null; repo.setLastChat(null) }
+        BackHandler(enabled = settings || logs || chatAppearanceSettings || selected != null) {
+            when {
+                chatAppearanceSettings -> chatAppearanceSettings = false
+                logs -> logs = false
+                settings -> { applySyncSettings(); settings = false }
+                selected != null -> { selected = null; repo.setLastChat(null) }
+            }
         }
         MaterialTheme(colorScheme = darkColorScheme(primary = Blue, background = Color(0xFF101820), surface = Color(0xFF172330), onSurface = Color(0xFFEAF0F6))) {
             Scaffold(
+                modifier = Modifier,
                 floatingActionButton = {
-                    if (!settings && !logs && selected == null) {
+                    if (!settings && !logs && !chatAppearanceSettings && selected == null) {
                         FloatingActionButton(onClick = { showNew = true }, shape = CircleShape) {
                             Icon(Icons.Default.Add, contentDescription = "Новый чат")
                         }
@@ -688,7 +805,7 @@ class MainActivity : ComponentActivity() {
                 topBar = {
                 TopAppBar(title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (!logs && !settings) {
+                        if (!logs && !settings && !chatAppearanceSettings) {
                             if (selectedChat != null) {
                                 HeaderAvatar(
                                     selectedChat.avatarUrl,
@@ -701,25 +818,48 @@ class MainActivity : ComponentActivity() {
                                 HeaderAvatar(repo.ownProfileAvatar(), ownName)
                             }
                         }
-                        Column(Modifier.weight(1f)) {
+                        Column(
+                            Modifier.weight(1f).height(40.dp),
+                            verticalArrangement = Arrangement.SpaceBetween
+                        ) {
                             Text(
-                                if (logs) "Логирование" else if (settings) "Настройки"
-                                else if (authResolving) "Подключение..." else selectedChat?.title ?: "MC",
-                                fontWeight = FontWeight.Bold
+                                when {
+                                    logs -> "Логирование"
+                                    chatAppearanceSettings -> "Настройка чата"
+                                    settings -> "Настройки"
+                                    authResolving -> "Подключение..."
+                                    else -> selectedChat?.title ?: "MC"
+                                },
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                lineHeight = 19.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             val subtitle = if (selectedChat != null) {
                                 selectedChat.email.takeIf { !selectedChat.title.equals(selectedChat.email, true) }.orEmpty()
                             } else if (token != null) accountEmail.ifBlank { repo.myEmail() } else "Мессенджер на Gmail"
-                            if (subtitle.isNotBlank()) Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (subtitle.isNotBlank()) Text(
+                                subtitle,
+                                fontSize = 12.sp,
+                                lineHeight = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }, navigationIcon = {
-                    if (selected != null || settings || logs) IconButton(onClick = {
-                        if (settings) applySyncSettings()
-                        selected = null; repo.setLastChat(null); settings = false; logs = false
+                    if (selected != null || settings || logs || chatAppearanceSettings) IconButton(onClick = {
+                        when {
+                            chatAppearanceSettings -> chatAppearanceSettings = false
+                                        logs -> logs = false
+                            settings -> { applySyncSettings(); settings = false }
+                            selected != null -> { selected = null; repo.setLastChat(null) }
+                        }
                     }) { Icon(Icons.Default.ArrowBack, "Назад") }
                 }, actions = {
-                    if (!settings && !logs && selected == null) {
+                    if (!settings && !logs && !chatAppearanceSettings && selected == null) {
                         IconButton(onClick = { settings = true }) { Icon(Icons.Default.Settings, "Настройки") }
                     } else if (!settings && !logs && selectedChat != null) {
                         IconButton(onClick = {
@@ -768,6 +908,34 @@ class MainActivity : ComponentActivity() {
                                 logSize = logger.sizeBytes()
                             }) { Text("Очистить лог") }
                         }
+                        Button(
+                            onClick = {
+                                lifecycleScope.launch {
+                                    uploadingLogs = true
+                                    diagnosticsStatus = "Отправляем журнал в GitHub..."
+                                    try {
+                                        diagnosticsStatus = diagnostics.upload(logText, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+                                        logger.info("Диагностический журнал отправлен в GitHub")
+                                    } catch (e: Exception) {
+                                        val errorDetails = generateSequence<Throwable>(e) { it.cause }
+                                            .take(5)
+                                            .joinToString(" <- ") { cause ->
+                                                "${cause.javaClass.name}: ${cause.message?.take(300) ?: "(без сообщения)"}"
+                                            }
+                                            .take(1200)
+                                        diagnosticsStatus = "Ошибка отправки: $errorDetails"
+                                        logger.error("Ошибка отправки диагностического журнала: $errorDetails")
+                                    } finally {
+                                        uploadingLogs = false
+                                        logText = logger.read()
+                                        logSize = logger.sizeBytes()
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = diagnostics.isConnected() && !uploadingLogs && logText.isNotBlank()
+                        ) { Text(if (uploadingLogs) "Отправка..." else "Отправить журнал в GitHub") }
+                        if (diagnosticsStatus.isNotBlank()) Text(diagnosticsStatus, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         LazyColumn(
                             state = logListState,
                             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -784,48 +952,163 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                    settings -> Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Text("Аккаунт Google", fontWeight = FontWeight.Bold)
-                        Text(
-                            when {
-                                token != null -> accountEmail.ifBlank { repo.myEmail() }
-                                auth.isConnected() -> "Аккаунт сохранён — восстанавливаем подключение"
-                                else -> "Не подключён"
+                    chatAppearanceSettings -> Column(
+                        Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(color = Color(0xFF145B49).copy(alpha = chatCardAlphaPercent / 100f), shape = RoundedCornerShape(14.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                                Text("Пример текста сообщения", color = Color.White, fontSize = chatMessageFontSizeSp.sp, lineHeight = (chatMessageFontSizeSp * 1.125f).sp)
+                                Text("изменено   14:35", color = Color.LightGray.copy(alpha = chatMetadataAlphaPercent / 100f), fontSize = chatMetadataFontSizeSp.sp, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
                             }
-                        )
-                        if (token == null && !auth.isConnected()) {
-                            Button(onClick = {
-                                try {
-                                    auth.start(this@MainActivity)
-                                } catch (e: Exception) {
-                                    errorText = e.message ?: "Ошибка OAuth"
-                                    logger.error("Ошибка запуска OAuth: ${errorText.take(200)}")
-                                    authChanged++
+                        }
+                        Text("Размер шрифта сообщений", fontWeight = FontWeight.SemiBold)
+                        Text("$chatMessageFontSizeSp sp", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Slider(value = chatMessageFontSizeSp.toFloat(), onValueChange = {
+                            chatMessageFontSizeSp = ChatAppearanceSettingsPolicy.normalizeMessageFontSizeSp(it.roundToInt())
+                            repo.saveChatAppearanceSettings(chatMetadataAlphaPercent, chatMetadataFontSizeSp, chatCardAlphaPercent, chatMessageFontSizeSp)
+                        }, valueRange = ChatAppearanceSettingsPolicy.MIN_MESSAGE_FONT_SIZE_SP.toFloat()..ChatAppearanceSettingsPolicy.MAX_MESSAGE_FONT_SIZE_SP.toFloat(), steps = 13)
+                        HorizontalDivider()
+                        Text("Прозрачность карточек", fontWeight = FontWeight.SemiBold)
+                        Text("$chatCardAlphaPercent%", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Slider(value = chatCardAlphaPercent.toFloat(), onValueChange = {
+                            chatCardAlphaPercent = ChatAppearanceSettingsPolicy.normalizeCardAlphaPercent(it.roundToInt())
+                            repo.saveChatAppearanceSettings(chatMetadataAlphaPercent, chatMetadataFontSizeSp, chatCardAlphaPercent, chatMessageFontSizeSp)
+                        }, valueRange = 0f..100f, steps = 99)
+                        HorizontalDivider()
+                        Text("Размер шрифта временной метки", fontWeight = FontWeight.SemiBold)
+                        Text("$chatMetadataFontSizeSp sp", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Slider(value = chatMetadataFontSizeSp.toFloat(), onValueChange = {
+                            chatMetadataFontSizeSp = ChatAppearanceSettingsPolicy.normalizeFontSizeSp(it.roundToInt())
+                            repo.saveChatAppearanceSettings(chatMetadataAlphaPercent, chatMetadataFontSizeSp, chatCardAlphaPercent, chatMessageFontSizeSp)
+                        }, valueRange = ChatAppearanceSettingsPolicy.MIN_FONT_SIZE_SP.toFloat()..ChatAppearanceSettingsPolicy.MAX_FONT_SIZE_SP.toFloat(), steps = 7)
+                        HorizontalDivider()
+                        Text("Прозрачность временной метки", fontWeight = FontWeight.SemiBold)
+                        Text("$chatMetadataAlphaPercent%", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Slider(value = chatMetadataAlphaPercent.toFloat(), onValueChange = {
+                            chatMetadataAlphaPercent = ChatAppearanceSettingsPolicy.normalizeAlphaPercent(it.roundToInt())
+                            repo.saveChatAppearanceSettings(chatMetadataAlphaPercent, chatMetadataFontSizeSp, chatCardAlphaPercent, chatMessageFontSizeSp)
+                        }, valueRange = 0f..100f, steps = 99)
+                        Text("Изменения применяются сразу и сохраняются автоматически.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    settings -> Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        MainSettingsLayoutPolicy.primarySectionOrder.forEach { section ->
+                            when (section) {
+                                MainSettingsSection.GOOGLE_ACCOUNT -> {
+                                    Text("Аккаунт Google", fontWeight = FontWeight.Bold)
+                                    Text(when {
+                                        token != null -> accountEmail.ifBlank { repo.myEmail() }
+                                        auth.isConnected() -> "Аккаунт сохранён — восстанавливаем подключение"
+                                        else -> "Не подключён"
+                                    })
+                                    if (token == null && !auth.isConnected()) {
+                                        Button(onClick = {
+                                            try { auth.start(this@MainActivity) }
+                                            catch (e: Exception) {
+                                                errorText = e.message ?: "Ошибка OAuth"
+                                                logger.error("Ошибка запуска OAuth: ${errorText.take(200)}")
+                                                authChanged++
+                                            }
+                                        }) { Text("Продолжить с Google") }
+                                    }
+                                    if (token == null && auth.isConnected()) OutlinedButton(onClick = { refreshToken() }) { Text("Повторить подключение") }
+                                    if (token != null || auth.isConnected()) OutlinedButton(onClick = {
+                                        auth.disconnect()
+                                        repo.setOwnProfile(null, null)
+                                        token = null
+                                        accountEmail = ""
+                                        logger.add("Аккаунт отключён")
+                                        authChanged++
+                                    }) { Text("Отключить аккаунт") }
+                                    Text("Имя и фото профиля Google передаются собеседнику вместе с вашими сообщениями. Для выдачи нового разрешения profile переподключите Google-аккаунт.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    HorizontalDivider()
                                 }
-                            }) { Text("Продолжить с Google") }
+                                MainSettingsSection.INTERFACE -> {
+                                    Text("Интерфейс", fontWeight = FontWeight.Bold)
+                                    OutlinedButton(onClick = { chatAppearanceSettings = true }, modifier = Modifier.fillMaxWidth()) {
+                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                            Text("Настройка чата")
+                                            Spacer(Modifier.weight(1f))
+                                            Icon(Icons.Default.ArrowBack, contentDescription = null, modifier = Modifier.graphicsLayer(rotationZ = 180f))
+                                        }
+                                    }
+                                    HorizontalDivider()
+                                }
+                                MainSettingsSection.LOGGING -> {
+                                    Text("Логирование", fontWeight = FontWeight.Bold)
+                                    Button(onClick = { logs = true; logText = logger.read(); logSize = logger.sizeBytes() }) { Text("Открыть журнал") }
+                                    HorizontalDivider()
+                                    Text("Диагностика GitHub", fontWeight = FontWeight.Bold)
+                                    Text(if (diagnostics.isConnected()) "GitHub подключён для этой установки" else "GitHub не подключён")
+                                    Text("ID установки: ${diagnostics.installationId}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(
+                                        if (diagnostics.isConnected()) {
+                                            "Автоотправка включена: ошибки — сразу, обычные логи — примерно раз в 15 минут; после обновления и перезапуска."
+                                        } else {
+                                            "Автоотправка начнётся после подключения диагностики."
+                                        },
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (diagnostics.isConnected()) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                diagnostics.disconnect()
+                                                diagnosticsStatus = "GitHub отключён на этой установке"
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) { Text("Отключить GitHub") }
+                                    } else {
+                                        OutlinedTextField(
+                                            value = githubTokenInput,
+                                            onValueChange = { githubTokenInput = it.trim() },
+                                            label = { Text("GitHub Personal Access Token") },
+                                            visualTransformation = PasswordVisualTransformation(),
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Button(
+                                            onClick = {
+                                                lifecycleScope.launch {
+                                                    connectingGithub = true
+                                                    diagnosticsStatus = "Проверяем доступ к MailChat-Diagnostics..."
+                                                    try {
+                                                        diagnostics.connect(githubTokenInput)
+                                                        githubTokenInput = ""
+                                                        diagnosticsStatus = "GitHub подключён. Токен сохранён зашифрованно для этой установки."
+                                                        logger.info("GitHub diagnostics connected")
+                                                    } catch (e: Exception) {
+                                                        diagnosticsStatus = e.message ?: "Не удалось подключить GitHub"
+                                                    } finally {
+                                                        connectingGithub = false
+                                                    }
+                                                }
+                                            },
+                                            enabled = githubTokenInput.isNotBlank() && !connectingGithub,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) { Text(if (connectingGithub) "Проверка..." else "Подключить GitHub") }
+                                    }
+                                    if (diagnosticsStatus.isNotBlank()) Text(diagnosticsStatus, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(
+                                        "Токен с правом Contents: Read and write только для MailChat-Diagnostics. Подключение настраивается отдельно в каждом клоне.",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    HorizontalDivider()
+                                }
+                            }
                         }
-                        if (token == null && auth.isConnected()) {
-                            OutlinedButton(onClick = { refreshToken() }) { Text("Повторить подключение") }
-                        }
-                        if (token != null || auth.isConnected()) OutlinedButton(onClick = { auth.disconnect(); repo.setOwnProfile(null, null); token = null; accountEmail = ""; logger.add("Аккаунт отключён"); authChanged++ }) { Text("Отключить аккаунт") }
-                        Text("Имя и фото профиля Google передаются собеседнику вместе с вашими сообщениями. Для выдачи нового разрешения profile переподключите Google-аккаунт.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Безопасность: текст первой версии не зашифрован. Закрытый ключ подписи хранится в зашифрованных локальных настройках.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         HorizontalDivider()
                         Text("Отправка сообщений", fontWeight = FontWeight.Bold)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = showTechnicalInfo, onCheckedChange = { showTechnicalInfo = it })
-                            Text("Показывать техническую информацию в письме", fontSize = 14.sp)
-                        }
+                            Text("Показывать техническую информацию в письме", fontSize = 14.sp)                        }
                         Text("Если флажок снят, в теле письма будет только текст сообщения. Служебные данные MC всё равно передаются в MIME-заголовках и используются для проверки и синхронизации.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         HorizontalDivider()
-                        Text("Логирование", fontWeight = FontWeight.Bold)
-                        Button(onClick = { logs = true; logText = logger.read(); logSize = logger.sizeBytes() }) { Text("Открыть журнал") }
-                        Text("Безопасность: текст первой версии не зашифрован. Закрытый ключ подписи хранится в зашифрованных локальных настройках.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        HorizontalDivider()
                         Text("Автоматическая проверка почты", fontWeight = FontWeight.Bold)
-                        OutlinedTextField(value = openSeconds, onValueChange = { openSeconds = it.filter(Char::isDigit).take(6) }, label = { Text("Каждые N секунд — приложение открыто") }, singleLine = true)
-                        OutlinedTextField(value = minimizedSeconds, onValueChange = { minimizedSeconds = it.filter(Char::isDigit).take(6) }, label = { Text("Каждые N секунд — приложение свёрнуто") }, singleLine = true)
-                        OutlinedTextField(value = closedSeconds, onValueChange = { closedSeconds = it.filter(Char::isDigit).take(6) }, label = { Text("Каждые N секунд — приложение закрыто") }, singleLine = true)
-                        Text("Для фоновой проверки Android ограничивает периодические задачи минимум 15 минутами. Принудительная остановка приложения системой или пользователем может остановить фоновые проверки.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        OutlinedTextField(value = openSeconds, onValueChange = { openSeconds = it.filter(Char::isDigit).take(6) }, label = { Text("Интервал полной синхронизации, секунд (минимум 60)") }, singleLine = true)
+                        Text("В фоне MC выполняет только лёгкую проверку Gmail History и заголовков: ориентир 5 минут при включённом экране и 10 минут при выключенном. Android может задерживать запуск из-за Doze, энергосбережения и ограничений производителя. Полная загрузка и расшифровка выполняются после открытия MC.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = diagnosticClick, onCheckedChange = { diagnosticClick = it })
                             Text("Звук при каждом обращении к серверу", fontSize = 14.sp)
@@ -839,8 +1122,21 @@ class MainActivity : ComponentActivity() {
                     selected != null -> {
                         val email = selected!!
                         val chat = chats.firstOrNull { it.email.equals(email, true) } ?: McChat(email)
+                        val navigationBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                        val nonNavigationBottomPadding = (padding.calculateBottomPadding() - navigationBarPadding).coerceAtLeast(0.dp)
                         Conversation(
-                            chat, Modifier.padding(padding), isSyncing = syncInProgress,
+                            chat,
+                            Modifier.padding(
+                                start = padding.calculateStartPadding(layoutDirection),
+                                top = padding.calculateTopPadding(),
+                                end = padding.calculateEndPadding(layoutDirection),
+                                bottom = nonNavigationBottomPadding
+                            ),
+                            isSyncing = syncInProgress,
+                            chatMetadataAlphaPercent = chatMetadataAlphaPercent,
+                            chatMetadataFontSizeSp = chatMetadataFontSizeSp,
+                            chatCardAlphaPercent = chatCardAlphaPercent,
+                            chatMessageFontSizeSp = chatMessageFontSizeSp,
                             onRefresh = { syncNow(source = "жест обновления переписки") },
                             onSend = { body, editing ->
                                 val outgoing = if (editing == null) {
@@ -866,11 +1162,15 @@ class MainActivity : ComponentActivity() {
                                     else updatedChats + McChat(email, messages = listOf(outgoing))
                                 repo.save(chats)
                                 sendMessage(email, outgoing, if (editing == null) "text" else "edit") { error ->
+                                    val persistedFailure = repo.chats()
+                                        .firstOrNull { it.email.equals(email, true) }
+                                        ?.messages?.firstOrNull { it.id == outgoing.id && it.version == outgoing.version }
+                                        ?.takeIf { it.state == DeliveryState.FAILED && it.errorCode == "RECIPIENT_NOT_FOUND" }
                                     chats = chats.map { currentChat ->
                                         if (currentChat.email.equals(email, true)) currentChat.copy(
                                             messages = currentChat.messages.map { item ->
                                                 if (item.id == outgoing.id && item.version == outgoing.version)
-                                                    item.copy(state = if (error == null) DeliveryState.SENT_TO_GMAIL else DeliveryState.FAILED)
+                                                    persistedFailure ?: item.copy(state = if (error == null) DeliveryState.SENT_TO_GMAIL else DeliveryState.FAILED)
                                                 else item
                                             }
                                         ) else currentChat
@@ -891,11 +1191,15 @@ class MainActivity : ComponentActivity() {
                                 }
                                 repo.save(chats)
                                 sendMessage(email, deleted, "delete") { error ->
+                                    val persistedFailure = repo.chats()
+                                        .firstOrNull { it.email.equals(email, true) }
+                                        ?.messages?.firstOrNull { it.id == deleted.id && it.version == deleted.version }
+                                        ?.takeIf { it.state == DeliveryState.FAILED && it.errorCode == "RECIPIENT_NOT_FOUND" }
                                     chats = chats.map { currentChat ->
                                         if (currentChat.email.equals(email, true)) currentChat.copy(
                                             messages = currentChat.messages.map { item ->
                                                 if (item.id == deleted.id && item.version == deleted.version)
-                                                    item.copy(state = if (error == null) DeliveryState.SENT_TO_GMAIL else DeliveryState.FAILED)
+                                                    persistedFailure ?: item.copy(state = if (error == null) DeliveryState.SENT_TO_GMAIL else DeliveryState.FAILED)
                                                 else item
                                             }
                                         ) else currentChat
@@ -978,6 +1282,12 @@ class MainActivity : ComponentActivity() {
                                         colors = CardDefaults.cardColors(containerColor = Color.Transparent),
                                         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                                     ) {
+                                        val listTitleLineHeight = (chatMessageFontSizeSp * 1.125f).sp
+                                        val listPreviewFontSize = (chatMessageFontSizeSp - 2).coerceAtLeast(1)
+                                        val listPreviewLineHeight = (listPreviewFontSize * 1.125f).sp
+                                        val listTextAreaHeight = with(LocalDensity.current) {
+                                            listTitleLineHeight.toDp() + listPreviewLineHeight.toDp() * 2
+                                        }
                                         Row(
                                             Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp),
                                             verticalAlignment = Alignment.CenterVertically
@@ -985,18 +1295,19 @@ class MainActivity : ComponentActivity() {
                                             HeaderAvatar(
                                                 chat.avatarUrl,
                                                 chat.senderName?.takeIf { it.isNotBlank() } ?: chat.title,
-                                                size = 44.dp,
+                                                size = listTextAreaHeight,
                                                 endPadding = 0.dp
                                             )
                                             Spacer(Modifier.width(10.dp))
                                             Column(
-                                                Modifier.weight(1f).fillMaxWidth().padding(end = 8.dp),
-                                                verticalArrangement = Arrangement.spacedBy(0.dp)
+                                                Modifier.weight(1f).heightIn(min = listTextAreaHeight).padding(end = 8.dp),
+                                                verticalArrangement = Arrangement.Top
                                             ) {
                                                 Text(
                                                     chat.title,
                                                     fontWeight = FontWeight.SemiBold,
-                                                    fontSize = 15.sp,
+                                                    fontSize = chatMessageFontSizeSp.sp,
+                                                    lineHeight = listTitleLineHeight,
                                                     color = Color(0xFFF1F5F9),
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
@@ -1005,14 +1316,16 @@ class MainActivity : ComponentActivity() {
                                                     chat.messages.lastOrNull()?.text ?: "",
                                                     modifier = Modifier.fillMaxWidth(),
                                                     color = Color(0xFF9EADBC).copy(alpha = 0.85f),
+                                                    fontWeight = FontWeight.Normal,
+                                                    fontSize = listPreviewFontSize.sp,
+                                                    lineHeight = listPreviewLineHeight,
+                                                    minLines = 2,
                                                     maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    fontSize = 12.sp,
-                                                    lineHeight = 14.sp
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                             }
                                             Column(
-                                                modifier = Modifier.widthIn(min = 40.dp),
+                                                modifier = Modifier.widthIn(min = 40.dp).height(listTextAreaHeight),
                                                 horizontalAlignment = Alignment.End
                                             ) {
                                                 Text(
@@ -1021,6 +1334,17 @@ class MainActivity : ComponentActivity() {
                                                     fontSize = 11.sp,
                                                     maxLines = 1
                                                 )
+                                                Spacer(Modifier.weight(1f))
+                                                val unreadCount = repo.unreadCount(chat)
+                                                if (unreadCount > 0) {
+                                                    Text(
+                                                        if (unreadCount > 99) "99+" else unreadCount.toString(),
+                                                        color = Color(0xFF55D68B),
+                                                        fontSize = chatMessageFontSizeSp.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -1113,8 +1437,7 @@ class MainActivity : ComponentActivity() {
                 confirmButton = {
                     TextButton(onClick = {
                         val name = contactName.trim()
-                        val updated = chats.map { chat ->
-                            if (chat.email.equals(selectedChat.email, true)) {
+                        val updated = chats.map { chat ->                            if (chat.email.equals(selectedChat.email, true)) {
                                 if (name.isBlank()) chat.copy(title = chat.senderName ?: chat.email, nameManuallySet = false)
                                 else chat.copy(title = name, nameManuallySet = true)
                             } else chat
@@ -1133,11 +1456,16 @@ class MainActivity : ComponentActivity() {
         chat: McChat,
         modifier: Modifier,
         isSyncing: Boolean,
+        chatMetadataAlphaPercent: Int,
+        chatMetadataFontSizeSp: Int,
+        chatCardAlphaPercent: Int,
+        chatMessageFontSizeSp: Int,
         onRefresh: () -> Unit,
         onSend: (String, McMessage?) -> Unit,
         onDeleteMessage: (McMessage) -> Unit
     ) {
         var draft by remember(chat.email) { mutableStateOf(TextFieldValue("")) }
+        var emojiKeyboardRequested by remember(chat.email) { mutableStateOf(false) }
         var editingMessage by remember(chat.email) { mutableStateOf<McMessage?>(null) }
         var actionMessage by remember(chat.email) { mutableStateOf<McMessage?>(null) }
         var actionMenuPosition by remember(chat.email) { mutableStateOf(IntOffset.Zero) }
@@ -1153,6 +1481,11 @@ class MainActivity : ComponentActivity() {
         }
         val density = LocalDensity.current
         val imeInsets = WindowInsets.ime
+        val isImeVisible = imeInsets.getBottom(density) > 0
+        val composerBottomPadding = if (isImeVisible) 0.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val keyboardComposerGap = if (isImeVisible) 17.dp else 0.dp
+        val chatListBottomPadding = 64.dp + composerBottomPadding + keyboardComposerGap +
+            (if (editingMessage != null) 40.dp else 0.dp)
         val baseViewConfiguration = LocalViewConfiguration.current
         val longPressViewConfiguration = remember(baseViewConfiguration) {
             object : ViewConfiguration by baseViewConfiguration {
@@ -1194,9 +1527,9 @@ class MainActivity : ComponentActivity() {
                 scrollAfterSend = false
             }
         }
-        Column(modifier.fillMaxSize().imePadding().padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Box(modifier.fillMaxSize().imePadding().padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 0.dp)) {
             Box(
-                Modifier.weight(1f).fillMaxWidth().pointerInput(listState, onRefresh) {
+                Modifier.fillMaxSize().pointerInput(listState, onRefresh) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                         val startedAtNewestEnd = !listState.canScrollForward
@@ -1216,13 +1549,18 @@ class MainActivity : ComponentActivity() {
                 }
             ) {
             CompositionLocalProvider(LocalViewConfiguration provides longPressViewConfiguration) {
-            LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = chatListBottomPadding)
+            ) {
                 items(orderedMessages, key = { it.id }) { message ->
                     var messageCoordinates by remember(message.id) { mutableStateOf<LayoutCoordinates?>(null) }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (message.incoming) Arrangement.Start else Arrangement.End) {
+                        val messageCardColor = if (message.isProcessingError) Color(0xFF3B3024) else if (message.deleted) Color(0xFF293440) else if (message.incoming) Color(0xFF24384A) else Color(0xFF145B49)
                         Surface(
                             modifier = Modifier
-                                .then(if (message.deleted || message.isProcessingError) Modifier.fillMaxWidth(0.88f) else Modifier.widthIn(max = 320.dp))
+                                .widthIn(max = 320.dp)
                                 .onGloballyPositioned { messageCoordinates = it }
                                 .pointerInput(message.id, message.deleted, message.incoming) {
                                     detectTapGestures(onLongPress = { localPoint ->
@@ -1235,7 +1573,7 @@ class MainActivity : ComponentActivity() {
                                     })
                                 }
                                 .graphicsLayer(alpha = if (message.deleted) 0.75f else 1f),
-                            color = if (message.isProcessingError) Color(0xFF3B3024) else if (message.deleted) Color(0xFF293440) else if (message.incoming) Color(0xFF24384A) else Color(0xFF145B49),
+                            color = messageCardColor.copy(alpha = chatCardAlphaPercent / 100f),
                             shape = RoundedCornerShape(
                                 topStart = 18.dp, topEnd = 18.dp,
                                 bottomStart = if (message.incoming) 5.dp else 18.dp,
@@ -1243,7 +1581,7 @@ class MainActivity : ComponentActivity() {
                             )
                         ) {
                             if (message.isProcessingError) {
-                                Column(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 10.dp)) {
+                                Column(Modifier.widthIn(max = 320.dp).padding(horizontal = 13.dp, vertical = 10.dp)) {
                                     Text("⚠ Не удалось обработать сообщение", color = Color(0xFFFFC56B), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                     Spacer(Modifier.height(5.dp))
                                     Text(message.errorReason.ifBlank { message.text }, color = Color.White, fontSize = 13.sp, lineHeight = 18.sp)
@@ -1267,39 +1605,62 @@ class MainActivity : ComponentActivity() {
                                     fontSize = 12.sp
                                 )
                             } else {
-                                Column(Modifier.widthIn(max = 320.dp).padding(horizontal = 13.dp, vertical = 6.dp)) {
+                                Column(
+                                    Modifier.widthIn(max = 320.dp)
+                                        .width(IntrinsicSize.Max)
+                                        .padding(start = 13.dp, end = 13.dp, top = 6.dp, bottom = 3.dp)
+                                ) {
                                     if (message.recoveredFromSpam) Text("Сообщение попало в спам и было автоматически добавлено как не спам", fontSize = 10.sp, color = Color(0xFFFFC56B))
-                                    Text(message.text, lineHeight = 18.sp)
+                                    Text(
+                                        if (!message.incoming && message.state == DeliveryState.FAILED &&
+                                            message.errorCode == "RECIPIENT_NOT_FOUND" && message.errorReason.isNotBlank()
+                                        ) message.errorReason else message.text,
+                                        modifier = if (message.incoming) Modifier else Modifier.align(Alignment.End),
+                                        fontSize = chatMessageFontSizeSp.sp,
+                                        lineHeight = (chatMessageFontSizeSp * 1.125f).sp,
+                                        textAlign = if (message.incoming) TextAlign.Start else TextAlign.End
+                                    )
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.End,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         val messageDate = Date(message.timestamp * 1000L)
-                                        val dateTimeColor = Color.LightGray.copy(alpha = 0.8f)
+                                        val dateTimeColor = Color.LightGray.copy(alpha = chatMetadataAlphaPercent / 100f)
                                         if (message.version > 1L) {
-                                            Text("изменено   ", fontSize = 10.sp, color = dateTimeColor, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
+                                            Text("изменено   ", fontSize = chatMetadataFontSizeSp.sp, color = dateTimeColor, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
                                         }
                                         Text(
-                                            SimpleDateFormat("dd.MM.yy", Locale.getDefault()).format(messageDate),
-                                            fontSize = 10.sp, color = dateTimeColor
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            SimpleDateFormat("HH:mm", Locale.getDefault()).format(messageDate),
-                                            fontSize = 10.sp, color = dateTimeColor
+                                            ChatAppearanceSettingsPolicy.formatTimestamp(
+                                                message.timestamp * 1000L,
+                                                System.currentTimeMillis(),
+                                                java.util.TimeZone.getDefault(),
+                                                Locale.getDefault()
+                                            ),
+                                            fontSize = chatMetadataFontSizeSp.sp,
+                                            color = dateTimeColor
                                         )
                                         if (!message.incoming) {
                                             Spacer(Modifier.width(4.dp))
                                             val statusColor = if (message.state == DeliveryState.FAILED) Color(0xFFFF6262) else Color(0xFF55D68B)
+                                            val statusIconModifier = Modifier.size(14.dp)
                                             when (message.state) {
-                                                DeliveryState.QUEUED -> Text("◷", color = statusColor, fontSize = 10.sp, lineHeight = 10.sp)
-                                                DeliveryState.SENT_TO_GMAIL -> Text("✓", color = statusColor, fontSize = 10.sp, lineHeight = 10.sp)
-                                                DeliveryState.DELIVERED -> Box(Modifier.width(13.dp).height(10.dp)) {
-                                                    Text("✓", color = statusColor, fontSize = 10.sp, lineHeight = 10.sp)
-                                                    Text("✓", modifier = Modifier.offset(x = 3.dp), color = statusColor, fontSize = 10.sp, lineHeight = 10.sp)
-                                                }
-                                                DeliveryState.FAILED -> Text("!", color = statusColor, fontSize = 10.sp, lineHeight = 10.sp)
+                                                DeliveryState.QUEUED -> Icon(
+                                                    Icons.Filled.Schedule, contentDescription = "Ожидает отправки",
+                                                    modifier = statusIconModifier, tint = statusColor
+                                                )
+                                                DeliveryState.SENT_TO_GMAIL -> Icon(
+                                                    Icons.Filled.Check, contentDescription = "Принято Gmail",
+                                                    modifier = statusIconModifier, tint = statusColor
+                                                )
+                                                DeliveryState.DELIVERED -> Icon(
+                                                    Icons.Filled.DoneAll, contentDescription = "Доставлено",
+                                                    modifier = statusIconModifier, tint = statusColor
+                                                )
+                                                DeliveryState.FAILED -> Icon(
+                                                    Icons.Filled.ErrorOutline, contentDescription = "Ошибка доставки",
+                                                    modifier = statusIconModifier, tint = statusColor
+                                                )
                                             }
                                         }
                                     }
@@ -1330,6 +1691,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
             }
+            Column(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = composerBottomPadding + keyboardComposerGap)
+            ) {
             if (editingMessage != null) {
                 Row(Modifier.fillMaxWidth().padding(bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Редактирование сообщения", modifier = Modifier.weight(1f), color = Blue, fontSize = 12.sp)
@@ -1341,20 +1705,49 @@ class MainActivity : ComponentActivity() {
                 color = Color(0xFF1A2A39),
                 shape = RoundedCornerShape(26.dp)
             ) {
-                Row(Modifier.padding(start = 12.dp, end = 5.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
+                Row(Modifier.padding(start = 5.dp, end = 5.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = {
+                            // Android exposes no public API for forcing an arbitrary IME into its emoji sub-layout.
+                            // Keep the text field active and request the system IME; the icon reflects the requested mode.
+                            emojiKeyboardRequested = !emojiKeyboardRequested
+                            messageInputFocusRequester.requestFocus()
+                            keyboardController?.show()
+                        }
+                    ) {
+                        Icon(
+                            imageVector = if (emojiKeyboardRequested) Icons.Filled.Keyboard else Icons.Filled.EmojiEmotions,
+                            contentDescription = if (emojiKeyboardRequested) "Обычная клавиатура" else "Эмодзи",
+                            tint = Color(0xFFB8C6D3)
+                        )
+                    }
+                    BasicTextField(
                         value = draft,
                         onValueChange = { draft = it },
                         modifier = Modifier.weight(1f).focusRequester(messageInputFocusRequester),
-                        placeholder = { Text("Сообщение...") },
-                        shape = RoundedCornerShape(22.dp),
+                        textStyle = LocalTextStyle.current.copy(
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            lineHeight = 20.sp
+                        ),
+                        cursorBrush = SolidColor(Blue),
                         maxLines = 4,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            unfocusedBorderColor = Color.Transparent,
-                            focusedBorderColor = Color.Transparent,
-                            unfocusedContainerColor = Color.Transparent,
-                            focusedContainerColor = Color.Transparent
-                        )
+                        decorationBox = { innerTextField ->
+                            Box(
+                                Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                if (draft.text.isEmpty()) {
+                                    Text(
+                                        "Сообщение...",
+                                        color = Color(0xFF9EADBC),
+                                        fontSize = 16.sp,
+                                        lineHeight = 20.sp
+                                    )
+                                }
+                                innerTextField()
+                            }
+                        }
                     )
                     IconButton(onClick = {
                         if (draft.text.isNotBlank()) {
@@ -1367,6 +1760,7 @@ class MainActivity : ComponentActivity() {
                         Icon(Icons.Default.Send, "Отправить", tint = if (draft.text.isNotBlank()) Blue else Color.Gray)
                     }
                 }
+            }
             }
         }
         actionMessage?.let { selectedMessage ->
@@ -1407,8 +1801,7 @@ class MainActivity : ComponentActivity() {
                         if (!selectedMessage.incoming) {
                             DropdownMenuItem(
                                 text = { Text("Редактировать") },
-                                leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
-                                onClick = {
+                                leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },                                onClick = {
                                     draft = TextFieldValue(selectedMessage.text, selection = TextRange(selectedMessage.text.length))
                                     editingMessage = selectedMessage
                                     actionMessage = null
@@ -1433,14 +1826,12 @@ class MainActivity : ComponentActivity() {
 
     private fun restartAutoSyncLoop() {
         autoSyncJob?.cancel()
-        if (!::repo.isInitialized) return
+        if (!::repo.isInitialized || !appForeground) return
         autoSyncJob = lifecycleScope.launch {
-            while (isActive) {
-                val seconds = if (appForeground) repo.openIntervalSeconds() else repo.minimizedIntervalSeconds()
-                delay(seconds.coerceAtLeast(5) * 1000L)
-                if (token != null) {
-                    // Start the next poll interval only after the current sync finishes.
-                    // This prevents timer ticks from piling up behind a slow request.
+            while (isActive && appForeground) {
+                // Foreground sync is the full sync path; keep it to about once per minute.
+                delay(repo.openIntervalSeconds().coerceAtLeast(60) * 1000L)
+                if (token != null && appForeground) {
                     if (!syncInProgress) syncNow(source = "автоматическая")
                     while (isActive && syncInProgress) delay(250)
                 }
@@ -1451,13 +1842,22 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         appForeground = true
-        if (::repo.isInitialized) chats = repo.chats()
+        if (::repo.isInitialized) {
+            repo.setAppForeground(true)
+            McSyncScheduler.cancelBackground(this)
+            chats = repo.chats()
+        }
         restartAutoSyncLoop()
     }
 
     override fun onPause() {
         appForeground = false
-        restartAutoSyncLoop()
+        if (::repo.isInitialized) {
+            repo.setAppForeground(false)
+            autoSyncJob?.cancel()
+            // The background worker performs only a metadata probe, never a full sync.
+            McSyncScheduler.scheduleNext(this, replace = true)
+        }
         super.onPause()
     }
 

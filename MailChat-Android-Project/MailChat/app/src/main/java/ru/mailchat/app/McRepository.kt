@@ -8,7 +8,30 @@ class McRepository(context: Context) {
     companion object { private val syncLock = Any() }
     private val prefs = context.getSharedPreferences("mc_local", Context.MODE_PRIVATE)
 
-    init { prefs.edit().remove("deleted_chats").apply() }
+    init {
+        prefs.edit().remove("deleted_chats").apply()
+        // 1.1.14: apply the approved appearance defaults once to all upgraded installations.
+        if (!prefs.getBoolean("chat_appearance_defaults_1_1_14_applied", false)) {
+            prefs.edit()
+                .putInt("chat_metadata_alpha_percent", ChatAppearanceSettingsPolicy.DEFAULT_ALPHA_PERCENT)
+                .putInt("chat_metadata_font_size_sp", ChatAppearanceSettingsPolicy.DEFAULT_FONT_SIZE_SP)
+                .putInt("chat_card_alpha_percent", ChatAppearanceSettingsPolicy.DEFAULT_CARD_ALPHA_PERCENT)
+                .putInt("chat_message_font_size_sp", ChatAppearanceSettingsPolicy.DEFAULT_MESSAGE_FONT_SIZE_SP)
+                .putBoolean("chat_appearance_defaults_1_1_14_applied", true)
+                .commit()
+        }
+        // One-time migration: messages already present before this feature are not new.
+        if (!prefs.getBoolean("unread_tracking_initialized", false)) {
+            val existingReadIds = chats().flatMap { chat ->
+                chat.messages.filter { it.incoming }
+                    .map { message -> readMessageKey(chat.email, message.id) }
+            }.toSet()
+            check(prefs.edit()
+                .putStringSet("read_message_ids", existingReadIds)
+                .putBoolean("unread_tracking_initialized", true)
+                .commit()) { "Не удалось инициализировать счётчики непрочитанных сообщений" }
+        }
+    }
 
     fun pendingChatDeletions(): Map<String, Long> {
         val json = try { JSONObject(prefs.getString("pending_chat_deletions", "{}")) } catch (_: Exception) { JSONObject() }
@@ -39,6 +62,14 @@ class McRepository(context: Context) {
 
     fun baseline(): Long = prefs.getLong("baseline", 0L)
     fun setBaseline(value: Long) { prefs.edit().putLong("baseline", value).commit() }
+
+    /** One-time migration scan for bounce messages consumed by older builds as ordinary mail. */
+    fun dsnRecoveryCompleted(): Boolean = prefs.getBoolean(mailboxKey("dsn_recovery_build56_completed"), false)
+    fun markDsnRecoveryCompleted() {
+        check(prefs.edit().putBoolean(mailboxKey("dsn_recovery_build56_completed"), true).commit()) {
+            "Не удалось сохранить отметку восстановления уведомлений о недоставке"
+        }
+    }
     private fun mailboxKey(name: String): String =
         "gmail_" + name + ":" + myEmail().trim().lowercase()
     fun historyId(): String = prefs.getString(mailboxKey("history_id"), "").orEmpty()
@@ -47,6 +78,41 @@ class McRepository(context: Context) {
             "Не удалось сохранить Gmail History cursor"
         }
     }
+
+    /** Independent cursor for lightweight notification discovery; never advances the full-sync cursor. */
+    fun notificationHistoryId(): String =
+        prefs.getString(mailboxKey("notification_history_id"), "").orEmpty()
+
+    fun setNotificationHistoryId(value: String) {
+        if (value.isNotBlank()) check(
+            prefs.edit().putString(mailboxKey("notification_history_id"), value).commit()
+        ) { "Не удалось сохранить Gmail notification History cursor" }
+    }
+
+    /** Durable deduplication for messages already surfaced as local notifications. */
+    fun isNotificationSeen(gmailMessageId: String): Boolean =
+        notificationSeenIds().contains(gmailMessageId)
+
+    fun markNotificationSeen(gmailMessageId: String) {
+        if (gmailMessageId.isBlank()) return
+        val key = mailboxKey("notification_seen_ids")
+        val ids = notificationSeenIds().toMutableSet()
+        if (!ids.add(gmailMessageId)) return
+        // Keep a bounded recent window to prevent unbounded SharedPreferences growth.
+        val bounded = ids.toList().takeLast(2000).toSet()
+        check(prefs.edit().putStringSet(key, bounded).commit()) {
+            "Не удалось сохранить дедупликацию локальных уведомлений"
+        }
+    }
+
+    private fun notificationSeenIds(): Set<String> =
+        prefs.getStringSet(mailboxKey("notification_seen_ids"), emptySet())?.toSet().orEmpty()
+
+    fun setAppForeground(value: Boolean) {
+        prefs.edit().putBoolean("app_foreground", value).commit()
+    }
+
+    fun isAppForeground(): Boolean = prefs.getBoolean("app_foreground", false)
 
     // Durable per-mailbox queue: a History ID remains pending until it is processed
     // or Gmail confirms that the message has already disappeared (HTTP 404).
@@ -109,6 +175,92 @@ class McRepository(context: Context) {
         if (!rfcMessageId.isNullOrBlank()) edit.putString(gmailThreadKey(account, chat, "message"), rfcMessageId)
         edit.commit()
     }
+    private fun outgoingRfcMapKey(): String = mailboxKey("outgoing_rfc_message_map")
+
+    private fun normalizeRfcMessageId(value: String): String =
+        value.trim().removePrefix("<").removeSuffix(">").trim().lowercase()
+
+    /** Persist the RFC Message-ID -> exact local message/version mapping before UI completion. */
+    fun saveOutgoingRfcMessageReference(
+        chatEmail: String,
+        messageId: String,
+        version: Long,
+        recipient: String,
+        rfcMessageId: String
+    ) {
+        val normalizedId = normalizeRfcMessageId(rfcMessageId)
+        require(normalizedId.isNotBlank())
+        val key = outgoingRfcMapKey()
+        val map = try { JSONObject(prefs.getString(key, "{}")) } catch (_: Exception) { JSONObject() }
+        map.put(normalizedId, JSONObject()
+            .put("chatEmail", chatEmail.trim().lowercase())
+            .put("messageId", messageId)
+            .put("version", version)
+            .put("recipient", recipient.trim().lowercase())
+            .put("savedAt", System.currentTimeMillis()))
+        // Bound local metadata growth while retaining recent delivery references.
+        if (map.length() > 2000) {
+            val entries = map.keys().asSequence().mapNotNull { id ->
+                map.optJSONObject(id)?.optLong("savedAt", 0L)?.let { id to it }
+            }.sortedBy { it.second }.take(map.length() - 2000).map { it.first }.toList()
+            entries.forEach(map::remove)
+        }
+        check(prefs.edit().putString(key, map.toString()).commit()) {
+            "Не удалось сохранить связь RFC Message-ID с сообщением MC"
+        }
+    }
+
+    /**
+     * Applies an unknown-recipient DSN only when its RFC Message-ID, recipient,
+     * local message ID and version all match an outgoing message.
+     */
+    fun recordUnknownRecipientFailure(
+        rfcMessageId: String,
+        recipient: String,
+        reason: String,
+        bounceGmailId: String
+    ): Boolean {
+        val normalizedId = normalizeRfcMessageId(rfcMessageId)
+        if (normalizedId.isBlank()) return false
+        val map = try { JSONObject(prefs.getString(outgoingRfcMapKey(), "{}")) } catch (_: Exception) { JSONObject() }
+        val reference = map.optJSONObject(normalizedId) ?: return false
+        val expectedRecipient = reference.optString("recipient").trim().lowercase()
+        val chatEmail = reference.optString("chatEmail")
+        val messageId = reference.optString("messageId")
+        val version = reference.optLong("version", -1L)
+        val parsedFailure = DeliveryFailureProcessor.Failure(
+            rfcMessageId, recipient, "failed", "5.1.1", ""
+        )
+        val outgoingReference = DeliveryFailureProcessor.OutgoingReference(
+            normalizedId, expectedRecipient, messageId, version
+        )
+        if (chatEmail.isBlank() || !DeliveryFailureProcessor.matches(parsedFailure, outgoingReference)) return false
+
+        val allChats = chats().toMutableList()
+        val chatIndex = allChats.indexOfFirst { it.email.equals(chatEmail, true) }
+        if (chatIndex < 0) return false
+        val messages = allChats[chatIndex].messages.toMutableList()
+        val messageIndex = messages.indexOfFirst {
+            !it.incoming && it.id == messageId && it.version == version &&
+                it.recipient.equals(expectedRecipient, true)
+        }
+        if (messageIndex < 0) return false
+        val current = messages[messageIndex]
+        if (!DeliveryFailureProcessor.shouldApply(current.state, current.errorCode)) return false
+
+        messages[messageIndex] = current.copy(
+            state = DeliveryState.FAILED,
+            errorCode = "RECIPIENT_NOT_FOUND",
+            errorReason = reason.ifBlank {
+                "Адрес электронной почты не существует. Проверьте правильность адреса получателя."
+            },
+            errorDiagnostics = "Delivery Status Notification Gmail ID: $bounceGmailId\\nRFC Message-ID: $rfcMessageId"
+        )
+        allChats[chatIndex] = allChats[chatIndex].copy(messages = orderedMessages(messages))
+        save(allChats)
+        return true
+    }
+
     fun myEmail(): String = prefs.getString("email", "").orEmpty()
     fun setEmail(value: String) { prefs.edit().putString("email", value).commit() }
     fun ownProfileName(): String = prefs.getString("own_profile_name", "").orEmpty()
@@ -118,11 +270,32 @@ class McRepository(context: Context) {
             .putString("own_profile_avatar", avatar.orEmpty().take(700)).apply()
     }
 
-    fun openIntervalSeconds(): Int = prefs.getInt("sync_open_seconds", 10)
+    fun openIntervalSeconds(): Int = prefs.getInt("sync_open_seconds", 60).coerceAtLeast(60)
     fun minimizedIntervalSeconds(): Int = prefs.getInt("sync_minimized_seconds", 30)
     fun closedIntervalSeconds(): Int = prefs.getInt("sync_closed_seconds", 60)
     fun diagnosticClickEnabled(): Boolean = prefs.getBoolean("sync_diagnostic_click", false)
     fun showTechnicalInfoEnabled(): Boolean = prefs.getBoolean("show_technical_info_in_email", false)
+
+    fun chatMetadataAlphaPercent(): Int =
+        ChatAppearanceSettingsPolicy.normalizeAlphaPercent(prefs.getInt("chat_metadata_alpha_percent", ChatAppearanceSettingsPolicy.DEFAULT_ALPHA_PERCENT))
+
+    fun chatMetadataFontSizeSp(): Int =
+        ChatAppearanceSettingsPolicy.normalizeFontSizeSp(prefs.getInt("chat_metadata_font_size_sp", ChatAppearanceSettingsPolicy.DEFAULT_FONT_SIZE_SP))
+
+    fun chatCardAlphaPercent(): Int =
+        ChatAppearanceSettingsPolicy.normalizeCardAlphaPercent(prefs.getInt("chat_card_alpha_percent", ChatAppearanceSettingsPolicy.DEFAULT_CARD_ALPHA_PERCENT))
+
+    fun chatMessageFontSizeSp(): Int =
+        ChatAppearanceSettingsPolicy.normalizeMessageFontSizeSp(prefs.getInt("chat_message_font_size_sp", ChatAppearanceSettingsPolicy.DEFAULT_MESSAGE_FONT_SIZE_SP))
+
+    fun saveChatAppearanceSettings(alphaPercent: Int, metadataFontSizeSp: Int, cardAlphaPercent: Int, messageFontSizeSp: Int) {
+        prefs.edit()
+            .putInt("chat_metadata_alpha_percent", ChatAppearanceSettingsPolicy.normalizeAlphaPercent(alphaPercent))
+            .putInt("chat_metadata_font_size_sp", ChatAppearanceSettingsPolicy.normalizeFontSizeSp(metadataFontSizeSp))
+            .putInt("chat_card_alpha_percent", ChatAppearanceSettingsPolicy.normalizeCardAlphaPercent(cardAlphaPercent))
+            .putInt("chat_message_font_size_sp", ChatAppearanceSettingsPolicy.normalizeMessageFontSizeSp(messageFontSizeSp))
+            .apply()
+    }
 
     fun acquireSyncLock(): Boolean = synchronized(syncLock) {
         val now = System.currentTimeMillis()
@@ -297,8 +470,17 @@ class McRepository(context: Context) {
             }
             root.put(JSONObject().put("email", c.email).put("title", c.title).put("nameManuallySet", c.nameManuallySet).put("senderName", c.senderName).put("avatarUrl", c.avatarUrl).put("messages", messages))
         }
+        // Keep read markers only for messages that still exist in the local chat database.
+        val existingReadKeys = chats.flatMap { chat ->
+            chat.messages.map { message -> readMessageKey(chat.email, message.id) }
+        }.toSet()
+        val readIds = prefs.getStringSet("read_message_ids", emptySet()).orEmpty()
+            .filter { it in existingReadKeys }.toSet()
         // Incoming messages must be durably stored before their Gmail IDs are acknowledged.
-        check(prefs.edit().putString("chats", root.toString()).commit()) {
+        check(prefs.edit()
+            .putString("chats", root.toString())
+            .putStringSet("read_message_ids", readIds)
+            .commit()) {
             "Не удалось надёжно сохранить локальную базу MC"
         }
     }
@@ -328,6 +510,44 @@ class McRepository(context: Context) {
 
     fun orderedMessages(messages: List<McMessage>): List<McMessage> =
         messages.sortedWith(compareBy<McMessage> { it.orderTimestamp }.thenBy { it.sequence }.thenBy { it.id })
+
+    private fun readMessageKey(chatEmail: String, messageId: String): String =
+        "${chatEmail.trim().lowercase()}|$messageId"
+
+    /** Number of incoming, non-deleted messages not yet read in this conversation. */
+    fun unreadCount(chatEmail: String): Int {
+        val chat = chats().firstOrNull { it.email.equals(chatEmail.trim(), true) } ?: return 0
+        return unreadCount(chat)
+    }
+
+    /** Counts against the already-loaded chat to avoid reparsing the full chat database per row. */
+    fun unreadCount(chat: McChat): Int {
+        val readIds = prefs.getStringSet("read_message_ids", emptySet()).orEmpty()
+        return chat.messages.count { message ->
+            message.incoming &&
+                !message.deleted &&
+                !message.isProcessingError &&
+                readMessageKey(chat.email, message.id) !in readIds
+        }
+    }
+
+    /**
+     * Mark all currently stored incoming messages in a conversation as read.
+     * Message IDs make this idempotent and prevent duplicate syncs from changing the count.
+     */
+    fun markChatRead(chatEmail: String): Boolean {
+        val chat = chats().firstOrNull { it.email.equals(chatEmail.trim(), true) } ?: return false
+        val readIds = prefs.getStringSet("read_message_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
+        val before = readIds.size
+        chat.messages
+            .filter { it.incoming && !it.deleted && !it.isProcessingError }
+            .forEach { readIds.add(readMessageKey(chat.email, it.id)) }
+        if (readIds.size == before) return false
+        check(prefs.edit().putStringSet("read_message_ids", readIds).commit()) {
+            "Не удалось сохранить статус прочтения сообщений"
+        }
+        return true
+    }
 
     fun lastChat(): String = prefs.getString("last_chat", "").orEmpty()
 
