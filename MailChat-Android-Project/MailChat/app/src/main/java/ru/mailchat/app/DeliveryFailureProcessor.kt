@@ -77,7 +77,7 @@ internal object DeliveryFailureProcessor {
         val normalized = value?.trim()?.removePrefix("<")?.removeSuffix(">")?.trim()
             ?: return null
         if (normalized.isBlank() || normalized.length > 998 ||
-            normalized.any { it.isWhitespace() || it == '<' || it == '>' || it == '\\r' || it == '\\n' }
+            normalized.any { it.isWhitespace() || it == '<' || it == '>' || it == '\r' || it == '\n' }
         ) return null
         return normalized
     }
