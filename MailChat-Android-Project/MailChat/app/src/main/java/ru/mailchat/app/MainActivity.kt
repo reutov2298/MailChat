@@ -215,6 +215,9 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.action == "ru.mailchat.app.OPEN_FROM_NOTIFICATION") {
+            syncNow(source = "после нажатия уведомления")
+        }
         handleAuthIntent(intent)
     }
 
