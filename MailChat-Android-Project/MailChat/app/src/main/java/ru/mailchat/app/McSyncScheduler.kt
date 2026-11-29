@@ -16,7 +16,7 @@ object McSyncScheduler {
     /** Replaces the old 15-minute full-sync schedule with one adaptive lightweight chain. */
     fun schedule(context: Context, @Suppress("UNUSED_PARAMETER") closedIntervalSeconds: Int) {
         val workManager = WorkManager.getInstance(context)
-        workManager.cancelUniquePeriodicWork(LEGACY_PERIODIC_WORK_NAME)
+        workManager.cancelUniqueWork(LEGACY_PERIODIC_WORK_NAME)
         scheduleNext(context, replace = true)
     }
 
