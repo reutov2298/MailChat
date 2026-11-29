@@ -70,7 +70,7 @@ class McDiagnostics(context: Context) {
             .build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
-                throw IOException("GitHub HTTP \${response.code}: проверьте токен и доступ к приватному репозиторию")
+                throw IOException("GitHub HTTP ${response.code}: проверьте токен и доступ к приватному репозиторию")
             }
         }
         prefs.edit().putString("github_token", token).apply()
@@ -113,7 +113,7 @@ class McDiagnostics(context: Context) {
             client.newCall(request).execute().use { response ->
                 val responseText = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    throw IOException("GitHub HTTP \${response.code}: \${responseText.take(300)}")
+                    throw IOException("GitHub HTTP ${response.code}: ${responseText.take(300)}")
                 }
                 val htmlUrl = runCatching {
                     JSONObject(responseText).optJSONObject("content")?.optString("html_url")
