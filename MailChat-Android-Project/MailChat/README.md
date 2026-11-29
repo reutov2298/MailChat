@@ -88,24 +88,24 @@
 - Gmail может объединить сообщения в цепочку только при соблюдении собственных правил threading (совпадающая тема, корректные RFC-заголовки и локальный для аккаунта threadId). Поэтому группировка гарантируется приложением как best effort, а не для каждого внешнего почтового клиента.
 - Миграционная и восстановительная выборка пока ограничена 50 кандидатами за один запрос; это сохраняет прежнее ограничение прототипа. При очень большом накопившемся объёме писем может потребоваться несколько циклов или отдельная постраничная миграция.
 - SharedPreferences JSON пока остаётся локальным хранилищем; Room не внедрён.
-- Подтверждения доставки ACK и двух галочек пока нет. Состояние отправки в Gmail не является подтверждением получения сообщения адресатом.
+- Механизм подтверждения доставки ACK пока не реализован. Двойная галочка в интерфейсе пока не подтверждает получение сообщения адресатом; состояние отправки в Gmail подтверждает только принятие отправки сервисом Gmail.
 - FCM, Gmail Watch, Pub/Sub и Cloud Functions не настроены.
 - WorkManager ограничивает периодическую задачу минимум 15 минутами; при открытом приложении работает отдельная foreground-проверка.
 - Первый контакт использует TOFU для публичного ключа. Ed25519 подтверждает целостность относительно полученного ключа, но сам по себе не подтверждает личность владельца Gmail-адреса.
 - Текст сообщения не зашифрован сквозным шифрованием. Не использовать тестовую версию для конфиденциальной переписки.
 
-## Planned: MC delivery confirmation (not implemented)
+## Запланировано: подтверждение доставки MC (пока не реализовано)
 
-The future delivery-receipt flow is planned as a transport-independent MC protocol feature. It is intentionally not part of the current implementation.
+Подтверждение доставки планируется как независимая от транспорта функция протокола MC. В текущую реализацию оно не входит.
 
-- The recipient creates a service message of type `DELIVERY_RECEIPT` only after the incoming MC message has passed protocol/signature validation and has been durably saved to the recipient's local storage.
-- The receipt identifies the original message using its stable `messageId` and includes the sender and recipient identities, a unique receipt ID and delivery timestamp.
-- The receipt is authenticated (signed by the recipient) and sent back through any available MC transport. It must not depend specifically on Gmail.
-- The sender validates the receipt signature and identities, matches the original `messageId`, then changes that outgoing message to `DELIVERED`.
-- Receipt processing is idempotent: duplicate receipts do not create duplicate state changes or messages.
-- Receipts are kept in a durable retry queue and retried after temporary transport or recipient/sender unavailability.
-- A receipt means only that MC on the recipient's device successfully validated and saved the message. It is not a read receipt; opening/reading the message would require a separate future mechanism.
-- Until this feature is implemented, the single checkmark means only that Gmail accepted the send request. The UI's `DELIVERED` state must not be interpreted as a working remote-delivery confirmation.
+- Получатель формирует служебное сообщение типа `DELIVERY_RECEIPT` только после успешной проверки протокола и подписи входящего MC-сообщения и его надёжного сохранения в локальном хранилище.
+- Подтверждение содержит стабильный `messageId` исходного сообщения, идентификаторы отправителя и получателя, уникальный `receiptId` и время доставки.
+- Подтверждение подписывается получателем и передаётся отправителю через любой доступный транспорт MC; оно не должно зависеть исключительно от Gmail.
+- Отправитель проверяет подпись и идентификаторы, сопоставляет подтверждение с исходным `messageId` и только после этого переводит исходящее сообщение в состояние `DELIVERED`.
+- Повторные подтверждения обрабатываются идемпотентно и не создают дубликатов.
+- Подтверждения сохраняются в надёжной очереди и повторно отправляются после временной недоступности транспорта или второй стороны.
+- Подтверждение означает, что MC получателя проверил и сохранил сообщение. Это не подтверждение прочтения; для прочтения потребуется отдельный механизм.
+- До реализации этой функции одна галочка означает только успешное принятие отправки Gmail. Нынешняя двойная галочка в интерфейсе не является работающим подтверждением доставки.
 
 ## OAuth configuration
 
