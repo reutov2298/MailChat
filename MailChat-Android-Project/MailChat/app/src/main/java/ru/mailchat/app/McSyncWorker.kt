@@ -177,6 +177,7 @@ class McSyncWorker(
         ) return
 
         val openApp = Intent(applicationContext, MainActivity::class.java).apply {
+            action = "ru.mailchat.app.OPEN_FROM_NOTIFICATION"
             addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
         val pendingIntent = PendingIntent.getActivity(
