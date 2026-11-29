@@ -727,7 +727,7 @@ class MainActivity : ComponentActivity() {
         }
         val applySyncSettings = {
             repo.saveSyncSettings(
-                openSeconds.toIntOrNull() ?: repo.openIntervalSeconds(),
+                (openSeconds.toIntOrNull() ?: repo.openIntervalSeconds()).coerceAtLeast(60),
                 minimizedSeconds.toIntOrNull() ?: repo.minimizedIntervalSeconds(),
                 closedSeconds.toIntOrNull() ?: repo.closedIntervalSeconds(),
                 diagnosticClick,
@@ -1087,10 +1087,8 @@ class MainActivity : ComponentActivity() {
                         Text("Если флажок снят, в теле письма будет только текст сообщения. Служебные данные MC всё равно передаются в MIME-заголовках и используются для проверки и синхронизации.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         HorizontalDivider()
                         Text("Автоматическая проверка почты", fontWeight = FontWeight.Bold)
-                        OutlinedTextField(value = openSeconds, onValueChange = { openSeconds = it.filter(Char::isDigit).take(6) }, label = { Text("Каждые N секунд — приложение открыто") }, singleLine = true)
-                        OutlinedTextField(value = minimizedSeconds, onValueChange = { minimizedSeconds = it.filter(Char::isDigit).take(6) }, label = { Text("Каждые N секунд — приложение свёрнуто") }, singleLine = true)
-                        OutlinedTextField(value = closedSeconds, onValueChange = { closedSeconds = it.filter(Char::isDigit).take(6) }, label = { Text("Каждые N секунд — приложение закрыто") }, singleLine = true)
-                        Text("Для фоновой проверки Android ограничивает периодические задачи минимум 15 минутами. Принудительная остановка приложения системой или пользователем может остановить фоновые проверки.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        OutlinedTextField(value = openSeconds, onValueChange = { openSeconds = it.filter(Char::isDigit).take(6) }, label = { Text("Интервал полной синхронизации, секунд (минимум 60)") }, singleLine = true)
+                        Text("В фоне MC выполняет только лёгкую проверку Gmail History и заголовков: ориентир 5 минут при включённом экране и 10 минут при выключенном. Android может задерживать запуск из-за Doze, энергосбережения и ограничений производителя. Полная загрузка и расшифровка выполняются после открытия MC.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = diagnosticClick, onCheckedChange = { diagnosticClick = it })
                             Text("Звук при каждом обращении к серверу", fontSize = 14.sp)
@@ -1789,14 +1787,12 @@ class MainActivity : ComponentActivity() {
 
     private fun restartAutoSyncLoop() {
         autoSyncJob?.cancel()
-        if (!::repo.isInitialized) return
+        if (!::repo.isInitialized || !appForeground) return
         autoSyncJob = lifecycleScope.launch {
-            while (isActive) {
-                val seconds = if (appForeground) repo.openIntervalSeconds() else repo.minimizedIntervalSeconds()
-                delay(seconds.coerceAtLeast(5) * 1000L)
-                if (token != null) {
-                    // Start the next poll interval only after the current sync finishes.
-                    // This prevents timer ticks from piling up behind a slow request.
+            while (isActive && appForeground) {
+                // Foreground sync is the full sync path; keep it to about once per minute.
+                delay(repo.openIntervalSeconds().coerceAtLeast(60) * 1000L)
+                if (token != null && appForeground) {
                     if (!syncInProgress) syncNow(source = "автоматическая")
                     while (isActive && syncInProgress) delay(250)
                 }
@@ -1807,13 +1803,22 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         appForeground = true
-        if (::repo.isInitialized) chats = repo.chats()
+        if (::repo.isInitialized) {
+            repo.setAppForeground(true)
+            McSyncScheduler.cancelBackground(this)
+            chats = repo.chats()
+        }
         restartAutoSyncLoop()
     }
 
     override fun onPause() {
         appForeground = false
-        restartAutoSyncLoop()
+        if (::repo.isInitialized) {
+            repo.setAppForeground(false)
+            autoSyncJob?.cancel()
+            // The background worker performs only a metadata probe, never a full sync.
+            McSyncScheduler.scheduleNext(this, replace = true)
+        }
         super.onPause()
     }
 
