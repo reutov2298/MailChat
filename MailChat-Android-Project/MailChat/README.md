@@ -94,6 +94,19 @@
 - Первый контакт использует TOFU для публичного ключа. Ed25519 подтверждает целостность относительно полученного ключа, но сам по себе не подтверждает личность владельца Gmail-адреса.
 - Текст сообщения не зашифрован сквозным шифрованием. Не использовать тестовую версию для конфиденциальной переписки.
 
+## Planned: MC delivery confirmation (not implemented)
+
+The future delivery-receipt flow is planned as a transport-independent MC protocol feature. It is intentionally not part of the current implementation.
+
+- The recipient creates a service message of type `DELIVERY_RECEIPT` only after the incoming MC message has passed protocol/signature validation and has been durably saved to the recipient's local storage.
+- The receipt identifies the original message using its stable `messageId` and includes the sender and recipient identities, a unique receipt ID and delivery timestamp.
+- The receipt is authenticated (signed by the recipient) and sent back through any available MC transport. It must not depend specifically on Gmail.
+- The sender validates the receipt signature and identities, matches the original `messageId`, then changes that outgoing message to `DELIVERED`.
+- Receipt processing is idempotent: duplicate receipts do not create duplicate state changes or messages.
+- Receipts are kept in a durable retry queue and retried after temporary transport or recipient/sender unavailability.
+- A receipt means only that MC on the recipient's device successfully validated and saved the message. It is not a read receipt; opening/reading the message would require a separate future mechanism.
+- Until this feature is implemented, the single checkmark means only that Gmail accepted the send request. The UI's `DELIVERED` state must not be interpreted as a working remote-delivery confirmation.
+
 ## OAuth configuration
 
 1. В Google Cloud Console включить Gmail API и настроить OAuth consent screen.
