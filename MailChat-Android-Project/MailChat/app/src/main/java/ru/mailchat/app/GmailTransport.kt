@@ -39,6 +39,7 @@ class GmailTransport {
     )
     data class SendResult(val id: String, val threadId: String?, val rfcMessageId: String)
     data class RemoteMessage(val id: String, val threadId: String?, val from: String, val to: String, val subject: String, val body: String, val internalDate: Long, val spam: Boolean, val headers: Map<String, String>, val senderName: String = "", val mimeTypes: List<String> = emptyList(), val trashed: Boolean = false, val deliveryStatusText: String = "", val embeddedMessageId: String = "", val isDeliveryStatusNotification: Boolean = false)
+    data class RemoteMetadata(val id: String, val threadId: String?, val from: String, val headers: Map<String, String>, val trashed: Boolean)
 
     private fun request(url: String, token: String, method: String = "GET", body: String? = null, contentType: String = "application/json; charset=utf-8"): String {
         var lastError: GmailApiException? = null
@@ -249,6 +250,51 @@ class GmailTransport {
         ids.removeAll(deletedIds)
         onDiagnostic?.invoke("Gmail History: новых ID=" + ids.size + "; удалённых ID=" + deletedIds.size + "; historyId=" + latestHistoryId)
         return HistoryChanges(latestHistoryId, ids.toList(), deletedIds.toList())
+    }
+
+    /**
+     * Fetches only Gmail message metadata and the explicitly requested headers.
+     * No MIME body, attachment, or message content is downloaded.
+     */
+    fun getMessageMetadata(
+        token: String,
+        id: String,
+        requestedHeaders: List<String> = listOf(
+            "From", "To", "Message-ID",
+            "X-MC-Protocol", "X-MC-Message-ID", "X-MC-Sender",
+            "X-MC-Recipient", "X-MC-Signature", "X-MC-Public-Key"
+        )
+    ): RemoteMetadata {
+        val query = buildString {
+            append("format=metadata")
+            requestedHeaders.distinct().forEach { header ->
+                append("&metadataHeaders=").append(URLEncoder.encode(header, "UTF-8"))
+            }
+        }
+        val root = JSONObject(request(
+            GmailConfig.GMAIL_API + "/messages/" + URLEncoder.encode(id, "UTF-8") + "?" + query,
+            token
+        ))
+        val payload = root.optJSONObject("payload")
+        val headersJson = payload?.optJSONArray("headers")
+        val headers = linkedMapOf<String, String>()
+        if (headersJson != null) {
+            for (index in 0 until headersJson.length()) {
+                val header = headersJson.optJSONObject(index) ?: continue
+                val name = header.optString("name").trim().lowercase()
+                val value = header.optString("value").trim()
+                if (name.isNotBlank()) headers[name] = value
+            }
+        }
+        val labels = root.optJSONArray("labelIds")
+        val trashed = labels != null && (0 until labels.length()).any { labels.optString(it) == "TRASH" }
+        return RemoteMetadata(
+            id = root.optString("id", id),
+            threadId = root.optString("threadId").takeIf { it.isNotBlank() },
+            from = headers["from"].orEmpty(),
+            headers = headers,
+            trashed = trashed
+        )
     }
 
     /** Fetches only the supplied, already deduplicated IDs, in small batches. */
