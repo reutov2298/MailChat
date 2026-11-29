@@ -119,6 +119,7 @@ class McSyncWorker(
                 val senderFromHeader = extractEmailAddress(metadata.from).lowercase()
                 val protocolSender = extractEmailAddress(headers["x-mc-sender"].orEmpty()).lowercase()
                 val recipient = extractEmailAddress(headers["x-mc-recipient"].orEmpty()).lowercase()
+                val actualRecipient = extractEmailAddress(headers["to"].orEmpty()).lowercase()
                 val protocol = headers["x-mc-protocol"].orEmpty()
                 val messageId = headers["x-mc-message-id"].orEmpty()
                 val hasSignature = headers["x-mc-signature"].orEmpty().isNotBlank()
@@ -133,6 +134,7 @@ class McSyncWorker(
                     senderFromHeader.isNotBlank() &&
                     senderFromHeader == protocolSender &&
                     recipient == ownEmail &&
+                    actualRecipient == ownEmail &&
                     senderFromHeader in knownContacts &&
                     hasSignature && hasPublicKey
 
