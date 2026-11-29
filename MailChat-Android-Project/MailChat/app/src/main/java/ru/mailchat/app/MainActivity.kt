@@ -1300,8 +1300,8 @@ class MainActivity : ComponentActivity() {
                                                 Text(
                                                     chat.title,
                                                     fontWeight = FontWeight.SemiBold,
-                                                    fontSize = 14.sp,
-                                                    lineHeight = 17.sp,
+                                                    fontSize = chatMessageFontSizeSp.sp,
+                                                    lineHeight = (chatMessageFontSizeSp * 1.125f).sp,
                                                     color = Color(0xFFF1F5F9),
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
