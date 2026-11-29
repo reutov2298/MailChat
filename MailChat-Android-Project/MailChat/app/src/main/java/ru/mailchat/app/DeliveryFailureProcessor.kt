@@ -2,7 +2,8 @@ package ru.mailchat.app
 
 /**
  * Parses RFC 3464 delivery-status notifications and classifies only definitive
- * unknown-recipient failures. This class has no Android/Gmail dependencies.
+ * unknown-recipient failures. Supports both structured DSN fields and the
+ * human-readable body used by some Gmail delivery-failure notifications.
  */
 internal object DeliveryFailureProcessor {
     data class Failure(
@@ -15,26 +16,40 @@ internal object DeliveryFailureProcessor {
 
     fun parse(deliveryStatusText: String, embeddedMessageId: String): Failure? {
         if (deliveryStatusText.isBlank()) return null
-        val action = field(deliveryStatusText, "Action") ?: return null
+        // RFC 3464 permits folded header fields.
+        val source = deliveryStatusText.replace(Regex("\\r?\\n[ \\t]+"), " ")
+        val actionField = field(source, "Action")
+        val fallbackFailure = Regex(
+            "(?is)(delivery status notification\\s*\\(failure\\)|undeliverable|delivery failure|message was not delivered|message wasn't delivered)"
+        ).containsMatchIn(source)
+        val action = actionField ?: if (fallbackFailure) "failed" else return null
         if (!action.equals("failed", ignoreCase = true)) return null
 
-        val status = field(deliveryStatusText, "Status") ?: return null
-        if (!status.matches(Regex("5\\.[0-9]{1,3}\\.[0-9]{1,3}"))) return null
+        val status = field(source, "Status")
+            ?: Regex("(?i)\\b(5\\.[0-9]{1,3}\\.[0-9]{1,3})\\b").find(source)?.groupValues?.get(1)
+            ?: return null
 
-        val recipientRaw = field(deliveryStatusText, "Final-Recipient")
-            ?: field(deliveryStatusText, "Original-Recipient")
+        val recipientRaw = field(source, "Final-Recipient")
+            ?: field(source, "Original-Recipient")
+            ?: extractUniqueEmail(source)
             ?: return null
         val recipient = recipientRaw.substringAfter(';', recipientRaw).trim()
-            .trim('<', '>').substringAfterLast(':').trim()
+            .trim('<', '>', '.', ',', ';', ':', ')', '(')
+            .substringAfterLast(':').trim()
         if (!recipient.contains('@') || recipient.any { it.isWhitespace() }) return null
 
         val originalFromReport = Regex(
             "(?im)^Original-Message-ID\\s*:\\s*(<[^>\\s]+>)"
-        ).find(deliveryStatusText)?.groupValues?.get(1)
-        val originalMessageId = normalizeMessageId(originalFromReport ?: embeddedMessageId)
-            ?: return null
+        ).find(source)?.groupValues?.get(1)
+        val embeddedFromBody = Regex(
+            "(?im)^Message-ID\\s*:\\s*(<[^>\\s]+>)"
+        ).find(source)?.groupValues?.get(1)
+        val originalMessageId = normalizeMessageId(
+            originalFromReport ?: embeddedMessageId.takeIf { it.isNotBlank() } ?: embeddedFromBody
+        ) ?: return null
 
-        val diagnostic = field(deliveryStatusText, "Diagnostic-Code").orEmpty()
+        val diagnostic = field(source, "Diagnostic-Code")
+            ?: source.take(3000)
         return Failure(originalMessageId, recipient, action, status, diagnostic)
     }
 
@@ -67,6 +82,9 @@ internal object DeliveryFailureProcessor {
             "mailbox not found",
             "recipient does not exist",
             "address does not exist",
+            "address not found",
+            "couldn't be found",
+            "could not be found",
             "invalid recipient address"
         )
         return failure.status.startsWith("5.1.") &&
@@ -77,9 +95,16 @@ internal object DeliveryFailureProcessor {
         val normalized = value?.trim()?.removePrefix("<")?.removeSuffix(">")?.trim()
             ?: return null
         if (normalized.isBlank() || normalized.length > 998 ||
-            normalized.any { it.isWhitespace() || it == '<' || it == '>' || it == '\r' || it == '\n' }
+            normalized.any { it.isWhitespace() || it == '<' || it == '>' || it == '\\r' || it == '\\n' }
         ) return null
         return normalized
+    }
+
+    private fun extractUniqueEmail(source: String): String? {
+        val emails = Regex("(?i)[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}")
+            .findAll(source).map { it.value.trim().trimEnd('.', ',', ';', ')', '>') }
+            .distinctBy { it.lowercase() }.toList()
+        return emails.singleOrNull()
     }
 
     private fun field(source: String, name: String): String? =
