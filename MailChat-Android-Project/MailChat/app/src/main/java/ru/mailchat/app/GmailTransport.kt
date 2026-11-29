@@ -38,7 +38,7 @@ class GmailTransport {
         val deletedMessageIds: List<String> = emptyList()
     )
     data class SendResult(val id: String, val threadId: String?, val rfcMessageId: String)
-    data class RemoteMessage(val id: String, val threadId: String?, val from: String, val to: String, val subject: String, val body: String, val internalDate: Long, val spam: Boolean, val headers: Map<String, String>, val senderName: String = "", val mimeTypes: List<String> = emptyList(), val trashed: Boolean = false)
+    data class RemoteMessage(val id: String, val threadId: String?, val from: String, val to: String, val subject: String, val body: String, val internalDate: Long, val spam: Boolean, val headers: Map<String, String>, val senderName: String = "", val mimeTypes: List<String> = emptyList(), val trashed: Boolean = false, val deliveryStatusText: String = "", val embeddedMessageId: String = "", val isDeliveryStatusNotification: Boolean = false)
 
     private fun request(url: String, token: String, method: String = "GET", body: String? = null, contentType: String = "application/json; charset=utf-8"): String {
         var lastError: GmailApiException? = null
@@ -301,6 +301,30 @@ class GmailTransport {
                             for (partIndex in 0 until nested.length()) collectMimeTypes(nested.optJSONObject(partIndex))
                         }
                         collectMimeTypes(payload)
+                        val deliveryStatusParts = mutableListOf<String>()
+                        var embeddedMessageId = ""
+                        fun collectDeliveryMetadata(part: JSONObject?) {
+                            if (part == null) return
+                            val mimeType = part.optString("mimeType")
+                            val encodedPart = part.optJSONObject("body")?.optString("data").orEmpty()
+                            if (mimeType.equals("message/delivery-status", true) && encodedPart.isNotBlank()) {
+                                decode(encodedPart).takeIf { it.isNotBlank() }?.let(deliveryStatusParts::add)
+                            }
+                            if (mimeType.equals("message/rfc822", true)) {
+                                val nestedHeaders = part.optJSONArray("headers")
+                                if (nestedHeaders != null) for (headerIndex in 0 until nestedHeaders.length()) {
+                                    val nestedHeader = nestedHeaders.optJSONObject(headerIndex) ?: continue
+                                    if (nestedHeader.optString("name").equals("Message-ID", true)) {
+                                        embeddedMessageId = nestedHeader.optString("value").trim()
+                                    }
+                                }
+                            }
+                            val nestedParts = part.optJSONArray("parts")
+                            if (nestedParts != null) for (nestedIndex in 0 until nestedParts.length()) {
+                                collectDeliveryMetadata(nestedParts.optJSONObject(nestedIndex))
+                            }
+                        }
+                        collectDeliveryMetadata(payload)
                         val headers = payload?.optJSONArray("headers")
                         var from = ""; var to = ""; var subject = ""
                         val headerMap = linkedMapOf<String, String>()
@@ -315,7 +339,11 @@ class GmailTransport {
                         val trashed = GmailHistorySyncPolicy.hasTrashLabel(labelIds)
                         batchResult += RemoteMessage(j.optString("id"), j.optString("threadId"), from, to, subject,
                             extractBody(payload), j.optString("internalDate").toLongOrNull() ?: 0L, spam, headerMap,
-                            parseSenderDisplayName(from), mimeTypes, trashed)
+                            parseSenderDisplayName(from), mimeTypes, trashed,
+                            deliveryStatusParts.joinToString("\n\n"), embeddedMessageId,
+                            mimeTypes.any { it.equals("message/delivery-status", true) } ||
+                                (mimeTypes.any { it.equals("multipart/report", true) } &&
+                                    headerMap["content-type"].orEmpty().contains("report-type=delivery-status", true)))
                     }
                     val returnedIds = batchResult.map { it.id }
                     if (returnedIds.size != returnedIds.distinct().size || returnedIds.any { it !in batchIds }) {
