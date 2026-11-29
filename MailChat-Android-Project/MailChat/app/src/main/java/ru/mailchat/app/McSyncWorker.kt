@@ -27,6 +27,7 @@ class McSyncWorker(
         val auth = McAuth(applicationContext)
         val repo = McRepository(applicationContext)
         val logger = McLogger(applicationContext)
+        logger.onErrorLogged = { McDiagnosticsScheduler.scheduleImmediate(applicationContext) }
         logger.info("Запущена фоновая автоматическая проверка почты")
         var lockAcquired = false
         return try {
