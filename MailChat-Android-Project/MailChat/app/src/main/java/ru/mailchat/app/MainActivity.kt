@@ -713,9 +713,12 @@ class MainActivity : ComponentActivity() {
                 result = e.message ?: "Ошибка синхронизации"
                 logger.error("Ошибка синхронизации: ${e.javaClass.simpleName}: ${result.take(250)}")
             } finally {
-                if (lockAcquired) repo.releaseSyncLock()
-                authChanged++
-                done(result)
+                try {
+                    if (lockAcquired) repo.releaseSyncLock()
+                } finally {
+                    authChanged++
+                    runCatching { done(result) }
+                }
             }
     }
     @OptIn(ExperimentalMaterial3Api::class)
