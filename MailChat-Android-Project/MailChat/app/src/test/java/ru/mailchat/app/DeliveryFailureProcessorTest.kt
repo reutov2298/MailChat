@@ -127,9 +127,9 @@ class DeliveryFailureProcessorTest {
 
     @Test fun parsesFoldedDsnFields() {
         val failure = DeliveryFailureProcessor.parse(
-            "Final-Recipient: rfc822; missing@example.com\\r\\n" +
-                "Action: failed\\r\\nStatus: 5.1.1\\r\\n" +
-                "Diagnostic-Code: smtp; 550 5.1.1\\r\\n User unknown",
+            "Final-Recipient: rfc822; missing@example.com\r\n" +
+                "Action: failed\r\nStatus: 5.1.1\r\n" +
+                "Diagnostic-Code: smtp; 550 5.1.1\r\n User unknown",
             "<folded@example.local>"
         )
         assertNotNull(failure)
