@@ -97,18 +97,37 @@ class McSyncWorker(
             }
 
             var notificationCount = 0
+            var skippedAlreadyProcessed = 0
+            var skippedAlreadyScanned = 0
+            var skippedNotMc = 0
+            var missingBeforeMetadata = 0
+            val distinctIds = changes.messageIds.distinct()
             val ownEmail = repo.myEmail().trim().lowercase()
             val knownContacts = repo.chats().map { it.email.trim().lowercase() }.toSet()
 
-            for (gmailId in changes.messageIds.distinct()) {
-                if (repo.isNotificationSeen(gmailId)) continue
+            for (gmailId in distinctIds) {
+                if (repo.isNotificationSeen(gmailId)) {
+                    skippedAlreadyScanned++
+                    continue
+                }
+                // Full sync and the notification probe use separate cursors but share
+                // the durable processed-ID ledger. Never notify for a message already imported.
+                if (repo.isProcessed(gmailId)) {
+                    repo.markNotificationSeen(gmailId)
+                    skippedAlreadyProcessed++
+                    continue
+                }
 
                 val metadata = try {
                     gmailCall { fresh ->
                         withContext(Dispatchers.IO) { gmail.getMessageMetadata(fresh, gmailId) }
                     }
                 } catch (e: GmailTransport.GmailApiException) {
-                    if (e.statusCode == 404) continue
+                    if (e.statusCode == 404) {
+                        repo.markNotificationSeen(gmailId)
+                        missingBeforeMetadata++
+                        continue
+                    }
                     throw e
                 }
 
@@ -135,15 +154,24 @@ class McSyncWorker(
                     senderFromHeader in knownContacts &&
                     hasSignature && hasPublicKey
 
+                // Remember every inspected ID, not only MC candidates, so repeated history
+                // windows do not trigger duplicate metadata requests.
+                repo.markNotificationSeen(gmailId)
                 if (isMcCandidate) {
-                    repo.markNotificationSeen(gmailId)
                     notificationCount++
+                } else {
+                    skippedNotMc++
                 }
             }
 
             if (notificationCount > 0) showIncomingNotification(notificationCount)
             if (changes.historyId.isNotBlank()) repo.setNotificationHistoryId(changes.historyId)
-            logger.info("Лёгкая проверка завершена. Изменений=${changes.messageIds.size}; кандидатов MC=$notificationCount; тело писем не загружалось")
+            logger.info(
+                "Лёгкая проверка завершена: в окне History=${distinctIds.size}; уже проверено=$skippedAlreadyScanned; " +
+                    "уже импортировано полной синхронизацией=$skippedAlreadyProcessed; " +
+                    "не MC/корзина=$skippedNotMc; исчезло до metadata (404)=$missingBeforeMetadata; " +
+                    "новых кандидатов MC=$notificationCount; тело писем не загружалось"
+            )
             Result.success()
         } catch (e: Exception) {
             logger.error("Ошибка лёгкой фоновой проверки: ${e.javaClass.simpleName}: ${e.message.orEmpty().take(200)}")
