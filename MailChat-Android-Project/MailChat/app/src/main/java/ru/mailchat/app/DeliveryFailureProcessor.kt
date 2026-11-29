@@ -38,6 +38,23 @@ internal object DeliveryFailureProcessor {
         return Failure(originalMessageId, recipient, action, status, diagnostic)
     }
 
+    data class OutgoingReference(
+        val originalMessageId: String,
+        val recipient: String,
+        val messageId: String,
+        val version: Long
+    )
+
+    fun matches(failure: Failure, reference: OutgoingReference): Boolean =
+        normalizeMessageId(failure.originalMessageId)?.equals(
+            normalizeMessageId(reference.originalMessageId), ignoreCase = true
+        ) == true &&
+            failure.recipient.trim().equals(reference.recipient.trim(), ignoreCase = true) &&
+            reference.messageId.isNotBlank() && reference.version > 0L
+
+    fun shouldApply(currentState: DeliveryState, currentErrorCode: String): Boolean =
+        !(currentState == DeliveryState.FAILED && currentErrorCode == "RECIPIENT_NOT_FOUND")
+
     fun isNonexistentRecipient(failure: Failure): Boolean {
         if (failure.status.equals("5.1.1", ignoreCase = true)) return true
         val diagnostic = failure.diagnostic.lowercase()
