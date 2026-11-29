@@ -1339,8 +1339,8 @@ class MainActivity : ComponentActivity() {
                                                 if (unreadCount > 0) {
                                                     Text(
                                                         if (unreadCount > 99) "99+" else unreadCount.toString(),
-                                                        color = Color(0xFFF1F5F9),
-                                                        fontSize = 11.sp,
+                                                        color = Color(0xFF55D68B),
+                                                        fontSize = chatMessageFontSizeSp.sp,
                                                         fontWeight = FontWeight.Bold,
                                                         maxLines = 1
                                                     )
