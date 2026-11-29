@@ -702,6 +702,12 @@ class MainActivity : ComponentActivity() {
         val logListState = rememberLazyListState()
         val logLines = remember(logText) { logText.lineSequence().filter { it.isNotBlank() }.toList() }
         val selectedChat = chats.firstOrNull { selected != null && it.email.equals(selected, true) }
+        // Opening a conversation marks its current incoming messages as read.
+        // This effect also catches messages arriving while the conversation is already open.
+        LaunchedEffect(selected, chats) {
+            val activeEmail = selected ?: return@LaunchedEffect
+            if (repo.markChatRead(activeEmail)) chats = repo.chats()
+        }
         val layoutDirection = LocalLayoutDirection.current
 
         LaunchedEffect(logs) {
@@ -1309,6 +1315,24 @@ class MainActivity : ComponentActivity() {
                                                     fontSize = 11.sp,
                                                     maxLines = 1
                                                 )
+                                                val unreadCount = repo.unreadCount(chat.email)
+                                                if (unreadCount > 0) {
+                                                    Box(
+                                                        modifier = Modifier.padding(top = 4.dp)
+                                                            .clip(CircleShape)
+                                                            .background(Blue)
+                                                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text(
+                                                            if (unreadCount > 99) "99+" else unreadCount.toString(),
+                                                            color = Color.White,
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
