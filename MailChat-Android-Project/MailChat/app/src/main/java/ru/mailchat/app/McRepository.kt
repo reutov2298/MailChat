@@ -53,9 +53,9 @@ class McRepository(context: Context) {
     fun setBaseline(value: Long) { prefs.edit().putLong("baseline", value).commit() }
 
     /** One-time migration scan for bounce messages consumed by older builds as ordinary mail. */
-    fun dsnRecoveryCompleted(): Boolean = prefs.getBoolean("dsn_recovery_build56_completed", false)
+    fun dsnRecoveryCompleted(): Boolean = prefs.getBoolean(mailboxKey("dsn_recovery_build56_completed"), false)
     fun markDsnRecoveryCompleted() {
-        check(prefs.edit().putBoolean("dsn_recovery_build56_completed", true).commit()) {
+        check(prefs.edit().putBoolean(mailboxKey("dsn_recovery_build56_completed"), true).commit()) {
             "Не удалось сохранить отметку восстановления уведомлений о недоставке"
         }
     }
