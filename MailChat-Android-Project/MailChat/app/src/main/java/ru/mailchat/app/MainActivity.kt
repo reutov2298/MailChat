@@ -434,9 +434,20 @@ class MainActivity : ComponentActivity() {
                                     repo.removePendingHistoryIds(listOf(id))
                                 }
                                 repo.addPendingHistoryIds(plan.idsToFetch)
-                                val pendingIds = repo.pendingHistoryIds()
+                                val alreadyProcessedFromThisHistory = plan.idsToFetch.count(repo::isProcessed)
+                                val allPending = repo.pendingHistoryIds()
+                                val pendingIds = allPending
                                     .filterNot(repo::isProcessed)
                                     .filter(repo::isPendingHistoryRetryDue)
+                                val waitingRetry = allPending.count {
+                                    !repo.isProcessed(it) && !repo.isPendingHistoryRetryDue(it)
+                                }
+                                logger.debug(
+                                    "Gmail History: новых ID в текущем окне=${plan.idsToFetch.size}; " +
+                                        "из них уже обработано=$alreadyProcessedFromThisHistory; " +
+                                        "в очереди всего=${allPending.size}; ожидают повтора=$waitingRetry; " +
+                                        "к загрузке сейчас=${pendingIds.size}"
+                                )
                                 val fetched = gmail.getMessages(fresh, pendingIds)
                                 val fetchedIds = fetched.map { it.id }.toSet()
                                 val disappeared = GmailHistorySyncPolicy.confirmedNotFoundIds(pendingIds, fetchedIds)
