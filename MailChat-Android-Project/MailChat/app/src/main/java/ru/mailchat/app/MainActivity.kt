@@ -84,7 +84,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -96,6 +98,7 @@ import java.security.Security
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -421,13 +424,15 @@ class MainActivity : ComponentActivity() {
 
     private suspend fun performSync(source: String, done: (String) -> Unit) {
         val t = token ?: run { done("Нет подключения Gmail"); return }
+        val lockOwner = UUID.randomUUID().toString()
         var lockAcquired = false
+        var lockHeartbeatJob: Job? = null
         var nextHistoryId = ""
         var result = "Проверка завершена"
         try {
             val lockWaitStartedAt = System.currentTimeMillis()
             var lastLockWaitLogAt = lockWaitStartedAt
-            while (!repo.acquireSyncLock()) {
+            while (!repo.acquireSyncLock(lockOwner)) {
                 if (token == null) {
                     result = "Нет подключения Gmail"
                     return
@@ -445,6 +450,15 @@ class MainActivity : ComponentActivity() {
                 delay(500)
             }
             lockAcquired = true
+            lockHeartbeatJob = CoroutineScope(currentCoroutineContext()).launch {
+                while (isActive) {
+                    delay(SyncLockLeasePolicy.HEARTBEAT_INTERVAL_MS)
+                    if (!repo.renewSyncLock(lockOwner)) {
+                        logger.error("Потеряна блокировка синхронизации; текущая операция будет остановлена")
+                        throw IllegalStateException("Блокировка синхронизации передана другой операции")
+                    }
+                }
+            }
             val since = repo.baseline().coerceAtLeast(1L)
             logger.info("Начата $source проверка почты. Точка синхронизации: " + repo.historyId().ifBlank { since.toString() })
                 val labelId = repo.mcLabelId().ifBlank {
@@ -714,7 +728,8 @@ class MainActivity : ComponentActivity() {
                 logger.error("Ошибка синхронизации: ${e.javaClass.simpleName}: ${result.take(250)}")
             } finally {
                 try {
-                    if (lockAcquired) repo.releaseSyncLock()
+                    lockHeartbeatJob?.cancel()
+                    if (lockAcquired) repo.releaseSyncLock(lockOwner)
                 } finally {
                     authChanged++
                     runCatching { done(result) }

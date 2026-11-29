@@ -9,6 +9,19 @@ class McRepository(context: Context) {
     private val prefs = context.getSharedPreferences("mc_local", Context.MODE_PRIVATE)
 
     init {
+        // Old builds used an ownerless ten-minute lock. An app upgrade restarts the
+        // process, so no operation from that build can still own this persisted lock.
+        synchronized(syncLock) {
+            if (!prefs.getBoolean("sync_lock_lease_v1_migrated", false)) {
+                check(prefs.edit()
+                    .remove("sync_lock_until")
+                    .remove("sync_lock_owner")
+                    .remove("sync_lock_acquired_at")
+                    .remove("sync_lock_heartbeat_at")
+                    .putBoolean("sync_lock_lease_v1_migrated", true)
+                    .commit()) { "Не удалось обновить формат блокировки синхронизации" }
+            }
+        }
         prefs.edit().remove("deleted_chats").apply()
         // 1.1.14: apply the approved appearance defaults once to all upgraded installations.
         if (!prefs.getBoolean("chat_appearance_defaults_1_1_14_applied", false)) {
@@ -297,15 +310,53 @@ class McRepository(context: Context) {
             .apply()
     }
 
-    fun acquireSyncLock(): Boolean = synchronized(syncLock) {
-        val now = System.currentTimeMillis()
-        if (prefs.getLong("sync_lock_until", 0L) > now) return@synchronized false
-        prefs.edit().putLong("sync_lock_until", now + 10 * 60 * 1000L).commit()
-        true
-    }
+    /**
+     * Acquires a process-wide lease. Every operation has a unique owner so an old
+     * operation can never release a lock that has already been reclaimed by another.
+     */
+    fun acquireSyncLock(ownerId: String, now: Long = System.currentTimeMillis()): Boolean =
+        synchronized(syncLock) {
+            require(ownerId.isNotBlank()) { "Владелец блокировки не задан" }
+            val currentOwner = prefs.getString("sync_lock_owner", null)
+            val leaseUntil = prefs.getLong("sync_lock_until", 0L)
+            if (!SyncLockLeasePolicy.canAcquire(currentOwner, leaseUntil, now)) {
+                return@synchronized false
+            }
+            check(prefs.edit()
+                .putString("sync_lock_owner", ownerId)
+                .putLong("sync_lock_acquired_at", now)
+                .putLong("sync_lock_heartbeat_at", now)
+                .putLong("sync_lock_until", SyncLockLeasePolicy.leaseUntil(now))
+                .commit()) { "Не удалось сохранить блокировку синхронизации" }
+            true
+        }
 
-    fun releaseSyncLock() = synchronized(syncLock) {
-        prefs.edit().putLong("sync_lock_until", 0L).commit()
+    /** Extends only a live lease owned by this exact operation. */
+    fun renewSyncLock(ownerId: String, now: Long = System.currentTimeMillis()): Boolean =
+        synchronized(syncLock) {
+            val currentOwner = prefs.getString("sync_lock_owner", null)
+            val leaseUntil = prefs.getLong("sync_lock_until", 0L)
+            if (!SyncLockLeasePolicy.canRenew(currentOwner, ownerId, leaseUntil, now)) {
+                return@synchronized false
+            }
+            check(prefs.edit()
+                .putLong("sync_lock_heartbeat_at", now)
+                .putLong("sync_lock_until", SyncLockLeasePolicy.leaseUntil(now))
+                .commit()) { "Не удалось продлить блокировку синхронизации" }
+            true
+        }
+
+    /** Releases only this operation's lease; stale owners cannot clear a successor's lock. */
+    fun releaseSyncLock(ownerId: String): Boolean = synchronized(syncLock) {
+        val currentOwner = prefs.getString("sync_lock_owner", null)
+        if (!SyncLockLeasePolicy.canRelease(currentOwner, ownerId)) return@synchronized false
+        check(prefs.edit()
+            .remove("sync_lock_owner")
+            .remove("sync_lock_acquired_at")
+            .remove("sync_lock_heartbeat_at")
+            .putLong("sync_lock_until", 0L)
+            .commit()) { "Не удалось освободить блокировку синхронизации" }
+        true
     }
 
     fun saveSyncSettings(open: Int, minimized: Int, closed: Int, diagnosticClick: Boolean, showTechnicalInfo: Boolean) {

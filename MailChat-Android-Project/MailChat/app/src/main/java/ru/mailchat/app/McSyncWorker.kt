@@ -13,6 +13,14 @@ import androidx.work.WorkerParameters
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.UUID
 import kotlin.coroutines.resume
 
 /**
@@ -29,17 +37,28 @@ class McSyncWorker(
         val repo = McRepository(applicationContext)
         val logger = McLogger(applicationContext)
         logger.onErrorLogged = { McDiagnosticsScheduler.scheduleImmediate(applicationContext) }
+        val lockOwner = UUID.randomUUID().toString()
         var lockAcquired = false
+        var lockHeartbeatJob: Job? = null
         return try {
             if (repo.isAppForeground()) {
                 logger.debug("Фоновая проверка уведомлений пропущена: MC уже на экране")
                 return Result.success()
             }
-            if (!repo.acquireSyncLock()) {
+            if (!repo.acquireSyncLock(lockOwner)) {
                 logger.debug("Фоновая проверка уведомлений пропущена: штатная синхронизация уже выполняется")
                 return Result.success()
             }
             lockAcquired = true
+            lockHeartbeatJob = CoroutineScope(currentCoroutineContext()).launch {
+                while (isActive) {
+                    delay(SyncLockLeasePolicy.HEARTBEAT_INTERVAL_MS)
+                    if (!repo.renewSyncLock(lockOwner)) {
+                        logger.error("Потеряна блокировка фоновой проверки; операция будет остановлена")
+                        throw IllegalStateException("Блокировка фоновой проверки передана другой операции")
+                    }
+                }
+            }
 
             var token = suspendCancellableCoroutine<String?> { continuation ->
                 auth.accessToken { access, _ ->
@@ -173,11 +192,14 @@ class McSyncWorker(
                     "новых кандидатов MC=$notificationCount; тело писем не загружалось"
             )
             Result.success()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             logger.error("Ошибка лёгкой фоновой проверки: ${e.javaClass.simpleName}: ${e.message.orEmpty().take(200)}")
             Result.retry()
         } finally {
-            if (lockAcquired) repo.releaseSyncLock()
+            lockHeartbeatJob?.cancel()
+            if (lockAcquired) repo.releaseSyncLock(lockOwner)
             auth.close()
             McSyncScheduler.scheduleNext(applicationContext)
         }
