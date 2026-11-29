@@ -83,6 +83,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -393,10 +394,25 @@ class MainActivity : ComponentActivity() {
                 while (syncQueue.isNotEmpty()) {
                     val request = syncQueue.removeAt(0)
                     var result = "Проверка завершена"
-                    performSync(request.first) { result = it }
-                    request.second.forEach { callback -> runCatching { callback(result) } }
+                    try {
+                        performSync(request.first) { result = it }
+                    } catch (e: CancellationException) {
+                        result = "Проверка отменена"
+                        throw e
+                    } catch (e: Exception) {
+                        result = e.message ?: "Ошибка проверки"
+                        logger.error("Ошибка запуска проверки: ${e.javaClass.simpleName}: ${result.take(200)}")
+                    } finally {
+                        request.second.forEach { callback -> runCatching { callback(result) } }
+                    }
                 }
             } finally {
+                syncQueue.forEach { request ->
+                    request.second.forEach { callback ->
+                        runCatching { callback("Проверка отменена") }
+                    }
+                }
+                syncQueue.clear()
                 syncQueueDraining = false
                 syncInProgress = false
             }
@@ -405,15 +421,32 @@ class MainActivity : ComponentActivity() {
 
     private suspend fun performSync(source: String, done: (String) -> Unit) {
         val t = token ?: run { done("Нет подключения Gmail"); return }
-        while (!repo.acquireSyncLock()) {
-            delay(500)
-            if (token == null) { done("Нет подключения Gmail"); return }
-        }
-        val since = repo.baseline().coerceAtLeast(1L)
-        logger.info("Начата $source проверка почты. Точка синхронизации: " + repo.historyId().ifBlank { since.toString() })
+        var lockAcquired = false
         var nextHistoryId = ""
         var result = "Проверка завершена"
-            try {
+        try {
+            val lockWaitStartedAt = System.currentTimeMillis()
+            var lastLockWaitLogAt = lockWaitStartedAt
+            while (!repo.acquireSyncLock()) {
+                if (token == null) {
+                    result = "Нет подключения Gmail"
+                    return
+                }
+                val now = System.currentTimeMillis()
+                if (SyncLockWaitPolicy.hasTimedOut(lockWaitStartedAt, now)) {
+                    result = "Не удалось начать проверку: предыдущая синхронизация не освободила блокировку"
+                    logger.error("Проверка отменена: блокировка синхронизации не освободилась за ${SyncLockWaitPolicy.MAX_WAIT_MS / 1000} с")
+                    return
+                }
+                if (SyncLockWaitPolicy.shouldLog(lastLockWaitLogAt, now)) {
+                    logger.info("Ожидание освобождения блокировки синхронизации")
+                    lastLockWaitLogAt = now
+                }
+                delay(500)
+            }
+            lockAcquired = true
+            val since = repo.baseline().coerceAtLeast(1L)
+            logger.info("Начата $source проверка почты. Точка синхронизации: " + repo.historyId().ifBlank { since.toString() })
                 val labelId = repo.mcLabelId().ifBlank {
                     gmailRequest { fresh -> withContext(Dispatchers.IO) { gmail.ensureMcLabel(fresh) } }.also(repo::setMcLabelId)
                 }
@@ -672,11 +705,15 @@ class MainActivity : ComponentActivity() {
                 if (accepted > 0) playIncomingSound()
                 logger.add("Проверка Gmail завершена. Получено: $accepted; пропущено: $skipped; всего проверено: ${incoming.size}")
                 result = "Проверка завершена. Новых сообщений: $accepted"
+            } catch (e: CancellationException) {
+                result = "Проверка отменена"
+                logger.info("Проверка почты отменена")
+                throw e
             } catch (e: Exception) {
                 result = e.message ?: "Ошибка синхронизации"
                 logger.error("Ошибка синхронизации: ${e.javaClass.simpleName}: ${result.take(250)}")
             } finally {
-                repo.releaseSyncLock()
+                if (lockAcquired) repo.releaseSyncLock()
                 authChanged++
                 done(result)
             }
