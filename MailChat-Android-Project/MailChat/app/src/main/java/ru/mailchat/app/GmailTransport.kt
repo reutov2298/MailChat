@@ -318,6 +318,11 @@ class GmailTransport {
                                         embeddedMessageId = nestedHeader.optString("value").trim()
                                     }
                                 }
+                                if (embeddedMessageId.isBlank() && encodedPart.isNotBlank()) {
+                                    val embeddedRaw = decode(encodedPart)
+                                    embeddedMessageId = Regex("(?im)^Message-ID\\s*:\\s*(<[^>\\s]+>)")
+                                        .find(embeddedRaw)?.groupValues?.get(1).orEmpty()
+                                }
                             }
                             val nestedParts = part.optJSONArray("parts")
                             if (nestedParts != null) for (nestedIndex in 0 until nestedParts.length()) {
