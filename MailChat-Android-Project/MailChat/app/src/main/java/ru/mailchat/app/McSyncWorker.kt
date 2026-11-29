@@ -3,21 +3,22 @@ package ru.mailchat.app
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.AudioManager
-import android.media.RingtoneManager
-import android.media.ToneGenerator
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import kotlin.coroutines.resume
 
+/**
+ * Background notification probe. Full message import/decryption remains in MainActivity's
+ * existing sync path; this worker reads only Gmail History and selected message headers.
+ */
 class McSyncWorker(
     appContext: Context,
     params: WorkerParameters
@@ -28,30 +29,39 @@ class McSyncWorker(
         val repo = McRepository(applicationContext)
         val logger = McLogger(applicationContext)
         logger.onErrorLogged = { McDiagnosticsScheduler.scheduleImmediate(applicationContext) }
-        logger.info("Запущена фоновая автоматическая проверка почты")
         var lockAcquired = false
         return try {
-            if (!repo.acquireSyncLock()) return Result.success()
+            if (repo.isAppForeground()) {
+                logger.debug("Фоновая проверка уведомлений пропущена: MC уже на экране")
+                return Result.success()
+            }
+            if (!repo.acquireSyncLock()) {
+                logger.debug("Фоновая проверка уведомлений пропущена: штатная синхронизация уже выполняется")
+                return Result.success()
+            }
             lockAcquired = true
+
             var token = suspendCancellableCoroutine<String?> { continuation ->
                 auth.accessToken { access, _ ->
                     if (continuation.isActive) continuation.resume(access)
                 }
-            } ?: return Result.success()
+            } ?: run {
+                logger.debug("Фоновая проверка уведомлений пропущена: Google-аккаунт не подключён")
+                return Result.success()
+            }
 
             val gmail = GmailTransport().apply {
-                onRequestStarted = {
-                    if (repo.diagnosticClickEnabled()) playDiagnosticClick()
-                }
-                onServerRequest = { logger.server("Запрос Gmail API (фоновый): $it") }
+                onRequestStarted = { }
+                onServerRequest = { logger.server("Запрос Gmail API (лёгкая проверка): $it") }
                 onDiagnostic = { logger.debug(it) }
             }
+
             suspend fun <T> gmailCall(block: suspend (String) -> T): T {
                 return try {
                     block(token)
                 } catch (e: GmailTransport.GmailApiException) {
                     if (e.statusCode != 401) throw e
-                    logger.error("Фоновая синхронизация получила HTTP 401; принудительно обновляем токен")
+                    logger.warn("Лёгкая проверка получила HTTP 401; обновляем токен Google")
                     token = suspendCancellableCoroutine { continuation ->
                         auth.accessToken(forceRefresh = true) { access, _ ->
                             if (continuation.isActive) continuation.resume(access)
@@ -60,227 +70,93 @@ class McSyncWorker(
                     block(token)
                 }
             }
-            val since = repo.baseline().coerceAtLeast(1L)
-            val labelId = gmailCall { fresh -> withContext(Dispatchers.IO) {
-                repo.mcLabelId().ifBlank { gmail.ensureMcLabel(fresh).also(repo::setMcLabelId) }
-            } }
-            var nextHistoryId = ""
-            val historyIncoming = gmailCall { fresh ->
-                withContext(Dispatchers.IO) {
-                    val completedPending = repo.pendingHistoryIds().filter(repo::isProcessed)
-                    repo.removePendingHistoryIds(completedPending)
-                    val cursor = repo.historyId()
-                    if (cursor.isNotBlank()) {
-                        try {
-                            val changes = gmail.history(fresh, cursor)
-                            nextHistoryId = changes.historyId
-                            val plan = GmailHistorySyncPolicy.plan(changes.messageIds, changes.deletedMessageIds)
-                            plan.deletedIds.forEach { id ->
-                                logger.debug("Gmail History: подтверждено удаление письма; Gmail ID=$id")
-                                repo.markProcessed(id)
-                                repo.removePendingHistoryIds(listOf(id))
-                            }
-                            repo.addPendingHistoryIds(plan.idsToFetch)
-                            val pendingIds = repo.pendingHistoryIds()
-                                .filterNot(repo::isProcessed)
-                                .filter(repo::isPendingHistoryRetryDue)
-                            val fetched = gmail.getMessages(fresh, pendingIds)
-                            val fetchedIds = fetched.map { it.id }.toSet()
-                            val disappeared = GmailHistorySyncPolicy.confirmedNotFoundIds(pendingIds, fetchedIds)
-                            disappeared.forEach { id ->
-                                logger.debug("Gmail History: Gmail подтвердил отсутствие письма (HTTP 404); ID=$id")
-                                repo.markProcessed(id)
-                            }
-                            if (disappeared.isNotEmpty()) repo.removePendingHistoryIds(disappeared)
-                            logger.debug("Gmail History: запрошено ID=${pendingIds.size}; получено=${fetchedIds.size}; подтверждённо удалено=${disappeared.size}")
-                            val trashedIds = fetched.filter { it.trashed }.map { it.id }
-                            trashedIds.forEach { id ->
-                                logger.debug("Gmail: письмо уже находится в корзине TRASH; импорт пропущен; ID=$id")
-                                repo.markProcessed(id)
-                            }
-                            if (trashedIds.isNotEmpty()) repo.removePendingHistoryIds(trashedIds)
-                            fetched.filterNot { it.trashed }
-                        } catch (e: GmailTransport.GmailApiException) {
-                            if (e.statusCode != 404) throw e
-                            logger.error("Фоновая синхронизация: historyId устарел, выполняется восстановительная выборка")
-                            nextHistoryId = gmail.profile(fresh).historyId
-                            val recovered = gmail.list(fresh, "after:$since {in:inbox in:spam}", 50, repo.processedIds())
-                            repo.addPendingHistoryIds(recovered.map { it.id })
-                            recovered
-                        }
-                    } else {
-                        nextHistoryId = gmail.profile(fresh).historyId
-                        val recovered = gmail.list(fresh, "after:$since {in:inbox in:spam}", 50, repo.processedIds())
-                        repo.addPendingHistoryIds(recovered.map { it.id })
-                        recovered
+
+            var cursor = repo.notificationHistoryId()
+            if (cursor.isBlank()) {
+                cursor = repo.historyId()
+                if (cursor.isBlank()) {
+                    cursor = gmailCall { fresh ->
+                        withContext(Dispatchers.IO) { gmail.profile(fresh).historyId }
                     }
                 }
+                if (cursor.isNotBlank()) repo.setNotificationHistoryId(cursor)
+                logger.info("Установлена начальная точка лёгкой проверки Gmail; старые письма не уведомляются")
+                return Result.success()
             }
-            val recoveryIncoming = if (!repo.dsnRecoveryCompleted()) {
-                logger.info("Фоновая синхронизация: однократное восстановление уведомлений Gmail о недоставке за последние 30 дней")
-                gmailCall { fresh ->
-                    withContext(Dispatchers.IO) {
-                        gmail.list(
-                            fresh,
-                            "newer_than:30d {from:mailer-daemon from:postmaster}",
-                            50,
-                            emptySet()
-                        )
-                    }
-                }.also {
-                    repo.markDsnRecoveryCompleted()
-                    logger.info("Фоновое восстановление DSN завершено; найдено писем: ${it.size}")
+
+            val changes = try {
+                gmailCall { fresh -> withContext(Dispatchers.IO) { gmail.history(fresh, cursor) } }
+            } catch (e: GmailTransport.GmailApiException) {
+                if (e.statusCode != 404) throw e
+                val recoveredCursor = gmailCall { fresh ->
+                    withContext(Dispatchers.IO) { gmail.profile(fresh).historyId }
                 }
-            } else emptyList()
-            val incoming = (historyIncoming + recoveryIncoming).distinctBy { it.id }
-            suspend fun labelIncomingOrAcceptDeletion(messageId: String): String? {
-                return try {
-                    withContext(Dispatchers.IO) {
-                        gmailCall { fresh -> gmail.labelIncoming(fresh, messageId, labelId) }
+                repo.setNotificationHistoryId(recoveredCursor)
+                logger.warn("Лёгкая проверка: notification historyId истёк; точка восстановлена без уведомлений о старых письмах")
+                return Result.success()
+            }
+
+            var notificationCount = 0
+            val ownEmail = repo.myEmail().trim().lowercase()
+            val knownContacts = repo.chats().map { it.email.trim().lowercase() }.toSet()
+
+            for (gmailId in changes.messageIds.distinct()) {
+                if (repo.isNotificationSeen(gmailId)) continue
+
+                val metadata = try {
+                    gmailCall { fresh ->
+                        withContext(Dispatchers.IO) { gmail.getMessageMetadata(fresh, gmailId) }
                     }
                 } catch (e: GmailTransport.GmailApiException) {
-                    if (!GmailHistorySyncPolicy.isConfirmedDeletionStatus(e.statusCode)) throw e
-                    logger.debug("Gmail: письмо удалено до установки метки MC; локальная копия сохранена; ID=$messageId")
-                    null
-                }
-            }
-
-            var accepted = 0
-            var chats = repo.chats().toMutableList()
-
-            for (mail in incoming) {
-                if (repo.isProcessed(mail.id) && !mail.isDeliveryStatusNotification) {
-                    repo.removePendingHistoryIds(listOf(mail.id))
-                    continue
-                }
-                if (mail.isDeliveryStatusNotification) {
-                    val failure = DeliveryFailureProcessor.parse(
-                        mail.deliveryStatusText,
-                        mail.embeddedMessageId
-                    )
-                    if (failure != null && DeliveryFailureProcessor.isNonexistentRecipient(failure)) {
-                        val reason = "Адрес электронной почты не существует. Проверьте правильность адреса получателя."
-                        val updated = repo.recordUnknownRecipientFailure(
-                            failure.originalMessageId,
-                            failure.recipient,
-                            reason,
-                            mail.id
-                        )
-                        if (updated) {
-                            logger.error("Подтверждена недоставка на несуществующий адрес: ${failure.recipient}; исходный RFC Message-ID сопоставлен")
-                            chats = repo.chats().toMutableList()
-                        } else {
-                            logger.debug("Фоновый DSN не сопоставлен однозначно; локальные сообщения не изменены. Gmail ID=${mail.id}")
-                        }
-                    } else {
-                        logger.debug("Фоновый DSN обработан без изменения статуса MC: не подтверждён несуществующий адрес")
-                    }
-                    repo.markProcessed(mail.id)
-                    repo.removePendingHistoryIds(listOf(mail.id))
-                    continue
-                }
-                val verification = McProtocol.verifyDetailed(mail, repo.myEmail())
-                verification.diagnostics.forEach { logger.debug(it) }
-                val parsed = verification.parsed
-                if (parsed == null) {
-                    if (McProtocol.isMcCandidate(mail)) {
-                        val reason = verification.reason ?: "Сообщение MC не прошло проверку"
-                        val diagnostic = buildList {
-                            add("Gmail ID: ${mail.id}")
-                            add("MIME: ${mail.mimeTypes.joinToString(",")}")
-                            add("Количество заголовков: ${mail.headers.size}")
-                            add("Размер тела письма: ${mail.body.toByteArray(Charsets.UTF_8).size} байт")
-                            addAll(verification.diagnostics)
-                        }.joinToString("\n")
-                        repo.recordRejectedIncoming(
-                            McProtocol.senderAddress(mail), mail.id, verification.errorCode, reason, diagnostic
-                        )
-                        chats = repo.chats().toMutableList()
-                        logger.error("Фоновое сообщение MC отклонено и помещено в карантин. Gmail ID: ${mail.id}; код: ${verification.errorCode}; причина: $reason")
+                    if (e.statusCode == 404) {
+                        repo.markNotificationSeen(gmailId)
                         continue
                     }
-                    repo.markProcessed(mail.id)
-                    repo.removePendingHistoryIds(listOf(mail.id))
-                    continue
+                    throw e
                 }
-                logger.info("Фоновая проверка: подпись подтверждена. MC messageId: ${parsed.messageId}")
-                val message = McMessage(
-                    id = parsed.messageId,
-                    chatId = parsed.chatId,
-                    sender = parsed.sender,
-                    recipient = parsed.recipient,
-                    text = parsed.text,
-                    timestamp = parsed.timestamp,
-                    incoming = true,
-                    state = DeliveryState.DELIVERED,
-                    recoveredFromSpam = mail.spam,
-                    sequence = parsed.sequence,
-                    version = parsed.messageVersion,
-                    deleted = parsed.messageType == "delete"
-                )
-                val index = chats.indexOfFirst { it.email.equals(parsed.sender, true) }
-                val existingIndex = if (index >= 0) chats[index].messages.indexOfFirst { it.id == parsed.messageId } else -1
-                if (existingIndex >= 0) {
-                    val existing = chats[index].messages[existingIndex]
-                    if (parsed.messageVersion <= existing.version) {
-                        repo.saveGmailThread(repo.myEmail(), parsed.sender, mail.threadId, mail.headers["message-id"])
-                        labelIncomingOrAcceptDeletion(mail.id)?.let(repo::setMcLabelId)
-                        repo.markProcessed(mail.id)
-                        repo.removePendingHistoryIds(listOf(mail.id))
-                        continue
-                    }
-                    val updatedMessages = chats[index].messages.toMutableList()
-                    updatedMessages[existingIndex] = existing.copy(
-                        text = if (parsed.messageType == "delete") "" else parsed.text,
-                        timestamp = if (parsed.messageType == "edit") System.currentTimeMillis() / 1000L else existing.timestamp,
-                        version = parsed.messageVersion,
-                        sequence = parsed.sequence,
-                        deleted = parsed.messageType == "delete"
-                    )
-                    chats[index] = chats[index].copy(messages = repo.orderedMessages(updatedMessages))
-                } else if (index >= 0) {
-                    chats[index] = chats[index].copy(
-                        title = if (!chats[index].nameManuallySet && mail.senderName.isNotBlank()) mail.senderName else chats[index].title,
-                        senderName = mail.senderName.takeIf { it.isNotBlank() } ?: chats[index].senderName,
-                        messages = repo.orderedMessages(chats[index].messages + message)
-                    )
-                } else {
-                    chats.add(McChat(parsed.sender, title = mail.senderName.ifBlank { parsed.sender }, messages = listOf(message), senderName = mail.senderName.takeIf { it.isNotBlank() }))
-                }
-                repo.save(chats)
-                repo.saveGmailThread(repo.myEmail(), parsed.sender, mail.threadId, mail.headers["message-id"])
-                labelIncomingOrAcceptDeletion(mail.id)?.let(repo::setMcLabelId)
-                repo.markProcessed(mail.id)
-                repo.removePendingHistoryIds(listOf(mail.id))
-                accepted++
+
+                val headers = metadata.headers
+                val senderFromHeader = extractEmailAddress(metadata.from).lowercase()
+                val protocolSender = extractEmailAddress(headers["x-mc-sender"].orEmpty()).lowercase()
+                val recipient = extractEmailAddress(headers["x-mc-recipient"].orEmpty()).lowercase()
+                val protocol = headers["x-mc-protocol"].orEmpty()
+                val messageId = headers["x-mc-message-id"].orEmpty()
+                val hasSignature = headers["x-mc-signature"].orEmpty().isNotBlank()
+                val hasPublicKey = headers["x-mc-public-key"].orEmpty().isNotBlank()
+
+                // Headers are only a preliminary signal. Require sender/header agreement,
+                // the current mailbox as recipient, a known contact, and signature fields.
+                // Full cryptographic verification still happens in the normal sync path.
+                val isMcCandidate = !metadata.trashed &&
+                    protocol in setOf("2", "3") &&
+                    messageId.isNotBlank() &&
+                    senderFromHeader.isNotBlank() &&
+                    senderFromHeader == protocolSender &&
+                    recipient == ownEmail &&
+                    senderFromHeader in knownContacts &&
+                    hasSignature && hasPublicKey
+
+                if (isMcCandidate) notificationCount++
+                repo.markNotificationSeen(gmailId)
             }
 
-            val unresolvedHistoryIds = GmailHistorySyncPolicy.unresolvedIds(
-                repo.pendingHistoryIds(), repo.processedIds()
-            )
-            if (unresolvedHistoryIds.isNotEmpty()) {
-                logger.error("Gmail History: cursor не продвигается; необработанные ID=${unresolvedHistoryIds.size}; примеры=${unresolvedHistoryIds.take(5).joinToString()}")
-                throw IllegalStateException("Остались необработанные Gmail ID: ${unresolvedHistoryIds.size}; History cursor не продвинут")
-            }
-            if (nextHistoryId.isNotBlank()) repo.setHistoryId(nextHistoryId)
-            if (accepted > 0) showIncomingNotification(accepted)
-            logger.info("Фоновая проверка завершена. Новых сообщений: $accepted; History cursor сохранён")
+            if (notificationCount > 0) showIncomingNotification(notificationCount)
+            if (changes.historyId.isNotBlank()) repo.setNotificationHistoryId(changes.historyId)
+            logger.info("Лёгкая проверка завершена. Изменений=${changes.messageIds.size}; кандидатов MC=$notificationCount; тело писем не загружалось")
             Result.success()
         } catch (e: Exception) {
-            logger.error("Ошибка фоновой проверки: ${e.javaClass.simpleName}: ${e.message.orEmpty().take(200)}")
+            logger.error("Ошибка лёгкой фоновой проверки: ${e.javaClass.simpleName}: ${e.message.orEmpty().take(200)}")
             Result.retry()
         } finally {
             if (lockAcquired) repo.releaseSyncLock()
             auth.close()
+            McSyncScheduler.scheduleNext(applicationContext)
         }
     }
 
-    private fun playDiagnosticClick() {
-        runCatching {
-            val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 18)
-            tone.startTone(ToneGenerator.TONE_PROP_BEEP, 55)
-            Handler(Looper.getMainLooper()).postDelayed({ tone.release() }, 150)
-        }
+    private fun extractEmailAddress(value: String): String {
+        val bracketed = Regex("<([^>]+)>").find(value)?.groupValues?.getOrNull(1)
+        return (bracketed ?: value).trim().trim('"', 39.toChar()).substringBefore(',').trim()
     }
 
     private fun showIncomingNotification(count: Int) {
@@ -293,12 +169,6 @@ class McSyncWorker(
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
                 description = "Уведомления о новых сообщениях MC"
-                setSound(
-                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
-                    android.media.AudioAttributes.Builder()
-                        .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION)
-                        .build()
-                )
             }
             manager.createNotificationChannel(channel)
         }
@@ -306,14 +176,20 @@ class McSyncWorker(
             applicationContext.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
 
-        val notification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            android.app.Notification.Builder(applicationContext, channelId)
-        } else {
-            @Suppress("DEPRECATION")
-            android.app.Notification.Builder(applicationContext)
-        }.setSmallIcon(android.R.drawable.stat_notify_chat)
+        val openApp = Intent(applicationContext, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            applicationContext,
+            1001,
+            openApp,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = android.app.Notification.Builder(applicationContext, channelId)
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setContentTitle("MC")
-            .setContentText(if (count == 1) "Новое входящее сообщение" else "Новых сообщений: $count")
+            .setContentText(if (count == 1) "Новое сообщение" else "Новых сообщений: $count")
+            .setContentIntent(pendingIntent)
             .setAutoCancel(true)
             .build()
         manager.notify(1001, notification)
