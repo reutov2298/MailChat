@@ -1300,7 +1300,7 @@ class MainActivity : ComponentActivity() {
                                             )
                                             Spacer(Modifier.width(10.dp))
                                             Column(
-                                                Modifier.weight(1f).height(listTextAreaHeight).padding(end = 8.dp),
+                                                Modifier.weight(1f).heightIn(min = listTextAreaHeight).padding(end = 8.dp),
                                                 verticalArrangement = Arrangement.Top
                                             ) {
                                                 Text(
