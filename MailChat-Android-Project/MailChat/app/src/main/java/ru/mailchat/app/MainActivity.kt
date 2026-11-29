@@ -75,6 +75,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
@@ -163,6 +164,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var repo: McRepository
     private lateinit var logger: McLogger
     private lateinit var identity: McIdentity
+    private lateinit var diagnostics: McDiagnostics
     private val gmail = GmailTransport()
     private var token: String? = null
     private var accountEmail: String = ""
@@ -185,7 +187,7 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = false
         }
         Security.setProperty("crypto.policy", "unlimited")
-        auth = McAuth(this); repo = McRepository(this); logger = McLogger(this); identity = McIdentity(this)
+        auth = McAuth(this); repo = McRepository(this); logger = McLogger(this); identity = McIdentity(this); diagnostics = McDiagnostics(this)
         gmail.onRequestStarted = { if (repo.diagnosticClickEnabled()) playDiagnosticClick() }
         gmail.onServerRequest = { logger.server("Запрос Gmail API: $it") }
         gmail.onDiagnostic = { logger.debug(it) }
@@ -674,6 +676,10 @@ class MainActivity : ComponentActivity() {
         var status by remember { mutableStateOf("") }
         var logText by remember { mutableStateOf(logger.read()) }
         var logSize by remember { mutableLongStateOf(logger.sizeBytes()) }
+        var githubTokenInput by remember { mutableStateOf("") }
+        var diagnosticsStatus by remember { mutableStateOf("") }
+        var uploadingLogs by remember { mutableStateOf(false) }
+        var connectingGithub by remember { mutableStateOf(false) }
         var openSeconds by remember { mutableStateOf(repo.openIntervalSeconds().toString()) }
         var minimizedSeconds by remember { mutableStateOf(repo.minimizedIntervalSeconds().toString()) }
         var closedSeconds by remember { mutableStateOf(repo.closedIntervalSeconds().toString()) }
@@ -873,6 +879,28 @@ class MainActivity : ComponentActivity() {
                                 logSize = logger.sizeBytes()
                             }) { Text("Очистить лог") }
                         }
+                        Button(
+                            onClick = {
+                                lifecycleScope.launch {
+                                    uploadingLogs = true
+                                    diagnosticsStatus = "Отправляем журнал в GitHub..."
+                                    try {
+                                        diagnosticsStatus = diagnostics.upload(logText, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+                                        logger.info("Диагностический журнал отправлен в GitHub")
+                                    } catch (e: Exception) {
+                                        diagnosticsStatus = "Ошибка отправки: ${e.message ?: e.javaClass.simpleName}"
+                                        logger.error("Ошибка отправки диагностического журнала: ${e.javaClass.simpleName}")
+                                    } finally {
+                                        uploadingLogs = false
+                                        logText = logger.read()
+                                        logSize = logger.sizeBytes()
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = diagnostics.isConnected() && !uploadingLogs && logText.isNotBlank()
+                        ) { Text(if (uploadingLogs) "Отправка..." else "Отправить журнал в GitHub") }
+                        if (diagnosticsStatus.isNotBlank()) Text(diagnosticsStatus, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         LazyColumn(
                             state = logListState,
                             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -974,6 +1002,54 @@ class MainActivity : ComponentActivity() {
                                 MainSettingsSection.LOGGING -> {
                                     Text("Логирование", fontWeight = FontWeight.Bold)
                                     Button(onClick = { logs = true; logText = logger.read(); logSize = logger.sizeBytes() }) { Text("Открыть журнал") }
+                                    HorizontalDivider()
+                                    Text("Диагностика GitHub", fontWeight = FontWeight.Bold)
+                                    Text(if (diagnostics.isConnected()) "GitHub подключён для этой установки" else "GitHub не подключён")
+                                    Text("ID установки: ${diagnostics.installationId}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (diagnostics.isConnected()) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                diagnostics.disconnect()
+                                                diagnosticsStatus = "GitHub отключён на этой установке"
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) { Text("Отключить GitHub") }
+                                    } else {
+                                        OutlinedTextField(
+                                            value = githubTokenInput,
+                                            onValueChange = { githubTokenInput = it.trim() },
+                                            label = { Text("GitHub Personal Access Token") },
+                                            visualTransformation = PasswordVisualTransformation(),
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Button(
+                                            onClick = {
+                                                lifecycleScope.launch {
+                                                    connectingGithub = true
+                                                    diagnosticsStatus = "Проверяем доступ к MailChat-Diagnostics..."
+                                                    try {
+                                                        diagnostics.connect(githubTokenInput)
+                                                        githubTokenInput = ""
+                                                        diagnosticsStatus = "GitHub подключён. Токен сохранён зашифрованно для этой установки."
+                                                        logger.info("GitHub diagnostics connected")
+                                                    } catch (e: Exception) {
+                                                        diagnosticsStatus = e.message ?: "Не удалось подключить GitHub"
+                                                    } finally {
+                                                        connectingGithub = false
+                                                    }
+                                                }
+                                            },
+                                            enabled = githubTokenInput.isNotBlank() && !connectingGithub,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) { Text(if (connectingGithub) "Проверка..." else "Подключить GitHub") }
+                                    }
+                                    if (diagnosticsStatus.isNotBlank()) Text(diagnosticsStatus, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(
+                                        "Токен с правом Contents: Read and write только для MailChat-Diagnostics. Подключение настраивается отдельно в каждом клоне.",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                     HorizontalDivider()
                                 }
                             }
