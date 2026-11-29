@@ -135,6 +135,32 @@ class McSyncWorker(
                     repo.removePendingHistoryIds(listOf(mail.id))
                     continue
                 }
+                if (mail.isDeliveryStatusNotification) {
+                    val failure = DeliveryFailureProcessor.parse(
+                        mail.deliveryStatusText,
+                        mail.embeddedMessageId
+                    )
+                    if (failure != null && DeliveryFailureProcessor.isNonexistentRecipient(failure)) {
+                        val reason = "Адрес электронной почты не существует. Проверьте правильность адреса получателя."
+                        val updated = repo.recordUnknownRecipientFailure(
+                            failure.originalMessageId,
+                            failure.recipient,
+                            reason,
+                            mail.id
+                        )
+                        if (updated) {
+                            logger.error("Подтверждена недоставка на несуществующий адрес: ${failure.recipient}; исходный RFC Message-ID сопоставлен")
+                            chats = repo.chats().toMutableList()
+                        } else {
+                            logger.debug("Фоновый DSN не сопоставлен однозначно; локальные сообщения не изменены. Gmail ID=${mail.id}")
+                        }
+                    } else {
+                        logger.debug("Фоновый DSN обработан без изменения статуса MC: не подтверждён несуществующий адрес")
+                    }
+                    repo.markProcessed(mail.id)
+                    repo.removePendingHistoryIds(listOf(mail.id))
+                    continue
+                }
                 val verification = McProtocol.verifyDetailed(mail, repo.myEmail())
                 verification.diagnostics.forEach { logger.debug(it) }
                 val parsed = verification.parsed
