@@ -459,8 +459,17 @@ class McRepository(context: Context) {
             }
             root.put(JSONObject().put("email", c.email).put("title", c.title).put("nameManuallySet", c.nameManuallySet).put("senderName", c.senderName).put("avatarUrl", c.avatarUrl).put("messages", messages))
         }
+        // Keep read markers only for messages that still exist in the local chat database.
+        val existingReadKeys = chats.flatMap { chat ->
+            chat.messages.map { message -> readMessageKey(chat.email, message.id) }
+        }.toSet()
+        val readIds = prefs.getStringSet("read_message_ids", emptySet()).orEmpty()
+            .filter { it in existingReadKeys }.toSet()
         // Incoming messages must be durably stored before their Gmail IDs are acknowledged.
-        check(prefs.edit().putString("chats", root.toString()).commit()) {
+        check(prefs.edit()
+            .putString("chats", root.toString())
+            .putStringSet("read_message_ids", readIds)
+            .commit()) {
             "Не удалось надёжно сохранить локальную базу MC"
         }
     }
@@ -490,6 +499,39 @@ class McRepository(context: Context) {
 
     fun orderedMessages(messages: List<McMessage>): List<McMessage> =
         messages.sortedWith(compareBy<McMessage> { it.orderTimestamp }.thenBy { it.sequence }.thenBy { it.id })
+
+    private fun readMessageKey(chatEmail: String, messageId: String): String =
+        "${chatEmail.trim().lowercase()}|$messageId"
+
+    /** Number of incoming, non-deleted messages not yet read in this conversation. */
+    fun unreadCount(chatEmail: String): Int {
+        val chat = chats().firstOrNull { it.email.equals(chatEmail.trim(), true) } ?: return 0
+        val readIds = prefs.getStringSet("read_message_ids", emptySet()).orEmpty()
+        return chat.messages.count { message ->
+            message.incoming &&
+                !message.deleted &&
+                !message.isProcessingError &&
+                readMessageKey(chat.email, message.id) !in readIds
+        }
+    }
+
+    /**
+     * Mark all currently stored incoming messages in a conversation as read.
+     * Message IDs make this idempotent and prevent duplicate syncs from changing the count.
+     */
+    fun markChatRead(chatEmail: String): Boolean {
+        val chat = chats().firstOrNull { it.email.equals(chatEmail.trim(), true) } ?: return false
+        val readIds = prefs.getStringSet("read_message_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
+        val before = readIds.size
+        chat.messages
+            .filter { it.incoming && !it.deleted && !it.isProcessingError }
+            .forEach { readIds.add(readMessageKey(chat.email, it.id)) }
+        if (readIds.size == before) return false
+        check(prefs.edit().putStringSet("read_message_ids", readIds).commit()) {
+            "Не удалось сохранить статус прочтения сообщений"
+        }
+        return true
+    }
 
     fun lastChat(): String = prefs.getString("last_chat", "").orEmpty()
 
