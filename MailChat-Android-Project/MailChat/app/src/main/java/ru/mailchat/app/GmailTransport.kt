@@ -303,14 +303,27 @@ class GmailTransport {
                         collectMimeTypes(payload)
                         val deliveryStatusParts = mutableListOf<String>()
                         var embeddedMessageId = ""
-                        fun collectDeliveryMetadata(part: JSONObject?) {
+                        fun collectDeliveryMetadata(part: JSONObject?, insideOriginalMessage: Boolean = false) {
                             if (part == null) return
                             val mimeType = part.optString("mimeType")
                             val encodedPart = part.optJSONObject("body")?.optString("data").orEmpty()
-                            if (mimeType.equals("message/delivery-status", true) && encodedPart.isNotBlank()) {
-                                decode(encodedPart).takeIf { it.isNotBlank() }?.let(deliveryStatusParts::add)
+                            val isOriginalPart = insideOriginalMessage || mimeType.equals("message/rfc822", true)
+
+                            if (mimeType.equals("message/delivery-status", true)) {
+                                if (encodedPart.isNotBlank()) {
+                                    decode(encodedPart).takeIf { it.isNotBlank() }?.let(deliveryStatusParts::add)
+                                }
+                                val reportParts = part.optJSONArray("parts")
+                                if (reportParts != null) for (i in 0 until reportParts.length()) {
+                                    val child = reportParts.optJSONObject(i) ?: continue
+                                    val childData = child.optJSONObject("body")?.optString("data").orEmpty()
+                                    if (child.optString("mimeType").startsWith("text/", true) && childData.isNotBlank()) {
+                                        decode(childData).takeIf { it.isNotBlank() }?.let(deliveryStatusParts::add)
+                                    }
+                                }
                             }
-                            if (mimeType.equals("message/rfc822", true)) {
+
+                            if (isOriginalPart && embeddedMessageId.isBlank()) {
                                 val nestedHeaders = part.optJSONArray("headers")
                                 if (nestedHeaders != null) for (headerIndex in 0 until nestedHeaders.length()) {
                                     val nestedHeader = nestedHeaders.optJSONObject(headerIndex) ?: continue
@@ -324,9 +337,10 @@ class GmailTransport {
                                         .find(embeddedRaw)?.groupValues?.get(1).orEmpty()
                                 }
                             }
+
                             val nestedParts = part.optJSONArray("parts")
                             if (nestedParts != null) for (nestedIndex in 0 until nestedParts.length()) {
-                                collectDeliveryMetadata(nestedParts.optJSONObject(nestedIndex))
+                                collectDeliveryMetadata(nestedParts.optJSONObject(nestedIndex), isOriginalPart)
                             }
                         }
                         collectDeliveryMetadata(payload)
@@ -342,13 +356,30 @@ class GmailTransport {
                         val labelIds = (0 until (labels?.length() ?: 0)).map { labels!!.optString(it) }
                         val spam = "SPAM" in labelIds
                         val trashed = GmailHistorySyncPolicy.hasTrashLabel(labelIds)
+                        val humanReadableBody = extractBody(payload)
+                        val contentType = headerMap["content-type"].orEmpty()
+                        val structuredDsn = mimeTypes.any { it.equals("message/delivery-status", true) } ||
+                            (mimeTypes.any { it.equals("multipart/report", true) } &&
+                                contentType.contains("report-type=delivery-status", true))
+                        val bounceSender = from.contains("mailer-daemon", true) ||
+                            from.contains("postmaster", true)
+                        val bounceSubject = Regex(
+                            "(?i)(delivery status notification|undeliverable|delivery failure|returned mail|failure notice|mail delivery failed)"
+                        ).containsMatchIn(decodeEncodedWords(subject))
+                        val isDsn = structuredDsn || (bounceSender && bounceSubject)
+                        val reportText = deliveryStatusParts.joinToString("\n\n")
+                            .ifBlank { humanReadableBody }
+                        if (isDsn) {
+                            onDiagnostic?.invoke(
+                                "Gmail DSN candidate: id=${j.optString("id")}; structured=$structuredDsn; " +
+                                    "sender=${from.take(120)}; subject=${subject.take(160)}; " +
+                                    "mime=${mimeTypes.joinToString(",")}; reportBytes=${reportText.toByteArray(StandardCharsets.UTF_8).size}"
+                            )
+                        }
                         batchResult += RemoteMessage(j.optString("id"), j.optString("threadId"), from, to, subject,
-                            extractBody(payload), j.optString("internalDate").toLongOrNull() ?: 0L, spam, headerMap,
+                            humanReadableBody, j.optString("internalDate").toLongOrNull() ?: 0L, spam, headerMap,
                             parseSenderDisplayName(from), mimeTypes, trashed,
-                            deliveryStatusParts.joinToString("\n\n"), embeddedMessageId,
-                            mimeTypes.any { it.equals("message/delivery-status", true) } ||
-                                (mimeTypes.any { it.equals("multipart/report", true) } &&
-                                    headerMap["content-type"].orEmpty().contains("report-type=delivery-status", true)))
+                            reportText, embeddedMessageId, isDsn)
                     }
                     val returnedIds = batchResult.map { it.id }
                     if (returnedIds.size != returnedIds.distinct().size || returnedIds.any { it !in batchIds }) {
