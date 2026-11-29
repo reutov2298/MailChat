@@ -68,6 +68,41 @@ class McRepository(context: Context) {
         }
     }
 
+    /** Independent cursor for lightweight notification discovery; never advances the full-sync cursor. */
+    fun notificationHistoryId(): String =
+        prefs.getString(mailboxKey("notification_history_id"), "").orEmpty()
+
+    fun setNotificationHistoryId(value: String) {
+        if (value.isNotBlank()) check(
+            prefs.edit().putString(mailboxKey("notification_history_id"), value).commit()
+        ) { "Не удалось сохранить Gmail notification History cursor" }
+    }
+
+    /** Durable deduplication for messages already surfaced as local notifications. */
+    fun isNotificationSeen(gmailMessageId: String): Boolean =
+        notificationSeenIds().contains(gmailMessageId)
+
+    fun markNotificationSeen(gmailMessageId: String) {
+        if (gmailMessageId.isBlank()) return
+        val key = mailboxKey("notification_seen_ids")
+        val ids = notificationSeenIds().toMutableSet()
+        if (!ids.add(gmailMessageId)) return
+        // Keep a bounded recent window to prevent unbounded SharedPreferences growth.
+        val bounded = ids.toList().takeLast(2000).toSet()
+        check(prefs.edit().putStringSet(key, bounded).commit()) {
+            "Не удалось сохранить дедупликацию локальных уведомлений"
+        }
+    }
+
+    private fun notificationSeenIds(): Set<String> =
+        prefs.getStringSet(mailboxKey("notification_seen_ids"), emptySet())?.toSet().orEmpty()
+
+    fun setAppForeground(value: Boolean) {
+        prefs.edit().putBoolean("app_foreground", value).commit()
+    }
+
+    fun isAppForeground(): Boolean = prefs.getBoolean("app_foreground", false)
+
     // Durable per-mailbox queue: a History ID remains pending until it is processed
     // or Gmail confirms that the message has already disappeared (HTTP 404).
     private fun pendingRetryState(): JSONObject =
