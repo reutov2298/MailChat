@@ -1315,7 +1315,7 @@ class MainActivity : ComponentActivity() {
                                                     fontSize = 11.sp,
                                                     maxLines = 1
                                                 )
-                                                val unreadCount = repo.unreadCount(chat.email)
+                                                val unreadCount = repo.unreadCount(chat)
                                                 if (unreadCount > 0) {
                                                     Box(
                                                         modifier = Modifier.padding(top = 4.dp)
