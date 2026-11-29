@@ -400,7 +400,7 @@ class MainActivity : ComponentActivity() {
                     gmailRequest { fresh -> withContext(Dispatchers.IO) { gmail.ensureMcLabel(fresh) } }.also(repo::setMcLabelId)
                 }
                 logger.add("Получение изменений Gmail через History API")
-                val incoming = gmailRequest { fresh ->
+                val historyIncoming = gmailRequest { fresh ->
                     withContext(Dispatchers.IO) {
                         val completedPending = repo.pendingHistoryIds().filter(repo::isProcessed)
                         repo.removePendingHistoryIds(completedPending)
@@ -452,6 +452,23 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+                val recoveryIncoming = if (!repo.dsnRecoveryCompleted()) {
+                    logger.info("Выполняется однократное восстановление уведомлений Gmail о недоставке за последние 30 дней")
+                    gmailRequest { fresh ->
+                        withContext(Dispatchers.IO) {
+                            gmail.list(
+                                fresh,
+                                "newer_than:30d {from:mailer-daemon from:postmaster}",
+                                50,
+                                emptySet()
+                            )
+                        }
+                    }.also {
+                        repo.markDsnRecoveryCompleted()
+                        logger.info("Однократная выборка уведомлений о недоставке завершена; найдено писем: ${it.size}")
+                    }
+                } else emptyList()
+                val incoming = (historyIncoming + recoveryIncoming).distinctBy { it.id }
                 suspend fun labelIncomingOrAcceptDeletion(messageId: String): String? {
                     return try {
                         withContext(Dispatchers.IO) {
@@ -470,7 +487,7 @@ class MainActivity : ComponentActivity() {
                 var skipped = 0
 
                 for (mail in incoming) {
-                    if (repo.isProcessed(mail.id)) {
+                    if (repo.isProcessed(mail.id) && !mail.isDeliveryStatusNotification) {
                         repo.removePendingHistoryIds(listOf(mail.id))
                         skipped++
                         continue
