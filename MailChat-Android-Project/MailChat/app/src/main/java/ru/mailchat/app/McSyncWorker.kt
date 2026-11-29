@@ -64,7 +64,7 @@ class McSyncWorker(
                 repo.mcLabelId().ifBlank { gmail.ensureMcLabel(fresh).also(repo::setMcLabelId) }
             } }
             var nextHistoryId = ""
-            val incoming = gmailCall { fresh ->
+            val historyIncoming = gmailCall { fresh ->
                 withContext(Dispatchers.IO) {
                     val completedPending = repo.pendingHistoryIds().filter(repo::isProcessed)
                     repo.removePendingHistoryIds(completedPending)
@@ -115,6 +115,23 @@ class McSyncWorker(
                     }
                 }
             }
+            val recoveryIncoming = if (!repo.dsnRecoveryCompleted()) {
+                logger.info("Фоновая синхронизация: однократное восстановление уведомлений Gmail о недоставке за последние 30 дней")
+                gmailCall { fresh ->
+                    withContext(Dispatchers.IO) {
+                        gmail.list(
+                            fresh,
+                            "newer_than:30d {from:mailer-daemon from:postmaster}",
+                            50,
+                            emptySet()
+                        )
+                    }
+                }.also {
+                    repo.markDsnRecoveryCompleted()
+                    logger.info("Фоновое восстановление DSN завершено; найдено писем: ${it.size}")
+                }
+            } else emptyList()
+            val incoming = (historyIncoming + recoveryIncoming).distinctBy { it.id }
             suspend fun labelIncomingOrAcceptDeletion(messageId: String): String? {
                 return try {
                     withContext(Dispatchers.IO) {
@@ -131,7 +148,7 @@ class McSyncWorker(
             var chats = repo.chats().toMutableList()
 
             for (mail in incoming) {
-                if (repo.isProcessed(mail.id)) {
+                if (repo.isProcessed(mail.id) && !mail.isDeliveryStatusNotification) {
                     repo.removePendingHistoryIds(listOf(mail.id))
                     continue
                 }
