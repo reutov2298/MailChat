@@ -108,10 +108,7 @@ class McSyncWorker(
                         withContext(Dispatchers.IO) { gmail.getMessageMetadata(fresh, gmailId) }
                     }
                 } catch (e: GmailTransport.GmailApiException) {
-                    if (e.statusCode == 404) {
-                        repo.markNotificationSeen(gmailId)
-                        continue
-                    }
+                    if (e.statusCode == 404) continue
                     throw e
                 }
 
@@ -138,8 +135,10 @@ class McSyncWorker(
                     senderFromHeader in knownContacts &&
                     hasSignature && hasPublicKey
 
-                if (isMcCandidate) notificationCount++
-                repo.markNotificationSeen(gmailId)
+                if (isMcCandidate) {
+                    repo.markNotificationSeen(gmailId)
+                    notificationCount++
+                }
             }
 
             if (notificationCount > 0) showIncomingNotification(notificationCount)
