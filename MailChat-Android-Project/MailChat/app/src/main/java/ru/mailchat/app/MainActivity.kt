@@ -1282,6 +1282,12 @@ class MainActivity : ComponentActivity() {
                                         colors = CardDefaults.cardColors(containerColor = Color.Transparent),
                                         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                                     ) {
+                                        val listTitleLineHeight = (chatMessageFontSizeSp * 1.125f).sp
+                                        val listPreviewFontSize = (chatMessageFontSizeSp - 2).coerceAtLeast(1)
+                                        val listPreviewLineHeight = (listPreviewFontSize * 1.125f).sp
+                                        val listTextAreaHeight = with(LocalDensity.current) {
+                                            listTitleLineHeight.toDp() + listPreviewLineHeight.toDp() * 2
+                                        }
                                         Row(
                                             Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp),
                                             verticalAlignment = Alignment.CenterVertically
@@ -1289,19 +1295,19 @@ class MainActivity : ComponentActivity() {
                                             HeaderAvatar(
                                                 chat.avatarUrl,
                                                 chat.senderName?.takeIf { it.isNotBlank() } ?: chat.title,
-                                                size = 44.dp,
+                                                size = listTextAreaHeight,
                                                 endPadding = 0.dp
                                             )
                                             Spacer(Modifier.width(10.dp))
                                             Column(
-                                                Modifier.weight(1f).fillMaxWidth().height(44.dp).padding(end = 8.dp),
+                                                Modifier.weight(1f).height(listTextAreaHeight).padding(end = 8.dp),
                                                 verticalArrangement = Arrangement.Top
                                             ) {
                                                 Text(
                                                     chat.title,
                                                     fontWeight = FontWeight.SemiBold,
                                                     fontSize = chatMessageFontSizeSp.sp,
-                                                    lineHeight = (chatMessageFontSizeSp * 1.125f).sp,
+                                                    lineHeight = listTitleLineHeight,
                                                     color = Color(0xFFF1F5F9),
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
@@ -1310,14 +1316,16 @@ class MainActivity : ComponentActivity() {
                                                     chat.messages.lastOrNull()?.text ?: "",
                                                     modifier = Modifier.fillMaxWidth(),
                                                     color = Color(0xFF9EADBC).copy(alpha = 0.85f),
+                                                    fontWeight = FontWeight.Normal,
+                                                    fontSize = listPreviewFontSize.sp,
+                                                    lineHeight = listPreviewLineHeight,
+                                                    minLines = 2,
                                                     maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    fontSize = 10.sp,
-                                                    lineHeight = 11.sp
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                             }
                                             Column(
-                                                modifier = Modifier.widthIn(min = 40.dp),
+                                                modifier = Modifier.widthIn(min = 40.dp).height(listTextAreaHeight),
                                                 horizontalAlignment = Alignment.End
                                             ) {
                                                 Text(
@@ -1326,23 +1334,16 @@ class MainActivity : ComponentActivity() {
                                                     fontSize = 11.sp,
                                                     maxLines = 1
                                                 )
+                                                Spacer(Modifier.weight(1f))
                                                 val unreadCount = repo.unreadCount(chat)
                                                 if (unreadCount > 0) {
-                                                    Box(
-                                                        modifier = Modifier.padding(top = 4.dp)
-                                                            .clip(CircleShape)
-                                                            .background(Blue)
-                                                            .padding(horizontal = 7.dp, vertical = 3.dp),
-                                                        contentAlignment = Alignment.Center
-                                                    ) {
-                                                        Text(
-                                                            if (unreadCount > 99) "99+" else unreadCount.toString(),
-                                                            color = Color.White,
-                                                            fontSize = 11.sp,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            maxLines = 1
-                                                        )
-                                                    }
+                                                    Text(
+                                                        if (unreadCount > 99) "99+" else unreadCount.toString(),
+                                                        color = Color(0xFFF1F5F9),
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1
+                                                    )
                                                 }
                                             }
                                         }
