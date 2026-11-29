@@ -171,11 +171,16 @@ class McRepository(context: Context) {
         val map = try { JSONObject(prefs.getString(outgoingRfcMapKey(), "{}")) } catch (_: Exception) { JSONObject() }
         val reference = map.optJSONObject(normalizedId) ?: return false
         val expectedRecipient = reference.optString("recipient").trim().lowercase()
-        if (expectedRecipient.isBlank() || !expectedRecipient.equals(recipient.trim().lowercase(), true)) return false
         val chatEmail = reference.optString("chatEmail")
         val messageId = reference.optString("messageId")
         val version = reference.optLong("version", -1L)
-        if (chatEmail.isBlank() || messageId.isBlank() || version < 1L) return false
+        val parsedFailure = DeliveryFailureProcessor.Failure(
+            rfcMessageId, recipient, "failed", "5.1.1", ""
+        )
+        val outgoingReference = DeliveryFailureProcessor.OutgoingReference(
+            normalizedId, expectedRecipient, messageId, version
+        )
+        if (chatEmail.isBlank() || !DeliveryFailureProcessor.matches(parsedFailure, outgoingReference)) return false
 
         val allChats = chats().toMutableList()
         val chatIndex = allChats.indexOfFirst { it.email.equals(chatEmail, true) }
@@ -187,8 +192,7 @@ class McRepository(context: Context) {
         }
         if (messageIndex < 0) return false
         val current = messages[messageIndex]
-        if (current.state == DeliveryState.FAILED &&
-            current.errorCode == "RECIPIENT_NOT_FOUND") return false
+        if (!DeliveryFailureProcessor.shouldApply(current.state, current.errorCode)) return false
 
         messages[messageIndex] = current.copy(
             state = DeliveryState.FAILED,
