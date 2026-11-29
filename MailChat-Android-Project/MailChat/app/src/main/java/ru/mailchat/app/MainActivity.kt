@@ -888,8 +888,14 @@ class MainActivity : ComponentActivity() {
                                         diagnosticsStatus = diagnostics.upload(logText, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
                                         logger.info("Диагностический журнал отправлен в GitHub")
                                     } catch (e: Exception) {
-                                        diagnosticsStatus = "Ошибка отправки: ${e.message ?: e.javaClass.simpleName}"
-                                        logger.error("Ошибка отправки диагностического журнала: ${e.javaClass.simpleName}")
+                                        val errorDetails = generateSequence<Throwable>(e) { it.cause }
+                                            .take(5)
+                                            .joinToString(" <- ") { cause ->
+                                                "${cause.javaClass.name}: ${cause.message?.take(300) ?: "(без сообщения)"}"
+                                            }
+                                            .take(1200)
+                                        diagnosticsStatus = "Ошибка отправки: $errorDetails"
+                                        logger.error("Ошибка отправки диагностического журнала: $errorDetails")
                                     } finally {
                                         uploadingLogs = false
                                         logText = logger.read()
