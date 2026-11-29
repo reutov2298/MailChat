@@ -121,6 +121,88 @@ class McRepository(context: Context) {
         if (!rfcMessageId.isNullOrBlank()) edit.putString(gmailThreadKey(account, chat, "message"), rfcMessageId)
         edit.commit()
     }
+    private fun outgoingRfcMapKey(): String = mailboxKey("outgoing_rfc_message_map")
+
+    private fun normalizeRfcMessageId(value: String): String =
+        value.trim().removePrefix("<").removeSuffix(">").trim().lowercase()
+
+    /** Persist the RFC Message-ID -> exact local message/version mapping before UI completion. */
+    fun saveOutgoingRfcMessageReference(
+        chatEmail: String,
+        messageId: String,
+        version: Long,
+        recipient: String,
+        rfcMessageId: String
+    ) {
+        val normalizedId = normalizeRfcMessageId(rfcMessageId)
+        require(normalizedId.isNotBlank())
+        val key = outgoingRfcMapKey()
+        val map = try { JSONObject(prefs.getString(key, "{}")) } catch (_: Exception) { JSONObject() }
+        map.put(normalizedId, JSONObject()
+            .put("chatEmail", chatEmail.trim().lowercase())
+            .put("messageId", messageId)
+            .put("version", version)
+            .put("recipient", recipient.trim().lowercase())
+            .put("savedAt", System.currentTimeMillis()))
+        // Bound local metadata growth while retaining recent delivery references.
+        if (map.length() > 2000) {
+            val entries = map.keys().asSequence().mapNotNull { id ->
+                map.optJSONObject(id)?.optLong("savedAt", 0L)?.let { id to it }
+            }.sortedBy { it.second }.take(map.length() - 2000).map { it.first }.toList()
+            entries.forEach(map::remove)
+        }
+        check(prefs.edit().putString(key, map.toString()).commit()) {
+            "Не удалось сохранить связь RFC Message-ID с сообщением MC"
+        }
+    }
+
+    /**
+     * Applies an unknown-recipient DSN only when its RFC Message-ID, recipient,
+     * local message ID and version all match an outgoing message.
+     */
+    fun recordUnknownRecipientFailure(
+        rfcMessageId: String,
+        recipient: String,
+        reason: String,
+        bounceGmailId: String
+    ): Boolean {
+        val normalizedId = normalizeRfcMessageId(rfcMessageId)
+        if (normalizedId.isBlank()) return false
+        val map = try { JSONObject(prefs.getString(outgoingRfcMapKey(), "{}")) } catch (_: Exception) { JSONObject() }
+        val reference = map.optJSONObject(normalizedId) ?: return false
+        val expectedRecipient = reference.optString("recipient").trim().lowercase()
+        if (expectedRecipient.isBlank() || !expectedRecipient.equals(recipient.trim().lowercase(), true)) return false
+        val chatEmail = reference.optString("chatEmail")
+        val messageId = reference.optString("messageId")
+        val version = reference.optLong("version", -1L)
+        if (chatEmail.isBlank() || messageId.isBlank() || version < 1L) return false
+
+        val allChats = chats().toMutableList()
+        val chatIndex = allChats.indexOfFirst { it.email.equals(chatEmail, true) }
+        if (chatIndex < 0) return false
+        val messages = allChats[chatIndex].messages.toMutableList()
+        val messageIndex = messages.indexOfFirst {
+            !it.incoming && it.id == messageId && it.version == version &&
+                it.recipient.equals(expectedRecipient, true)
+        }
+        if (messageIndex < 0) return false
+        val current = messages[messageIndex]
+        if (current.state == DeliveryState.FAILED &&
+            current.errorCode == "RECIPIENT_NOT_FOUND") return false
+
+        messages[messageIndex] = current.copy(
+            state = DeliveryState.FAILED,
+            errorCode = "RECIPIENT_NOT_FOUND",
+            errorReason = reason.ifBlank {
+                "Адрес электронной почты не существует. Проверьте правильность адреса получателя."
+            },
+            errorDiagnostics = "Delivery Status Notification Gmail ID: $bounceGmailId\\nRFC Message-ID: $rfcMessageId"
+        )
+        allChats[chatIndex] = allChats[chatIndex].copy(messages = orderedMessages(messages))
+        save(allChats)
+        return true
+    }
+
     fun myEmail(): String = prefs.getString("email", "").orEmpty()
     fun setEmail(value: String) { prefs.edit().putString("email", value).commit() }
     fun ownProfileName(): String = prefs.getString("own_profile_name", "").orEmpty()
