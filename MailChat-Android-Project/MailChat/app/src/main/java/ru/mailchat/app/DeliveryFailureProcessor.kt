@@ -29,8 +29,12 @@ internal object DeliveryFailureProcessor {
             ?: Regex("(?i)\\b(5\\.[0-9]{1,3}\\.[0-9]{1,3})\\b").find(source)?.groupValues?.get(1)
             ?: return null
 
+        val describedRecipient = Regex(
+            "(?i)(?:wasn't delivered to|was not delivered to|couldn't be delivered to|could not be delivered to|delivery to)\\s*[:< ]*([A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,})"
+        ).find(source)?.groupValues?.get(1)
         val recipientRaw = field(source, "Final-Recipient")
             ?: field(source, "Original-Recipient")
+            ?: describedRecipient
             ?: extractUniqueEmail(source)
             ?: return null
         val recipient = recipientRaw.substringAfter(';', recipientRaw).trim()
