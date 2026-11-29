@@ -328,6 +328,13 @@ class MainActivity : ComponentActivity() {
                 // Persist the successful send before the independent label request. A label failure
                 // must never cause gmailRequest to resend the already delivered message.
                 repo.saveGmailThread(account, to, sent.threadId, sent.rfcMessageId)
+                repo.saveOutgoingRfcMessageReference(
+                    chatEmail = to,
+                    messageId = message.id,
+                    version = message.version,
+                    recipient = to,
+                    rfcMessageId = sent.rfcMessageId
+                )
                 repo.markProcessed(sent.id)
                 runCatching {
                     gmailRequest { fresh ->
@@ -464,6 +471,33 @@ class MainActivity : ComponentActivity() {
 
                 for (mail in incoming) {
                     if (repo.isProcessed(mail.id)) {
+                        repo.removePendingHistoryIds(listOf(mail.id))
+                        skipped++
+                        continue
+                    }
+
+                    if (mail.isDeliveryStatusNotification) {
+                        val failure = DeliveryFailureProcessor.parse(
+                            mail.deliveryStatusText,
+                            mail.embeddedMessageId
+                        )
+                        if (failure != null && DeliveryFailureProcessor.isNonexistentRecipient(failure)) {
+                            val reason = "Адрес электронной почты не существует. Проверьте правильность адреса получателя."
+                            val updated = repo.recordUnknownRecipientFailure(
+                                failure.originalMessageId,
+                                failure.recipient,
+                                reason,
+                                mail.id
+                            )
+                            if (updated) {
+                                logger.error("Подтверждена недоставка на несуществующий адрес: ${failure.recipient}; исходный RFC Message-ID сопоставлен")
+                            } else {
+                                logger.debug("DSN для несуществующего адреса не сопоставлен однозначно; локальные сообщения не изменены. Gmail ID=${mail.id}")
+                            }
+                        } else {
+                            logger.debug("DSN обработан без изменения статуса MC: причина не подтверждает несуществующий адрес или отсутствует точное сопоставление")
+                        }
+                        repo.markProcessed(mail.id)
                         repo.removePendingHistoryIds(listOf(mail.id))
                         skipped++
                         continue
@@ -1412,7 +1446,9 @@ class MainActivity : ComponentActivity() {
                                 ) {
                                     if (message.recoveredFromSpam) Text("Сообщение попало в спам и было автоматически добавлено как не спам", fontSize = 10.sp, color = Color(0xFFFFC56B))
                                     Text(
-                                        message.text,
+                                        if (!message.incoming && message.state == DeliveryState.FAILED &&
+                                            message.errorCode == "RECIPIENT_NOT_FOUND" && message.errorReason.isNotBlank()
+                                        ) message.errorReason else message.text,
                                         modifier = if (message.incoming) Modifier else Modifier.align(Alignment.End),
                                         fontSize = chatMessageFontSizeSp.sp,
                                         lineHeight = (chatMessageFontSizeSp * 1.125f).sp,
@@ -1442,13 +1478,19 @@ class MainActivity : ComponentActivity() {
                                             Spacer(Modifier.width(4.dp))
                                             val statusColor = if (message.state == DeliveryState.FAILED) Color(0xFFFF6262) else Color(0xFF55D68B)
                                             when (message.state) {
-                                                DeliveryState.QUEUED -> Text("◷", color = statusColor, fontSize = 12.sp, lineHeight = 12.sp, fontWeight = FontWeight.SemiBold)
-                                                DeliveryState.SENT_TO_GMAIL -> Text("✓", color = statusColor, fontSize = 10.sp, lineHeight = 10.sp)
-                                                DeliveryState.DELIVERED -> Box(Modifier.width(13.dp).height(10.dp)) {
-                                                    Text("✓", color = statusColor, fontSize = 10.sp, lineHeight = 10.sp)
-                                                    Text("✓", modifier = Modifier.offset(x = 3.dp), color = statusColor, fontSize = 10.sp, lineHeight = 10.sp)
+                                                DeliveryState.QUEUED -> Box(Modifier.size(12.dp), contentAlignment = Alignment.Center) {
+                                                    Text("◷", color = statusColor, fontSize = 10.sp, lineHeight = 10.sp, fontWeight = FontWeight.SemiBold)
                                                 }
-                                                DeliveryState.FAILED -> Text("!", color = statusColor, fontSize = 12.sp, lineHeight = 12.sp, fontWeight = FontWeight.SemiBold)
+                                                DeliveryState.SENT_TO_GMAIL -> Box(Modifier.size(12.dp), contentAlignment = Alignment.Center) {
+                                                    Text("✓", color = statusColor, fontSize = 10.sp, lineHeight = 10.sp, fontWeight = FontWeight.SemiBold)
+                                                }
+                                                DeliveryState.DELIVERED -> Box(Modifier.size(width = 13.dp, height = 12.dp), contentAlignment = Alignment.Center) {
+                                                    Text("✓", color = statusColor, fontSize = 10.sp, lineHeight = 10.sp, fontWeight = FontWeight.SemiBold)
+                                                    Text("✓", modifier = Modifier.offset(x = 3.dp), color = statusColor, fontSize = 10.sp, lineHeight = 10.sp, fontWeight = FontWeight.SemiBold)
+                                                }
+                                                DeliveryState.FAILED -> Box(Modifier.size(12.dp), contentAlignment = Alignment.Center) {
+                                                    Text("!", color = statusColor, fontSize = 10.sp, lineHeight = 10.sp, fontWeight = FontWeight.SemiBold)
+                                                }
                                             }
                                         }
                                     }
