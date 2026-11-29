@@ -188,16 +188,25 @@ class MainActivity : ComponentActivity() {
         }
         Security.setProperty("crypto.policy", "unlimited")
         auth = McAuth(this); repo = McRepository(this); logger = McLogger(this); identity = McIdentity(this); diagnostics = McDiagnostics(this)
+        logger.onErrorLogged = { McDiagnosticsScheduler.scheduleImmediate(applicationContext) }
+        McCrashHandler.install(logger, diagnostics)
+        val previousAppVersion = diagnostics.recordAppStart(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+        if (diagnostics.consumeCrashMarker()) logger.error("Обнаружено аварийное завершение предыдущего сеанса")
+        if (previousAppVersion != null) {
+            logger.warn("Обновление приложения: $previousAppVersion -> ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})")
+        }
         gmail.onRequestStarted = { if (repo.diagnosticClickEnabled()) playDiagnosticClick() }
         gmail.onServerRequest = { logger.server("Запрос Gmail API: $it") }
         gmail.onDiagnostic = { logger.debug(it) }
         McSyncScheduler.schedule(this, repo.closedIntervalSeconds())
+        McDiagnosticsScheduler.schedule(this)
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4102)
         }
         repo.finalizeExpiredChatDeletions()
         chats = repo.chats()
         logger.add("Приложение запущено. Восстановлено чатов: ${chats.size}")
+        McDiagnosticsScheduler.scheduleImmediate(this, 60)
         if (!handleAuthIntent(intent) && auth.isConnected()) refreshToken()
         setContent { McApp() }
         restartAutoSyncLoop()
@@ -1012,6 +1021,15 @@ class MainActivity : ComponentActivity() {
                                     Text("Диагностика GitHub", fontWeight = FontWeight.Bold)
                                     Text(if (diagnostics.isConnected()) "GitHub подключён для этой установки" else "GitHub не подключён")
                                     Text("ID установки: ${diagnostics.installationId}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(
+                                        if (diagnostics.isConnected()) {
+                                            "Автоотправка включена: ошибки — сразу, обычные логи — примерно раз в 15 минут; после обновления и перезапуска."
+                                        } else {
+                                            "Автоотправка начнётся после подключения диагностики."
+                                        },
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                     if (diagnostics.isConnected()) {
                                         OutlinedButton(
                                             onClick = {
