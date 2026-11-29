@@ -75,6 +75,34 @@ class DeliveryFailureProcessorTest {
         )
     }
 
+    @Test fun requiresExactOutgoingMessageAndRecipientMapping() {
+        val failure = DeliveryFailureProcessor.Failure(
+            "original@example.local", "user@example.com", "failed", "5.1.1", ""
+        )
+        val exact = DeliveryFailureProcessor.OutgoingReference(
+            "<original@example.local>", "USER@example.com", "mc-message-id", 2L
+        )
+        assertTrue(DeliveryFailureProcessor.matches(failure, exact))
+        assertFalse(DeliveryFailureProcessor.matches(
+            failure, exact.copy(originalMessageId = "<another@example.local>")
+        ))
+        assertFalse(DeliveryFailureProcessor.matches(
+            failure, exact.copy(recipient = "other@example.com")
+        ))
+        assertFalse(DeliveryFailureProcessor.matches(
+            failure, exact.copy(version = 0L)
+        ))
+    }
+
+    @Test fun duplicateFailureIsIdempotent() {
+        assertFalse(DeliveryFailureProcessor.shouldApply(
+            DeliveryState.FAILED, "RECIPIENT_NOT_FOUND"
+        ))
+        assertTrue(DeliveryFailureProcessor.shouldApply(
+            DeliveryState.SENT_TO_GMAIL, ""
+        ))
+    }
+
     @Test fun requiresStrictMessageIdAndMailbox() {
         assertNull(DeliveryFailureProcessor.parse(
             "Final-Recipient: rfc822; not-an-email\nAction: failed\nStatus: 5.1.1",
