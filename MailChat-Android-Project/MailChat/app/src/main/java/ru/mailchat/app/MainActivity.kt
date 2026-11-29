@@ -1023,11 +1023,15 @@ class MainActivity : ComponentActivity() {
                                     else updatedChats + McChat(email, messages = listOf(outgoing))
                                 repo.save(chats)
                                 sendMessage(email, outgoing, if (editing == null) "text" else "edit") { error ->
+                                    val persistedFailure = repo.chats()
+                                        .firstOrNull { it.email.equals(email, true) }
+                                        ?.messages?.firstOrNull { it.id == outgoing.id && it.version == outgoing.version }
+                                        ?.takeIf { it.state == DeliveryState.FAILED && it.errorCode == "RECIPIENT_NOT_FOUND" }
                                     chats = chats.map { currentChat ->
                                         if (currentChat.email.equals(email, true)) currentChat.copy(
                                             messages = currentChat.messages.map { item ->
                                                 if (item.id == outgoing.id && item.version == outgoing.version)
-                                                    item.copy(state = if (error == null) DeliveryState.SENT_TO_GMAIL else DeliveryState.FAILED)
+                                                    persistedFailure ?: item.copy(state = if (error == null) DeliveryState.SENT_TO_GMAIL else DeliveryState.FAILED)
                                                 else item
                                             }
                                         ) else currentChat
@@ -1048,11 +1052,15 @@ class MainActivity : ComponentActivity() {
                                 }
                                 repo.save(chats)
                                 sendMessage(email, deleted, "delete") { error ->
+                                    val persistedFailure = repo.chats()
+                                        .firstOrNull { it.email.equals(email, true) }
+                                        ?.messages?.firstOrNull { it.id == deleted.id && it.version == deleted.version }
+                                        ?.takeIf { it.state == DeliveryState.FAILED && it.errorCode == "RECIPIENT_NOT_FOUND" }
                                     chats = chats.map { currentChat ->
                                         if (currentChat.email.equals(email, true)) currentChat.copy(
                                             messages = currentChat.messages.map { item ->
                                                 if (item.id == deleted.id && item.version == deleted.version)
-                                                    item.copy(state = if (error == null) DeliveryState.SENT_TO_GMAIL else DeliveryState.FAILED)
+                                                    persistedFailure ?: item.copy(state = if (error == null) DeliveryState.SENT_TO_GMAIL else DeliveryState.FAILED)
                                                 else item
                                             }
                                         ) else currentChat
