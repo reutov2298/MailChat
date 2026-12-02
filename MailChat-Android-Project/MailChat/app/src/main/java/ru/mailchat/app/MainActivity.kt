@@ -84,7 +84,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -96,6 +98,7 @@ import java.security.Security
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -222,6 +225,18 @@ class MainActivity : ComponentActivity() {
         handleAuthIntent(intent)
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 4102) {
+            val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+            logger.info("NOTIFICATION_PERMISSION_RESULT granted=$granted")
+        }
+    }
+
     private suspend fun freshAccessToken(forceRefresh: Boolean = false): String =
         suspendCancellableCoroutine { continuation ->
             auth.accessToken(forceRefresh) { access, error ->
@@ -293,9 +308,14 @@ class MainActivity : ComponentActivity() {
             try {
                 logger.add("Запрос профиля Gmail")
                 val profile = gmailRequest { fresh -> withContext(Dispatchers.IO) { gmail.profile(fresh) } }
-                val ownProfile = runCatching { gmailRequest { fresh -> withContext(Dispatchers.IO) { gmail.ownProfile(fresh) } } }
-                    .onFailure { logger.error("Не удалось получить профиль Google: ${it.javaClass.simpleName}") }
-                    .getOrNull()
+                val ownProfile = try {
+                    gmailRequest { fresh -> withContext(Dispatchers.IO) { gmail.ownProfile(fresh) } }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logger.error("Не удалось получить профиль Google: ${e.javaClass.simpleName}")
+                    null
+                }
                 if (ownProfile != null) {
                     repo.setOwnProfile(ownProfile.name, ownProfile.photoUrl)
                     logger.add("Профиль Google сохранён локально")
@@ -313,6 +333,9 @@ class MainActivity : ComponentActivity() {
                 logger.add("Gmail подключён: ${profile.email}")
                 authChanged++
                 syncNow(source = "после авторизации")
+            } catch (e: CancellationException) {
+                logger.info("Подключение Gmail отменено штатно")
+                throw e
             } catch (e: Exception) {
                 errorText = e.message ?: "Ошибка Gmail API"
                 logger.error("Ошибка подключения Gmail: ${e.javaClass.simpleName}: ${errorText.take(200)}; OAuth-сессия сохранена")
@@ -366,6 +389,9 @@ class MainActivity : ComponentActivity() {
                     .onFailure { logger.error("Сообщение отправлено, но не удалось добавить метку MC: ${it.javaClass.simpleName}") }
                 logger.add("Событие MC отправлено в Gmail: ${sent.id}; messageId=${message.id}; sequence=${message.sequence}; version=${message.version}")
                 done(null)
+            } catch (e: CancellationException) {
+                logger.info("Отправка события $messageType отменена штатно")
+                throw e
             } catch (e: Exception) {
                 logger.error("Ошибка отправки: ${e.javaClass.simpleName}: ${e.message.orEmpty().take(200)}")
                 done(e.message ?: "Ошибка отправки")
@@ -421,13 +447,15 @@ class MainActivity : ComponentActivity() {
 
     private suspend fun performSync(source: String, done: (String) -> Unit) {
         val t = token ?: run { done("Нет подключения Gmail"); return }
+        val lockOwner = UUID.randomUUID().toString()
         var lockAcquired = false
+        var lockHeartbeatJob: Job? = null
         var nextHistoryId = ""
         var result = "Проверка завершена"
         try {
             val lockWaitStartedAt = System.currentTimeMillis()
             var lastLockWaitLogAt = lockWaitStartedAt
-            while (!repo.acquireSyncLock()) {
+            while (!repo.acquireSyncLock(lockOwner)) {
                 if (token == null) {
                     result = "Нет подключения Gmail"
                     return
@@ -445,6 +473,15 @@ class MainActivity : ComponentActivity() {
                 delay(500)
             }
             lockAcquired = true
+            lockHeartbeatJob = CoroutineScope(currentCoroutineContext()).launch {
+                while (isActive) {
+                    delay(SyncLockLeasePolicy.HEARTBEAT_INTERVAL_MS)
+                    if (!repo.renewSyncLock(lockOwner)) {
+                        logger.error("Потеряна блокировка синхронизации; текущая операция будет остановлена")
+                        throw IllegalStateException("Блокировка синхронизации передана другой операции")
+                    }
+                }
+            }
             val since = repo.baseline().coerceAtLeast(1L)
             logger.info("Начата $source проверка почты. Точка синхронизации: " + repo.historyId().ifBlank { since.toString() })
                 val labelId = repo.mcLabelId().ifBlank {
@@ -714,7 +751,8 @@ class MainActivity : ComponentActivity() {
                 logger.error("Ошибка синхронизации: ${e.javaClass.simpleName}: ${result.take(250)}")
             } finally {
                 try {
-                    if (lockAcquired) repo.releaseSyncLock()
+                    lockHeartbeatJob?.cancel()
+                    if (lockAcquired) repo.releaseSyncLock(lockOwner)
                 } finally {
                     authChanged++
                     runCatching { done(result) }

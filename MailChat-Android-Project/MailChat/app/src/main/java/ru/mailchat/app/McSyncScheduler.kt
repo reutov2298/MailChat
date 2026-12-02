@@ -41,6 +41,7 @@ object McSyncScheduler {
             .setConstraints(constraints)
             .build()
         val policy = if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.APPEND_OR_REPLACE
+        McLogger(context).info("WORK_ENQUEUED worker=McSyncWorker id=${request.id} delayMinutes=$delayMinutes networkConstraint=CONNECTED policy=$policy")
         WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, policy, request)
     }
 }

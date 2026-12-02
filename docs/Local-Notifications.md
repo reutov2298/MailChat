@@ -212,3 +212,12 @@ Gmail History API возвращает изменения и идентифик�
 - всего в устойчивой очереди, ожидают повтора и готовы к загрузке.
 
 Эти значения описывают разные стадии обработки и не должны трактоваться как взаимозаменяемые количества писем.
+
+
+## 15. Надёжность уведомлений — тестовая доработка
+
+В ветке `test/diagnostics-notifications-reliability` добавлена отдельная постоянная очередь Gmail ID, ожидающих локального уведомления. Кандидат MC сначала записывается в очередь, и только после успешной фиксации — в список просмотренных. При отсутствии `POST_NOTIFICATIONS` очередь не очищается. После успешного вызова `NotificationManager.notify()` очередь подтверждается; стабильный notification ID `1001` сохраняет поведение сводной карточки без дублирующих карточек.
+
+Добавлены события `NOTIFICATION_DETECTED`, `NOTIFICATION_POST_ATTEMPT`, `NOTIFICATION_PERMISSION_MISSING`, `NOTIFICATION_POSTED`, `NOTIFICATION_FAILED` и `NOTIFICATION_PERMISSION_RESULT`. `NOTIFICATION_POSTED` подтверждает только успешный вызов Android API, а не физическое отображение на экране.
+
+Подробности реализации и критерии проверки: [Diagnostics-Notifications-Reliability.md](Diagnostics-Notifications-Reliability.md).
