@@ -225,6 +225,18 @@ class MainActivity : ComponentActivity() {
         handleAuthIntent(intent)
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 4102) {
+            val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+            logger.info("NOTIFICATION_PERMISSION_RESULT granted=$granted")
+        }
+    }
+
     private suspend fun freshAccessToken(forceRefresh: Boolean = false): String =
         suspendCancellableCoroutine { continuation ->
             auth.accessToken(forceRefresh) { access, error ->
