@@ -142,8 +142,8 @@ class McDiagnostics(context: Context) {
                 val htmlUrl = runCatching {
                     JSONObject(responseText).optJSONObject("content")?.optString("html_url")
                 }.getOrNull()
-                if (htmlUrl.isNullOrBlank()) "Журнал загружен: $filePath"
-                else "Журнал загружен: $htmlUrl"
+                if (htmlUrl.isNullOrBlank()) "HTTP ${response.code}: журнал загружен: $filePath"
+                else "HTTP ${response.code}: журнал загружен: $htmlUrl"
             }
         }
 
