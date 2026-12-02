@@ -5,7 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class McRepository(context: Context) {
-    companion object { private val syncLock = Any() }
+    companion object { private val syncLock = Any(); private val notificationQueueLock = Any() }
     private val prefs = context.getSharedPreferences("mc_local", Context.MODE_PRIVATE)
 
     init {
@@ -120,6 +120,36 @@ class McRepository(context: Context) {
 
     private fun notificationSeenIds(): Set<String> =
         prefs.getStringSet(mailboxKey("notification_seen_ids"), emptySet())?.toSet().orEmpty()
+
+    /** Durable queue: a candidate remains pending until Android accepts the notification. */
+    fun pendingNotificationIds(): Set<String> =
+        prefs.getStringSet(mailboxKey("pending_notification_ids"), emptySet())?.toSet().orEmpty()
+
+    fun enqueuePendingNotification(gmailMessageId: String) {
+        if (gmailMessageId.isBlank()) return
+        synchronized(notificationQueueLock) {
+            val key = mailboxKey("pending_notification_ids")
+            val pending = prefs.getStringSet(key, emptySet())?.toMutableSet() ?: mutableSetOf()
+            if (pending.add(gmailMessageId)) {
+                check(prefs.edit().putStringSet(key, pending).commit()) {
+                    "Не удалось сохранить очередь локальных уведомлений"
+                }
+            }
+        }
+    }
+
+    fun acknowledgePendingNotifications(gmailMessageIds: Collection<String>) {
+        if (gmailMessageIds.isEmpty()) return
+        synchronized(notificationQueueLock) {
+            val key = mailboxKey("pending_notification_ids")
+            val pending = prefs.getStringSet(key, emptySet())?.toMutableSet() ?: mutableSetOf()
+            if (pending.removeAll(gmailMessageIds.toSet())) {
+                check(prefs.edit().putStringSet(key, pending).commit()) {
+                    "Не удалось подтвердить обработку локальных уведомлений"
+                }
+            }
+        }
+    }
 
     fun setAppForeground(value: Boolean) {
         prefs.edit().putBoolean("app_foreground", value).commit()
