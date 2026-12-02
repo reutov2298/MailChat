@@ -46,6 +46,7 @@
 - `NOTIFICATION_DETECTED`
 - `NOTIFICATION_POST_ATTEMPT`
 - `NOTIFICATION_PERMISSION_MISSING`
+- `NOTIFICATION_BLOCKED` — пользователь отключил уведомления приложения или канал MC; очередь остаётся ожидающей.
 - `NOTIFICATION_POSTED`
 - `NOTIFICATION_FAILED`
 - `NOTIFICATION_PERMISSION_RESULT` — результат системного запроса разрешения.
