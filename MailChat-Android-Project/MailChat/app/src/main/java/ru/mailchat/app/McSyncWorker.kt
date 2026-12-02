@@ -37,16 +37,18 @@ class McSyncWorker(
         val repo = McRepository(applicationContext)
         val logger = McLogger(applicationContext)
         logger.onErrorLogged = { McDiagnosticsScheduler.scheduleImmediate(applicationContext) }
+        val workStartedAt = System.currentTimeMillis()
+        logger.info("WORK_STARTED worker=McSyncWorker attempt=$runAttemptCount id=$id")
         val lockOwner = UUID.randomUUID().toString()
         var lockAcquired = false
         var lockHeartbeatJob: Job? = null
         return try {
             if (repo.isAppForeground()) {
-                logger.debug("Фоновая проверка уведомлений пропущена: MC уже на экране")
+                logger.info("WORK_SKIPPED worker=McSyncWorker reason=APP_FOREGROUND")
                 return Result.success()
             }
             if (!repo.acquireSyncLock(lockOwner)) {
-                logger.debug("Фоновая проверка уведомлений пропущена: штатная синхронизация уже выполняется")
+                logger.info("WORK_SKIPPED worker=McSyncWorker reason=SYNC_LOCK_BUSY")
                 return Result.success()
             }
             lockAcquired = true
@@ -175,15 +177,29 @@ class McSyncWorker(
 
                 // Remember every inspected ID, not only MC candidates, so repeated history
                 // windows do not trigger duplicate metadata requests.
-                repo.markNotificationSeen(gmailId)
                 if (isMcCandidate) {
+                    // Persist the candidate before advancing the deduplication marker or History cursor.
+                    repo.enqueuePendingNotification(gmailId)
                     notificationCount++
+                    logger.info("NOTIFICATION_DETECTED source=GMAIL_HISTORY")
                 } else {
                     skippedNotMc++
                 }
+                repo.markNotificationSeen(gmailId)
             }
 
-            if (notificationCount > 0) showIncomingNotification(notificationCount)
+            // Messages imported by the foreground sync no longer need a notification.
+            val pendingIds = repo.pendingNotificationIds()
+            val alreadyImported = pendingIds.filter(repo::isProcessed)
+            repo.acknowledgePendingNotifications(alreadyImported)
+            val notificationsToPost = pendingIds - alreadyImported.toSet()
+            if (notificationsToPost.isNotEmpty()) {
+                logger.info("NOTIFICATION_POST_ATTEMPT pendingCount=${notificationsToPost.size}")
+                if (showIncomingNotification(notificationsToPost.size, logger)) {
+                    // Reusing the stable summary ID makes a retry update the same card, not create a duplicate.
+                    repo.acknowledgePendingNotifications(notificationsToPost)
+                }
+            }
             if (changes.historyId.isNotBlank()) repo.setNotificationHistoryId(changes.historyId)
             logger.info(
                 "Лёгкая проверка завершена: в окне History=${distinctIds.size}; уже проверено=$skippedAlreadyScanned; " +
@@ -191,13 +207,17 @@ class McSyncWorker(
                     "не MC/корзина=$skippedNotMc; исчезло до metadata (404)=$missingBeforeMetadata; " +
                     "новых кандидатов MC=$notificationCount; тело писем не загружалось"
             )
+            logger.info("WORK_COMPLETED worker=McSyncWorker durationMs=${System.currentTimeMillis() - workStartedAt}")
             Result.success()
         } catch (e: CancellationException) {
+            logger.info("WORK_CANCELLED worker=McSyncWorker durationMs=${System.currentTimeMillis() - workStartedAt}")
             throw e
         } catch (e: Exception) {
-            logger.error("Ошибка лёгкой фоновой проверки: ${e.javaClass.simpleName}: ${e.message.orEmpty().take(200)}")
+            logger.error("WORK_FAILED worker=McSyncWorker class=${e.javaClass.simpleName} reason=${e.message.orEmpty().take(200)}")
+            logger.warn("WORK_RETRY worker=McSyncWorker nextAttempt=${runAttemptCount + 1}")
             Result.retry()
         } finally {
+            logger.debug("WORK_FINALLY worker=McSyncWorker durationMs=${System.currentTimeMillis() - workStartedAt}")
             lockHeartbeatJob?.cancel()
             if (lockAcquired) repo.releaseSyncLock(lockOwner)
             auth.close()
@@ -210,7 +230,7 @@ class McSyncWorker(
         return (bracketed ?: value).trim().trim('"', 39.toChar()).substringBefore(',').trim()
     }
 
-    private fun showIncomingNotification(count: Int) {
+    private fun showIncomingNotification(count: Int, logger: McLogger): Boolean {
         val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channelId = "mc_incoming"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -225,7 +245,10 @@ class McSyncWorker(
         }
         if (Build.VERSION.SDK_INT >= 33 &&
             applicationContext.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) return
+        ) {
+            logger.warn("NOTIFICATION_PERMISSION_MISSING permission=POST_NOTIFICATIONS pendingCount=$count")
+            return false
+        }
 
         val openApp = Intent(applicationContext, MainActivity::class.java).apply {
             action = "ru.mailchat.app.OPEN_FROM_NOTIFICATION"
@@ -244,6 +267,16 @@ class McSyncWorker(
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
             .build()
-        manager.notify(1001, notification)
+        return try {
+            manager.notify(1001, notification)
+            logger.info("NOTIFICATION_POSTED channel=$channelId pendingCount=$count notificationId=1001")
+            true
+        } catch (e: SecurityException) {
+            logger.warn("NOTIFICATION_FAILED class=${e.javaClass.simpleName} reason=${e.message.orEmpty().take(160)}")
+            false
+        } catch (e: RuntimeException) {
+            logger.error("NOTIFICATION_FAILED class=${e.javaClass.simpleName} reason=${e.message.orEmpty().take(160)}")
+            false
+        }
     }
 }
