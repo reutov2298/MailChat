@@ -67,7 +67,7 @@ class McSyncWorker(
                     if (continuation.isActive) continuation.resume(access)
                 }
             } ?: run {
-                logger.debug("Фоновая проверка уведомлений пропущена: Google-аккаунт не подключён")
+                logger.info("WORK_SKIPPED worker=McSyncWorker reason=GOOGLE_ACCOUNT_NOT_CONNECTED")
                 return Result.success()
             }
 
@@ -102,6 +102,7 @@ class McSyncWorker(
                 }
                 if (cursor.isNotBlank()) repo.setNotificationHistoryId(cursor)
                 logger.info("Установлена начальная точка лёгкой проверки Gmail; старые письма не уведомляются")
+                logger.info("WORK_COMPLETED worker=McSyncWorker result=INITIAL_CURSOR_SET durationMs=${System.currentTimeMillis() - workStartedAt}")
                 return Result.success()
             }
 
@@ -114,6 +115,7 @@ class McSyncWorker(
                 }
                 repo.setNotificationHistoryId(recoveredCursor)
                 logger.warn("Лёгкая проверка: notification historyId истёк; точка восстановлена без уведомлений о старых письмах")
+                logger.info("WORK_COMPLETED worker=McSyncWorker result=CURSOR_RECOVERED durationMs=${System.currentTimeMillis() - workStartedAt}")
                 return Result.success()
             }
 
