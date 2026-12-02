@@ -296,9 +296,14 @@ class MainActivity : ComponentActivity() {
             try {
                 logger.add("Запрос профиля Gmail")
                 val profile = gmailRequest { fresh -> withContext(Dispatchers.IO) { gmail.profile(fresh) } }
-                val ownProfile = runCatching { gmailRequest { fresh -> withContext(Dispatchers.IO) { gmail.ownProfile(fresh) } } }
-                    .onFailure { logger.error("Не удалось получить профиль Google: ${it.javaClass.simpleName}") }
-                    .getOrNull()
+                val ownProfile = try {
+                    gmailRequest { fresh -> withContext(Dispatchers.IO) { gmail.ownProfile(fresh) } }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logger.error("Не удалось получить профиль Google: ${e.javaClass.simpleName}")
+                    null
+                }
                 if (ownProfile != null) {
                     repo.setOwnProfile(ownProfile.name, ownProfile.photoUrl)
                     logger.add("Профиль Google сохранён локально")
@@ -316,6 +321,9 @@ class MainActivity : ComponentActivity() {
                 logger.add("Gmail подключён: ${profile.email}")
                 authChanged++
                 syncNow(source = "после авторизации")
+            } catch (e: CancellationException) {
+                logger.info("Подключение Gmail отменено штатно")
+                throw e
             } catch (e: Exception) {
                 errorText = e.message ?: "Ошибка Gmail API"
                 logger.error("Ошибка подключения Gmail: ${e.javaClass.simpleName}: ${errorText.take(200)}; OAuth-сессия сохранена")
@@ -369,6 +377,9 @@ class MainActivity : ComponentActivity() {
                     .onFailure { logger.error("Сообщение отправлено, но не удалось добавить метку MC: ${it.javaClass.simpleName}") }
                 logger.add("Событие MC отправлено в Gmail: ${sent.id}; messageId=${message.id}; sequence=${message.sequence}; version=${message.version}")
                 done(null)
+            } catch (e: CancellationException) {
+                logger.info("Отправка события $messageType отменена штатно")
+                throw e
             } catch (e: Exception) {
                 logger.error("Ошибка отправки: ${e.javaClass.simpleName}: ${e.message.orEmpty().take(200)}")
                 done(e.message ?: "Ошибка отправки")
