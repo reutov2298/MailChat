@@ -43,7 +43,7 @@ class McDiagnosticsUploadWorker(
                             BuildConfig.VERSION_NAME,
                             BuildConfig.VERSION_CODE
                         )
-                        logger.info("UPLOAD_SUCCESS file=${file.name} result=${result.take(180)}")
+                        logger.info("UPLOAD_SUCCESS file=${file.name} bytes=${file.length()} result=${result.take(180)}")
                     } else {
                         logger.warn("UPLOAD_EMPTY_FILE file=${file.name}; удаляется пустой snapshot")
                     }
