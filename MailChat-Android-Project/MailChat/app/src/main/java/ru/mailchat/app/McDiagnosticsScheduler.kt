@@ -27,6 +27,7 @@ object McDiagnosticsScheduler {
             .setConstraints(networkConstraints())
             .build()
 
+        McLogger(context).info("UPLOAD_WORK_ENQUEUED type=PERIODIC intervalMinutes=15 networkConstraint=CONNECTED")
         WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
             PERIODIC_WORK,
             ExistingPeriodicWorkPolicy.UPDATE,
@@ -41,6 +42,7 @@ object McDiagnosticsScheduler {
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .build()
 
+        McLogger(context).info("UPLOAD_WORK_ENQUEUED type=IMMEDIATE delaySeconds=${delaySeconds.coerceAtLeast(0L)} networkConstraint=CONNECTED policy=KEEP")
         WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
             IMMEDIATE_WORK,
             ExistingWorkPolicy.KEEP,
