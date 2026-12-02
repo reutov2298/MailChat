@@ -244,11 +244,19 @@ class McSyncWorker(
                 description = "Уведомления о новых сообщениях MC"
             }
             manager.createNotificationChannel(channel)
+            if (manager.getNotificationChannel(channelId)?.importance == NotificationManager.IMPORTANCE_NONE) {
+                logger.warn("NOTIFICATION_BLOCKED reason=CHANNEL_DISABLED pendingCount=$count")
+                return false
+            }
         }
         if (Build.VERSION.SDK_INT >= 33 &&
             applicationContext.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             logger.warn("NOTIFICATION_PERMISSION_MISSING permission=POST_NOTIFICATIONS pendingCount=$count")
+            return false
+        }
+        if (!manager.areNotificationsEnabled()) {
+            logger.warn("NOTIFICATION_BLOCKED reason=APP_NOTIFICATIONS_DISABLED pendingCount=$count")
             return false
         }
 
