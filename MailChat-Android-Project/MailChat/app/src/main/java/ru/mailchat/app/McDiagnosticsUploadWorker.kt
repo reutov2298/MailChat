@@ -30,7 +30,10 @@ class McDiagnosticsUploadWorker(
                 if (pending.isEmpty()) break
 
                 for (file in pending) {
-                    if (isStopped) return Result.retry()
+                    if (isStopped) {
+                        logger.warn("UPLOAD_WORK_STOPPED pendingFilesRetained=true")
+                        return Result.retry()
+                    }
                     if (!file.isFile) continue
 
                     val content = file.readText(Charsets.UTF_8)
