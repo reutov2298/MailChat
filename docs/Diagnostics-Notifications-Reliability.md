@@ -48,6 +48,7 @@
 - `NOTIFICATION_PERMISSION_MISSING`
 - `NOTIFICATION_POSTED`
 - `NOTIFICATION_FAILED`
+- `NOTIFICATION_PERMISSION_RESULT` — результат системного запроса разрешения.
 
 События не содержат текст сообщения, адреса контактов, OAuth-токены или тело письма.
 
