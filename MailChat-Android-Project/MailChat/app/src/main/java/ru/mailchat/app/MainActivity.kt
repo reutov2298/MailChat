@@ -785,6 +785,7 @@ class MainActivity : ComponentActivity() {
         var minimizedSeconds by remember { mutableStateOf(repo.minimizedIntervalSeconds().toString()) }
         var closedSeconds by remember { mutableStateOf(repo.closedIntervalSeconds().toString()) }
         var diagnosticClick by remember { mutableStateOf(repo.diagnosticClickEnabled()) }
+        var showMailCheckIndicator by remember { mutableStateOf(repo.showMailCheckIndicatorEnabled()) }
         var showTechnicalInfo by remember { mutableStateOf(repo.showTechnicalInfoEnabled()) }
         val pendingDeleteDeadlines = remember { mutableStateMapOf<String, Long>().apply { putAll(repo.pendingChatDeletions()) } }
         var deleteCountdownNow by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -829,7 +830,8 @@ class MainActivity : ComponentActivity() {
                 minimizedSeconds.toIntOrNull() ?: repo.minimizedIntervalSeconds(),
                 closedSeconds.toIntOrNull() ?: repo.closedIntervalSeconds(),
                 diagnosticClick,
-                showTechnicalInfo
+                showTechnicalInfo,
+                showMailCheckIndicator
             )
             McSyncScheduler.schedule(this@MainActivity, repo.closedIntervalSeconds())
             restartAutoSyncLoop()
@@ -1187,9 +1189,15 @@ class MainActivity : ComponentActivity() {
                         Text("Автоматическая проверка почты", fontWeight = FontWeight.Bold)
                         OutlinedTextField(value = openSeconds, onValueChange = { openSeconds = it.filter(Char::isDigit).take(6) }, label = { Text("Интервал полной синхронизации, секунд (минимум 60)") }, singleLine = true)
                         Text("В фоне MC выполняет только лёгкую проверку Gmail History и заголовков: ориентир 5 минут при включённом экране и 10 минут при выключенном. Android может задерживать запуск из-за Doze, энергосбережения и ограничений производителя. Полная загрузка и расшифровка выполняются после открытия MC.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = diagnosticClick, onCheckedChange = { diagnosticClick = it })
-                            Text("Звук при каждом обращении к серверу", fontSize = 14.sp)
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = showMailCheckIndicator, onCheckedChange = { showMailCheckIndicator = it })
+                                Text("Показывать индикатор проверки почты", fontSize = 14.sp)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = diagnosticClick, onCheckedChange = { diagnosticClick = it })
+                                Text("Звук при каждом обращении к серверу", fontSize = 14.sp)
+                            }
                         }
                         HorizontalDivider()
                         Text("Версия: ${BuildConfig.VERSION_NAME}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1295,6 +1303,15 @@ class MainActivity : ComponentActivity() {
                             Button(onClick = { settings = true }) { Text("Подключить Gmail") }
                         } else {
                             val chatListState = rememberLazyListState()
+                            val visibleChats = remember(chats, pendingDeleteDeadlines.keys) {
+                                chats.filterNot { chat -> pendingDeleteDeadlines.keys.any { pending -> pending.equals(chat.email, true) } }
+                                    .sortedByDescending { chat -> chat.messages.maxOfOrNull(McMessage::timestamp) ?: 0L }
+                            }
+                            LaunchedEffect(visibleChats.map { chat ->
+                                chat.email to (chat.messages.maxOfOrNull(McMessage::timestamp) ?: 0L)
+                            }) {
+                                if (visibleChats.isNotEmpty()) chatListState.scrollToItem(0)
+                            }
                             val density = LocalDensity.current
                             Box(
                                 Modifier.fillMaxSize().pointerInput(chatListState, syncInProgress, token) {
@@ -1330,7 +1347,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             ) {
                                 LazyColumn(state = chatListState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp)) {
-                                items(chats.filterNot { pendingDeleteDeadlines.keys.any { pending -> pending.equals(it.email, true) } }.sortedByDescending { it.messages.maxOfOrNull(McMessage::timestamp) ?: 0L }, key = { it.email }) { chat ->
+                                items(visibleChats, key = { it.email }) { chat ->
                                     val dragOffset = remember(chat.email) { mutableFloatStateOf(0f) }
                                     Card(
                                         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
@@ -1428,7 +1445,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                                 }
-                                if (syncInProgress) {
+                                if (syncInProgress && showMailCheckIndicator) {
                                     Surface(
                                         modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
                                         color = Navy.copy(alpha = 0.85f),
