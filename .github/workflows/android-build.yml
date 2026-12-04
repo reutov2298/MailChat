@@ -1,5 +1,8 @@
 name: MailChat Android APK
 
+permissions:
+  contents: write
+
 on:
   workflow_dispatch:
   pull_request:
@@ -77,9 +80,22 @@ jobs:
           test "$ACTUAL" = "$EXPECTED" || { echo "Signing certificate mismatch"; exit 1; }
           echo "APK identity, versionCode=$VERSION_CODE and permanent signing certificate verified."
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
+      - name: Publish APK to GitHub Release
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test/chat-list-auto-scroll-mail-indicator')
+        uses: softprops/action-gh-release@v2
         with:
-          name: MC-1.1.37-build70
-          path: MailChat-Android-Project/MailChat/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+          tag_name: mc-v1.1.37-build70${{ github.ref == 'refs/heads/main' && '' || '-test' }}
+          name: MC 1.1.37 build70${{ github.ref == 'refs/heads/main' && '' || ' (TEST)' }}
+          body: |
+            MC Android APK.
+            Version: 1.1.37
+            Build: 70
+            Branch: ${{ github.ref_name }}
+            Commit: ${{ github.sha }}
+
+            APK was built, unit-tested, and its package identity and permanent signing certificate were verified.
+          prerelease: ${{ github.ref != 'refs/heads/main' }}
+          files: MailChat-Android-Project/MailChat/app/build/outputs/apk/debug/app-debug.apk
+          fail_on_unmatched_files: true
+          overwrite_files: true
+
