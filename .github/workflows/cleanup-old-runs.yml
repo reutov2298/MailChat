@@ -1,0 +1,59 @@
+name: Cleanup old GitHub Actions runs
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: cleanup-old-actions-runs
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Keep the newest 30 workflow runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mapfile -t OLD_RUN_IDS < <(
+            gh api --paginate --slurp "repos/${REPOSITORY}/actions/runs?per_page=100" |
+              jq -r '
+                [.[].workflow_runs[]]
+                | unique_by(.id)
+                | sort_by(.created_at)
+                | reverse
+                | .[30:]
+                | .[].id
+              '
+          )
+
+          echo "Всего запусков к удалению: ${#OLD_RUN_IDS[@]}"
+          if [ "${#OLD_RUN_IDS[@]}" -eq 0 ]; then
+            echo "Старых запусков нет."
+            exit 0
+          fi
+
+          deleted=0
+          failed=0
+          for run_id in "${OLD_RUN_IDS[@]}"; do
+            if gh api --silent --method DELETE "repos/${REPOSITORY}/actions/runs/${run_id}"; then
+              deleted=$((deleted + 1))
+              echo "Удалён run ${run_id}"
+            else
+              failed=$((failed + 1))
+              echo "::warning::Не удалось удалить run ${run_id}"
+            fi
+          done
+
+          echo "Удалено: ${deleted}; ошибок: ${failed}"
+          test "${failed}" -eq 0
