@@ -938,7 +938,7 @@ class MainActivity : ComponentActivity() {
                             chatAppearanceSettings -> chatAppearanceSettings = false
                                         logs -> logs = false
                             settings -> { applySyncSettings(); settings = false }
-                            selected != null -> { selected = null; repo.setLastChat(null) }
+                            selected != null -> { selected = null }
                         }
                     }) { Icon(Icons.Default.ArrowBack, "Назад") }
                 }, actions = {
