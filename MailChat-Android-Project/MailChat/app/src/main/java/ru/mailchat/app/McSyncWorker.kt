@@ -72,7 +72,7 @@ class McSyncWorker(
             }
 
             val gmail = GmailTransport().apply {
-                onRequestStarted = { }
+                onRequestStarted = { if (repo.diagnosticClickEnabled()) McDiagnosticSound.play() }
                 onServerRequest = { logger.server("Запрос Gmail API (лёгкая проверка): $it") }
                 onDiagnostic = { logger.debug(it) }
             }
