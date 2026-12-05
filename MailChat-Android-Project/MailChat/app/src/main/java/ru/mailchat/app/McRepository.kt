@@ -305,7 +305,12 @@ class McRepository(context: Context) {
     }
 
     fun myEmail(): String = prefs.getString("email", "").orEmpty()
-    fun setEmail(value: String) { prefs.edit().putString("email", value).commit() }
+    fun setEmail(value: String) {
+        val previousEmail = myEmail()
+        val editor = prefs.edit().putString("email", value)
+        if (McSyncBehaviorPolicy.accountChanged(previousEmail, value)) editor.putString("last_chat", "")
+        check(editor.commit()) { "Не удалось сохранить адрес аккаунта Gmail" }
+    }
     fun ownProfileName(): String = prefs.getString("own_profile_name", "").orEmpty()
     fun ownProfileAvatar(): String = prefs.getString("own_profile_avatar", "").orEmpty()
     fun setOwnProfile(name: String?, avatar: String?) {
