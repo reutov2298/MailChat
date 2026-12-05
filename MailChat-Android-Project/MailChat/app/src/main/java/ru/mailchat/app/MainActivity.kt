@@ -202,7 +202,7 @@ class MainActivity : ComponentActivity() {
         gmail.onRequestStarted = { if (repo.diagnosticClickEnabled()) playDiagnosticClick() }
         gmail.onServerRequest = { logger.server("Запрос Gmail API: $it") }
         gmail.onDiagnostic = { logger.debug(it) }
-        McSyncScheduler.schedule(this, repo.closedIntervalSeconds())
+        McSyncScheduler.schedule(this)
         McDiagnosticsScheduler.schedule(this)
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4102)
@@ -583,6 +583,7 @@ class MainActivity : ComponentActivity() {
                 logger.add("Gmail: получено новых сообщений для проверки: ${incoming.size}")
 
                 var accepted = 0
+                var newMessages = 0
                 var skipped = 0
 
                 for (mail in incoming) {
@@ -683,6 +684,7 @@ class MainActivity : ComponentActivity() {
                         deleted = parsed.messageType == "delete"
                     )
                     val existingIndex = if (index >= 0) current[index].messages.indexOfFirst { it.id == parsed.messageId } else -1
+                    val isNewIncomingMessage = McSyncBehaviorPolicy.shouldPlayIncomingSound(parsed.messageType, existingIndex >= 0)
                     if (existingIndex >= 0) {
                         val existing = current[index].messages[existingIndex]
                         if (parsed.messageVersion > existing.version) {
@@ -726,7 +728,8 @@ class MainActivity : ComponentActivity() {
                     repo.markProcessed(mail.id)
                     repo.removePendingHistoryIds(listOf(mail.id))
                     accepted++
-                    logger.info("Новое сообщение MC сохранено в локальном чате")
+                    if (isNewIncomingMessage) newMessages++
+                    logger.info("Событие MC сохранено в локальном чате; тип=${parsed.messageType}; новоеСообщение=$isNewIncomingMessage")
                 }
 
                 val unresolvedHistoryIds = GmailHistorySyncPolicy.unresolvedIds(
@@ -739,9 +742,9 @@ class MainActivity : ComponentActivity() {
                 if (nextHistoryId.isNotBlank()) repo.setHistoryId(nextHistoryId)
                 chats = repo.chats()
                 logger.info("Синхронизация завершена. History cursor сохранён; обработка повторных Gmail ID исключена")
-                if (accepted > 0) playIncomingSound()
-                logger.add("Проверка Gmail завершена. Получено: $accepted; пропущено: $skipped; всего проверено: ${incoming.size}")
-                result = "Проверка завершена. Новых сообщений: $accepted"
+                if (newMessages > 0) playIncomingSound()
+                logger.add("Проверка Gmail завершена. Принято событий: $accepted; новых сообщений: $newMessages; пропущено: $skipped; всего проверено: ${incoming.size}")
+                result = "Проверка завершена. Новых сообщений: $newMessages"
             } catch (e: CancellationException) {
                 result = "Проверка отменена"
                 logger.info("Проверка почты отменена")
@@ -833,7 +836,7 @@ class MainActivity : ComponentActivity() {
                 showTechnicalInfo,
                 showMailCheckIndicator
             )
-            McSyncScheduler.schedule(this@MainActivity, repo.closedIntervalSeconds())
+            McSyncScheduler.schedule(this@MainActivity)
             restartAutoSyncLoop()
             logger.add("Настройки интервалов синхронизации применены")
         }
@@ -846,7 +849,7 @@ class MainActivity : ComponentActivity() {
                 chatAppearanceSettings -> chatAppearanceSettings = false
                 logs -> logs = false
                 settings -> { applySyncSettings(); settings = false }
-                selected != null -> { selected = null; repo.setLastChat(null) }
+                selected != null -> { selected = null }
             }
         }
         MaterialTheme(colorScheme = darkColorScheme(primary = Blue, background = Color(0xFF101820), surface = Color(0xFF172330), onSurface = Color(0xFFEAF0F6))) {
@@ -1187,8 +1190,10 @@ class MainActivity : ComponentActivity() {
                         Text("Если флажок снят, в теле письма будет только текст сообщения. Служебные данные MC всё равно передаются в MIME-заголовках и используются для проверки и синхронизации.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         HorizontalDivider()
                         Text("Автоматическая проверка почты", fontWeight = FontWeight.Bold)
-                        OutlinedTextField(value = openSeconds, onValueChange = { openSeconds = it.filter(Char::isDigit).take(6) }, label = { Text("Интервал полной синхронизации, секунд (минимум 60)") }, singleLine = true)
-                        Text("В фоне MC выполняет только лёгкую проверку Gmail History и заголовков: ориентир 5 минут при включённом экране и 10 минут при выключенном. Android может задерживать запуск из-за Doze, энергосбережения и ограничений производителя. Полная загрузка и расшифровка выполняются после открытия MC.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        OutlinedTextField(value = openSeconds, onValueChange = { openSeconds = it.filter(Char::isDigit).take(6) }, label = { Text("Открытое приложение — полная синхронизация, секунд (минимум 60)") }, singleLine = true)
+                        OutlinedTextField(value = minimizedSeconds, onValueChange = { minimizedSeconds = it.filter(Char::isDigit).take(6) }, label = { Text("Приложение свёрнуто, секунд") }, singleLine = true)
+                        OutlinedTextField(value = closedSeconds, onValueChange = { closedSeconds = it.filter(Char::isDigit).take(6) }, label = { Text("Экран выключен, секунд") }, singleLine = true)
+                        Text("В открытом приложении выполняется полная синхронизация. В фоне MC проверяет только Gmail History и заголовки: при свёрнутом приложении используется второй интервал, при выключенном экране — третий. Android может задерживать запуск из-за Doze, энергосбережения и ограничений производителя; точное выполнение по секундам не гарантируется.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Checkbox(checked = showMailCheckIndicator, onCheckedChange = { showMailCheckIndicator = it })
@@ -1957,11 +1962,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun playDiagnosticClick() {
-        runCatching {
-            val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 18)
-            tone.startTone(ToneGenerator.TONE_PROP_BEEP, 55)
-            Handler(Looper.getMainLooper()).postDelayed({ tone.release() }, 150)
-        }
+        McDiagnosticSound.play()
     }
 
     private fun playIncomingSound() {
