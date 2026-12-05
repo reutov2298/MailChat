@@ -71,9 +71,9 @@ jobs:
           "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --verbose "$APK"
           BADGING="$("$ANDROID_HOME/build-tools/$BUILD_TOOLS/aapt" dump badging "$APK")"
           echo "$BADGING" | grep -q "package: name='ru.mailchat.app'"
-          echo "$BADGING" | grep -q "versionName='1.1.37'"
+          echo "$BADGING" | grep -q "versionName='1.1.38'"
           VERSION_CODE="$(echo "$BADGING" | sed -n "s/.*versionCode='\\([0-9][0-9]*\\)'.*/\\1/p" | head -1)"
-          test -n "$VERSION_CODE" && test "$VERSION_CODE" -eq 70
+          test -n "$VERSION_CODE" && test "$VERSION_CODE" -eq 71
           ACTUAL="$("$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --print-certs "$APK" | sed -n 's/.* certificate SHA-256 digest: //p' | head -1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
           EXPECTED="$(keytool -list -v -keystore "$RUNNER_TEMP/mc-release.jks" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" | sed -n 's/.*SHA256: //p' | head -1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
           test -n "$EXPECTED" || { echo "Could not read signing certificate from keystore"; exit 1; }
@@ -84,12 +84,12 @@ jobs:
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test/chat-list-auto-scroll-mail-indicator')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: mc-v1.1.37-build70${{ github.ref == 'refs/heads/main' && '' || '-test' }}
-          name: MC 1.1.37 build70${{ github.ref == 'refs/heads/main' && '' || ' (TEST)' }}
+          tag_name: mc-v1.1.38-build71${{ github.ref == 'refs/heads/main' && '' || '-test' }}
+          name: MC 1.1.38 build71${{ github.ref == 'refs/heads/main' && '' || ' (TEST)' }}
           body: |
             MC Android APK.
-            Version: 1.1.37
-            Build: 70
+            Version: 1.1.38
+            Build: 71
             Branch: ${{ github.ref_name }}
             Commit: ${{ github.sha }}
 
