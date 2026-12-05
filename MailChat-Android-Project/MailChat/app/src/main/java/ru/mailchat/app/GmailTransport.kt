@@ -49,7 +49,6 @@ class GmailTransport {
                     val waitMs = MIN_REQUEST_GAP_MS - (System.currentTimeMillis() - lastRequestStartedAt)
                     if (waitMs > 0) Thread.sleep(waitMs)
                     lastRequestStartedAt = System.currentTimeMillis()
-                    onRequestStarted?.invoke()
                     val endpoint = url.substringAfter("/gmail/v1", url).substringBefore("?")
                     onServerRequest?.invoke(method + " " + endpoint)
                     val builder = Request.Builder().url(url).header("Authorization", "Bearer " + token)
@@ -58,7 +57,9 @@ class GmailTransport {
                         "PUT" -> builder.put((body ?: "").toRequestBody("application/json; charset=utf-8".toMediaType()))
                         else -> builder.get()
                     }
-                    http.newCall(builder.build()).execute().use { response ->
+                    val call = http.newCall(builder.build())
+                    onRequestStarted?.invoke()
+                    call.execute().use { response ->
                         val text = response.body?.string().orEmpty()
                         if (!response.isSuccessful) throw GmailApiException(response.code, text, response.header("Retry-After")?.toLongOrNull())
                         text
