@@ -6,6 +6,19 @@ Baseline: MC 1.1.49 / build 82
 
 ## Goal
 
+## Implemented milestone — MC 1.1.50 / build 83
+
+The first implementation milestone provides:
+- signed request/response event types carried by the existing MC Gmail transport;
+- fresh network snapshot generation on both devices;
+- automatic response from the receiving device;
+- matching session ID, recipient/sender checks, report age checks, duplicate request suppression, and a two-minute initiator timeout;
+- temporary TCP and UDP echo listeners on IPv4 and IPv6 where Android permits binding;
+- direct IPv6 and local IPv4 host-candidate challenge probes after the initiator validates the peer report.
+
+**Not implemented in build 83:** full STUN mapping on the actual P2P UDP socket, IPv4 UDP hole punching, TCP simultaneous-open, throughput/loss/stability benchmarking, automatic channel migration, and an encrypted application-data channel. Build 83 must not be described as providing those capabilities. The challenge probes carry no chat content and only establish basic socket reachability.
+
+
 Test whether two authenticated MC installations can establish a direct, encrypted connection. Do not silently use a relay or an application-owned intermediary server. If direct connectivity cannot be established, report the exact stage and reason.
 
 ## A. Peer discovery and reciprocal network-report exchange
