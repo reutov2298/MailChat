@@ -494,12 +494,12 @@ class MainActivity : ComponentActivity() {
 
     private fun startP2PTest(peerEmail: String) {
         val peer = peerEmail.trim().lowercase()
-        if (repo.chats().none { it.email.equals(peer, true) }) {
-            p2pStatus = "Сначала добавьте собеседника в список чатов MC"
-            return
-        }
         if (!peer.contains("@") || peer.length > 254) {
             p2pStatus = "Укажите корректный адрес MC-собеседника"
+            return
+        }
+        if (repo.chats().none { it.email.equals(peer, true) }) {
+            p2pStatus = "Сначала добавьте собеседника в список чатов MC"
             return
         }
         if (token == null) {
