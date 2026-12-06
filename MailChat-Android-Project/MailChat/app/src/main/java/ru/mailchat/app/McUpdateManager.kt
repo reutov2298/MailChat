@@ -1,0 +1,324 @@
+package ru.mailchat.app
+
+import android.app.Activity
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.app.NotificationCompat
+import androidx.core.content.FileProvider
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.concurrent.TimeUnit
+
+data class McUpdateEntry(
+    val versionName: String,
+    val versionCode: Int,
+    val added: List<String>,
+    val fixed: List<String>,
+    val changed: List<String>
+)
+
+data class McUpdateResult(
+    val history: List<McUpdateEntry>,
+    val latestVersionName: String,
+    val latestVersionCode: Int,
+    val apkFile: File
+)
+
+class McUpdateManager(context: Context) {
+    companion object {
+        const val ACTION_OPEN_UPDATE = "ru.mailchat.app.OPEN_UPDATE"
+        private const val REPOSITORY = "reutov2298/MailChat"
+        private const val PREFS = "mc_diagnostics"
+        private const val KEY_PENDING_UPDATE = "pending_mc_update"
+        private const val KEY_AUTO_UPDATE = "automatic_updates_enabled"
+        private const val CHANNEL_ID = "mc_updates"
+        private const val NOTIFICATION_ID = 7301
+    }
+
+    private val app = context.applicationContext
+    private val client = OkHttpClient.Builder()
+        .callTimeout(90, TimeUnit.SECONDS)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+    private val prefs by lazy {
+        val key = MasterKey.Builder(app).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
+        EncryptedSharedPreferences.create(
+            app, PREFS, key,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
+    }
+
+    fun automaticEnabled(): Boolean = prefs.getBoolean(KEY_AUTO_UPDATE, true)
+
+    fun setAutomaticEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_UPDATE, enabled).apply()
+        if (enabled) schedulePeriodic()
+        else androidx.work.WorkManager.getInstance(app).cancelUniqueWork("mc-automatic-update-check")
+    }
+
+    fun schedulePeriodic() {
+        if (!automaticEnabled()) return
+        val request = androidx.work.PeriodicWorkRequestBuilder<McUpdateWorker>(12, TimeUnit.HOURS)
+            .setConstraints(
+                androidx.work.Constraints.Builder()
+                    .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                    .build()
+            )
+            .build()
+        androidx.work.WorkManager.getInstance(app).enqueueUniquePeriodicWork(
+            "mc-automatic-update-check",
+            androidx.work.ExistingPeriodicWorkPolicy.UPDATE,
+            request
+        )
+    }
+
+    suspend fun checkAndDownload(): McUpdateResult? = withContext(Dispatchers.IO) {
+        val token = prefs.getString("github_token", null)?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("Сначала подключите GitHub в настройках MC")
+        // The diagnostics token may not have permission to read the private app repository.
+        apiRequest("https://api.github.com/repos/$REPOSITORY", token)
+        val releases = mutableListOf<JSONObject>()
+        var page = 1
+        while (page <= 10) {
+            val body = apiRequest("https://api.github.com/repos/$REPOSITORY/releases?per_page=100&page=$page", token)
+            val array = JSONArray(body)
+            if (array.length() == 0) break
+            for (i in 0 until array.length()) {
+                val release = array.getJSONObject(i)
+                if (!release.optBoolean("draft", false)) releases += release
+            }
+            if (array.length() < 100) break
+            page++
+        }
+
+        val currentCode = BuildConfig.VERSION_CODE
+        val parsed = releases.mapNotNull { release ->
+            val assets = release.optJSONArray("assets") ?: return@mapNotNull null
+            var manifestAsset: JSONObject? = null
+            var apkAsset: JSONObject? = null
+            for (i in 0 until assets.length()) {
+                val asset = assets.getJSONObject(i)
+                when (asset.optString("name")) {
+                    "mc-update.json" -> manifestAsset = asset
+                }
+            }
+            val manifest = manifestAsset ?: return@mapNotNull null
+            val manifestText = downloadAssetText(manifest, token)
+            val json = JSONObject(manifestText)
+            val code = json.optInt("versionCode", -1)
+            if (code <= currentCode) return@mapNotNull null
+            val apkName = json.optString("apkAsset")
+            for (i in 0 until assets.length()) {
+                val asset = assets.getJSONObject(i)
+                if (asset.optString("name") == apkName) apkAsset = asset
+            }
+            val apk = apkAsset ?: throw IOException("В релизе build $code отсутствует APK $apkName")
+            McUpdateManifest(
+                versionName = json.optString("versionName", release.optString("name")),
+                versionCode = code,
+                sha256 = json.optString("sha256").lowercase(),
+                apkAssetUrl = apk.optString("url"),
+                added = json.arrayStrings("added"),
+                fixed = json.arrayStrings("fixed"),
+                changed = json.arrayStrings("changed")
+            )
+        }.distinctBy { it.versionCode }.sortedBy { it.versionCode }
+
+        if (parsed.isEmpty()) return@withContext null
+        val latest = parsed.last()
+        require(latest.sha256.matches(Regex("[a-f0-9]{64}"))) {
+            "В манифесте обновления отсутствует корректная SHA-256 контрольная сумма"
+        }
+        val updateDir = File(app.filesDir, "updates").apply { mkdirs() }
+        val temp = File(updateDir, "mc-update.apk.part")
+        val finalApk = File(updateDir, "mc-update.apk")
+        val apkBytes = downloadAssetBytes(latest.apkAssetUrl, token)
+        temp.writeBytes(apkBytes)
+        val actualHash = MessageDigest.getInstance("SHA-256").digest(apkBytes)
+            .joinToString("") { "%02x".format(it) }
+        if (!actualHash.equals(latest.sha256, true)) {
+            temp.delete()
+            throw SecurityException("SHA-256 APK не совпадает с манифестом. Установка отменена.")
+        }
+        verifyPackageAndSignature(temp)
+        if (finalApk.exists()) finalApk.delete()
+        if (!temp.renameTo(finalApk)) {
+            temp.delete()
+            throw IOException("Не удалось сохранить загруженное обновление")
+        }
+        val history = parsed.map {
+            McUpdateEntry(it.versionName, it.versionCode, it.added, it.fixed, it.changed)
+        }
+        val result = McUpdateResult(history, latest.versionName, latest.versionCode, finalApk)
+        prefs.edit().putString(KEY_PENDING_UPDATE, encodePending(result)).apply()
+        result
+    }
+
+    fun pendingUpdate(): McUpdateResult? {
+        val raw = prefs.getString(KEY_PENDING_UPDATE, null) ?: return null
+        return runCatching {
+            val json = JSONObject(raw)
+            val apk = File(json.getString("apkPath"))
+            if (!apk.isFile || apk.length() == 0L) return null
+            val entries = json.getJSONArray("history")
+            val history = (0 until entries.length()).map { i ->
+                val item = entries.getJSONObject(i)
+                McUpdateEntry(item.getString("versionName"), item.getInt("versionCode"),
+                    item.arrayStrings("added"), item.arrayStrings("fixed"), item.arrayStrings("changed"))
+            }
+            McUpdateResult(history, json.getString("latestVersionName"), json.getInt("latestVersionCode"), apk)
+        }.getOrNull()
+    }
+
+    fun installPending(activity: Activity): String? {
+        val pending = pendingUpdate() ?: return "Сначала проверьте наличие обновлений"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.packageManager.canRequestPackageInstalls()) {
+            activity.startActivity(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}"))
+            )
+            return "Разрешите установку приложений для MC, затем вернитесь и нажмите «Установить» ещё раз."
+        }
+        val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", pending.apkFile)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        activity.startActivity(intent)
+        return null
+    }
+
+    fun showUpdateNotification(result: McUpdateResult) {
+        val manager = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= 26) {
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "Обновления MC", NotificationManager.IMPORTANCE_DEFAULT)
+            )
+        }
+        val open = Intent(app, MainActivity::class.java).setAction(ACTION_OPEN_UPDATE)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val pending = PendingIntent.getActivity(
+            app, NOTIFICATION_ID, open,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        manager.notify(
+            NOTIFICATION_ID,
+            NotificationCompat.Builder(app, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("Доступно обновление MC")
+                .setContentText("Версия ${result.latestVersionName}, сборка ${result.latestVersionCode}")
+                .setStyle(NotificationCompat.BigTextStyle().bigText("Изменения готовы к просмотру. Нажмите, чтобы ознакомиться и установить обновление."))
+                .setContentIntent(pending)
+                .setAutoCancel(true)
+                .build()
+        )
+    }
+
+    private fun verifyPackageAndSignature(apk: File) {
+        @Suppress("DEPRECATION")
+        val archive = app.packageManager.getPackageArchiveInfo(apk.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+            ?: throw SecurityException("Загруженный файл не является корректным APK")
+        if (archive.packageName != app.packageName) throw SecurityException("APK предназначен для другого приложения")
+        if (archive.longVersionCode <= BuildConfig.VERSION_CODE) throw SecurityException("Версия APK не новее установленной")
+        val installed = app.packageManager.getPackageInfo(app.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+        val installedSigners = installed.signingInfo?.apkContentsSigners?.map { signer ->
+            MessageDigest.getInstance("SHA-256").digest(signer.toByteArray()).joinToString("") { "%02x".format(it) }
+        }?.toSet().orEmpty()
+        val archiveSigners = archive.signingInfo?.apkContentsSigners?.map { signer ->
+            MessageDigest.getInstance("SHA-256").digest(signer.toByteArray()).joinToString("") { "%02x".format(it) }
+        }?.toSet().orEmpty()
+        if (installedSigners.isEmpty() || archiveSigners != installedSigners) {
+            throw SecurityException("Подпись APK не совпадает с установленной MC. Установка отменена.")
+        }
+    }
+
+    private fun apiRequest(url: String, token: String): String {
+        val request = Request.Builder().url(url)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .get().build()
+        client.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val reason = when (response.code) {
+                    401 -> "GitHub отклонил токен. Переподключите GitHub в настройках MC."
+                    403, 404 -> "Токен не имеет доступа к приватному репозиторию reutov2298/MailChat. Нужны права Contents: Read."
+                    else -> "GitHub вернул HTTP ${response.code}: ${body.take(180)}"
+                }
+                throw IOException(reason)
+            }
+            return body
+        }
+    }
+
+    private fun downloadAssetText(asset: JSONObject, token: String): String =
+        String(downloadAssetBytes(asset.optString("url"), token), Charsets.UTF_8).let { raw ->
+            if (raw.trimStart().startsWith("{")) {
+                val json = JSONObject(raw)
+                if (json.has("content")) String(Base64.getMimeDecoder().decode(json.getString("content")), Charsets.UTF_8)
+                else raw
+            } else raw
+        }
+
+    private fun downloadAssetBytes(url: String, token: String): ByteArray {
+        val request = Request.Builder().url(url)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/octet-stream")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .get().build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("Не удалось скачать файл GitHub Release: HTTP ${response.code}")
+            return response.body?.bytes() ?: throw IOException("GitHub вернул пустой файл")
+        }
+    }
+
+    private fun encodePending(result: McUpdateResult): String {
+        val history = JSONArray()
+        result.history.forEach { entry ->
+            history.put(JSONObject()
+                .put("versionName", entry.versionName)
+                .put("versionCode", entry.versionCode)
+                .put("added", JSONArray(entry.added))
+                .put("fixed", JSONArray(entry.fixed))
+                .put("changed", JSONArray(entry.changed)))
+        }
+        return JSONObject().put("history", history)
+            .put("latestVersionName", result.latestVersionName)
+            .put("latestVersionCode", result.latestVersionCode)
+            .put("apkPath", result.apkFile.absolutePath).toString()
+    }
+
+    private fun JSONObject.arrayStrings(key: String): List<String> {
+        val array = optJSONArray(key) ?: return emptyList()
+        return (0 until array.length()).mapNotNull { array.optString(it).takeIf(String::isNotBlank) }
+    }
+
+    private data class McUpdateManifest(
+        val versionName: String,
+        val versionCode: Int,
+        val sha256: String,
+        val apkAssetUrl: String,
+        val added: List<String>,
+        val fixed: List<String>,
+        val changed: List<String>
+    )
+}
