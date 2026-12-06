@@ -1,10 +1,17 @@
 name: MailChat Android APK
 
+permissions:
+  contents: write
+
+concurrency:
+  group: mc-android-build-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   workflow_dispatch:
   pull_request:
   push:
-    branches: [main, test/email-body-template, test/gmail-sync-v2, test/sync-lock-recovery, test/diagnostics-notifications-reliability, feature/automatic-diagnostics]
+    branches: [main, test/email-body-template, test/gmail-sync-v2, test/sync-lock-recovery, test/diagnostics-notifications-reliability, feature/automatic-diagnostics, fix/mc-diag-02-upload-reliability, feature/mc-auto-update, feature/mc-auto-update-settings, fix/mc-upd-03, test/chat-list-auto-scroll-build79, test/self-send-build80]
 
 jobs:
   build:
@@ -68,18 +75,83 @@ jobs:
           "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --verbose "$APK"
           BADGING="$("$ANDROID_HOME/build-tools/$BUILD_TOOLS/aapt" dump badging "$APK")"
           echo "$BADGING" | grep -q "package: name='ru.mailchat.app'"
-          echo "$BADGING" | grep -q "versionName='1.1.36'"
+          EXPECTED_VERSION_NAME="$(jq -r .versionName "$GITHUB_WORKSPACE/release-notes/current.json")"
+          EXPECTED_VERSION_CODE="$(jq -r .versionCode "$GITHUB_WORKSPACE/release-notes/current.json")"
+          echo "$BADGING" | grep -q "versionName='$EXPECTED_VERSION_NAME'"
           VERSION_CODE="$(echo "$BADGING" | sed -n "s/.*versionCode='\\([0-9][0-9]*\\)'.*/\\1/p" | head -1)"
-          test -n "$VERSION_CODE" && test "$VERSION_CODE" -eq 69
+          test -n "$VERSION_CODE" && test "$VERSION_CODE" -eq "$EXPECTED_VERSION_CODE"
           ACTUAL="$("$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --print-certs "$APK" | sed -n 's/.* certificate SHA-256 digest: //p' | head -1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
           EXPECTED="$(keytool -list -v -keystore "$RUNNER_TEMP/mc-release.jks" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" | sed -n 's/.*SHA256: //p' | head -1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
           test -n "$EXPECTED" || { echo "Could not read signing certificate from keystore"; exit 1; }
           test "$ACTUAL" = "$EXPECTED" || { echo "Signing certificate mismatch"; exit 1; }
           echo "APK identity, versionCode=$VERSION_CODE and permanent signing certificate verified."
 
-      - name: Upload APK
+      - name: Restore legacy build 74 asset name for build 73 updater
+        if: github.ref == 'refs/heads/fix/mc-upd-03' && github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="mc-v1.1.41-build74-test"
+          DIR="$RUNNER_TEMP/mc-build74-compat"
+          mkdir -p "$DIR"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "app-debug.apk" --dir "$DIR"
+          SOURCE="$DIR/app-debug.apk"
+          COMPAT="$DIR/MC-1.1.41-build74.apk"
+          test -s "$SOURCE"
+          cp "$SOURCE" "$COMPAT"
+          ACTUAL="$(sha256sum "$COMPAT" | awk '{print $1}')"
+          EXPECTED="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq '.body' | sed -n 's/^SHA-256: //p' | tail -1)"
+          test -n "$EXPECTED" && test "$ACTUAL" = "$EXPECTED" || { echo "Build 74 compatibility APK SHA-256 mismatch"; exit 1; }
+          gh release upload "$TAG" "$COMPAT" --repo "$GITHUB_REPOSITORY" --clobber
+
+      - name: Prepare update manifest
+        if: (github.ref == 'refs/heads/fix/mc-upd-03' || (github.ref == 'refs/heads/test/chat-list-auto-scroll-build79' || github.ref == 'refs/heads/test/self-send-build80')) && github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          SHA256="$(sha256sum "$APK" | awk '{print $1}')"
+          jq --arg sha256 "$SHA256" \
+             --arg apkAsset "app-debug.apk" \
+             '. + {sha256: $sha256, apkAsset: $apkAsset}' \
+             "$GITHUB_WORKSPACE/release-notes/current.json" \
+             > app/build/outputs/apk/debug/mc-update.json
+          EXPECTED_VERSION_NAME="$(jq -r .versionName "$GITHUB_WORKSPACE/release-notes/current.json")"
+          EXPECTED_VERSION_CODE="$(jq -r .versionCode "$GITHUB_WORKSPACE/release-notes/current.json")"
+          jq -e --arg versionName "$EXPECTED_VERSION_NAME" --argjson versionCode "$EXPECTED_VERSION_CODE" \
+             '.versionName == $versionName and .versionCode == $versionCode and (.sha256 | length == 64)' \
+             app/build/outputs/apk/debug/mc-update.json
+
+      - name: Publish APK and update manifest to private test release
+        if: (github.ref == 'refs/heads/fix/mc-upd-03' || (github.ref == 'refs/heads/test/chat-list-auto-scroll-build79' || github.ref == 'refs/heads/test/self-send-build80')) && github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION_NAME="$(jq -r .versionName "$GITHUB_WORKSPACE/release-notes/current.json")"
+          VERSION_CODE="$(jq -r .versionCode "$GITHUB_WORKSPACE/release-notes/current.json")"
+          TAG="mc-v${VERSION_NAME}-build${VERSION_CODE}-test"
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          MANIFEST="app/build/outputs/apk/debug/mc-update.json"
+          NOTES_FILE="$GITHUB_WORKSPACE/release-notes/current.json"
+          NOTES="$(jq -r '["MC Android test build " + .versionName + " (build " + (.versionCode|tostring) + ")", "", "Добавлено:"] + [.added[] | "- " + .] + ["", "Исправлено:"] + [.fixed[] | "- " + .] + ["", "Изменено:"] + [.changed[] | "- " + .] | join("\n")' "$NOTES_FILE")"
+          NOTES="$NOTES
+
+          Branch: $GITHUB_REF_NAME
+          Commit: $GITHUB_SHA
+          SHA-256: $(jq -r .sha256 "$MANIFEST")"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" "$MANIFEST#mc-update.json" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "MC ${VERSION_NAME} build${VERSION_CODE} (TEST)" --notes "$NOTES"
+          else
+            gh release create "$TAG" "$APK" "$MANIFEST#mc-update.json" --repo "$GITHUB_REPOSITORY" \
+              --title "MC ${VERSION_NAME} build${VERSION_CODE} (TEST)" --notes "$NOTES" --prerelease
+          fi
+
+      - name: Upload APK artifact (optional fallback)
         uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
-          name: MC-1.1.36-build69
+          name: MC-APK-${{ github.ref_name }}
           path: MailChat-Android-Project/MailChat/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

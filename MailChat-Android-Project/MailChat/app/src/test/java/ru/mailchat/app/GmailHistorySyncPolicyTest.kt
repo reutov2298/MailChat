@@ -65,6 +65,38 @@ class GmailHistorySyncPolicyTest {
     }
 
     @Test
+    fun processedSelfSentIdRemainsFetchableUntilIncomingCopyIsImported() {
+        val fetchable = GmailHistorySyncPolicy.fetchablePendingIds(
+            pendingIds = listOf("ordinary-processed", "self-sent", "new-message"),
+            processedIds = listOf("ordinary-processed", "self-sent"),
+            retryDueIds = listOf("ordinary-processed", "self-sent", "new-message"),
+            selfSentIds = listOf("self-sent")
+        )
+        assertEquals(listOf("self-sent", "new-message"), fetchable)
+    }
+
+    @Test
+    fun processedSelfSentIdBlocksCursorUntilItsIncomingCopyIsImported() {
+        assertEquals(
+            setOf("self-sent"),
+            GmailHistorySyncPolicy.unresolvedIds(
+                pendingIds = listOf("self-sent", "ordinary-processed"),
+                processedIds = listOf("self-sent", "ordinary-processed"),
+                selfSentIds = listOf("self-sent")
+            )
+        )
+        assertFalse(GmailHistorySyncPolicy.canAdvanceCursor(
+            pendingIds = listOf("self-sent"),
+            processedIds = listOf("self-sent"),
+            selfSentIds = listOf("self-sent")
+        ))
+        assertTrue(GmailHistorySyncPolicy.canAdvanceCursor(
+            pendingIds = listOf("self-sent"),
+            processedIds = listOf("self-sent")
+        ))
+    }
+
+    @Test
     fun temporaryFailureLeavesPendingIdUnresolvedAndBlocksCursor() {
         val unresolved = GmailHistorySyncPolicy.unresolvedIds(
             pendingIds = listOf("a", "b"),

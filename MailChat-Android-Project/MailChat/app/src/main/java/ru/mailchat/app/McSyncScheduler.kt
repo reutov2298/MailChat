@@ -32,16 +32,28 @@ object McSyncScheduler {
         }
 
         val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-        val delayMinutes = if (powerManager.isInteractive) 5L else 10L
+        val delaySeconds = McSyncIntervalPolicy.backgroundDelaySeconds(
+            screenInteractive = powerManager.isInteractive,
+            minimizedSeconds = repository.minimizedIntervalSeconds(),
+            closedSeconds = repository.closedIntervalSeconds()
+        )
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
         val request = OneTimeWorkRequestBuilder<McSyncWorker>()
-            .setInitialDelay(delayMinutes, TimeUnit.MINUTES)
+            .setInitialDelay(delaySeconds, TimeUnit.SECONDS)
             .setConstraints(constraints)
             .build()
         val policy = if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.APPEND_OR_REPLACE
-        McLogger(context).info("WORK_ENQUEUED worker=McSyncWorker id=${request.id} delayMinutes=$delayMinutes networkConstraint=CONNECTED policy=$policy")
+        McLogger(context).info("WORK_ENQUEUED worker=McSyncWorker id=${request.id} delaySeconds=$delaySeconds networkConstraint=CONNECTED policy=$policy")
         WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, policy, request)
     }
+}
+
+
+/** Selects the configured lightweight Gmail probe interval for the current display state. */
+internal object McSyncIntervalPolicy {
+    fun backgroundDelaySeconds(screenInteractive: Boolean, minimizedSeconds: Int, closedSeconds: Int): Long =
+        if (screenInteractive) minimizedSeconds.coerceIn(5, 86400).toLong()
+        else closedSeconds.coerceIn(60, 604800).toLong()
 }

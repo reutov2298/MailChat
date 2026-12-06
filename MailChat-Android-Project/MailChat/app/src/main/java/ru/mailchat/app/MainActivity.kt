@@ -32,6 +32,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.clip
 import coil.compose.AsyncImage
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -75,6 +76,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -169,6 +171,10 @@ class MainActivity : ComponentActivity() {
     private lateinit var logger: McLogger
     private lateinit var identity: McIdentity
     private lateinit var diagnostics: McDiagnostics
+    private lateinit var updateManager: McUpdateManager
+    private var updateNotice by mutableStateOf<McUpdateResult?>(null)
+    private var updateStatus by mutableStateOf("")
+    private var updateCheckInProgress by mutableStateOf(false)
     private val gmail = GmailTransport()
     private var token: String? = null
     private var accountEmail: String = ""
@@ -191,7 +197,12 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = false
         }
         Security.setProperty("crypto.policy", "unlimited")
-        auth = McAuth(this); repo = McRepository(this); logger = McLogger(this); identity = McIdentity(this); diagnostics = McDiagnostics(this)
+        auth = McAuth(this); repo = McRepository(this); logger = McLogger(this); identity = McIdentity(this); diagnostics = McDiagnostics(this); updateManager = McUpdateManager(this)
+        updateManager.recordInstallOutcomeOnAppStart()
+        if (intent.action == McUpdateManager.ACTION_OPEN_UPDATE) {
+            logger.info("MC_UPDATE_NOTIFICATION_OPENED pendingBuild=" + (updateManager.pendingUpdate()?.latestVersionCode ?: 0))
+            updateNotice = updateManager.pendingUpdate()
+        }
         logger.onErrorLogged = { McDiagnosticsScheduler.scheduleImmediate(applicationContext) }
         McCrashHandler.install(logger, diagnostics)
         val previousAppVersion = diagnostics.recordAppStart(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
@@ -204,6 +215,7 @@ class MainActivity : ComponentActivity() {
         gmail.onDiagnostic = { logger.debug(it) }
         McSyncScheduler.schedule(this, repo.closedIntervalSeconds())
         McDiagnosticsScheduler.schedule(this)
+        updateManager.schedulePeriodic()
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4102)
         }
@@ -213,6 +225,7 @@ class MainActivity : ComponentActivity() {
         McDiagnosticsScheduler.scheduleImmediate(this, 60)
         if (!handleAuthIntent(intent) && auth.isConnected()) refreshToken()
         setContent { McApp() }
+        if (updateManager.automaticEnabled()) checkForMcUpdate(source = "startup")
         restartAutoSyncLoop()
     }
 
@@ -221,6 +234,11 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         if (intent.action == "ru.mailchat.app.OPEN_FROM_NOTIFICATION") {
             syncNow(source = "после нажатия уведомления")
+        }
+        if (intent.action == McUpdateManager.ACTION_OPEN_UPDATE) {
+            logger.info("MC_UPDATE_NOTIFICATION_OPENED pendingBuild=" + (updateManager.pendingUpdate()?.latestVersionCode ?: 0))
+            updateNotice = updateManager.pendingUpdate()
+            if (updateNotice == null) checkForMcUpdate(source = "notification_fallback")
         }
         handleAuthIntent(intent)
     }
@@ -262,6 +280,35 @@ class MainActivity : ComponentActivity() {
             val renewed = freshAccessToken(forceRefresh = true)
             logger.add("Токен Google обновлён после HTTP 401; запрос повторяется один раз")
             block(renewed)
+        }
+    }
+
+    private fun checkForMcUpdate(source: String = "manual") {
+        if (!::updateManager.isInitialized || updateCheckInProgress) return
+        if (!diagnostics.isConnected()) {
+            updateStatus = "Для обновлений подключите GitHub в настройках. Токену нужны права Contents: Read к приватному MailChat."
+            return
+        }
+        lifecycleScope.launch {
+            updateCheckInProgress = true
+            updateStatus = "Проверяем обновления MC..."
+            logger.info("MC_UPDATE_UI_CHECK_REQUEST source=" + source)
+            try {
+                val result = updateManager.checkAndDownload(source = source)
+                if (result != null) {
+                    updateNotice = result
+                    updateStatus = "Загружено обновление ${result.latestVersionName} (build ${result.latestVersionCode})"
+                    logger.info("MC_UPDATE_READY version=${result.latestVersionName} build=${result.latestVersionCode} history=${result.history.size}")
+                } else {
+                    updateStatus = "Обновлений нет. Установлена последняя доступная версия MC."
+                    logger.info("MC_UPDATE_CHECK_COMPLETE no_update=true")
+                }
+            } catch (e: Exception) {
+                updateStatus = e.message ?: "Не удалось проверить обновления"
+                logger.error("MC_UPDATE_CHECK_FAILED: ${updateStatus.take(240)}")
+            } finally {
+                updateCheckInProgress = false
+            }
         }
     }
 
@@ -356,7 +403,7 @@ class MainActivity : ComponentActivity() {
                         val pair = identity.keyPair()
                         gmail.send(
                             fresh, account, to, message.text,                            message.chatId, identity.publicKey(),
-                            messageId = message.id, sequence = message.sequence,
+                            messageId = message.protocolMessageId, sequence = message.sequence,
                             messageVersion = message.version, messageType = messageType,
                             messageTimestamp = message.timestamp,
                             senderName = repo.ownProfileName(),
@@ -372,11 +419,15 @@ class MainActivity : ComponentActivity() {
                 repo.saveGmailThread(account, to, sent.threadId, sent.rfcMessageId)
                 repo.saveOutgoingRfcMessageReference(
                     chatEmail = to,
-                    messageId = message.id,
+                    messageId = message.protocolMessageId,
                     version = message.version,
                     recipient = to,
                     rfcMessageId = sent.rfcMessageId
                 )
+                if (to.trim().equals(account.trim(), true)) {
+                    repo.markSelfSentGmailId(sent.id)
+                    logger.info("SELF_CHAT_SEND gmailId=${sent.id}; protocolMessageId=${message.protocolMessageId}")
+                }
                 repo.markProcessed(sent.id)
                 runCatching {
                     gmailRequest { fresh ->
@@ -504,13 +555,21 @@ class MainActivity : ComponentActivity() {
                                     repo.removePendingHistoryIds(listOf(id))
                                 }
                                 repo.addPendingHistoryIds(plan.idsToFetch)
-                                val alreadyProcessedFromThisHistory = plan.idsToFetch.count(repo::isProcessed)
                                 val allPending = repo.pendingHistoryIds()
-                                val pendingIds = allPending
-                                    .filterNot(repo::isProcessed)
-                                    .filter(repo::isPendingHistoryRetryDue)
+                                val processedIds = repo.processedIds()
+                                val selfSentPendingIds = allPending.filter(repo::isSelfSentGmailId)
+                                val retryDueIds = allPending.filter(repo::isPendingHistoryRetryDue)
+                                val retryDueSet = retryDueIds.toSet()
+                                val alreadyProcessedFromThisHistory = plan.idsToFetch.count {
+                                    it in processedIds && it !in selfSentPendingIds
+                                }
+                                // A self-sent Gmail ID is marked processed by the send path,
+                                // but must still be fetched once to create its incoming copy.
+                                val pendingIds = GmailHistorySyncPolicy.fetchablePendingIds(
+                                    allPending, processedIds, retryDueIds, selfSentPendingIds
+                                )
                                 val waitingRetry = allPending.count {
-                                    !repo.isProcessed(it) && !repo.isPendingHistoryRetryDue(it)
+                                    (it !in processedIds || it in selfSentPendingIds) && it !in retryDueSet
                                 }
                                 logger.debug(
                                     "Gmail History: новых ID в текущем окне=${plan.idsToFetch.size}; " +
@@ -531,6 +590,7 @@ class MainActivity : ComponentActivity() {
                                 trashedIds.forEach { id ->
                                     logger.debug("Gmail: письмо уже находится в корзине TRASH; импорт пропущен; ID=$id")
                                     repo.markProcessed(id)
+                                    repo.markSelfSentImported(id)
                                 }
                                 if (trashedIds.isNotEmpty()) repo.removePendingHistoryIds(trashedIds)
                                 fetched.filterNot { it.trashed }
@@ -586,7 +646,7 @@ class MainActivity : ComponentActivity() {
                 var skipped = 0
 
                 for (mail in incoming) {
-                    if (repo.isProcessed(mail.id) && !mail.isDeliveryStatusNotification) {
+                    if (repo.isProcessed(mail.id) && !repo.isSelfSentGmailId(mail.id) && !mail.isDeliveryStatusNotification) {
                         repo.removePendingHistoryIds(listOf(mail.id))
                         skipped++
                         continue
@@ -654,12 +714,14 @@ class MainActivity : ComponentActivity() {
                             repo.recordRejectedIncoming(
                                 McProtocol.senderAddress(mail), mail.id, verification.errorCode, reason, diagnostic
                             )
+                            repo.markSelfSentImported(mail.id)
                             logger.error("Сообщение MC отклонено и помещено в карантин. Gmail ID: ${mail.id}; код: ${verification.errorCode}; причина: $reason")
                             skipped++
                             continue
                         }
                         // A normal non-MC email is a terminal skip, not a failed MC event.
                         repo.markProcessed(mail.id)
+                        repo.markSelfSentImported(mail.id)
                         repo.removePendingHistoryIds(listOf(mail.id))
                         skipped++
                         continue
@@ -667,10 +729,19 @@ class MainActivity : ComponentActivity() {
                     logger.info("Криптографическая подпись подтверждена. MC messageId: ${parsed.messageId}")
 
                     val current = repo.chats().toMutableList()
-                    val index = current.indexOfFirst { it.email.equals(parsed.sender, true) }
+                    val ownEmail = (accountEmail.ifBlank { repo.myEmail() }).trim().lowercase()
+                    val isSelfSend = parsed.sender.trim().equals(ownEmail, true) &&
+                        parsed.recipient.trim().equals(ownEmail, true)
+                    val chatEmail = if (isSelfSend) ownEmail else parsed.sender
+                    if (isSelfSend) {
+                        logger.info("SELF_CHAT_HISTORY_DETECTED protocolMessageId=${parsed.messageId}")
+                        logger.info("SELF_CHAT_SIGNATURE_VERIFIED protocolMessageId=${parsed.messageId}")
+                    }
+                    val index = current.indexOfFirst { it.email.equals(chatEmail, true) }
+                    val incomingLocalId = if (isSelfSend) "self-copy:${mail.id}" else parsed.messageId
                     val message = McMessage(
-                        id = parsed.messageId,
-                        chatId = parsed.chatId,
+                        id = incomingLocalId,
+                        chatId = chatEmail.lowercase(),
                         sender = parsed.sender,
                         recipient = parsed.recipient,
                         text = if (parsed.messageType == "delete") "" else parsed.text,
@@ -680,28 +751,49 @@ class MainActivity : ComponentActivity() {
                         recoveredFromSpam = mail.spam,
                         sequence = parsed.sequence,
                         version = parsed.messageVersion,
-                        deleted = parsed.messageType == "delete"
+                        deleted = parsed.messageType == "delete",
+                        gmailId = mail.id,
+                        protocolMessageId = parsed.messageId
                     )
-                    val existingIndex = if (index >= 0) current[index].messages.indexOfFirst { it.id == parsed.messageId } else -1
-                    if (existingIndex >= 0) {
-                        val existing = current[index].messages[existingIndex]
-                        if (parsed.messageVersion > existing.version) {
-                            val updatedMessages = current[index].messages.toMutableList()
-                            updatedMessages[existingIndex] = existing.copy(
-                                text = message.text,
-                                timestamp = if (parsed.messageType == "edit") System.currentTimeMillis() / 1000L else existing.timestamp,
-                                version = parsed.messageVersion,
-                                sequence = parsed.sequence, deleted = message.deleted
-                            )
-                            current[index] = current[index].copy(messages = repo.orderedMessages(updatedMessages))
-                        } else {
-                            repo.saveGmailThread(accountEmail.ifBlank { repo.myEmail() }, parsed.sender, mail.threadId, mail.headers["message-id"])
+                    var addIncomingCopy = index < 0
+                    if (index >= 0) {
+                        val linked = current[index].messages.filter { it.protocolMessageId == parsed.messageId }
+                        val incomingCopy = linked.firstOrNull { it.incoming }
+                        if (isSelfSend && incomingCopy != null && parsed.messageVersion <= incomingCopy.version) {
+                            repo.saveGmailThread(accountEmail.ifBlank { repo.myEmail() }, chatEmail, mail.threadId, mail.headers["message-id"])
+                            labelIncomingOrAcceptDeletion(mail.id)?.let(repo::setMcLabelId)
+                            repo.markProcessed(mail.id)
+                            repo.markSelfSentImported(mail.id)
+                            repo.removePendingHistoryIds(listOf(mail.id))
+                            skipped++
+                            logger.info("SELF_CHAT_DUPLICATE_SKIPPED protocolMessageId=${parsed.messageId}")
+                            continue
+                        }
+                        if (!isSelfSend && linked.isNotEmpty() && parsed.messageVersion <= linked.maxOf { it.version }) {
+                            repo.saveGmailThread(accountEmail.ifBlank { repo.myEmail() }, chatEmail, mail.threadId, mail.headers["message-id"])
                             labelIncomingOrAcceptDeletion(mail.id)?.let(repo::setMcLabelId)
                             repo.markProcessed(mail.id)
                             repo.removePendingHistoryIds(listOf(mail.id))
                             skipped++
                             continue
                         }
+                        val updatedMessages = current[index].messages.map { existing ->
+                            if (existing.protocolMessageId == parsed.messageId && parsed.messageVersion > existing.version) {
+                                existing.copy(
+                                    text = message.text,
+                                    timestamp = if (parsed.messageType == "edit") System.currentTimeMillis() / 1000L else existing.timestamp,
+                                    version = parsed.messageVersion,
+                                    sequence = parsed.sequence,
+                                    deleted = message.deleted,
+                                    state = if (existing.incoming) DeliveryState.DELIVERED else existing.state
+                                )
+                            } else existing
+                        }.toMutableList()
+                        addIncomingCopy = if (isSelfSend) incomingCopy == null else linked.isEmpty()
+                        if (addIncomingCopy) {
+                            updatedMessages.add(message)
+                        }
+                        current[index] = current[index].copy(messages = repo.orderedMessages(updatedMessages))
                     }
 
                     val incomingName = parsed.senderName.trim().takeIf { it.isNotBlank() }
@@ -712,10 +804,10 @@ class MainActivity : ComponentActivity() {
                             title = if (!existing.nameManuallySet && incomingName != null) incomingName else existing.title,
                             senderName = incomingName ?: existing.senderName,
                             avatarUrl = incomingAvatar ?: existing.avatarUrl,
-                            messages = if (existingIndex >= 0) existing.messages else repo.orderedMessages(existing.messages + message)
+                            messages = existing.messages
                         )
                     } else {
-                        current.add(McChat(parsed.sender, title = incomingName ?: parsed.sender,
+                        current.add(McChat(chatEmail, title = incomingName ?: chatEmail,
                             messages = listOf(message), senderName = incomingName,
                             avatarUrl = incomingAvatar))
                     }
@@ -724,13 +816,20 @@ class MainActivity : ComponentActivity() {
                     repo.saveGmailThread(accountEmail.ifBlank { repo.myEmail() }, parsed.sender, mail.threadId, mail.headers["message-id"])
                     labelIncomingOrAcceptDeletion(mail.id)?.let(repo::setMcLabelId)
                     repo.markProcessed(mail.id)
+                    if (isSelfSend) {
+                        repo.markSelfSentImported(mail.id)
+                        logger.info("SELF_CHAT_IMPORTED protocolMessageId=${parsed.messageId}; gmailId=${mail.id}")
+                    }
                     repo.removePendingHistoryIds(listOf(mail.id))
                     accepted++
-                    logger.info("Новое сообщение MC сохранено в локальном чате")
+                    logger.info(if (isSelfSend) "SELF_CHAT_IMPORTED: входящая копия сохранена; protocolMessageId=${parsed.messageId}" else "Новое сообщение MC сохранено в локальном чате")
                 }
 
+                val pendingForResolution = repo.pendingHistoryIds()
                 val unresolvedHistoryIds = GmailHistorySyncPolicy.unresolvedIds(
-                    repo.pendingHistoryIds(), repo.processedIds()
+                    pendingForResolution,
+                    repo.processedIds(),
+                    pendingForResolution.filter(repo::isSelfSentGmailId)
                 )
                 if (unresolvedHistoryIds.isNotEmpty()) {
                     logger.error("Gmail History: cursor не продвигается; необработанные ID=${unresolvedHistoryIds.size}; примеры=${unresolvedHistoryIds.take(5).joinToString()}")
@@ -781,9 +880,12 @@ class MainActivity : ComponentActivity() {
         var diagnosticsStatus by remember { mutableStateOf("") }
         var uploadingLogs by remember { mutableStateOf(false) }
         var connectingGithub by remember { mutableStateOf(false) }
+        var automaticUpdates by remember { mutableStateOf(updateManager.automaticEnabled()) }
+        var updateIntervalMinutes by remember { mutableStateOf(updateManager.autoUpdateIntervalMinutes().toString()) }
         var openSeconds by remember { mutableStateOf(repo.openIntervalSeconds().toString()) }
         var minimizedSeconds by remember { mutableStateOf(repo.minimizedIntervalSeconds().toString()) }
         var closedSeconds by remember { mutableStateOf(repo.closedIntervalSeconds().toString()) }
+        var showMailCheckIndicator by remember { mutableStateOf(repo.showMailCheckIndicatorEnabled()) }
         var diagnosticClick by remember { mutableStateOf(repo.diagnosticClickEnabled()) }
         var showTechnicalInfo by remember { mutableStateOf(repo.showTechnicalInfoEnabled()) }
         val pendingDeleteDeadlines = remember { mutableStateMapOf<String, Long>().apply { putAll(repo.pendingChatDeletions()) } }
@@ -829,7 +931,8 @@ class MainActivity : ComponentActivity() {
                 minimizedSeconds.toIntOrNull() ?: repo.minimizedIntervalSeconds(),
                 closedSeconds.toIntOrNull() ?: repo.closedIntervalSeconds(),
                 diagnosticClick,
-                showTechnicalInfo
+                showTechnicalInfo,
+                showMailCheckIndicator
             )
             McSyncScheduler.schedule(this@MainActivity, repo.closedIntervalSeconds())
             restartAutoSyncLoop()
@@ -1168,10 +1271,54 @@ class MainActivity : ComponentActivity() {
                                     }
                                     if (diagnosticsStatus.isNotBlank()) Text(diagnosticsStatus, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     Text(
-                                        "Токен с правом Contents: Read and write только для MailChat-Diagnostics. Подключение настраивается отдельно в каждом клоне.",
+                                        "Токен с правом Contents: Read and write для MailChat-Diagnostics. Для обновлений дополнительно нужен Contents: Read к приватному репозиторию reutov2298/MailChat.",
                                         fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    HorizontalDivider()
+                                    Text("Автоматическое обновление MC", fontWeight = FontWeight.Bold)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Checkbox(
+                                            checked = automaticUpdates,
+                                            onCheckedChange = {
+                                                automaticUpdates = it
+                                                updateManager.setAutomaticEnabled(it)
+                                            }
+                                        )
+                                        Text("Проверять при запуске и в фоне", fontSize = 14.sp)
+                                    }
+                                    OutlinedTextField(
+                                        value = updateIntervalMinutes,
+                                        onValueChange = { updateIntervalMinutes = it.filter(Char::isDigit).take(6) },
+                                        label = { Text("Интервал фоновой проверки, минут (минимум 15)") },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Button(
+                                        onClick = {
+                                            val parsed = updateIntervalMinutes.toIntOrNull()
+                                            if (parsed == null || parsed !in 15..525600) {
+                                                updateStatus = "Введите целое число от 15 до 525600 минут."
+                                            } else {
+                                                updateManager.setAutoUpdateIntervalMinutes(parsed)
+                                                updateIntervalMinutes = parsed.toString()
+                                                updateStatus = "Интервал сохранён: " + parsed + " мин. Новое расписание применено."
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) { Text("Сохранить интервал") }
+                                    Text("Минимум 15 минут — ограничение Android WorkManager. Фактический запуск может быть позже из-за Doze, энергосбережения и ограничений производителя.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Button(
+                                        onClick = { checkForMcUpdate(source = "manual") },
+                                        enabled = !updateCheckInProgress,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(if (updateCheckInProgress) "Проверяем..." else "Проверить обновления")
+                                    }
+                                    if (updateStatus.isNotBlank()) {
+                                        Text(updateStatus, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                     HorizontalDivider()
                                 }
                             }
@@ -1185,8 +1332,14 @@ class MainActivity : ComponentActivity() {
                         Text("Если флажок снят, в теле письма будет только текст сообщения. Служебные данные MC всё равно передаются в MIME-заголовках и используются для проверки и синхронизации.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         HorizontalDivider()
                         Text("Автоматическая проверка почты", fontWeight = FontWeight.Bold)
-                        OutlinedTextField(value = openSeconds, onValueChange = { openSeconds = it.filter(Char::isDigit).take(6) }, label = { Text("Интервал полной синхронизации, секунд (минимум 60)") }, singleLine = true)
-                        Text("В фоне MC выполняет только лёгкую проверку Gmail History и заголовков: ориентир 5 минут при включённом экране и 10 минут при выключенном. Android может задерживать запуск из-за Doze, энергосбережения и ограничений производителя. Полная загрузка и расшифровка выполняются после открытия MC.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        OutlinedTextField(value = openSeconds, onValueChange = { openSeconds = it.filter(Char::isDigit).take(6) }, label = { Text("Открытое приложение — полная синхронизация, секунд (минимум 60)") }, singleLine = true)
+                        OutlinedTextField(value = minimizedSeconds, onValueChange = { minimizedSeconds = it.filter(Char::isDigit).take(6) }, label = { Text("Приложение свёрнуто — фоновая проверка, секунд") }, singleLine = true)
+                        OutlinedTextField(value = closedSeconds, onValueChange = { closedSeconds = it.filter(Char::isDigit).take(6) }, label = { Text("Экран выключен — фоновая проверка, секунд (минимум 60)") }, singleLine = true)
+                        Text("В открытом приложении выполняется полная синхронизация. В фоне MC проверяет только Gmail History и заголовки: при включённом экране используется интервал свёрнутого приложения, при выключенном — отдельный интервал. Android может задерживать запуск из-за Doze, энергосбережения и ограничений производителя; точное выполнение по секундам не гарантируется.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = showMailCheckIndicator, onCheckedChange = { showMailCheckIndicator = it })
+                            Text("Показывать индикатор проверки почты", fontSize = 14.sp)
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = diagnosticClick, onCheckedChange = { diagnosticClick = it })
                             Text("Звук при каждом обращении к серверу", fontSize = 14.sp)
@@ -1210,7 +1363,7 @@ class MainActivity : ComponentActivity() {
                                 end = padding.calculateEndPadding(layoutDirection),
                                 bottom = nonNavigationBottomPadding
                             ),
-                            isSyncing = syncInProgress,
+                            isSyncing = syncInProgress && showMailCheckIndicator,
                             chatMetadataAlphaPercent = chatMetadataAlphaPercent,
                             chatMetadataFontSizeSp = chatMetadataFontSizeSp,
                             chatCardAlphaPercent = chatCardAlphaPercent,
@@ -1226,13 +1379,17 @@ class MainActivity : ComponentActivity() {
                                 } else editing.copy(
                                     text = body, timestamp = System.currentTimeMillis() / 1000L,
                                     version = editing.version + 1L, deleted = false,
-                                    sequence = repo.sequenceForMutation(email.lowercase(), accountEmail, editing.id, editing.sequence),
+                                    sequence = repo.sequenceForMutation(email.lowercase(), accountEmail, editing.protocolMessageId, editing.sequence),
                                     state = DeliveryState.QUEUED
                                 )
                                 val updatedChats = chats.map { currentChat ->
                                     if (currentChat.email.equals(email, true)) {
                                         val messages = if (editing == null) currentChat.messages + outgoing
-                                        else currentChat.messages.map { if (it.id == editing.id) outgoing else it }
+                                        else currentChat.messages.map { if (it.protocolMessageId == editing.protocolMessageId) it.copy(
+                                            text = outgoing.text, timestamp = outgoing.timestamp, version = outgoing.version,
+                                            deleted = false, sequence = outgoing.sequence,
+                                            state = if (it.incoming) DeliveryState.DELIVERED else DeliveryState.QUEUED
+                                        ) else it }
                                         currentChat.copy(messages = repo.orderedMessages(messages))
                                     } else currentChat
                                 }
@@ -1259,12 +1416,18 @@ class MainActivity : ComponentActivity() {
                             onDeleteMessage = { target ->
                                 val deleted = target.copy(
                                     text = "", version = target.version + 1L, deleted = true,
-                                    sequence = repo.sequenceForMutation(email.lowercase(), accountEmail, target.id, target.sequence),
+                                    sequence = repo.sequenceForMutation(email.lowercase(), accountEmail, target.protocolMessageId, target.sequence),
                                     state = DeliveryState.QUEUED
                                 )
                                 chats = chats.map { currentChat ->
                                     if (currentChat.email.equals(email, true)) currentChat.copy(
-                                        messages = repo.orderedMessages(currentChat.messages.map { if (it.id == target.id) deleted else it })
+                                        messages = repo.orderedMessages(currentChat.messages.map { item ->
+                                            if (item.protocolMessageId == target.protocolMessageId) item.copy(
+                                                text = "", version = deleted.version, deleted = true,
+                                                sequence = deleted.sequence,
+                                                state = if (item.incoming) DeliveryState.DELIVERED else DeliveryState.QUEUED
+                                            ) else item
+                                        })
                                     ) else currentChat
                                 }
                                 repo.save(chats)
@@ -1295,6 +1458,27 @@ class MainActivity : ComponentActivity() {
                             Button(onClick = { settings = true }) { Text("Подключить Gmail") }
                         } else {
                             val chatListState = rememberLazyListState()
+                            val visibleChats = chats
+                                .filterNot { chat -> pendingDeleteDeadlines.keys.any { pending -> pending.equals(chat.email, true) } }
+                                .sortedByDescending { chat -> chat.messages.maxOfOrNull(McMessage::timestamp) ?: 0L }
+                            // Scroll only when the unread incoming-message set changes. Outgoing
+                            // edits/status updates must not pull the user's chat list to the top.
+                            val unreadIncomingKey = visibleChats.mapNotNull { chat ->
+                                val unreadCount = repo.unreadCount(chat)
+                                if (unreadCount <= 0) null
+                                else {
+                                    val latestIncoming = chat.messages
+                                        .filter { it.incoming && !it.deleted }
+                                        .maxByOrNull(McMessage::timestamp)
+                                    Triple(chat.email, latestIncoming?.id.orEmpty(), unreadCount)
+                                }
+                            }
+                            LaunchedEffect(unreadIncomingKey) {
+                                if (unreadIncomingKey.isNotEmpty() && visibleChats.isNotEmpty()) {
+                                    chatListState.animateScrollToItem(0)
+                                    logger.info("Автопрокрутка списка чатов: появились/изменились непрочитанные входящие сообщения; чатов: ${unreadIncomingKey.size}")
+                                }
+                            }
                             val density = LocalDensity.current
                             Box(
                                 Modifier.fillMaxSize().pointerInput(chatListState, syncInProgress, token) {
@@ -1330,7 +1514,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             ) {
                                 LazyColumn(state = chatListState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp)) {
-                                items(chats.filterNot { pendingDeleteDeadlines.keys.any { pending -> pending.equals(it.email, true) } }.sortedByDescending { it.messages.maxOfOrNull(McMessage::timestamp) ?: 0L }, key = { it.email }) { chat ->
+                                items(visibleChats, key = { it.email }) { chat ->
                                     val dragOffset = remember(chat.email) { mutableFloatStateOf(0f) }
                                     Card(
                                         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
@@ -1428,7 +1612,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                                 }
-                                if (syncInProgress) {
+                                if (syncInProgress && showMailCheckIndicator) {
                                     Surface(
                                         modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
                                         color = Navy.copy(alpha = 0.85f),
@@ -1526,6 +1710,52 @@ class MainActivity : ComponentActivity() {
                     }) { Text("Сохранить") }
                 },
                 dismissButton = { TextButton(onClick = { editContactProfile = false }) { Text("Отмена") } }
+            )
+        }
+        updateNotice?.let { available ->
+            AlertDialog(
+                onDismissRequest = { updateNotice = null },
+                title = { Text("Доступно обновление MC") },
+                text = {
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("Установлена версия ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE}). Новая версия: ${available.latestVersionName} (build ${available.latestVersionCode}).")
+                        Text("Что изменилось:", fontWeight = FontWeight.Bold)
+                        available.history.forEach { entry ->
+                            HorizontalDivider()
+                            Text("${entry.versionName} — build ${entry.versionCode}", fontWeight = FontWeight.SemiBold)
+                            if (entry.added.isNotEmpty()) {
+                                Text("Добавлено", fontWeight = FontWeight.Medium, color = Blue)
+                                entry.added.forEach { item -> Text("• $item", fontSize = 13.sp) }
+                            }
+                            if (entry.fixed.isNotEmpty()) {
+                                Text("Исправлено", fontWeight = FontWeight.Medium, color = Blue)
+                                entry.fixed.forEach { item -> Text("• $item", fontSize = 13.sp) }
+                            }
+                            if (entry.changed.isNotEmpty()) {
+                                Text("Изменено", fontWeight = FontWeight.Medium, color = Blue)
+                                entry.changed.forEach { item -> Text("• $item", fontSize = 13.sp) }
+                            }
+                            if (entry.added.isEmpty() && entry.fixed.isEmpty() && entry.changed.isEmpty()) {
+                                Text("Описание изменений для этой сборки отсутствует.", fontSize = 13.sp)
+                            }
+                        }
+                        Text("APK проверен по SHA-256 и подписи установленного приложения. Для продолжения потребуется подтверждение Android.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        logger.info("MC_UPDATE_INSTALL_CONFIRM version=" + updateNotice?.latestVersionName + " build=" + updateNotice?.latestVersionCode)
+                        val message = updateManager.installPending(this@MainActivity)
+                        if (message == null) updateNotice = null else updateStatus = message
+                    }) { Text("Установить") }
+                },
+                dismissButton = { TextButton(onClick = {
+                    logger.info("MC_UPDATE_INSTALL_DEFERRED build=" + updateNotice?.latestVersionCode)
+                    updateNotice = null
+                }) { Text("Позже") } }
             )
         }
     }

@@ -21,6 +21,26 @@ internal object GmailHistorySyncPolicy {
         return ChangePlan(toFetch, deleted.toList())
     }
 
+    /**
+     * Processed self-sent IDs are a special case: the send path marks them processed to avoid
+     * re-importing the outgoing record, but History sync must fetch them once for the incoming copy.
+     */
+    fun fetchablePendingIds(
+        pendingIds: Collection<String>,
+        processedIds: Collection<String>,
+        retryDueIds: Collection<String>,
+        selfSentIds: Collection<String>
+    ): List<String> {
+        val processed = processedIds.toSet()
+        val retryDue = retryDueIds.toSet()
+        val selfSent = selfSentIds.toSet()
+        return pendingIds.asSequence()
+            .filter(String::isNotBlank)
+            .distinct()
+            .filter { it in retryDue && (it !in processed || it in selfSent) }
+            .toList()
+    }
+
     /** The caller may use this only after getMessages has validated every batch subresponse. */
     fun confirmedNotFoundIds(requestedIds: Collection<String>, fetchedIds: Collection<String>): Set<String> {
         val requested = requestedIds.filter(String::isNotBlank).toSet()
@@ -29,11 +49,20 @@ internal object GmailHistorySyncPolicy {
         return requested - fetched
     }
 
-    fun unresolvedIds(pendingIds: Collection<String>, processedIds: Collection<String>): Set<String> =
-        pendingIds.filter(String::isNotBlank).toSet() - processedIds.toSet()
+    fun unresolvedIds(
+        pendingIds: Collection<String>,
+        processedIds: Collection<String>,
+        selfSentIds: Collection<String> = emptyList()
+    ): Set<String> =
+        pendingIds.filter(String::isNotBlank).toSet() -
+            (processedIds.toSet() - selfSentIds.toSet())
 
-    fun canAdvanceCursor(pendingIds: Collection<String>, processedIds: Collection<String>): Boolean =
-        unresolvedIds(pendingIds, processedIds).isEmpty()
+    fun canAdvanceCursor(
+        pendingIds: Collection<String>,
+        processedIds: Collection<String>,
+        selfSentIds: Collection<String> = emptyList()
+    ): Boolean =
+        unresolvedIds(pendingIds, processedIds, selfSentIds).isEmpty()
 
     fun isConfirmedDeletionStatus(httpStatusCode: Int): Boolean = httpStatusCode == 404
 
