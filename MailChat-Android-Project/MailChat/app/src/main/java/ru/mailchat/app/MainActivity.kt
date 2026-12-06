@@ -1988,7 +1988,7 @@ class MainActivity : ComponentActivity() {
         val waiting = activeP2PTest != null
         val reportReceived = remoteReport.isNotBlank()
         val probesDone = p2pResults.isNotBlank()
-        val connected = statusLower.contains("подтверждено")
+        val connected = statusLower.contains("прямое соединение подтверждено") && !statusLower.contains("не подтверждено")
         val failed = !waiting && (statusLower.contains("не удалось") || statusLower.contains("истекло") || statusLower.contains("не подтверждено"))
         val accent = when { connected -> Color(0xFF35C98A); failed -> Color(0xFFFF7272); waiting -> Color(0xFFFFC45C); else -> Color(0xFF65A9F5) }
         val updated = if (snapshot.updatedAt > 0) java.text.SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(snapshot.updatedAt)) else "—"
