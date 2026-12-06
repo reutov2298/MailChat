@@ -1,0 +1,19 @@
+package ru.mailchat.app
+
+/** Pure policies for bounded, idempotent diagnostics queue processing. */
+internal object DiagnosticsUploadPolicy {
+    const val MAX_FILES_PER_RUN = 20
+
+    fun batch(files: List<String>): List<String> = files.take(MAX_FILES_PER_RUN)
+
+    fun hasRemainingFiles(totalFiles: Int, processedFiles: Int): Boolean =
+        totalFiles > processedFiles
+
+    fun remotePath(installationId: String, queueFileName: String): String {
+        val safeInstallationId = installationId.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        val safeFileName = queueFileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        require(safeInstallationId.isNotBlank()) { "installationId is blank" }
+        require(safeFileName.isNotBlank() && safeFileName.endsWith(".log")) { "Invalid queue file name" }
+        return "logs/$safeInstallationId/$safeFileName"
+    }
+}
