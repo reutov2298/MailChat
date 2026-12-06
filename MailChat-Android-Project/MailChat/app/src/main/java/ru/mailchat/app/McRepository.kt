@@ -317,6 +317,7 @@ class McRepository(context: Context) {
     fun minimizedIntervalSeconds(): Int = prefs.getInt("sync_minimized_seconds", 30)
     fun closedIntervalSeconds(): Int = prefs.getInt("sync_closed_seconds", 60)
     fun diagnosticClickEnabled(): Boolean = prefs.getBoolean("sync_diagnostic_click", false)
+    fun showMailCheckIndicatorEnabled(): Boolean = prefs.getBoolean("show_mail_check_indicator", false)
     fun showTechnicalInfoEnabled(): Boolean = prefs.getBoolean("show_technical_info_in_email", false)
 
     fun chatMetadataAlphaPercent(): Int =
@@ -389,13 +390,14 @@ class McRepository(context: Context) {
         true
     }
 
-    fun saveSyncSettings(open: Int, minimized: Int, closed: Int, diagnosticClick: Boolean, showTechnicalInfo: Boolean) {
+    fun saveSyncSettings(open: Int, minimized: Int, closed: Int, diagnosticClick: Boolean, showTechnicalInfo: Boolean, showMailCheckIndicator: Boolean) {
         prefs.edit()
-            .putInt("sync_open_seconds", open.coerceIn(5, 86400))
+            .putInt("sync_open_seconds", open.coerceIn(60, 86400))
             .putInt("sync_minimized_seconds", minimized.coerceIn(5, 86400))
             .putInt("sync_closed_seconds", closed.coerceIn(60, 604800))
             .putBoolean("sync_diagnostic_click", diagnosticClick)
             .putBoolean("show_technical_info_in_email", showTechnicalInfo)
+            .putBoolean("show_mail_check_indicator", showMailCheckIndicator)
             .apply()
     }
 
