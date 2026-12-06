@@ -57,6 +57,7 @@ class McUpdateManager(context: Context) {
     }
 
     private val app = context.applicationContext
+    private val logger = McLogger(app)
     private val client = OkHttpClient.Builder()
         .callTimeout(90, TimeUnit.SECONDS)
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -100,8 +101,8 @@ class McUpdateManager(context: Context) {
         val expected = prefs.getInt(KEY_INSTALL_EXPECTED_BUILD, 0)
         if (expected <= 0) return
         val installed = BuildConfig.VERSION_CODE >= expected
-        logger.info("MC_UPDATE_INSTALL_RESULT result=" + if (installed) "installed" else "installer_returned_without_update" +
-            " expectedBuild=" + expected + " installedBuild=" + BuildConfig.VERSION_CODE)
+        val outcome = if (installed) "installed" else "installer_returned_without_update"
+        logger.info("MC_UPDATE_INSTALL_RESULT result=" + outcome + " expectedBuild=" + expected + " installedBuild=" + BuildConfig.VERSION_CODE)
         prefs.edit().remove(KEY_INSTALL_EXPECTED_BUILD).apply()
     }
 
