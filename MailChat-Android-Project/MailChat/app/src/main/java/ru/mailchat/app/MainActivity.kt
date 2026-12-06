@@ -470,6 +470,7 @@ class MainActivity : ComponentActivity() {
                     fresh, account, to, payload, to.trim().lowercase(), identity.publicKey(),
                     messageId = UUID.randomUUID().toString(),
                     sequence = repo.nextSequence(to.trim().lowercase(), account),
+                    messageVersion = 2L,
                     messageType = type,
                     messageTimestamp = System.currentTimeMillis() / 1000L,
                     senderName = repo.ownProfileName(),
