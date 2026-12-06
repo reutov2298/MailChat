@@ -95,11 +95,19 @@ class McUpdateManager(context: Context) {
         val token = prefs.getString("github_token", null)?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("Сначала подключите GitHub в настройках MC")
         // The diagnostics token may not have permission to read the private app repository.
-        apiRequest("https://api.github.com/repos/$REPOSITORY", token)
+        try {
+            apiRequest("https://api.github.com/repos/$REPOSITORY", token)
+        } catch (e: Exception) {
+            throw IOException("Этап: доступ к приватному репозиторию MailChat: " + e.message, e)
+        }
         val releases = mutableListOf<JSONObject>()
         var page = 1
         while (page <= 10) {
-            val body = apiRequest("https://api.github.com/repos/$REPOSITORY/releases?per_page=100&page=$page", token)
+            val body = try {
+                apiRequest("https://api.github.com/repos/$REPOSITORY/releases?per_page=100&page=$page", token)
+            } catch (e: Exception) {
+                throw IOException("Этап: получение списка GitHub Releases (страница $page): " + e.message, e)
+            }
             val array = JSONArray(body)
             if (array.length() == 0) break
             for (i in 0 until array.length()) {
@@ -114,7 +122,6 @@ class McUpdateManager(context: Context) {
         val parsed = releases.mapNotNull { release ->
             val assets = release.optJSONArray("assets") ?: return@mapNotNull null
             var manifestAsset: JSONObject? = null
-            var apkAsset: JSONObject? = null
             for (i in 0 until assets.length()) {
                 val asset = assets.getJSONObject(i)
                 when (asset.optString("name")) {
