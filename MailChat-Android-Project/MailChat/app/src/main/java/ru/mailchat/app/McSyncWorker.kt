@@ -135,7 +135,7 @@ class McSyncWorker(
                 }
                 // Full sync and the notification probe use separate cursors but share
                 // the durable processed-ID ledger. Never notify for a message already imported.
-                if (repo.isProcessed(gmailId)) {
+                if (repo.isProcessed(gmailId) && !repo.isSelfSentGmailId(gmailId)) {
                     repo.markNotificationSeen(gmailId)
                     skippedAlreadyProcessed++
                     continue
@@ -174,7 +174,7 @@ class McSyncWorker(
                     senderFromHeader == protocolSender &&
                     recipient == ownEmail &&
                     actualRecipient == ownEmail &&
-                    senderFromHeader in knownContacts &&
+                    (senderFromHeader in knownContacts || senderFromHeader == ownEmail) &&
                     hasSignature && hasPublicKey
 
                 // Remember every inspected ID, not only MC candidates, so repeated history
