@@ -1,0 +1,92 @@
+# MC — Direct P2P connectivity test
+
+Status: approved for implementation  
+Target branch: `test/network-diagnostics-live`  
+Baseline: MC 1.1.49 / build 82
+
+## Goal
+
+Test whether two authenticated MC installations can establish a direct, encrypted connection. Do not silently use a relay or an application-owned intermediary server. If direct connectivity cannot be established, report the exact stage and reason.
+
+## A. Peer discovery and reciprocal network-report exchange
+
+1. Device A starts a test and sends an authenticated network-report request to the selected Device B through an already configured MC transport.
+2. Device B validates the request, checks that it is addressed to this installation, and immediately captures its current network snapshot.
+3. Device B returns its report automatically in response; no user action is required on B.
+4. Both messages carry the same unique test/session ID, sender and recipient device identities, creation time, report ID, protocol version, and expiry.
+5. Device A validates the response signature, peer identity, session ID, expiry, and freshness. A report from another session or an old cached report must be rejected.
+6. Device A must not start transport probing until the valid response report has been received.
+7. If no valid response arrives before the configured timeout, show a timeout and stop this test run. Do not run stages B/C using stale or one-sided data.
+8. Retries must be bounded and idempotent. A duplicate request must not create an endless response loop; duplicate reports for the same session are ignored.
+9. A network change during the run invalidates the exchanged snapshots and restarts the exchange under a new session ID.
+
+The report is diagnostic metadata, not proof of reachability. Addresses and candidates must be treated as untrusted until connectivity checks succeed.
+
+## B. Direct transport checks (only after A completes)
+
+Run checks between the two peers, not merely against public test endpoints:
+
+1. IPv6 direct TCP reachability.
+2. IPv6 direct UDP reachability.
+3. IPv4 UDP connectivity and ICE-style hole punching where candidates permit it.
+4. STUN discovery against multiple independent STUN endpoints, with transaction validation and bounded timeouts.
+5. TCP simultaneous-open/hole-punch experiments only where supported by both Android networking stacks and measured conditions.
+6. Re-check candidate validity when interfaces or addresses change.
+
+A successful public STUN query alone is not a successful peer-to-peer connection. Each method is successful only after an authenticated challenge/response is exchanged directly between A and B.
+
+## C. Measurements and channel selection
+
+For each successfully established direct candidate pair, measure:
+
+- setup time;
+- round-trip latency;
+- packet loss;
+- short bounded throughput in both directions;
+- stability over a defined observation window;
+- address family, transport, local interface and candidate pair.
+
+Select the best *verified direct* path using measured latency, loss, throughput and stability, not a hard-coded protocol order alone. Keep the selected path encrypted and authenticated. If no direct path works, report that no direct path was established; do not silently fall back to a relay.
+
+## Security and privacy
+
+- Authenticate both peers using existing MC device identity and signing keys.
+- Sign the request, response, session ID and report payload; verify freshness and replay protection.
+- Do not expose private keys, OAuth tokens, or message content in reports.
+- Avoid unrestricted port scanning. Probe only the explicitly exchanged candidates and ports.
+- Use small, bounded test payloads; respect metered-network status and provide a clear indication before any throughput test that may consume mobile data.
+- Do not claim IPv6 inbound reachability from the mere presence of a global IPv6 address.
+- Do not infer NAT/CGNAT type from a single STUN observation.
+
+## UI and diagnostics
+
+Add a "P2P test" action to Network parameters with states:
+- waiting for peer;
+- requesting peer report;
+- waiting for reciprocal report;
+- reports validated;
+- testing direct candidates;
+- measuring verified path;
+- completed / no direct path / timed out / failed.
+
+Show both peer reports, each attempted method, timestamps, measured values, and explicit failure reasons. Permit copying the complete test log.
+
+## Acceptance criteria
+
+1. A can request B's report and B automatically returns a fresh report.
+2. A receives and validates B's report before any B/C transport test begins.
+3. Invalid, stale, mismatched-session, duplicate, or unauthenticated reports are rejected safely.
+4. Each transport is tested between the two devices; a public endpoint probe is never reported as P2P success.
+5. The selected path passes an authenticated bidirectional data exchange.
+6. No relay or intermediary data server is used.
+7. Timeouts, network changes, and duplicate delivery are handled without loops or stale results.
+8. Unit tests cover session matching, freshness, replay/duplicate handling, timeout, and transport result classification.
+9. Device-to-device tests are documented separately from automated build/unit-test results.
+
+## Implementation sequence
+
+1. Inspect current MC event protocol, persistence, Gmail transport, device identity, and diagnostics UI before editing.
+2. Implement the authenticated request/response event and reciprocal report exchange (A), with tests.
+3. Implement peer-to-peer candidate checks (B), beginning with IPv6 and UDP; never label a server-only test as peer reachability.
+4. Implement measurements and direct-path selection (C).
+5. Update project documentation and test build in the existing test branch. Keep `main` unchanged.
