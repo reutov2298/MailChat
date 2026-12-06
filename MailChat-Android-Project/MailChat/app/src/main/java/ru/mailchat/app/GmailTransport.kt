@@ -261,7 +261,7 @@ class GmailTransport {
         id: String,
         requestedHeaders: List<String> = listOf(
             "From", "To", "Message-ID",
-            "X-MC-Protocol", "X-MC-Message-ID", "X-MC-Sender",
+            "X-MC-Protocol", "X-MC-Message-ID", "X-MC-Message-Type", "X-MC-Sender",
             "X-MC-Recipient", "X-MC-Signature", "X-MC-Public-Key"
         )
     ): RemoteMetadata {
