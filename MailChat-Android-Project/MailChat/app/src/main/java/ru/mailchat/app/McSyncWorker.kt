@@ -130,17 +130,24 @@ class McSyncWorker(
                     return true
                 }
 
+                val requestReport = payload?.optString("report").orEmpty()
+                logger.info("P2P_SESSION_BEGIN role=background_responder session=\${sessionId} peer=\${parsed.sender} installation=\${diagnostics.installationId} requestAgeMs=\${System.currentTimeMillis() - createdAt} requestReportChars=\${requestReport.length}")
+                logger.info("P2P_REMOTE_REPORT_BEGIN session=\${sessionId} source=initiator chars=\${requestReport.length}\n\${requestReport}\nP2P_REMOTE_REPORT_END session=\${sessionId}")
                 val network = McNetworkDiagnostics(applicationContext)
                 val p2p = McP2PDiagnostics()
                 try {
                     val snapshot = network.refreshNow()
+                    val localReport = snapshot.toReport()
                     val candidates = p2p.startListeners(snapshot)
+                    logger.info("P2P_LOCAL_REPORT_BEGIN session=\${sessionId} source=background_responder chars=\${localReport.length}\n\${localReport}\nP2P_LOCAL_REPORT_END session=\${sessionId}")
+                    logger.info("P2P_LOCAL_CANDIDATES session=\${sessionId} candidates=\${candidates.toJson()}")
                     val response = JSONObject()
                         .put("kind", "response")
                         .put("sessionId", sessionId)
                         .put("createdAt", System.currentTimeMillis())
-                        .put("report", snapshot.toReport())
+                        .put("report", localReport)
                         .put("candidates", candidates.toJson())
+                    logger.info("P2P_REPORT_RESPONSE_PREPARED session=\${sessionId} peer=\${parsed.sender} reportChars=\${localReport.length} candidates=\${candidates.toJson()}")
                     val identity = McIdentity(applicationContext)
                     val sent = gmailCall { fresh ->
                         withContext(Dispatchers.IO) {
@@ -176,7 +183,7 @@ class McSyncWorker(
                     p2p.keepAliveFor(300_000L)
                     repo.markProcessed(gmailId)
                     repo.markNotificationSeen(gmailId)
-                    logger.info("BACKGROUND_P2P_RESPONSE_SENT session=" + sessionId + " peer=" + parsed.sender + " gmailId=" + sent.id)
+                    logger.info("BACKGROUND_P2P_RESPONSE_SENT session=" + sessionId + " peer=" + parsed.sender + " gmailId=" + sent.id + " socketsKeepAliveMs=300000 candidates=" + candidates.toJson())
                     return true
                 } catch (e: Exception) {
                     p2p.shutdown()
