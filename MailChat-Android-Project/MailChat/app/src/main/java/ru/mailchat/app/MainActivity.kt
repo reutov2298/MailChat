@@ -555,13 +555,21 @@ class MainActivity : ComponentActivity() {
                                     repo.removePendingHistoryIds(listOf(id))
                                 }
                                 repo.addPendingHistoryIds(plan.idsToFetch)
-                                val alreadyProcessedFromThisHistory = plan.idsToFetch.count(repo::isProcessed)
                                 val allPending = repo.pendingHistoryIds()
-                                val pendingIds = allPending
-                                    .filterNot(repo::isProcessed)
-                                    .filter(repo::isPendingHistoryRetryDue)
+                                val processedIds = repo.processedIds()
+                                val selfSentPendingIds = allPending.filter(repo::isSelfSentGmailId)
+                                val retryDueIds = allPending.filter(repo::isPendingHistoryRetryDue)
+                                val retryDueSet = retryDueIds.toSet()
+                                val alreadyProcessedFromThisHistory = plan.idsToFetch.count {
+                                    it in processedIds && it !in selfSentPendingIds
+                                }
+                                // A self-sent Gmail ID is marked processed by the send path,
+                                // but must still be fetched once to create its incoming copy.
+                                val pendingIds = GmailHistorySyncPolicy.fetchablePendingIds(
+                                    allPending, processedIds, retryDueIds, selfSentPendingIds
+                                )
                                 val waitingRetry = allPending.count {
-                                    !repo.isProcessed(it) && !repo.isPendingHistoryRetryDue(it)
+                                    (it !in processedIds || it in selfSentPendingIds) && it !in retryDueSet
                                 }
                                 logger.debug(
                                     "Gmail History: новых ID в текущем окне=${plan.idsToFetch.size}; " +
@@ -582,6 +590,7 @@ class MainActivity : ComponentActivity() {
                                 trashedIds.forEach { id ->
                                     logger.debug("Gmail: письмо уже находится в корзине TRASH; импорт пропущен; ID=$id")
                                     repo.markProcessed(id)
+                                    repo.markSelfSentImported(id)
                                 }
                                 if (trashedIds.isNotEmpty()) repo.removePendingHistoryIds(trashedIds)
                                 fetched.filterNot { it.trashed }
@@ -816,8 +825,11 @@ class MainActivity : ComponentActivity() {
                     logger.info(if (isSelfSend) "SELF_CHAT_IMPORTED: входящая копия сохранена; protocolMessageId=${parsed.messageId}" else "Новое сообщение MC сохранено в локальном чате")
                 }
 
+                val pendingForResolution = repo.pendingHistoryIds()
                 val unresolvedHistoryIds = GmailHistorySyncPolicy.unresolvedIds(
-                    repo.pendingHistoryIds(), repo.processedIds()
+                    pendingForResolution,
+                    repo.processedIds(),
+                    pendingForResolution.filter(repo::isSelfSentGmailId)
                 )
                 if (unresolvedHistoryIds.isNotEmpty()) {
                     logger.error("Gmail History: cursor не продвигается; необработанные ID=${unresolvedHistoryIds.size}; примеры=${unresolvedHistoryIds.take(5).joinToString()}")
