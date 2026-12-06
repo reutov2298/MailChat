@@ -28,6 +28,24 @@ class DiagnosticsUploadPolicyTest {
     }
 
     @Test
+    fun queueProgressTimerResetsWhenQueueShrinksOrEmpties() {
+        assertEquals(
+            500L,
+            DiagnosticsQueueProgressPolicy.nextProgressAt(4, 900L, 100L, 3, 800L, 500L)
+        )
+        assertEquals(
+            500L,
+            DiagnosticsQueueProgressPolicy.nextProgressAt(3, 800L, 100L, 0, 0L, 500L)
+        )
+    }
+
+    @Test
+    fun queueStallAgeOnlyAppliesToNonEmptyQueue() {
+        assertEquals(900L, DiagnosticsQueueProgressPolicy.stalledAgeMs(2, 100L, 1000L))
+        assertEquals(0L, DiagnosticsQueueProgressPolicy.stalledAgeMs(0, 100L, 1000L))
+    }
+
+    @Test
     fun remotePathSanitizesPathSeparators() {
         assertEquals(
             "logs/device_1/mc-1-abc.log",
