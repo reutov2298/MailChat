@@ -229,6 +229,13 @@ class McP2PDiagnostics {
         }
     }
 
+    fun keepAliveFor(durationMs: Long) {
+        scope.launch {
+            delay(durationMs.coerceIn(30_000L, 600_000L))
+            close()
+        }
+    }
+
     @Synchronized
     fun close() {
         tcpServers.forEach { runCatching { it.close() } }
