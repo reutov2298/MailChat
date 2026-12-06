@@ -37,6 +37,7 @@ class McSyncWorker(
         val auth = McAuth(applicationContext)
         val repo = McRepository(applicationContext)
         val logger = McLogger(applicationContext)
+        val diagnostics = McDiagnostics(applicationContext)
         logger.onErrorLogged = { McDiagnosticsScheduler.scheduleImmediate(applicationContext) }
         val workStartedAt = System.currentTimeMillis()
         logger.info("WORK_STARTED worker=McSyncWorker attempt=$runAttemptCount id=$id")
