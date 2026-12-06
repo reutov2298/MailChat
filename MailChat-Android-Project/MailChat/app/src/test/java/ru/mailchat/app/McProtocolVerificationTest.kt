@@ -118,4 +118,69 @@ class McProtocolVerificationTest {
         assertNull(result.parsed)
         assertEquals("MC_SIGNATURE_INVALID", result.errorCode)
     }
+
+    @Test
+    fun signedP2PSignalingEventsAreAccepted() {
+        val pair = McCrypto.generate()
+        val publicKey = McCrypto.publicKey(pair)
+        val timestamp = (System.currentTimeMillis() / 1000L).toString()
+        val payload = """{"kind":"request","sessionId":"00000000-0000-0000-0000-000000000001","createdAt":1}"""
+        for (type in listOf("p2p_report_request", "p2p_report_response")) {
+            val input = McProtocol.CanonicalInput(
+                messageId = "p2p-" + type,
+                chatId = "chat-1",
+                senderId = "sender-device",
+                sender = sender,
+                recipient = recipient,
+                version = "1.0",
+                messageType = type,
+                timestamp = timestamp,
+                sequence = "2",
+                keyId = sender,
+                publicKey = publicKey,
+                text = payload,
+                messageVersion = "2",
+                extended = true,
+                protocol = "3",
+                senderName = "",
+                senderAvatarUrl = ""
+            )
+            val signature = McCrypto.sign(pair, McProtocol.canonical(input).toByteArray(Charsets.UTF_8))
+            val encodedText = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(payload.toByteArray(Charsets.UTF_8))
+            val headers = linkedMapOf(
+                "x-mc-protocol" to "3",
+                "x-mc-message-id" to input.messageId,
+                "x-mc-chat-id" to input.chatId,
+                "x-mc-sender-id" to input.senderId,
+                "x-mc-sender" to sender,
+                "x-mc-recipient" to recipient,
+                "x-mc-version" to "1.0",
+                "x-mc-message-type" to type,
+                "x-mc-timestamp" to timestamp,
+                "x-mc-sequence" to "2",
+                "x-mc-key-id" to sender,
+                "x-mc-public-key" to publicKey,
+                "x-mc-message-version" to "2",
+                "x-mc-signature-algorithm" to "Ed25519",
+                "x-mc-signature" to signature,
+                "x-mc-text-base64" to encodedText
+            )
+            val mail = GmailTransport.RemoteMessage(
+                id = "gmail-" + type,
+                threadId = null,
+                from = sender,
+                to = recipient,
+                subject = "[MC] Message",
+                body = payload,
+                internalDate = System.currentTimeMillis(),
+                spam = false,
+                headers = headers
+            )
+            val verified = McProtocol.verifyDetailed(mail, recipient)
+            assertNotNull("Expected signed event to verify: " + type + "; reason=" + verified.reason, verified.parsed)
+            assertEquals(type, verified.parsed?.messageType)
+        }
+    }
+
 }
