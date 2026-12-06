@@ -415,6 +415,26 @@ class McRepository(context: Context) {
         }
     }
 
+    /** Keep self-sent Gmail IDs eligible for receiver-side import despite the sent ledger. */
+    fun markSelfSentGmailId(id: String) {
+        if (id.isBlank()) return
+        val key = mailboxKey("self_sent_gmail_ids")
+        val ids = prefs.getStringSet(key, emptySet())?.toMutableSet() ?: mutableSetOf()
+        ids.add(id)
+        check(prefs.edit().putStringSet(key, ids).commit()) { "Не удалось сохранить self-send Gmail ID" }
+    }
+
+    fun isSelfSentGmailId(id: String): Boolean =
+        prefs.getStringSet(mailboxKey("self_sent_gmail_ids"), emptySet())?.contains(id) == true
+
+    fun markSelfSentImported(id: String) {
+        val key = mailboxKey("self_sent_gmail_ids")
+        val ids = prefs.getStringSet(key, emptySet())?.toMutableSet() ?: mutableSetOf()
+        if (ids.remove(id)) check(prefs.edit().putStringSet(key, ids).commit()) {
+            "Не удалось завершить обработку self-send Gmail ID"
+        }
+    }
+
     fun isRejectedHistoryId(id: String): Boolean =
         prefs.getStringSet(mailboxKey("rejected_history_ids"), emptySet())?.contains(id) == true
 
@@ -514,7 +534,8 @@ class McRepository(context: Context) {
                     m.optString("errorCode"),
                     m.optString("errorReason"),
                     m.optString("errorDiagnostics"),
-                    m.optString("gmailId")
+                    m.optString("gmailId"),
+                    m.optString("protocolMessageId").ifBlank { m.optString("id") }
                 )
             }
             val email = j.optString("email")
@@ -549,6 +570,7 @@ class McRepository(context: Context) {
                         .put("processingError", m.isProcessingError)
                         .put("errorCode", m.errorCode).put("errorReason", m.errorReason)
                         .put("errorDiagnostics", m.errorDiagnostics).put("gmailId", m.gmailId)
+                        .put("protocolMessageId", m.protocolMessageId)
                 )
             }
             root.put(JSONObject().put("email", c.email).put("title", c.title).put("nameManuallySet", c.nameManuallySet).put("senderName", c.senderName).put("avatarUrl", c.avatarUrl).put("messages", messages))
@@ -587,7 +609,7 @@ class McRepository(context: Context) {
     fun sequenceForMutation(chatId: String, sender: String, messageId: String, current: Long): Long {
         val messages = chats().firstOrNull { it.email.equals(chatId, true) }
             ?.messages?.filter { it.sender.equals(sender, true) }.orEmpty()
-        val collision = current > 0L && messages.any { it.id != messageId && it.sequence == current }
+        val collision = current > 0L && messages.any { it.protocolMessageId != messageId && it.sequence == current }
         return if (current <= 0L || collision) nextSequence(chatId, sender) else current
     }
 
