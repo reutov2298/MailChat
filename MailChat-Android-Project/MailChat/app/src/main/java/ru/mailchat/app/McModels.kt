@@ -23,7 +23,9 @@ data class McMessage(
     val errorCode: String = "",
     val errorReason: String = "",
     val errorDiagnostics: String = "",
-    val gmailId: String = ""
+    val gmailId: String = "",
+    // Shared protocol identity for linked outgoing/incoming local copies of a self-send.
+    val protocolMessageId: String = id
 ) {
     fun supportDiagnosticText(): String = buildList {
         add("MC: ошибка обработки входящего сообщения")
