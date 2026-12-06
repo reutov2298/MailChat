@@ -85,10 +85,10 @@ class McNetworkDiagnostics(context: Context) {
     fun start() {
         if (callback != null) return
         val networkCallback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = scheduleRefresh()
-            override fun onLost(network: Network) = scheduleRefresh()
-            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = scheduleRefresh()
-            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = scheduleRefresh()
+            override fun onAvailable(network: Network) { scheduleRefresh() }
+            override fun onLost(network: Network) { scheduleRefresh() }
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) { scheduleRefresh() }
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) { scheduleRefresh() }
         }
         callback = networkCallback
         runCatching { connectivity.registerDefaultNetworkCallback(networkCallback) }
@@ -142,8 +142,8 @@ class McNetworkDiagnostics(context: Context) {
                 stunEndpoint = stun?.second ?: "Ответ не получен",
                 rttMs = stun?.third?.let { it.toString() + " мс" } ?: "—",
                 nat = "Не определён: одного STUN-теста недостаточно",
-                p2pCandidates = "host: " + if (system.localIpv4 != "—" || system.localIpv6 != "—") "есть" else "нет" +
-                    "; srflx: " + if (stun != null) "есть" else "нет",
+                p2pCandidates = "host: " + (if (system.localIpv4 != "—" || system.localIpv6 != "—") "есть" else "нет") +
+                    "; srflx: " + (if (stun != null) "есть" else "нет"),
                 restrictions = limitations.joinToString("; ").ifBlank { "Явных ограничений по выполненным проверкам нет" },
                 updatedAt = System.currentTimeMillis(),
                 checking = false
