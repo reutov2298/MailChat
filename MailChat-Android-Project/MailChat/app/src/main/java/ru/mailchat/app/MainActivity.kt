@@ -1799,6 +1799,13 @@ class MainActivity : ComponentActivity() {
                 NetworkRow("Интерфейс", snapshot.interfaceName)
                 NetworkRow("Интернет", snapshot.internet)
                 NetworkRow("MTU", snapshot.mtu)
+                NetworkRow("Уровень сигнала", snapshot.signalStrength)
+                NetworkRow("Скорость вниз (оценка Android)", snapshot.downstreamBandwidth)
+                NetworkRow("Скорость вверх (оценка Android)", snapshot.upstreamBandwidth)
+                NetworkRow("Тарифицируемая сеть", snapshot.metered)
+                NetworkRow("VPN", snapshot.vpn)
+                NetworkRow("Маршруты / шлюз", snapshot.routes)
+                NetworkRow("Прокси", snapshot.proxy)
                 NetworkRow("DNS-серверы", snapshot.dnsServers)
             }
             NetworkGroup("IP-адреса") {
