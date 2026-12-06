@@ -1168,10 +1168,32 @@ class MainActivity : ComponentActivity() {
                                     }
                                     if (diagnosticsStatus.isNotBlank()) Text(diagnosticsStatus, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     Text(
-                                        "Токен с правом Contents: Read and write только для MailChat-Diagnostics. Подключение настраивается отдельно в каждом клоне.",
+                                        "Токен с правом Contents: Read and write для MailChat-Diagnostics. Для обновлений дополнительно нужен Contents: Read к приватному репозиторию reutov2298/MailChat.",
                                         fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    HorizontalDivider()
+                                    Text("Автоматическое обновление MC", fontWeight = FontWeight.Bold)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Checkbox(
+                                            checked = automaticUpdates,
+                                            onCheckedChange = {
+                                                automaticUpdates = it
+                                                updateManager.setAutomaticEnabled(it)
+                                            }
+                                        )
+                                        Text("Проверять при запуске и каждые 12 часов", fontSize = 14.sp)
+                                    }
+                                    Button(
+                                        onClick = { checkForMcUpdate() },
+                                        enabled = !updateCheckInProgress,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(if (updateCheckInProgress) "Проверяем..." else "Проверить обновления")
+                                    }
+                                    if (updateStatus.isNotBlank()) {
+                                        Text(updateStatus, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                     HorizontalDivider()
                                 }
                             }
@@ -1526,6 +1548,48 @@ class MainActivity : ComponentActivity() {
                     }) { Text("Сохранить") }
                 },
                 dismissButton = { TextButton(onClick = { editContactProfile = false }) { Text("Отмена") } }
+            )
+        }
+        updateNotice?.let { available ->
+            AlertDialog(
+                onDismissRequest = { updateNotice = null },
+                title = { Text("Доступно обновление MC") },
+                text = {
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("Установлена версия ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE}). Новая версия: ${available.latestVersionName} (build ${available.latestVersionCode}).")
+                        Text("Что изменилось:", fontWeight = FontWeight.Bold)
+                        available.history.forEach { entry ->
+                            HorizontalDivider()
+                            Text("${entry.versionName} — build ${entry.versionCode}", fontWeight = FontWeight.SemiBold)
+                            if (entry.added.isNotEmpty()) {
+                                Text("Добавлено", fontWeight = FontWeight.Medium, color = Blue)
+                                entry.added.forEach { item -> Text("• $item", fontSize = 13.sp) }
+                            }
+                            if (entry.fixed.isNotEmpty()) {
+                                Text("Исправлено", fontWeight = FontWeight.Medium, color = Blue)
+                                entry.fixed.forEach { item -> Text("• $item", fontSize = 13.sp) }
+                            }
+                            if (entry.changed.isNotEmpty()) {
+                                Text("Изменено", fontWeight = FontWeight.Medium, color = Blue)
+                                entry.changed.forEach { item -> Text("• $item", fontSize = 13.sp) }
+                            }
+                            if (entry.added.isEmpty() && entry.fixed.isEmpty() && entry.changed.isEmpty()) {
+                                Text("Описание изменений для этой сборки отсутствует.", fontSize = 13.sp)
+                            }
+                        }
+                        Text("APK проверен по SHA-256 и подписи установленного приложения. Для продолжения потребуется подтверждение Android.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val message = updateManager.installPending(this@MainActivity)
+                        if (message == null) updateNotice = null else updateStatus = message
+                    }) { Text("Установить") }
+                },
+                dismissButton = { TextButton(onClick = { updateNotice = null }) { Text("Позже") } }
             )
         }
     }
