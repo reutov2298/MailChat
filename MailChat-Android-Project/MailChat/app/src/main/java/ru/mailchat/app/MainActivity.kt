@@ -524,6 +524,14 @@ class MainActivity : ComponentActivity() {
                     .put("candidates", candidates.toJson())
                 sendP2PEvent(peer, request.toString(), "p2p_report_request")
                 p2pStatus = "Запрос отправлен. Ожидаем автоматический ответ второго телефона..."
+                lifecycleScope.launch {
+                    delay(120_000L)
+                    if (activeP2PTest?.sessionId == sessionId) {
+                        activeP2PTest = null
+                        p2pStatus = "Истекло время ожидания ответного сетевого отчёта. Запустите тест повторно."
+                        logger.warn("P2P_TEST_TIMEOUT session=" + sessionId + " peer=" + peer)
+                    }
+                }
                 logger.info("P2P_TEST_STARTED session=" + sessionId + " peer=" + peer + " candidates=" + candidates.toJson())
             } catch (e: Exception) {
                 activeP2PTest = null
