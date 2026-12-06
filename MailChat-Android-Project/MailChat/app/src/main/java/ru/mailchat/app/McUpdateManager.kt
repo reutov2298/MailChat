@@ -143,8 +143,19 @@ class McUpdateManager(context: Context) {
             )
         }.distinctBy { it.versionCode }.sortedBy { it.versionCode }
 
-        if (parsed.isEmpty()) return@withContext null
+        if (parsed.isEmpty()) {
+            val oldPending = pendingUpdate()
+            if (oldPending != null && oldPending.latestVersionCode <= currentCode) {
+                prefs.edit().remove(KEY_PENDING_UPDATE).apply()
+                oldPending.apkFile.delete()
+            }
+            return@withContext null
+        }
         val latest = parsed.last()
+        val alreadyDownloaded = pendingUpdate()
+        if (alreadyDownloaded?.latestVersionCode == latest.versionCode && alreadyDownloaded.apkFile.isFile) {
+            return@withContext alreadyDownloaded
+        }
         require(latest.sha256.matches(Regex("[a-f0-9]{64}"))) {
             "В манифесте обновления отсутствует корректная SHA-256 контрольная сумма"
         }
