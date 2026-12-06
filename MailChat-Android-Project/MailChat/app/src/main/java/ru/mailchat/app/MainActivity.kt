@@ -102,6 +102,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import org.json.JSONObject
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -173,7 +174,14 @@ class MainActivity : ComponentActivity() {
     private lateinit var identity: McIdentity
     private lateinit var diagnostics: McDiagnostics
     private lateinit var networkDiagnostics: McNetworkDiagnostics
+    private lateinit var p2pDiagnostics: McP2PDiagnostics
     private lateinit var updateManager: McUpdateManager
+    private var p2pStatus by mutableStateOf("Тест P2P не запущен")
+    private var p2pResults by mutableStateOf("")
+    private var p2pRemoteReport by mutableStateOf("")
+    private var p2pPeerEmail by mutableStateOf("")
+    private data class ActiveP2PTest(val sessionId: String, val peerEmail: String, val startedAt: Long)
+    private var activeP2PTest: ActiveP2PTest? = null
     private var updateNotice by mutableStateOf<McUpdateResult?>(null)
     private var updateStatus by mutableStateOf("")
     private var updateCheckInProgress by mutableStateOf(false)
@@ -199,7 +207,7 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = false
         }
         Security.setProperty("crypto.policy", "unlimited")
-        auth = McAuth(this); repo = McRepository(this); logger = McLogger(this); identity = McIdentity(this); diagnostics = McDiagnostics(this); networkDiagnostics = McNetworkDiagnostics(this); updateManager = McUpdateManager(this)
+        auth = McAuth(this); repo = McRepository(this); logger = McLogger(this); identity = McIdentity(this); diagnostics = McDiagnostics(this); networkDiagnostics = McNetworkDiagnostics(this); p2pDiagnostics = McP2PDiagnostics(); updateManager = McUpdateManager(this)
         updateManager.recordInstallOutcomeOnAppStart()
         if (intent.action == McUpdateManager.ACTION_OPEN_UPDATE) {
             logger.info("MC_UPDATE_NOTIFICATION_OPENED pendingBuild=" + (updateManager.pendingUpdate()?.latestVersionCode ?: 0))
@@ -450,6 +458,147 @@ class MainActivity : ComponentActivity() {
                 done(e.message ?: "Ошибка отправки")
             }
         }
+    }
+
+    private suspend fun sendP2PEvent(to: String, payload: String, type: String) {
+        val account = accountEmail.ifBlank { repo.myEmail() }
+        require(account.isNotBlank()) { "Не определён аккаунт Gmail отправителя" }
+        val sent = gmailRequest { fresh ->
+            withContext(Dispatchers.IO) {
+                val pair = identity.keyPair()
+                gmail.send(
+                    fresh, account, to, payload, to.trim().lowercase(), identity.publicKey(),
+                    messageId = UUID.randomUUID().toString(),
+                    sequence = repo.nextSequence(to.trim().lowercase(), account),
+                    messageType = type,
+                    messageTimestamp = System.currentTimeMillis() / 1000L,
+                    senderName = repo.ownProfileName(),
+                    senderAvatarUrl = repo.ownProfileAvatar(),
+                    showTechnicalInfo = false
+                ) { bytes -> McCrypto.sign(pair, bytes) }
+            }
+        }
+        repo.saveGmailThread(account, to, sent.threadId, sent.rfcMessageId)
+        repo.markProcessed(sent.id)
+        runCatching {
+            gmailRequest { fresh ->
+                withContext(Dispatchers.IO) {
+                    val labelId = repo.mcLabelId().ifBlank { gmail.ensureMcLabel(fresh).also(repo::setMcLabelId) }
+                    gmail.labelSent(fresh, sent.id, labelId)
+                }
+            }.also(repo::setMcLabelId)
+        }.onFailure { logger.warn("P2P-событие отправлено, но не удалось установить метку MC: " + it.javaClass.simpleName) }
+        logger.info("P2P_EVENT_SENT type=" + type + " to=" + to + " gmailId=" + sent.id)
+    }
+
+    private fun startP2PTest(peerEmail: String) {
+        val peer = peerEmail.trim().lowercase()
+        if (!peer.contains("@") || peer.length > 254) {
+            p2pStatus = "Укажите корректный адрес MC-собеседника"
+            return
+        }
+        if (token == null) {
+            p2pStatus = "Сначала подключите Gmail"
+            return
+        }
+        if (activeP2PTest != null) {
+            p2pStatus = "Тест P2P уже выполняется"
+            return
+        }
+        lifecycleScope.launch {
+            try {
+                p2pPeerEmail = peer
+                p2pResults = ""
+                p2pRemoteReport = ""
+                p2pStatus = "Обновляем сетевые параметры и запускаем P2P-порты..."
+                val snapshot = networkDiagnostics.refreshNow()
+                val candidates = p2pDiagnostics.startListeners(snapshot)
+                val sessionId = UUID.randomUUID().toString()
+                activeP2PTest = ActiveP2PTest(sessionId, peer, System.currentTimeMillis())
+                val request = JSONObject()
+                    .put("kind", "request")
+                    .put("sessionId", sessionId)
+                    .put("createdAt", System.currentTimeMillis())
+                    .put("report", snapshot.toReport())
+                    .put("candidates", candidates.toJson())
+                sendP2PEvent(peer, request.toString(), "p2p_report_request")
+                p2pStatus = "Запрос отправлен. Ожидаем автоматический ответ второго телефона..."
+                logger.info("P2P_TEST_STARTED session=" + sessionId + " peer=" + peer + " candidates=" + candidates.toJson())
+            } catch (e: Exception) {
+                activeP2PTest = null
+                p2pStatus = "Не удалось начать тест: " + (e.message ?: e.javaClass.simpleName)
+                logger.error("P2P_TEST_START_FAILED: " + e.javaClass.simpleName + ": " + e.message.orEmpty().take(240))
+            }
+        }
+    }
+
+    private fun rememberP2PRequest(sessionId: String): Boolean {
+        val prefs = getSharedPreferences("mc_p2p_sessions", MODE_PRIVATE)
+        val key = "handled_requests"
+        val known = prefs.getStringSet(key, emptySet())?.toMutableSet() ?: mutableSetOf()
+        if (sessionId in known) return false
+        known.add(sessionId)
+        prefs.edit().putStringSet(key, known.toList().takeLast(100).toSet()).apply()
+        return true
+    }
+
+    private suspend fun handleP2PReportRequest(parsed: McProtocol.Parsed) {
+        val payload = JSONObject(parsed.text)
+        val sessionId = payload.optString("sessionId")
+        val createdAt = payload.optLong("createdAt", 0L)
+        require(payload.optString("kind") == "request") { "Неверный тип запроса сетевого отчёта" }
+        require(runCatching { UUID.fromString(sessionId) }.isSuccess) { "Некорректный ID P2P-сессии" }
+        require(createdAt > 0L && System.currentTimeMillis() - createdAt in 0L..300_000L) { "Запрос P2P устарел" }
+        require(!parsed.sender.equals(parsed.recipient, true)) { "Запрос не может быть адресован самому себе" }
+        require(parsed.recipient.equals(accountEmail.ifBlank { repo.myEmail() }, true)) { "Запрос адресован другому аккаунту" }
+        if (!rememberP2PRequest(sessionId)) {
+            logger.info("P2P_REQUEST_DUPLICATE_IGNORED session=" + sessionId)
+            return
+        }
+        p2pStatus = "Получен запрос от " + parsed.sender + ". Формируем ответный сетевой отчёт..."
+        val snapshot = networkDiagnostics.refreshNow()
+        val candidates = p2pDiagnostics.startListeners(snapshot)
+        val response = JSONObject()
+            .put("kind", "response")
+            .put("sessionId", sessionId)
+            .put("createdAt", System.currentTimeMillis())
+            .put("report", snapshot.toReport())
+            .put("candidates", candidates.toJson())
+        sendP2PEvent(parsed.sender, response.toString(), "p2p_report_response")
+        p2pStatus = "Сетевой отчёт автоматически отправлен устройству " + parsed.sender
+        logger.info("P2P_REPORT_RESPONSE_SENT session=" + sessionId + " peer=" + parsed.sender + " candidates=" + candidates.toJson())
+    }
+
+    private suspend fun handleP2PReportResponse(parsed: McProtocol.Parsed) {
+        val active = activeP2PTest
+        if (active == null) {
+            logger.info("P2P_RESPONSE_IGNORED_NO_ACTIVE_SESSION messageId=" + parsed.messageId)
+            return
+        }
+        require(parsed.sender.equals(active.peerEmail, true)) { "Ответ пришёл не от выбранного собеседника" }
+        require(parsed.recipient.equals(accountEmail.ifBlank { repo.myEmail() }, true)) { "Ответ адресован другому аккаунту" }
+        val payload = JSONObject(parsed.text)
+        require(payload.optString("kind") == "response") { "Неверный тип ответного отчёта" }
+        require(payload.optString("sessionId") == active.sessionId) { "ID сессии в отчёте не совпадает с запросом" }
+        val createdAt = payload.optLong("createdAt", 0L)
+        require(createdAt > 0L && System.currentTimeMillis() - createdAt in 0L..300_000L) { "Ответный отчёт устарел" }
+        val peerCandidates = McP2PDiagnostics.Candidates.fromJson(payload.optJSONObject("candidates") ?: JSONObject())
+        require(listOf(peerCandidates.tcp4, peerCandidates.udp4, peerCandidates.tcp6, peerCandidates.udp6).any { it > 0 }) {
+            "В ответном отчёте нет доступных P2P-портов"
+        }
+        p2pRemoteReport = payload.optString("report").take(12_000)
+        p2pStatus = "Отчёт второго телефона получен и проверен. Выполняем прямые TCP/UDP-пробы..."
+        logger.info("P2P_REPORT_RESPONSE_VALIDATED session=" + active.sessionId + " peer=" + parsed.sender + " candidates=" + peerCandidates.toJson())
+        val results = p2pDiagnostics.testPeer(active.sessionId, peerCandidates)
+        p2pResults = results.joinToString("\n") { it.asLine() }.ifBlank { "Нет кандидатов для прямой проверки" }
+        val successful = results.filter { it.success }
+        p2pStatus = if (successful.isNotEmpty()) {
+            "Прямое соединение подтверждено: " + successful.joinToString { it.method }
+        } else {
+            "Прямое соединение не подтверждено. Ни один проверенный кандидат не ответил."
+        }
+        logger.info("P2P_TEST_FINISHED session=" + active.sessionId + " success=" + successful.size + "/" + results.size + "; " + p2pResults)
+        activeP2PTest = null
     }
 
     private val syncQueue = mutableListOf<Pair<String, MutableList<(String) -> Unit>>>()
@@ -728,7 +877,25 @@ class MainActivity : ComponentActivity() {
                         skipped++
                         continue
                     }
-                    logger.info("Криптографическая подпись подтверждена. MC messageId: ${parsed.messageId}")
+                    logger.info("Криптографическая подпись подтверждена. MC messageId: " + parsed.messageId)
+
+                    if (parsed.messageType == "p2p_report_request" || parsed.messageType == "p2p_report_response") {
+                        try {
+                            if (parsed.messageType == "p2p_report_request") handleP2PReportRequest(parsed)
+                            else handleP2PReportResponse(parsed)
+                        } catch (e: Exception) {
+                            logger.error("P2P_EVENT_REJECTED type=" + parsed.messageType + " id=" + parsed.messageId + ": " + e.javaClass.simpleName + ": " + e.message.orEmpty().take(220))
+                            if (parsed.messageType == "p2p_report_response") {
+                                activeP2PTest = null
+                                p2pStatus = "Ответный отчёт отклонён: " + (e.message ?: "ошибка проверки")
+                            }
+                        }
+                        labelIncomingOrAcceptDeletion(mail.id)?.let(repo::setMcLabelId)
+                        repo.markProcessed(mail.id)
+                        repo.removePendingHistoryIds(listOf(mail.id))
+                        skipped++
+                        continue
+                    }
 
                     val current = repo.chats().toMutableList()
                     val ownEmail = (accountEmail.ifBlank { repo.myEmail() }).trim().lowercase()
@@ -1140,7 +1307,16 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                    networkSettings -> NetworkDiagnosticsScreen(networkSnapshot, Modifier.padding(padding).fillMaxSize())
+                    networkSettings -> NetworkDiagnosticsScreen(
+                        networkSnapshot,
+                        Modifier.padding(padding).fillMaxSize(),
+                        peerEmail = p2pPeerEmail,
+                        p2pStatus = p2pStatus,
+                        p2pResults = p2pResults,
+                        remoteReport = p2pRemoteReport,
+                        onPeerEmailChange = { p2pPeerEmail = it },
+                        onStartP2P = { startP2PTest(it) }
+                    )
                     chatAppearanceSettings -> Column(
                         Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1780,7 +1956,16 @@ class MainActivity : ComponentActivity() {
 
 
     @Composable
-    private fun NetworkDiagnosticsScreen(snapshot: McNetworkSnapshot, modifier: Modifier = Modifier) {
+    private fun NetworkDiagnosticsScreen(
+        snapshot: McNetworkSnapshot,
+        modifier: Modifier = Modifier,
+        peerEmail: String,
+        p2pStatus: String,
+        p2pResults: String,
+        remoteReport: String,
+        onPeerEmailChange: (String) -> Unit,
+        onStartP2P: (String) -> Unit
+    ) {
         Column(modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -1824,6 +2009,28 @@ class MainActivity : ComponentActivity() {
                 NetworkRow("Ограничения", snapshot.restrictions)
             }
             Text("Публичные IP определяются через внешний сервис проверки адреса. STUN проверяет исходящий UDP и внешний адрес/порт, но один сервер не позволяет достоверно определить тип NAT, CGNAT или доступность входящих соединений. Данные не отправляются автоматически.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            HorizontalDivider()
+            Text("Прямое соединение между телефонами", fontWeight = FontWeight.Bold)
+            OutlinedTextField(
+                value = peerEmail,
+                onValueChange = onPeerEmailChange,
+                label = { Text("Gmail собеседника на втором телефоне") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Button(
+                onClick = { onStartP2P(peerEmail) },
+                enabled = token != null && peerEmail.contains("@") && activeP2PTest == null,
+                modifier = Modifier.fillMaxWidth()
+            ) { Text(if (activeP2PTest != null) "Тест выполняется..." else "Запросить отчёт и проверить P2P") }
+            Text(p2pStatus, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (p2pResults.isNotBlank()) {
+                NetworkGroup("Результаты прямых проверок") { Text(p2pResults, fontSize = 13.sp) }
+            }
+            if (remoteReport.isNotBlank()) {
+                NetworkGroup("Сетевой отчёт второго телефона") { Text(remoteReport, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+            Text("Первый телефон отправляет подписанный запрос через Gmail. Второй автоматически отвечает свежим отчётом и временными портами. Только после проверки ответа запускаются прямые IPv6 и локальные IPv4 TCP/UDP-пробы. Успех фиксируется только после ответа второго телефона; публичный STUN сам по себе не считается P2P.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 
@@ -2266,5 +2473,5 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onDestroy() { autoSyncJob?.cancel(); if (::networkDiagnostics.isInitialized) networkDiagnostics.close(); super.onDestroy(); if (::auth.isInitialized) auth.close() }
+    override fun onDestroy() { autoSyncJob?.cancel(); if (::p2pDiagnostics.isInitialized) p2pDiagnostics.shutdown(); if (::networkDiagnostics.isInitialized) networkDiagnostics.close(); super.onDestroy(); if (::auth.isInitialized) auth.close() }
 }
