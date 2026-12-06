@@ -131,23 +131,25 @@ class McSyncWorker(
                 }
 
                 val requestReport = payload?.optString("report").orEmpty()
-                logger.info("P2P_SESSION_BEGIN role=background_responder session=\${sessionId} peer=\${parsed.sender} installation=\${diagnostics.installationId} requestAgeMs=\${System.currentTimeMillis() - createdAt} requestReportChars=\${requestReport.length}")
-                logger.info("P2P_REMOTE_REPORT_BEGIN session=\${sessionId} source=initiator chars=\${requestReport.length}\n\${requestReport}\nP2P_REMOTE_REPORT_END session=\${sessionId}")
+                val requestCandidates = McP2PDiagnostics.Candidates.fromJson(payload?.optJSONObject("candidates") ?: JSONObject())
+                logger.info("P2P_REMOTE_CANDIDATES session=$sessionId source=initiator candidates=$requestCandidates")
+                logger.info("P2P_SESSION_BEGIN role=background_responder session=${sessionId} peer=${parsed.sender} installation=${diagnostics.installationId} requestAgeMs=${System.currentTimeMillis() - createdAt} requestReportChars=${requestReport.length}")
+                logger.info("P2P_REMOTE_REPORT_BEGIN session=${sessionId} source=initiator chars=${requestReport.length}\n${requestReport}\nP2P_REMOTE_REPORT_END session=${sessionId}")
                 val network = McNetworkDiagnostics(applicationContext)
                 val p2p = McP2PDiagnostics()
                 try {
                     val snapshot = network.refreshNow()
                     val localReport = snapshot.toReport()
                     val candidates = p2p.startListeners(snapshot)
-                    logger.info("P2P_LOCAL_REPORT_BEGIN session=\${sessionId} source=background_responder chars=\${localReport.length}\n\${localReport}\nP2P_LOCAL_REPORT_END session=\${sessionId}")
-                    logger.info("P2P_LOCAL_CANDIDATES session=\${sessionId} candidates=\${candidates.toJson()}")
+                    logger.info("P2P_LOCAL_REPORT_BEGIN session=${sessionId} source=background_responder chars=${localReport.length}\n${localReport}\nP2P_LOCAL_REPORT_END session=${sessionId}")
+                    logger.info("P2P_LOCAL_CANDIDATES session=${sessionId} candidates=${candidates.toJson()}")
                     val response = JSONObject()
                         .put("kind", "response")
                         .put("sessionId", sessionId)
                         .put("createdAt", System.currentTimeMillis())
                         .put("report", localReport)
                         .put("candidates", candidates.toJson())
-                    logger.info("P2P_REPORT_RESPONSE_PREPARED session=\${sessionId} peer=\${parsed.sender} reportChars=\${localReport.length} candidates=\${candidates.toJson()}")
+                    logger.info("P2P_REPORT_RESPONSE_PREPARED session=${sessionId} peer=${parsed.sender} reportChars=${localReport.length} candidates=${candidates.toJson()}")
                     val identity = McIdentity(applicationContext)
                     val sent = gmailCall { fresh ->
                         withContext(Dispatchers.IO) {
