@@ -1,4 +1,4 @@
-# Self-send behavior — MC build 80
+# Self-send behavior — MC build 81
 
 ## Expected behavior
 When the connected Gmail account sends an MC message to itself, the conversation displays two distinct local records:
