@@ -219,7 +219,7 @@ class MainActivity : ComponentActivity() {
         McDiagnosticsScheduler.scheduleImmediate(this, 60)
         if (!handleAuthIntent(intent) && auth.isConnected()) refreshToken()
         setContent { McApp() }
-        if (updateManager.automaticEnabled()) checkForMcUpdate(showNoUpdate = false)
+        if (updateManager.automaticEnabled()) checkForMcUpdate()
         restartAutoSyncLoop()
     }
 
@@ -231,7 +231,7 @@ class MainActivity : ComponentActivity() {
         }
         if (intent.action == McUpdateManager.ACTION_OPEN_UPDATE) {
             updateNotice = updateManager.pendingUpdate()
-            if (updateNotice == null) checkForMcUpdate(showNoUpdate = false)
+            if (updateNotice == null) checkForMcUpdate()
         }
         handleAuthIntent(intent)
     }
@@ -276,7 +276,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun checkForMcUpdate(showNoUpdate: Boolean = true) {
+    private fun checkForMcUpdate() {
         if (!::updateManager.isInitialized || updateCheckInProgress) return
         if (!diagnostics.isConnected()) {
             updateStatus = "Для обновлений подключите GitHub в настройках. Токену нужны права Contents: Read к приватному MailChat."
@@ -292,7 +292,7 @@ class MainActivity : ComponentActivity() {
                     updateStatus = "Загружено обновление ${result.latestVersionName} (build ${result.latestVersionCode})"
                     logger.info("MC_UPDATE_READY version=${result.latestVersionName} build=${result.latestVersionCode} history=${result.history.size}")
                 } else {
-                    updateStatus = if (showNoUpdate) "Установлена последняя версия MC" else ""
+                    updateStatus = "Обновлений нет. Установлена последняя доступная версия MC."
                     logger.info("MC_UPDATE_CHECK_COMPLETE no_update=true")
                 }
             } catch (e: Exception) {
