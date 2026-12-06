@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SettingsEthernet
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -171,6 +172,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var logger: McLogger
     private lateinit var identity: McIdentity
     private lateinit var diagnostics: McDiagnostics
+    private lateinit var networkDiagnostics: McNetworkDiagnostics
     private lateinit var updateManager: McUpdateManager
     private var updateNotice by mutableStateOf<McUpdateResult?>(null)
     private var updateStatus by mutableStateOf("")
@@ -197,7 +199,7 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = false
         }
         Security.setProperty("crypto.policy", "unlimited")
-        auth = McAuth(this); repo = McRepository(this); logger = McLogger(this); identity = McIdentity(this); diagnostics = McDiagnostics(this); updateManager = McUpdateManager(this)
+        auth = McAuth(this); repo = McRepository(this); logger = McLogger(this); identity = McIdentity(this); diagnostics = McDiagnostics(this); networkDiagnostics = McNetworkDiagnostics(this); updateManager = McUpdateManager(this)
         updateManager.recordInstallOutcomeOnAppStart()
         if (intent.action == McUpdateManager.ACTION_OPEN_UPDATE) {
             logger.info("MC_UPDATE_NOTIFICATION_OPENED pendingBuild=" + (updateManager.pendingUpdate()?.latestVersionCode ?: 0))
@@ -864,6 +866,8 @@ class MainActivity : ComponentActivity() {
             mutableStateOf(repo.lastChat().takeIf { saved -> saved.isNotBlank() && chats.any { it.email.equals(saved, true) } })
         }
         var settings by remember { mutableStateOf(false) }
+        var networkSettings by remember { mutableStateOf(false) }
+        val networkSnapshot by networkDiagnostics.state.collectAsState()
         var chatAppearanceSettings by remember { mutableStateOf(false) }
         var chatMetadataAlphaPercent by remember { mutableIntStateOf(repo.chatMetadataAlphaPercent()) }
         var chatMetadataFontSizeSp by remember { mutableIntStateOf(repo.chatMetadataFontSizeSp()) }
@@ -942,8 +946,9 @@ class MainActivity : ComponentActivity() {
             getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
         }
         val refresh = authChanged
-        BackHandler(enabled = settings || logs || chatAppearanceSettings || selected != null) {
+        BackHandler(enabled = settings || logs || chatAppearanceSettings || networkSettings || selected != null) {
             when {
+                networkSettings -> { networkSettings = false; settings = true }
                 chatAppearanceSettings -> chatAppearanceSettings = false
                 logs -> logs = false
                 settings -> { applySyncSettings(); settings = false }
@@ -954,7 +959,7 @@ class MainActivity : ComponentActivity() {
             Scaffold(
                 modifier = Modifier,
                 floatingActionButton = {
-                    if (!settings && !logs && !chatAppearanceSettings && selected == null) {
+                    if (!settings && !logs && !chatAppearanceSettings && !networkSettings && selected == null) {
                         FloatingActionButton(onClick = { showNew = true }, shape = CircleShape) {
                             Icon(Icons.Default.Add, contentDescription = "Новый чат")
                         }
@@ -986,7 +991,7 @@ class MainActivity : ComponentActivity() {
                 topBar = {
                 TopAppBar(title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (!logs && !settings && !chatAppearanceSettings) {
+                        if (!logs && !settings && !chatAppearanceSettings && !networkSettings) {
                             if (selectedChat != null) {
                                 HeaderAvatar(
                                     selectedChat.avatarUrl,
@@ -1006,6 +1011,7 @@ class MainActivity : ComponentActivity() {
                             Text(
                                 when {
                                     logs -> "Логирование"
+                                    networkSettings -> "Сетевые параметры"
                                     chatAppearanceSettings -> "Настройка чата"
                                     settings -> "Настройки"
                                     authResolving -> "Подключение..."
@@ -1031,8 +1037,9 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }, navigationIcon = {
-                    if (selected != null || settings || logs || chatAppearanceSettings) IconButton(onClick = {
+                    if (selected != null || settings || logs || chatAppearanceSettings || networkSettings) IconButton(onClick = {
                         when {
+                            networkSettings -> { networkSettings = false; settings = true }
                             chatAppearanceSettings -> chatAppearanceSettings = false
                                         logs -> logs = false
                             settings -> { applySyncSettings(); settings = false }
@@ -1040,9 +1047,9 @@ class MainActivity : ComponentActivity() {
                         }
                     }) { Icon(Icons.Default.ArrowBack, "Назад") }
                 }, actions = {
-                    if (!settings && !logs && !chatAppearanceSettings && selected == null) {
+                    if (!settings && !logs && !chatAppearanceSettings && !networkSettings && selected == null) {
                         IconButton(onClick = { settings = true }) { Icon(Icons.Default.Settings, "Настройки") }
-                    } else if (!settings && !logs && selectedChat != null) {
+                    } else if (!settings && !logs && !networkSettings && selectedChat != null) {
                         IconButton(onClick = {
                             contactName = if (selectedChat.nameManuallySet) selectedChat.title else selectedChat.senderName.orEmpty()
                             editContactProfile = true
@@ -1133,6 +1140,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                    networkSettings -> NetworkDiagnosticsScreen(networkSnapshot, Modifier.padding(padding).fillMaxSize())
                     chatAppearanceSettings -> Column(
                         Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1209,6 +1217,15 @@ class MainActivity : ComponentActivity() {
                                     OutlinedButton(onClick = { chatAppearanceSettings = true }, modifier = Modifier.fillMaxWidth()) {
                                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                             Text("Настройка чата")
+                                            Spacer(Modifier.weight(1f))
+                                            Icon(Icons.Default.ArrowBack, contentDescription = null, modifier = Modifier.graphicsLayer(rotationZ = 180f))
+                                        }
+                                    }
+                                    OutlinedButton(onClick = { settings = false; networkSettings = true }, modifier = Modifier.fillMaxWidth()) {
+                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(Icons.Default.SettingsEthernet, contentDescription = null)
+                                            Spacer(Modifier.width(10.dp))
+                                            Text("Сетевые параметры")
                                             Spacer(Modifier.weight(1f))
                                             Icon(Icons.Default.ArrowBack, contentDescription = null, modifier = Modifier.graphicsLayer(rotationZ = 180f))
                                         }
@@ -1369,6 +1386,7 @@ class MainActivity : ComponentActivity() {
                             chatCardAlphaPercent = chatCardAlphaPercent,
                             chatMessageFontSizeSp = chatMessageFontSizeSp,
                             onRefresh = { syncNow(source = "жест обновления переписки") },
+                            onNetworkReport = { networkDiagnostics.report() },
                             onSend = { body, editing ->
                                 val outgoing = if (editing == null) {
                                     McMessage(
@@ -1760,6 +1778,66 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+
+    @Composable
+    private fun NetworkDiagnosticsScreen(snapshot: McNetworkSnapshot, modifier: Modifier = Modifier) {
+        Column(modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(if (snapshot.checking) "Обновление параметров..." else "Параметры обновляются автоматически", fontWeight = FontWeight.SemiBold)
+                    Text(if (snapshot.updatedAt > 0) "Последняя проверка: " + java.text.SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(snapshot.updatedAt)) else "Ожидаем результаты первой проверки", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (snapshot.checking) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            }
+            NetworkGroup("Устройство") {
+                NetworkRow("Модель", snapshot.deviceModel)
+                NetworkRow("Android", snapshot.androidVersion)
+                NetworkRow("Версия MC", snapshot.appVersion)
+            }
+            NetworkGroup("Текущее подключение") {
+                NetworkRow("Тип сети", snapshot.networkType)
+                NetworkRow("Интерфейс", snapshot.interfaceName)
+                NetworkRow("Интернет", snapshot.internet)
+                NetworkRow("MTU", snapshot.mtu)
+                NetworkRow("DNS-серверы", snapshot.dnsServers)
+            }
+            NetworkGroup("IP-адреса") {
+                NetworkRow("Локальный IPv4", snapshot.localIpv4)
+                NetworkRow("Локальный IPv6", snapshot.localIpv6)
+                NetworkRow("Публичный IPv4", snapshot.publicIpv4)
+                NetworkRow("Публичный IPv6", snapshot.publicIpv6)
+            }
+            NetworkGroup("Проверки соединения") {
+                NetworkRow("TCP/443", snapshot.tcp443)
+                NetworkRow("UDP", snapshot.udp)
+                NetworkRow("STUN mapped endpoint", snapshot.stunEndpoint)
+                NetworkRow("RTT до STUN", snapshot.rttMs)
+                NetworkRow("NAT / CGNAT", snapshot.nat)
+                NetworkRow("P2P-кандидаты", snapshot.p2pCandidates)
+                NetworkRow("Ограничения", snapshot.restrictions)
+            }
+            Text("Публичные IP определяются через внешний сервис проверки адреса. STUN проверяет исходящий UDP и внешний адрес/порт, но один сервер не позволяет достоверно определить тип NAT, CGNAT или доступность входящих соединений. Данные не отправляются автоматически.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+
+    @Composable
+    private fun NetworkGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Text(title, fontWeight = FontWeight.Bold)
+                content()
+            }
+        }
+    }
+
+    @Composable
+    private fun NetworkRow(label: String, value: String) {
+        Column(Modifier.fillMaxWidth()) {
+            Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(value, fontSize = 14.sp)
+        }
+    }
+
     @Composable private fun Conversation(
         chat: McChat,
         modifier: Modifier,
@@ -1769,11 +1847,11 @@ class MainActivity : ComponentActivity() {
         chatCardAlphaPercent: Int,
         chatMessageFontSizeSp: Int,
         onRefresh: () -> Unit,
+        onNetworkReport: () -> String,
         onSend: (String, McMessage?) -> Unit,
         onDeleteMessage: (McMessage) -> Unit
     ) {
         var draft by remember(chat.email) { mutableStateOf(TextFieldValue("")) }
-        var emojiKeyboardRequested by remember(chat.email) { mutableStateOf(false) }
         var editingMessage by remember(chat.email) { mutableStateOf<McMessage?>(null) }
         var actionMessage by remember(chat.email) { mutableStateOf<McMessage?>(null) }
         var actionMenuPosition by remember(chat.email) { mutableStateOf(IntOffset.Zero) }
@@ -2014,20 +2092,14 @@ class MainActivity : ComponentActivity() {
                 shape = RoundedCornerShape(26.dp)
             ) {
                 Row(Modifier.padding(start = 5.dp, end = 5.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = {
-                            // Android exposes no public API for forcing an arbitrary IME into its emoji sub-layout.
-                            // Keep the text field active and request the system IME; the icon reflects the requested mode.
-                            emojiKeyboardRequested = !emojiKeyboardRequested
-                            messageInputFocusRequester.requestFocus()
-                            keyboardController?.show()
-                        }
-                    ) {
-                        Icon(
-                            imageVector = if (emojiKeyboardRequested) Icons.Filled.Keyboard else Icons.Filled.EmojiEmotions,
-                            contentDescription = if (emojiKeyboardRequested) "Обычная клавиатура" else "Эмодзи",
-                            tint = Color(0xFFB8C6D3)
-                        )
+                    IconButton(onClick = {
+                        val report = onNetworkReport()
+                        val combined = if (draft.text.isBlank()) report else draft.text.trimEnd() + "\n\n" + report
+                        draft = TextFieldValue(combined, selection = TextRange(combined.length))
+                        messageInputFocusRequester.requestFocus()
+                        keyboardController?.show()
+                    }) {
+                        Icon(Icons.Default.SettingsEthernet, contentDescription = "Вставить сетевые параметры", tint = Color(0xFFB8C6D3))
                     }
                     BasicTextField(
                         value = draft,
@@ -2150,6 +2222,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         appForeground = true
+        if (::networkDiagnostics.isInitialized) networkDiagnostics.start()
         if (::repo.isInitialized) {
             repo.setAppForeground(true)
             McSyncScheduler.cancelBackground(this)
@@ -2160,6 +2233,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         appForeground = false
+        if (::networkDiagnostics.isInitialized) networkDiagnostics.stop()
         if (::repo.isInitialized) {
             repo.setAppForeground(false)
             autoSyncJob?.cancel()
@@ -2185,5 +2259,5 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onDestroy() { autoSyncJob?.cancel(); super.onDestroy(); if (::auth.isInitialized) auth.close() }
+    override fun onDestroy() { autoSyncJob?.cancel(); if (::networkDiagnostics.isInitialized) networkDiagnostics.close(); super.onDestroy(); if (::auth.isInitialized) auth.close() }
 }
