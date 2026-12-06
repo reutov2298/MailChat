@@ -85,6 +85,7 @@ jobs:
           echo "APK identity, versionCode=$VERSION_CODE and permanent signing certificate verified."
 
       - name: Publish APK to private test release
+        if: github.ref == 'refs/heads/fix/mc-diag-02-upload-reliability' && github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
