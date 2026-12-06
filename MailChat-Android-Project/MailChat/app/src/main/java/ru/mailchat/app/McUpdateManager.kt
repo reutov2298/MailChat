@@ -122,16 +122,35 @@ class McUpdateManager(context: Context) {
                 }
             }
             val manifest = manifestAsset ?: return@mapNotNull null
-            val manifestText = downloadAssetText(manifest, token)
-            val json = JSONObject(manifestText)
-            val code = json.optInt("versionCode", -1)
-            if (code <= currentCode) return@mapNotNull null
-            val apkName = json.optString("apkAsset")
-            for (i in 0 until assets.length()) {
-                val asset = assets.getJSONObject(i)
-                if (asset.optString("name") == apkName) apkAsset = asset
+            val manifestText = try {
+                downloadAssetText(manifest, token)
+            } catch (e: Exception) {
+                throw IOException("Этап: чтение манифеста релиза " + release.optString("tag_name") + ": " + e.message, e)
             }
-            val apk = apkAsset ?: throw IOException("В релизе build $code отсутствует APK $apkName")
+            val json = try {
+                JSONObject(manifestText)
+            } catch (e: Exception) {
+                throw IOException("Этап: разбор манифеста релиза " + release.optString("tag_name") + ": некорректный JSON", e)
+            }
+            val code = json.optInt("versionCode", -1)
+            if (!McUpdateVersionPolicy.isNewerThan(currentCode, code)) return@mapNotNull null
+            val apkName = json.optString("apkAsset").trim()
+            val releaseAssets = (0 until assets.length()).map { i ->
+                val asset = assets.getJSONObject(i)
+                McReleaseAssetDescriptor(
+                    name = asset.optString("name"),
+                    label = asset.optString("label"),
+                    url = asset.optString("url")
+                )
+            }
+            val matchedApk = McUpdateAssetResolver.findAsset(releaseAssets, apkName)
+                ?: throw IOException(
+                    "Этап: поиск APK. В релизе build $code не найден asset '$apkName'. " +
+                        "Проверены имя файла и подпись asset."
+                )
+            val apk = (0 until assets.length()).map { assets.getJSONObject(it) }
+                .firstOrNull { it.optString("url") == matchedApk.url }
+                ?: throw IOException("Этап: получение APK. GitHub не вернул URL для asset '$apkName'.")
             McUpdateManifest(
                 versionName = json.optString("versionName", release.optString("name")),
                 versionCode = code,
@@ -162,7 +181,11 @@ class McUpdateManager(context: Context) {
         val updateDir = File(app.filesDir, "updates").apply { mkdirs() }
         val temp = File(updateDir, "mc-update.apk.part")
         val finalApk = File(updateDir, "mc-update.apk")
-        val apkBytes = downloadAssetBytes(latest.apkAssetUrl, token)
+        val apkBytes = try {
+            downloadAssetBytes(latest.apkAssetUrl, token)
+        } catch (e: Exception) {
+            throw IOException("Этап: скачивание APK build " + latest.versionCode + ": " + e.message, e)
+        }
         temp.writeBytes(apkBytes)
         val actualHash = MessageDigest.getInstance("SHA-256").digest(apkBytes)
             .joinToString("") { "%02x".format(it) }
