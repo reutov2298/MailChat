@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
   pull_request:
   push:
-    branches: [main, test/email-body-template, test/gmail-sync-v2, test/sync-lock-recovery, test/diagnostics-notifications-reliability, feature/automatic-diagnostics, fix/mc-diag-02-upload-reliability, feature/mc-auto-update, feature/mc-auto-update-settings]
+    branches: [main, test/email-body-template, test/gmail-sync-v2, test/sync-lock-recovery, test/diagnostics-notifications-reliability, feature/automatic-diagnostics, fix/mc-diag-02-upload-reliability, feature/mc-auto-update, feature/mc-auto-update-settings, fix/mc-upd-03]
 
 jobs:
   build:
@@ -85,48 +85,47 @@ jobs:
           echo "APK identity, versionCode=$VERSION_CODE and permanent signing certificate verified."
 
       - name: Prepare update manifest
-        if: github.ref == 'refs/heads/feature/mc-auto-update-settings' && github.event_name == 'push'
+        if: github.ref == 'refs/heads/fix/mc-upd-03' && github.event_name == 'push'
         run: |
           set -euo pipefail
           APK="app/build/outputs/apk/debug/app-debug.apk"
           SHA256="$(sha256sum "$APK" | awk '{print $1}')"
           jq --arg sha256 "$SHA256" \
-             --arg apkAsset "MC-1.1.41-build74.apk" \
+             --arg apkAsset "app-debug.apk" \
              '. + {sha256: $sha256, apkAsset: $apkAsset}' \
              "$GITHUB_WORKSPACE/release-notes/current.json" \
              > app/build/outputs/apk/debug/mc-update.json
-          jq -e '.versionName == "1.1.41" and .versionCode == 74 and (.sha256 | length == 64)' \
+          jq -e '.versionName == "1.1.42" and .versionCode == 75 and (.sha256 | length == 64)' \
              app/build/outputs/apk/debug/mc-update.json
 
       - name: Publish APK and update manifest to private test release
-        if: github.ref == 'refs/heads/feature/mc-auto-update-settings' && github.event_name == 'push'
+        if: github.ref == 'refs/heads/fix/mc-upd-03' && github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="mc-v1.1.41-build74-test"
+          TAG="mc-v1.1.42-build75-test"
           APK="app/build/outputs/apk/debug/app-debug.apk"
           MANIFEST="app/build/outputs/apk/debug/mc-update.json"
-          ASSET="MC-1.1.41-build74.apk"
           NOTES_FILE="$GITHUB_WORKSPACE/release-notes/current.json"
-          NOTES="$(jq -r '["MC Android test build 1.1.41 (build 74)", "", "Добавлено:"] + [.added[] | "- " + .] + ["", "Исправлено:"] + [.fixed[] | "- " + .] + ["", "Изменено:"] + [.changed[] | "- " + .] | join("\n")' "$NOTES_FILE")"
+          NOTES="$(jq -r '["MC Android test build 1.1.42 (build 75)", "", "Добавлено:"] + [.added[] | "- " + .] + ["", "Исправлено:"] + [.fixed[] | "- " + .] + ["", "Изменено:"] + [.changed[] | "- " + .] | join("\n")' "$NOTES_FILE")"
           NOTES="$NOTES
 
           Branch: $GITHUB_REF_NAME
           Commit: $GITHUB_SHA
           SHA-256: $(jq -r .sha256 "$MANIFEST")"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK#$ASSET" "$MANIFEST#mc-update.json" --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "MC 1.1.41 build74 (TEST)" --notes "$NOTES"
+            gh release upload "$TAG" "$APK" "$MANIFEST#mc-update.json" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "MC 1.1.42 build75 (TEST)" --notes "$NOTES"
           else
             gh release create "$TAG" "$APK#$ASSET" "$MANIFEST#mc-update.json" --repo "$GITHUB_REPOSITORY" \
-              --title "MC 1.1.41 build74 (TEST)" --notes "$NOTES" --prerelease
+              --title "MC 1.1.42 build75 (TEST)" --notes "$NOTES" --prerelease
           fi
 
       - name: Upload APK artifact (optional fallback)
         uses: actions/upload-artifact@v4
         continue-on-error: true
         with:
-          name: MC-1.1.41-build74
+          name: MC-1.1.42-build75
           path: MailChat-Android-Project/MailChat/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
