@@ -1,4 +1,4 @@
-# MC — Android application 1.1.26
+# MC — Android application 1.1.39
 
 Тестовая сборка MC для Android. Application ID: `ru.mailchat.app`; versionCode: `59`; versionName: `1.1.26`.
 
