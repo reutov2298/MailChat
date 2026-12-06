@@ -1979,71 +1979,209 @@ class MainActivity : ComponentActivity() {
         onPeerEmailChange: (String) -> Unit,
         onStartP2P: (String) -> Unit
     ) {
-        Column(modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(if (snapshot.checking) "Обновление параметров..." else "Параметры обновляются автоматически", fontWeight = FontWeight.SemiBold)
-                    Text(if (snapshot.updatedAt > 0) "Последняя проверка: " + java.text.SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(snapshot.updatedAt)) else "Ожидаем результаты первой проверки", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        var deviceDetails by remember { mutableStateOf(false) }
+        var connectionDetails by remember { mutableStateOf(false) }
+        var ipDetails by remember { mutableStateOf(false) }
+        var probeDetails by remember { mutableStateOf(false) }
+        var reportDetails by remember { mutableStateOf(false) }
+        val statusLower = p2pStatus.lowercase(Locale.ROOT)
+        val waiting = activeP2PTest != null
+        val reportReceived = remoteReport.isNotBlank()
+        val probesDone = p2pResults.isNotBlank()
+        val connected = statusLower.contains("подтверждено")
+        val failed = !waiting && (statusLower.contains("не удалось") || statusLower.contains("истекло") || statusLower.contains("не подтверждено"))
+        val accent = when { connected -> Color(0xFF35C98A); failed -> Color(0xFFFF7272); waiting -> Color(0xFFFFC45C); else -> Color(0xFF65A9F5) }
+        val updated = if (snapshot.updatedAt > 0) java.text.SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(snapshot.updatedAt)) else "—"
+
+        Column(
+            modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Live network overview
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF17283B)),
+                shape = RoundedCornerShape(22.dp)
+            ) {
+                Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("СЕТЬ MC", color = Color(0xFF9FB5CA), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                            Text(snapshot.networkType.ifBlank { "Сеть определяется" }, color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                            Text("Обновлено: $updated", color = Color(0xFFB7C7D6), fontSize = 12.sp)
+                        }
+                        if (snapshot.checking) CircularProgressIndicator(Modifier.size(24.dp), color = Color(0xFF65A9F5), strokeWidth = 2.dp)
+                        else Surface(color = Color(0xFF24445F), shape = CircleShape) {
+                            Text("LIVE", Modifier.padding(horizontal = 11.dp, vertical = 6.dp), color = Color(0xFFB9DCFF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                        NetworkMetric("ИНТЕРНЕТ", snapshot.internet, Modifier.weight(1f))
+                        NetworkMetric("VPN", snapshot.vpn, Modifier.weight(1f))
+                    }
+                    Text("Параметры обновляются автоматически — экран перезапускать не нужно.", color = Color(0xFFB7C7D6), fontSize = 12.sp)
                 }
-                if (snapshot.checking) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
             }
-            NetworkGroup("Устройство") {
-                NetworkRow("Модель", snapshot.deviceModel)
-                NetworkRow("Android", snapshot.androidVersion)
-                NetworkRow("Версия MC", snapshot.appVersion)
+
+            Text("P2P СОЕДИНЕНИЕ", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.2.sp)
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(20.dp)
+            ) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                when { connected -> "Прямой путь найден"; failed -> "Проверка завершена"; waiting -> "Проверяем устройства"; reportReceived -> "Отчёт второго телефона получен"; else -> "Готово к проверке" },
+                                fontSize = 19.sp, fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                when { connected -> "Есть подтверждённый ответ по прямому каналу"; failed -> "Посмотрите причину ниже и попробуйте ещё раз"; waiting -> "Ожидаем обмен отчётами и проверяем кандидаты"; reportReceived -> "Можно посмотреть параметры второго устройства"; else -> "Нужен адрес MC второго телефона" },
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp
+                            )
+                        }
+                        Surface(color = accent.copy(alpha = 0.15f), shape = CircleShape) {
+                            Text(when { connected -> "OK"; failed -> "!"; waiting -> "…"; reportReceived -> "2/2"; else -> "—" },
+                                Modifier.padding(horizontal = 13.dp, vertical = 8.dp), color = accent, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        NetworkMetric("ЭТОТ ТЕЛЕФОН", snapshot.deviceModel.ifBlank { "Устройство" }, Modifier.weight(1f))
+                        NetworkMetric("ВТОРОЙ ТЕЛЕФОН", if (reportReceived) "Отчёт получен" else "Ожидает ответа", Modifier.weight(1f))
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                        NetworkStage("1", "Запрос отправлен", waiting || reportReceived || probesDone || connected || failed)
+                        NetworkStage("2", "Ответный отчёт получен", reportReceived)
+                        NetworkStage("3", "Прямые TCP / UDP-пробы", probesDone)
+                        NetworkStage("4", "Прямая связь подтверждена", connected)
+                    }
+                    OutlinedTextField(
+                        value = peerEmail,
+                        onValueChange = onPeerEmailChange,
+                        label = { Text("Gmail второго телефона") },
+                        placeholder = { Text("name@gmail.com") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    Button(
+                        onClick = { onStartP2P(peerEmail) },
+                        enabled = token != null && peerEmail.contains("@") && !waiting,
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        shape = RoundedCornerShape(15.dp)
+                    ) {
+                        if (waiting) {
+                            CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text("Выполняется проверка…")
+                        } else Text(if (probesDone || reportReceived || failed || connected) "Повторить проверку P2P" else "Проверить P2P")
+                    }
+                    Text(p2pStatus, color = if (failed) Color(0xFFFF7272) else MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    if (p2pResults.isNotBlank()) {
+                        HorizontalDivider()
+                        Text("РЕЗУЛЬТАТЫ ПРОБ", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.sp)
+                        p2pResults.lines().forEach { line ->
+                            if (line.isNotBlank()) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                                    val ok = line.contains("success=true", true) || line.contains("успеш", true) || line.contains("доступ", true)
+                                    Text(if (ok) "●" else "○", color = if (ok) Color(0xFF35C98A) else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(end = 9.dp, top = 1.dp))
+                                    Text(line, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            NetworkGroup("Текущее подключение") {
-                NetworkRow("Тип сети", snapshot.networkType)
-                NetworkRow("Интерфейс", snapshot.interfaceName)
-                NetworkRow("Интернет", snapshot.internet)
-                NetworkRow("MTU", snapshot.mtu)
-                NetworkRow("Уровень сигнала", snapshot.signalStrength)
-                NetworkRow("Скорость вниз (оценка Android)", snapshot.downstreamBandwidth)
-                NetworkRow("Скорость вверх (оценка Android)", snapshot.upstreamBandwidth)
-                NetworkRow("Тарифицируемая сеть", snapshot.metered)
-                NetworkRow("VPN", snapshot.vpn)
-                NetworkRow("Маршруты / шлюз", snapshot.routes)
-                NetworkRow("Прокси", snapshot.proxy)
-                NetworkRow("DNS-серверы", snapshot.dnsServers)
+
+            Text("СЕТЬ ЭТОГО ТЕЛЕФОНА", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.2.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                NetworkMetric("ЛОКАЛЬНЫЙ IPv4", snapshot.localIpv4, Modifier.weight(1f))
+                NetworkMetric("ПУБЛИЧНЫЙ IPv4", snapshot.publicIpv4, Modifier.weight(1f))
             }
-            NetworkGroup("IP-адреса") {
+            Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                NetworkMetric("ЛОКАЛЬНЫЙ IPv6", snapshot.localIpv6, Modifier.weight(1f))
+                NetworkMetric("ПУБЛИЧНЫЙ IPv6", snapshot.publicIpv6, Modifier.weight(1f))
+            }
+
+            NetworkExpandable("IP и интерфейсы", ipDetails, { ipDetails = it }) {
                 NetworkRow("Локальный IPv4", snapshot.localIpv4)
                 NetworkRow("Локальный IPv6", snapshot.localIpv6)
                 NetworkRow("Публичный IPv4", snapshot.publicIpv4)
                 NetworkRow("Публичный IPv6", snapshot.publicIpv6)
+                NetworkRow("Интерфейс", snapshot.interfaceName)
+                NetworkRow("MTU", snapshot.mtu)
+                NetworkRow("Маршруты / шлюз", snapshot.routes)
             }
-            NetworkGroup("Проверки соединения") {
+            NetworkExpandable("Проверки сети и NAT", probeDetails, { probeDetails = it }) {
                 NetworkRow("TCP/443", snapshot.tcp443)
                 NetworkRow("UDP", snapshot.udp)
-                NetworkRow("STUN mapped endpoint", snapshot.stunEndpoint)
+                NetworkRow("STUN endpoint", snapshot.stunEndpoint)
                 NetworkRow("RTT до STUN", snapshot.rttMs)
                 NetworkRow("NAT / CGNAT", snapshot.nat)
                 NetworkRow("P2P-кандидаты", snapshot.p2pCandidates)
                 NetworkRow("Ограничения", snapshot.restrictions)
             }
-            Text("Публичные IP определяются через внешний сервис проверки адреса. STUN проверяет исходящий UDP и внешний адрес/порт, но один сервер не позволяет достоверно определить тип NAT, CGNAT или доступность входящих соединений. Данные не отправляются автоматически.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            HorizontalDivider()
-            Text("Прямое соединение между телефонами", fontWeight = FontWeight.Bold)
-            OutlinedTextField(
-                value = peerEmail,
-                onValueChange = onPeerEmailChange,
-                label = { Text("Gmail собеседника на втором телефоне") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Button(
-                onClick = { onStartP2P(peerEmail) },
-                enabled = token != null && peerEmail.contains("@") && activeP2PTest == null,
-                modifier = Modifier.fillMaxWidth()
-            ) { Text(if (activeP2PTest != null) "Тест выполняется..." else "Запросить отчёт и проверить P2P") }
-            Text(p2pStatus, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (p2pResults.isNotBlank()) {
-                NetworkGroup("Результаты прямых проверок") { Text(p2pResults, fontSize = 13.sp) }
+            NetworkExpandable("Подключение и маршрутизация", connectionDetails, { connectionDetails = it }) {
+                NetworkRow("Тип сети", snapshot.networkType)
+                NetworkRow("Интернет", snapshot.internet)
+                NetworkRow("Уровень сигнала", snapshot.signalStrength)
+                NetworkRow("Скорость вниз (оценка Android)", snapshot.downstreamBandwidth)
+                NetworkRow("Скорость вверх (оценка Android)", snapshot.upstreamBandwidth)
+                NetworkRow("Тарифицируемая сеть", snapshot.metered)
+                NetworkRow("VPN", snapshot.vpn)
+                NetworkRow("Прокси", snapshot.proxy)
+                NetworkRow("DNS-серверы", snapshot.dnsServers)
+            }
+            NetworkExpandable("Устройство и версия MC", deviceDetails, { deviceDetails = it }) {
+                NetworkRow("Модель", snapshot.deviceModel)
+                NetworkRow("Android", snapshot.androidVersion)
+                NetworkRow("Версия MC", snapshot.appVersion)
+                NetworkRow("Время снимка", updated)
             }
             if (remoteReport.isNotBlank()) {
-                NetworkGroup("Сетевой отчёт второго телефона") { Text(remoteReport, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                NetworkExpandable("Полный отчёт второго телефона", reportDetails, { reportDetails = it }) {
+                    Text(remoteReport, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
-            Text("Первый телефон отправляет подписанный запрос через Gmail. Второй автоматически отвечает свежим отчётом и временными портами. Для фонового автоответа отправитель должен быть известным контактом MC на втором телефоне. Только после проверки ответа запускаются прямые IPv6 и локальные IPv4 TCP/UDP-пробы. Успех фиксируется только после ответа второго телефона; публичный STUN сам по себе не считается P2P.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "Важно: STUN подтверждает исходящий UDP и внешний endpoint, но сам по себе не доказывает доступность входящего соединения. P2P считается успешным только после реального ответа второго телефона. Фоновый автоответ может задерживаться ограничениями Android.",
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+
+    @Composable
+    private fun NetworkMetric(label: String, value: String, modifier: Modifier = Modifier) {
+        Surface(modifier, color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f), shape = RoundedCornerShape(14.dp)) {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(label, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 0.5.sp)
+                Text(value.ifBlank { "Не определено" }, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+
+    @Composable
+    private fun NetworkStage(number: String, title: String, done: Boolean) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Surface(color = if (done) Color(0xFF35C98A).copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant, shape = CircleShape) {
+                Text(if (done) "✓" else number, Modifier.padding(horizontal = 9.dp, vertical = 5.dp), color = if (done) Color(0xFF35C98A) else MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+            Text(title, Modifier.padding(start = 10.dp).weight(1f), fontSize = 13.sp, color = if (done) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if (done) "Готово" else "Ожидание", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+
+    @Composable
+    private fun NetworkExpandable(title: String, expanded: Boolean, onExpandedChange: (Boolean) -> Unit, content: @Composable ColumnScope.() -> Unit) {
+        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+            Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Row(Modifier.fillMaxWidth().clickable { onExpandedChange(!expanded) }, verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Text(if (expanded) "Свернуть  −" else "Подробнее  +", color = Blue, fontSize = 12.sp)
+                }
+                if (expanded) content()
+            }
         }
     }
 
