@@ -120,7 +120,7 @@ class McDiagnostics(context: Context) {
         logText: String,
         appVersion: String,
         versionCode: Int,
-        queueFileName: String
+        queueFileName: String = "manual-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(8)}.log"
     ): String = withContext(Dispatchers.IO) {
         val token = prefs.getString("github_token", null)
             ?.takeIf { it.isNotBlank() }
