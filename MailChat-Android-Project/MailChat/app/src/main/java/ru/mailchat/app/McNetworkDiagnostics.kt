@@ -9,6 +9,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import java.net.*
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -129,6 +130,14 @@ class McNetworkDiagnostics(context: Context) {
     fun close() {
         stop()
         scope.cancel()
+    }
+
+    suspend fun refreshNow(): McNetworkSnapshot {
+        val previousUpdate = mutableState.value.updatedAt
+        scheduleRefresh()
+        return withTimeout(20_000L) {
+            state.first { !it.checking && it.updatedAt > previousUpdate }
+        }
     }
 
     fun report(): String = mutableState.value.toReport()
