@@ -824,6 +824,7 @@ class MainActivity : ComponentActivity() {
         var openSeconds by remember { mutableStateOf(repo.openIntervalSeconds().toString()) }
         var minimizedSeconds by remember { mutableStateOf(repo.minimizedIntervalSeconds().toString()) }
         var closedSeconds by remember { mutableStateOf(repo.closedIntervalSeconds().toString()) }
+        var showMailCheckIndicator by remember { mutableStateOf(repo.showMailCheckIndicatorEnabled()) }
         var diagnosticClick by remember { mutableStateOf(repo.diagnosticClickEnabled()) }
         var showTechnicalInfo by remember { mutableStateOf(repo.showTechnicalInfoEnabled()) }
         val pendingDeleteDeadlines = remember { mutableStateMapOf<String, Long>().apply { putAll(repo.pendingChatDeletions()) } }
@@ -869,7 +870,8 @@ class MainActivity : ComponentActivity() {
                 minimizedSeconds.toIntOrNull() ?: repo.minimizedIntervalSeconds(),
                 closedSeconds.toIntOrNull() ?: repo.closedIntervalSeconds(),
                 diagnosticClick,
-                showTechnicalInfo
+                showTechnicalInfo,
+                showMailCheckIndicator
             )
             McSyncScheduler.schedule(this@MainActivity, repo.closedIntervalSeconds())
             restartAutoSyncLoop()
@@ -1247,8 +1249,14 @@ class MainActivity : ComponentActivity() {
                         Text("Если флажок снят, в теле письма будет только текст сообщения. Служебные данные MC всё равно передаются в MIME-заголовках и используются для проверки и синхронизации.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         HorizontalDivider()
                         Text("Автоматическая проверка почты", fontWeight = FontWeight.Bold)
-                        OutlinedTextField(value = openSeconds, onValueChange = { openSeconds = it.filter(Char::isDigit).take(6) }, label = { Text("Интервал полной синхронизации, секунд (минимум 60)") }, singleLine = true)
-                        Text("В фоне MC выполняет только лёгкую проверку Gmail History и заголовков: ориентир 5 минут при включённом экране и 10 минут при выключенном. Android может задерживать запуск из-за Doze, энергосбережения и ограничений производителя. Полная загрузка и расшифровка выполняются после открытия MC.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        OutlinedTextField(value = openSeconds, onValueChange = { openSeconds = it.filter(Char::isDigit).take(6) }, label = { Text("Открытое приложение — полная синхронизация, секунд (минимум 60)") }, singleLine = true)
+                        OutlinedTextField(value = minimizedSeconds, onValueChange = { minimizedSeconds = it.filter(Char::isDigit).take(6) }, label = { Text("Приложение свёрнуто — фоновая проверка, секунд") }, singleLine = true)
+                        OutlinedTextField(value = closedSeconds, onValueChange = { closedSeconds = it.filter(Char::isDigit).take(6) }, label = { Text("Экран выключен — фоновая проверка, секунд (минимум 60)") }, singleLine = true)
+                        Text("В открытом приложении выполняется полная синхронизация. В фоне MC проверяет только Gmail History и заголовки: при включённом экране используется интервал свёрнутого приложения, при выключенном — отдельный интервал. Android может задерживать запуск из-за Doze, энергосбережения и ограничений производителя; точное выполнение по секундам не гарантируется.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = showMailCheckIndicator, onCheckedChange = { showMailCheckIndicator = it })
+                            Text("Показывать индикатор проверки почты", fontSize = 14.sp)
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = diagnosticClick, onCheckedChange = { diagnosticClick = it })
                             Text("Звук при каждом обращении к серверу", fontSize = 14.sp)
@@ -1272,7 +1280,7 @@ class MainActivity : ComponentActivity() {
                                 end = padding.calculateEndPadding(layoutDirection),
                                 bottom = nonNavigationBottomPadding
                             ),
-                            isSyncing = syncInProgress,
+                            isSyncing = syncInProgress && showMailCheckIndicator,
                             chatMetadataAlphaPercent = chatMetadataAlphaPercent,
                             chatMetadataFontSizeSp = chatMetadataFontSizeSp,
                             chatCardAlphaPercent = chatCardAlphaPercent,
@@ -1490,7 +1498,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                                 }
-                                if (syncInProgress) {
+                                if (syncInProgress && showMailCheckIndicator) {
                                     Surface(
                                         modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
                                         color = Navy.copy(alpha = 0.85f),
