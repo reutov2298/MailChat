@@ -104,3 +104,8 @@ Show both peer reports, each attempted method, timestamps, measured values, and 
 3. Implement peer-to-peer candidate checks (B), beginning with IPv6 and UDP; never label a server-only test as peer reachability.
 4. Implement measurements and direct-path selection (C).
 5. Update project documentation and test build in the existing test branch. Keep `main` unchanged.
+
+
+## Сетевой экран MC (build 85)
+
+Экран сетевых параметров оформлен как живая панель диагностики: в верхней части показываются текущий тип сети, доступность интернета и VPN; далее — статус P2P-сессии для двух устройств и этапы обмена отчётами/прямых проб. Результаты TCP/UDP-проб показываются отдельно от исходного текста отчёта. Подробные IP-адреса, интерфейсы, NAT/STUN, маршруты, DNS, параметры устройства и полный отчёт второго телефона доступны в раскрываемых разделах. UI использует уже существующие данные `McNetworkSnapshot`, статус сессии и результаты `McP2PDiagnostics`; сетевые проверки и протокол обмена не подменяются декоративными значениями.
