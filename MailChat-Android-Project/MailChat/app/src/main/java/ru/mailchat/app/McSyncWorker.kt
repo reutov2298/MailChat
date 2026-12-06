@@ -21,6 +21,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.UUID
+import org.json.JSONObject
 import kotlin.coroutines.resume
 
 /**
@@ -89,6 +90,97 @@ class McSyncWorker(
                         }
                     } ?: throw IllegalStateException("Не удалось обновить токен Google")
                     block(token)
+                }
+            }
+
+            suspend fun respondToP2PRequest(gmailId: String): Boolean {
+                val full = gmailCall { fresh ->
+                    withContext(Dispatchers.IO) { gmail.getMessages(fresh, listOf(gmailId)).firstOrNull() }
+                } ?: throw IllegalStateException("Не удалось загрузить P2P-запрос Gmail ID=" + gmailId)
+                val verification = McProtocol.verifyDetailed(full, ownEmail)
+                val parsed = verification.parsed
+                if (parsed == null || parsed.messageType != "p2p_report_request") {
+                    logger.warn("BACKGROUND_P2P_REJECTED gmailId=" + gmailId + " reason=" + (verification.reason ?: "неверный тип события"))
+                    repo.markProcessed(gmailId)
+                    repo.markNotificationSeen(gmailId)
+                    return true
+                }
+                val payload = runCatching { JSONObject(parsed.text) }.getOrNull()
+                val sessionId = payload?.optString("sessionId").orEmpty()
+                val createdAt = payload?.optLong("createdAt", 0L) ?: 0L
+                val validRequest = payload?.optString("kind") == "request" &&
+                    runCatching { UUID.fromString(sessionId) }.isSuccess &&
+                    createdAt > 0L && System.currentTimeMillis() - createdAt in 0L..300_000L &&
+                    parsed.recipient.equals(ownEmail, true) &&
+                    !parsed.sender.equals(parsed.recipient, true)
+                if (!validRequest) {
+                    logger.warn("BACKGROUND_P2P_REJECTED gmailId=" + gmailId + " reason=invalid_session_or_stale_request")
+                    repo.markProcessed(gmailId)
+                    repo.markNotificationSeen(gmailId)
+                    return true
+                }
+                val sessionPrefs = applicationContext.getSharedPreferences("mc_p2p_sessions", Context.MODE_PRIVATE)
+                val handled = sessionPrefs.getStringSet("handled_requests", emptySet())?.toSet().orEmpty()
+                if (sessionId in handled) {
+                    logger.info("BACKGROUND_P2P_DUPLICATE_IGNORED session=" + sessionId)
+                    repo.markProcessed(gmailId)
+                    repo.markNotificationSeen(gmailId)
+                    return true
+                }
+
+                val network = McNetworkDiagnostics(applicationContext)
+                val p2p = McP2PDiagnostics()
+                try {
+                    val snapshot = network.refreshNow()
+                    val candidates = p2p.startListeners(snapshot)
+                    val response = JSONObject()
+                        .put("kind", "response")
+                        .put("sessionId", sessionId)
+                        .put("createdAt", System.currentTimeMillis())
+                        .put("report", snapshot.toReport())
+                        .put("candidates", candidates.toJson())
+                    val identity = McIdentity(applicationContext)
+                    val sent = gmailCall { fresh ->
+                        withContext(Dispatchers.IO) {
+                            val pair = identity.keyPair()
+                            gmail.send(
+                                fresh, ownEmail, parsed.sender, response.toString(),
+                                parsed.sender.trim().lowercase(), identity.publicKey(),
+                                messageId = UUID.randomUUID().toString(),
+                                sequence = repo.nextSequence(parsed.sender.trim().lowercase(), ownEmail),
+                                messageVersion = 2L,
+                                messageType = "p2p_report_response",
+                                messageTimestamp = System.currentTimeMillis() / 1000L,
+                                senderName = repo.ownProfileName(),
+                                senderAvatarUrl = repo.ownProfileAvatar(),
+                                showTechnicalInfo = false
+                            ) { bytes -> McCrypto.sign(pair, bytes) }
+                        }
+                    }
+                    repo.saveGmailThread(ownEmail, parsed.sender, sent.threadId, sent.rfcMessageId)
+                    repo.markProcessed(sent.id)
+                    runCatching {
+                        gmailCall { fresh ->
+                            withContext(Dispatchers.IO) {
+                                val labelId = repo.mcLabelId().ifBlank { gmail.ensureMcLabel(fresh).also(repo::setMcLabelId) }
+                                gmail.labelSent(fresh, sent.id, labelId)
+                            }
+                        }.also(repo::setMcLabelId)
+                    }.onFailure { logger.warn("BACKGROUND_P2P_RESPONSE_LABEL_FAILED: " + it.javaClass.simpleName) }
+                    val updated = (handled + sessionId).toList().takeLast(100).toSet()
+                    sessionPrefs.edit().putStringSet("handled_requests", updated).apply()
+                    // Keep the advertised ephemeral sockets alive long enough for the initiator
+                    // to receive the response and run its direct probes, without a permanent service.
+                    p2p.keepAliveFor(300_000L)
+                    repo.markProcessed(gmailId)
+                    repo.markNotificationSeen(gmailId)
+                    logger.info("BACKGROUND_P2P_RESPONSE_SENT session=" + sessionId + " peer=" + parsed.sender + " gmailId=" + sent.id)
+                    return true
+                } catch (e: Exception) {
+                    p2p.shutdown()
+                    throw e
+                } finally {
+                    network.close()
                 }
             }
 
@@ -167,6 +259,7 @@ class McSyncWorker(
                 // Headers are only a preliminary signal. Require sender/header agreement,
                 // the current mailbox as recipient, a known contact, and signature fields.
                 // Full cryptographic verification still happens in the normal sync path.
+                val messageType = headers["x-mc-message-type"].orEmpty()
                 val isMcCandidate = !metadata.trashed &&
                     protocol in setOf("2", "3") &&
                     messageId.isNotBlank() &&
@@ -176,6 +269,13 @@ class McSyncWorker(
                     actualRecipient == ownEmail &&
                     (senderFromHeader in knownContacts || senderFromHeader == ownEmail) &&
                     hasSignature && hasPublicKey
+
+                if (isMcCandidate && messageType == "p2p_report_request") {
+                    // P2P signaling is the only background event for which the worker
+                    // downloads the full body; ordinary chat content remains metadata-only.
+                    respondToP2PRequest(gmailId)
+                    continue
+                }
 
                 // Remember every inspected ID, not only MC candidates, so repeated history
                 // windows do not trigger duplicate metadata requests.
