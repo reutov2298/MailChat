@@ -196,6 +196,7 @@ class MainActivity : ComponentActivity() {
         }
         Security.setProperty("crypto.policy", "unlimited")
         auth = McAuth(this); repo = McRepository(this); logger = McLogger(this); identity = McIdentity(this); diagnostics = McDiagnostics(this); updateManager = McUpdateManager(this)
+        if (intent.action == McUpdateManager.ACTION_OPEN_UPDATE) updateNotice = updateManager.pendingUpdate()
         logger.onErrorLogged = { McDiagnosticsScheduler.scheduleImmediate(applicationContext) }
         McCrashHandler.install(logger, diagnostics)
         val previousAppVersion = diagnostics.recordAppStart(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
