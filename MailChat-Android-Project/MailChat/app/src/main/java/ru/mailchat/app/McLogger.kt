@@ -38,7 +38,16 @@ class McLogger(context: Context) {
 
             // Never truncate an active journal: move the complete file into the durable queue.
             if (file.length() > MAX_ACTIVE_LOG_BYTES) {
-                shouldScheduleUpload = rotateActiveLocked() != null
+                val rotated = rotateActiveLocked()
+                shouldScheduleUpload = true
+                if (rotated != null) {
+                    val rotationStamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.getDefault()).format(Date())
+                    file.appendText(
+                        "$rotationStamp [INFO] DIAGNOSTICS_FILE_ROTATED file=${rotated.name} " +
+                            "bytes=${rotated.length()} reason=ACTIVE_SIZE_LIMIT\\n",
+                        Charsets.UTF_8
+                    )
+                }
             }
             if (safeLevel == "ERROR") shouldScheduleUpload = true
         }
