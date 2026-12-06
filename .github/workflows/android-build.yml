@@ -75,9 +75,9 @@ jobs:
           "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --verbose "$APK"
           BADGING="$("$ANDROID_HOME/build-tools/$BUILD_TOOLS/aapt" dump badging "$APK")"
           echo "$BADGING" | grep -q "package: name='ru.mailchat.app'"
-          echo "$BADGING" | grep -q "versionName='1.1.41'"
+          echo "$BADGING" | grep -q "versionName='1.1.42'"
           VERSION_CODE="$(echo "$BADGING" | sed -n "s/.*versionCode='\\([0-9][0-9]*\\)'.*/\\1/p" | head -1)"
-          test -n "$VERSION_CODE" && test "$VERSION_CODE" -eq 74
+          test -n "$VERSION_CODE" && test "$VERSION_CODE" -eq 75
           ACTUAL="$("$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --print-certs "$APK" | sed -n 's/.* certificate SHA-256 digest: //p' | head -1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
           EXPECTED="$(keytool -list -v -keystore "$RUNNER_TEMP/mc-release.jks" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" | sed -n 's/.*SHA256: //p' | head -1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
           test -n "$EXPECTED" || { echo "Could not read signing certificate from keystore"; exit 1; }
@@ -118,7 +118,7 @@ jobs:
             gh release upload "$TAG" "$APK" "$MANIFEST#mc-update.json" --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "MC 1.1.42 build75 (TEST)" --notes "$NOTES"
           else
-            gh release create "$TAG" "$APK#$ASSET" "$MANIFEST#mc-update.json" --repo "$GITHUB_REPOSITORY" \
+            gh release create "$TAG" "$APK" "$MANIFEST#mc-update.json" --repo "$GITHUB_REPOSITORY" \
               --title "MC 1.1.42 build75 (TEST)" --notes "$NOTES" --prerelease
           fi
 
