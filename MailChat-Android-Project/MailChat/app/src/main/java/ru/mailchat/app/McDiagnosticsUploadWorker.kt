@@ -39,6 +39,10 @@ class McDiagnosticsUploadWorker(
 
             if (pendingSnapshot.isEmpty()) {
                 logger.info("DIAGNOSTICS_UPLOAD_SKIPPED reason=NO_PENDING_FILES")
+                val lastSuccess = diagnostics.lastSuccessfulUploadAt()
+                if (lastSuccess > 0L && System.currentTimeMillis() - lastSuccess > 2 * 60 * 60 * 1000L) {
+                    logger.warn("DIAGNOSTICS_UPLOAD_STALE lastSuccessAt=$lastSuccess ageMs=${System.currentTimeMillis() - lastSuccess}")
+                }
                 return Result.success()
             }
 
@@ -109,7 +113,7 @@ class McDiagnosticsUploadWorker(
                     "remainingFiles=$remainingFiles"
             )
 
-            if (DiagnosticsUploadPolicy.hasRemainingFiles(pendingSnapshot.size, processed)) {
+            if (remainingFiles > 0) {
                 logger.warn("DIAGNOSTICS_UPLOAD_RETRY reason=BATCH_LIMIT remainingFiles=$remainingFiles")
                 Result.retry()
             } else {
