@@ -169,6 +169,10 @@ class MainActivity : ComponentActivity() {
     private lateinit var logger: McLogger
     private lateinit var identity: McIdentity
     private lateinit var diagnostics: McDiagnostics
+    private lateinit var updateManager: McUpdateManager
+    private var updateNotice by mutableStateOf<McUpdateResult?>(null)
+    private var updateStatus by mutableStateOf("")
+    private var updateCheckInProgress by mutableStateOf(false)
     private val gmail = GmailTransport()
     private var token: String? = null
     private var accountEmail: String = ""
@@ -191,7 +195,7 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = false
         }
         Security.setProperty("crypto.policy", "unlimited")
-        auth = McAuth(this); repo = McRepository(this); logger = McLogger(this); identity = McIdentity(this); diagnostics = McDiagnostics(this)
+        auth = McAuth(this); repo = McRepository(this); logger = McLogger(this); identity = McIdentity(this); diagnostics = McDiagnostics(this); updateManager = McUpdateManager(this)
         logger.onErrorLogged = { McDiagnosticsScheduler.scheduleImmediate(applicationContext) }
         McCrashHandler.install(logger, diagnostics)
         val previousAppVersion = diagnostics.recordAppStart(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
@@ -204,6 +208,7 @@ class MainActivity : ComponentActivity() {
         gmail.onDiagnostic = { logger.debug(it) }
         McSyncScheduler.schedule(this, repo.closedIntervalSeconds())
         McDiagnosticsScheduler.schedule(this)
+        updateManager.schedulePeriodic()
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4102)
         }
@@ -213,6 +218,7 @@ class MainActivity : ComponentActivity() {
         McDiagnosticsScheduler.scheduleImmediate(this, 60)
         if (!handleAuthIntent(intent) && auth.isConnected()) refreshToken()
         setContent { McApp() }
+        if (updateManager.automaticEnabled()) checkForMcUpdate(showNoUpdate = false)
         restartAutoSyncLoop()
     }
 
@@ -221,6 +227,10 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         if (intent.action == "ru.mailchat.app.OPEN_FROM_NOTIFICATION") {
             syncNow(source = "после нажатия уведомления")
+        }
+        if (intent.action == McUpdateManager.ACTION_OPEN_UPDATE) {
+            updateNotice = updateManager.pendingUpdate()
+            if (updateNotice == null) checkForMcUpdate(showNoUpdate = false)
         }
         handleAuthIntent(intent)
     }
@@ -262,6 +272,30 @@ class MainActivity : ComponentActivity() {
             val renewed = freshAccessToken(forceRefresh = true)
             logger.add("Токен Google обновлён после HTTP 401; запрос повторяется один раз")
             block(renewed)
+        }
+    }
+
+    private fun checkForMcUpdate(showNoUpdate: Boolean = true) {
+        if (!::updateManager.isInitialized || updateCheckInProgress) return
+        lifecycleScope.launch {
+            updateCheckInProgress = true
+            updateStatus = "Проверяем обновления MC..."
+            try {
+                val result = updateManager.checkAndDownload()
+                if (result != null) {
+                    updateNotice = result
+                    updateStatus = "Загружено обновление ${result.latestVersionName} (build ${result.latestVersionCode})"
+                    logger.info("MC_UPDATE_READY version=${result.latestVersionName} build=${result.latestVersionCode} history=${result.history.size}")
+                } else {
+                    updateStatus = if (showNoUpdate) "Установлена последняя версия MC" else ""
+                    logger.info("MC_UPDATE_CHECK_COMPLETE no_update=true")
+                }
+            } catch (e: Exception) {
+                updateStatus = e.message ?: "Не удалось проверить обновления"
+                logger.error("MC_UPDATE_CHECK_FAILED: ${updateStatus.take(240)}")
+            } finally {
+                updateCheckInProgress = false
+            }
         }
     }
 
@@ -781,6 +815,7 @@ class MainActivity : ComponentActivity() {
         var diagnosticsStatus by remember { mutableStateOf("") }
         var uploadingLogs by remember { mutableStateOf(false) }
         var connectingGithub by remember { mutableStateOf(false) }
+        var automaticUpdates by remember { mutableStateOf(updateManager.automaticEnabled()) }
         var openSeconds by remember { mutableStateOf(repo.openIntervalSeconds().toString()) }
         var minimizedSeconds by remember { mutableStateOf(repo.minimizedIntervalSeconds().toString()) }
         var closedSeconds by remember { mutableStateOf(repo.closedIntervalSeconds().toString()) }
