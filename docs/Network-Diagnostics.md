@@ -43,3 +43,9 @@ Build 82 adds a live network diagnostics screen and a chat composer action that 
 
 - Also display Android-reported signal strength, estimated upstream/downstream bandwidth, metered status, VPN state, active routes/gateways and configured proxy where the OS exposes them. Bandwidth values are Android estimates, not measured throughput.
 - Wi-Fi SSID and detailed cellular identifiers are intentionally not collected because they can require additional sensitive permissions and are not necessary for the initial P2P connectivity profile.
+
+## Полный журнал P2P
+
+Начиная с MC 1.1.53 / build 86 локальный журнал содержит полный сетевой отчёт каждой стороны и полную последовательность P2P-сессии: запрос/ответ, кандидаты, адреса и порты, временные отметки, результаты отдельных TCP/UDP-проб, RTT, ошибки, тайм-ауты и итоговую длительность. Это относится как к обработке запроса на открытом экране, так и к автоматическому фоновому ответу через WorkManager.
+
+Для отправки в приватный репозиторий MailChat-Diagnostics должен быть настроен GitHub-токен в MC. Загрузка выполняется существующей очередью диагностики при наличии сети. Секреты и OAuth-токены не должны попадать в журнал; email очищается перед загрузкой, IP и технические сетевые параметры оставляются.
