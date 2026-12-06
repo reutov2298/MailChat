@@ -36,9 +36,14 @@ class McDiagnosticsUploadWorker(
                 "DIAGNOSTICS_QUEUE_STATUS pendingFiles=${pendingSnapshot.size} pendingBytes=$pendingBytes " +
                     "oldestPendingAgeMs=${logger.oldestPendingAgeMs()} activeBytes=${logger.sizeBytes()}"
             )
+            val initialStalledAge = diagnostics.recordQueueObservation(pendingSnapshot.size, pendingBytes)
+            if (initialStalledAge > 2 * 60 * 60 * 1000L) {
+                logger.warn("DIAGNOSTICS_QUEUE_STALLED pendingFiles=${pendingSnapshot.size} pendingBytes=$pendingBytes stalledAgeMs=$initialStalledAge")
+            }
 
             if (pendingSnapshot.isEmpty()) {
                 logger.info("DIAGNOSTICS_UPLOAD_SKIPPED reason=NO_PENDING_FILES")
+                diagnostics.recordQueueObservation(0, 0L)
                 val lastSuccess = diagnostics.lastSuccessfulUploadAt()
                 if (lastSuccess > 0L && System.currentTimeMillis() - lastSuccess > 2 * 60 * 60 * 1000L) {
                     logger.warn("DIAGNOSTICS_UPLOAD_STALE lastSuccessAt=$lastSuccess ageMs=${System.currentTimeMillis() - lastSuccess}")
@@ -108,6 +113,10 @@ class McDiagnosticsUploadWorker(
                 "DIAGNOSTICS_QUEUE_STATUS pendingFiles=$remainingFiles pendingBytes=$remainingBytes " +
                     "oldestPendingAgeMs=${logger.oldestPendingAgeMs()} lastSuccessAt=${diagnostics.lastSuccessfulUploadAt()}"
             )
+            val stalledAge = diagnostics.recordQueueObservation(remainingFiles, remainingBytes)
+            if (stalledAge > 2 * 60 * 60 * 1000L) {
+                logger.warn("DIAGNOSTICS_QUEUE_STALLED pendingFiles=$remainingFiles pendingBytes=$remainingBytes stalledAgeMs=$stalledAge")
+            }
             logger.info(
                 "UPLOAD_WORK_COMPLETED uploadedFiles=$processed durationMs=${System.currentTimeMillis() - startedAt} " +
                     "remainingFiles=$remainingFiles"
