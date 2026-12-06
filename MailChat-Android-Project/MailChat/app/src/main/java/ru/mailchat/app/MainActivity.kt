@@ -1396,6 +1396,27 @@ class MainActivity : ComponentActivity() {
                             Button(onClick = { settings = true }) { Text("Подключить Gmail") }
                         } else {
                             val chatListState = rememberLazyListState()
+                            val visibleChats = chats
+                                .filterNot { chat -> pendingDeleteDeadlines.keys.any { pending -> pending.equals(chat.email, true) } }
+                                .sortedByDescending { chat -> chat.messages.maxOfOrNull(McMessage::timestamp) ?: 0L }
+                            // Scroll only when the unread incoming-message set changes. Outgoing
+                            // edits/status updates must not pull the user's chat list to the top.
+                            val unreadIncomingKey = visibleChats.mapNotNull { chat ->
+                                val unreadCount = repo.unreadCount(chat)
+                                if (unreadCount <= 0) null
+                                else {
+                                    val latestIncoming = chat.messages
+                                        .filter { it.incoming && !it.deleted }
+                                        .maxByOrNull(McMessage::timestamp)
+                                    Triple(chat.email, latestIncoming?.id.orEmpty(), unreadCount)
+                                }
+                            }
+                            LaunchedEffect(unreadIncomingKey) {
+                                if (unreadIncomingKey.isNotEmpty() && visibleChats.isNotEmpty()) {
+                                    chatListState.animateScrollToItem(0)
+                                    logger.info("Автопрокрутка списка чатов: появились/изменились непрочитанные входящие сообщения; чатов: ${unreadIncomingKey.size}")
+                                }
+                            }
                             val density = LocalDensity.current
                             Box(
                                 Modifier.fillMaxSize().pointerInput(chatListState, syncInProgress, token) {
@@ -1431,7 +1452,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             ) {
                                 LazyColumn(state = chatListState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp)) {
-                                items(chats.filterNot { pendingDeleteDeadlines.keys.any { pending -> pending.equals(it.email, true) } }.sortedByDescending { it.messages.maxOfOrNull(McMessage::timestamp) ?: 0L }, key = { it.email }) { chat ->
+                                items(visibleChats, key = { it.email }) { chat ->
                                     val dragOffset = remember(chat.email) { mutableFloatStateOf(0f) }
                                     Card(
                                         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
