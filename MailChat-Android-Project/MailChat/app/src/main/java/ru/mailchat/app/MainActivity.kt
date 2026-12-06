@@ -277,6 +277,10 @@ class MainActivity : ComponentActivity() {
 
     private fun checkForMcUpdate(showNoUpdate: Boolean = true) {
         if (!::updateManager.isInitialized || updateCheckInProgress) return
+        if (!diagnostics.isConnected()) {
+            updateStatus = "Для обновлений подключите GitHub в настройках. Токену нужны права Contents: Read к приватному MailChat."
+            return
+        }
         lifecycleScope.launch {
             updateCheckInProgress = true
             updateStatus = "Проверяем обновления MC..."
