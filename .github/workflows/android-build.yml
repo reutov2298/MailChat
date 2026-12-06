@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
   pull_request:
   push:
-    branches: [main, test/email-body-template, test/gmail-sync-v2, test/sync-lock-recovery, test/diagnostics-notifications-reliability, feature/automatic-diagnostics, fix/mc-diag-02-upload-reliability]
+    branches: [main, test/email-body-template, test/gmail-sync-v2, test/sync-lock-recovery, test/diagnostics-notifications-reliability, feature/automatic-diagnostics, fix/mc-diag-02-upload-reliability, feature/mc-auto-update]
 
 jobs:
   build:
@@ -75,30 +75,52 @@ jobs:
           "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --verbose "$APK"
           BADGING="$("$ANDROID_HOME/build-tools/$BUILD_TOOLS/aapt" dump badging "$APK")"
           echo "$BADGING" | grep -q "package: name='ru.mailchat.app'"
-          echo "$BADGING" | grep -q "versionName='1.1.39'"
+          echo "$BADGING" | grep -q "versionName='1.1.40'"
           VERSION_CODE="$(echo "$BADGING" | sed -n "s/.*versionCode='\\([0-9][0-9]*\\)'.*/\\1/p" | head -1)"
-          test -n "$VERSION_CODE" && test "$VERSION_CODE" -eq 72
+          test -n "$VERSION_CODE" && test "$VERSION_CODE" -eq 73
           ACTUAL="$("$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --print-certs "$APK" | sed -n 's/.* certificate SHA-256 digest: //p' | head -1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
           EXPECTED="$(keytool -list -v -keystore "$RUNNER_TEMP/mc-release.jks" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" | sed -n 's/.*SHA256: //p' | head -1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
           test -n "$EXPECTED" || { echo "Could not read signing certificate from keystore"; exit 1; }
           test "$ACTUAL" = "$EXPECTED" || { echo "Signing certificate mismatch"; exit 1; }
           echo "APK identity, versionCode=$VERSION_CODE and permanent signing certificate verified."
 
-      - name: Publish APK to private test release
-        if: github.ref == 'refs/heads/fix/mc-diag-02-upload-reliability' && github.event_name == 'push'
+      - name: Prepare update manifest
+        if: github.ref == 'refs/heads/feature/mc-auto-update' && github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          SHA256="$(sha256sum "$APK" | awk '{print $1}')"
+          jq --arg sha256 "$SHA256" \
+             --arg apkAsset "MC-1.1.40-build73.apk" \
+             '. + {sha256: $sha256, apkAsset: $apkAsset}' \
+             "$GITHUB_WORKSPACE/release-notes/current.json" \
+             > app/build/outputs/apk/debug/mc-update.json
+          jq -e '.versionName == "1.1.40" and .versionCode == 73 and (.sha256 | length == 64)' \
+             app/build/outputs/apk/debug/mc-update.json
+
+      - name: Publish APK and update manifest to private test release
+        if: github.ref == 'refs/heads/feature/mc-auto-update' && github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="mc-v1.1.39-build72-test"
+          TAG="mc-v1.1.40-build73-test"
           APK="app/build/outputs/apk/debug/app-debug.apk"
-          ASSET="MC-1.1.39-build72.apk"
-          NOTES="$(printf 'MC Android test build.\nVersion: 1.1.39\nBuild: 72\nBranch: %s\nCommit: %s\n\nUnit tests passed; APK identity and permanent signing certificate verified.' "$GITHUB_REF_NAME" "$GITHUB_SHA")"
+          MANIFEST="app/build/outputs/apk/debug/mc-update.json"
+          ASSET="MC-1.1.40-build73.apk"
+          NOTES_FILE="$GITHUB_WORKSPACE/release-notes/current.json"
+          NOTES="$(jq -r '["MC Android test build 1.1.40 (build 73)", "", "Добавлено:"] + [.added[] | "- " + .] + ["", "Исправлено:"] + [.fixed[] | "- " + .] + ["", "Изменено:"] + [.changed[] | "- " + .] | join("\\n")' "$NOTES_FILE")"
+          NOTES="$NOTES
+
+          Branch: $GITHUB_REF_NAME
+          Commit: $GITHUB_SHA
+          SHA-256: $(jq -r .sha256 "$MANIFEST")"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK#$ASSET" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$TAG" "$APK#$ASSET" "$MANIFEST#mc-update.json" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "MC 1.1.40 build73 (TEST)" --notes "$NOTES"
           else
-            gh release create "$TAG" "$APK#$ASSET" --repo "$GITHUB_REPOSITORY" \
-              --title "MC 1.1.39 build72 (TEST)" --notes "$NOTES" --prerelease
+            gh release create "$TAG" "$APK#$ASSET" "$MANIFEST#mc-update.json" --repo "$GITHUB_REPOSITORY" \
+              --title "MC 1.1.40 build73 (TEST)" --notes "$NOTES" --prerelease
           fi
 
       - name: Upload APK artifact (optional fallback)
