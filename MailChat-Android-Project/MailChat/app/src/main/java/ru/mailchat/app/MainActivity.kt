@@ -705,12 +705,14 @@ class MainActivity : ComponentActivity() {
                             repo.recordRejectedIncoming(
                                 McProtocol.senderAddress(mail), mail.id, verification.errorCode, reason, diagnostic
                             )
+                            repo.markSelfSentImported(mail.id)
                             logger.error("Сообщение MC отклонено и помещено в карантин. Gmail ID: ${mail.id}; код: ${verification.errorCode}; причина: $reason")
                             skipped++
                             continue
                         }
                         // A normal non-MC email is a terminal skip, not a failed MC event.
                         repo.markProcessed(mail.id)
+                        repo.markSelfSentImported(mail.id)
                         repo.removePendingHistoryIds(listOf(mail.id))
                         skipped++
                         continue
