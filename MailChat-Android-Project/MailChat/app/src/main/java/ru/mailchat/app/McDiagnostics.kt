@@ -26,6 +26,9 @@ class McDiagnostics(context: Context) {
         private const val REPOSITORY = "reutov2298/MailChat-Diagnostics"
         private const val PREFS = "mc_diagnostics"
         private const val KEY_LAST_UPLOAD_AT = "last_successful_upload_at"
+        private const val KEY_QUEUE_FILES = "queue_observed_files"
+        private const val KEY_QUEUE_BYTES = "queue_observed_bytes"
+        private const val KEY_QUEUE_PROGRESS_AT = "queue_last_progress_at"
     }
 
     private val appContext = context.applicationContext
@@ -61,6 +64,27 @@ class McDiagnostics(context: Context) {
 
     fun recordSuccessfulUpload() {
         prefs.edit().putLong(KEY_LAST_UPLOAD_AT, System.currentTimeMillis()).apply()
+    }
+
+    /** Returns how long a non-empty queue has remained without measurable progress. */
+    fun recordQueueObservation(fileCount: Int, totalBytes: Long, now: Long = System.currentTimeMillis()): Long {
+        val previousFiles = prefs.getInt(KEY_QUEUE_FILES, -1)
+        val previousBytes = prefs.getLong(KEY_QUEUE_BYTES, -1L)
+        val previousProgressAt = prefs.getLong(KEY_QUEUE_PROGRESS_AT, 0L)
+        val progressAt = DiagnosticsQueueProgressPolicy.nextProgressAt(
+            previousFiles,
+            previousBytes,
+            previousProgressAt,
+            fileCount,
+            totalBytes,
+            now
+        )
+        prefs.edit()
+            .putInt(KEY_QUEUE_FILES, fileCount)
+            .putLong(KEY_QUEUE_BYTES, totalBytes)
+            .putLong(KEY_QUEUE_PROGRESS_AT, progressAt)
+            .apply()
+        return DiagnosticsQueueProgressPolicy.stalledAgeMs(fileCount, progressAt, now)
     }
 
     suspend fun connect(tokenValue: String) = withContext(Dispatchers.IO) {
