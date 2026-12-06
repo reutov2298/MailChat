@@ -170,7 +170,7 @@ class McUpdateManager(context: Context) {
             temp.delete()
             throw SecurityException("SHA-256 APK не совпадает с манифестом. Установка отменена.")
         }
-        verifyPackageAndSignature(temp)
+        verifyPackageAndSignature(temp, latest.versionCode, latest.versionName)
         if (finalApk.exists()) finalApk.delete()
         if (!temp.renameTo(finalApk)) {
             temp.delete()
@@ -243,14 +243,16 @@ class McUpdateManager(context: Context) {
         )
     }
 
-    private fun verifyPackageAndSignature(apk: File) {
+    private fun verifyPackageAndSignature(apk: File, expectedCode: Int, expectedName: String) {
         val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
         @Suppress("DEPRECATION")
         val archive = app.packageManager.getPackageArchiveInfo(apk.absolutePath, flags)
             ?: throw SecurityException("Загруженный файл не является корректным APK")
         if (archive.packageName != app.packageName) throw SecurityException("APK предназначен для другого приложения")
         val archiveCode = androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(archive)
+        if (archiveCode != expectedCode.toLong()) throw SecurityException("Номер сборки APK не совпадает с манифестом обновления")
         if (archiveCode <= BuildConfig.VERSION_CODE.toLong()) throw SecurityException("Версия APK не новее установленной")
+        if (archive.versionName != expectedName) throw SecurityException("Версия APK не совпадает с манифестом обновления")
         @Suppress("DEPRECATION")
         val installed = app.packageManager.getPackageInfo(app.packageName, flags)
         fun signerDigests(info: android.content.pm.PackageInfo): Set<String> {
