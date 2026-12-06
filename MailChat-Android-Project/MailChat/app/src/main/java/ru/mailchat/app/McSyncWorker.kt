@@ -192,13 +192,16 @@ class McSyncWorker(
 
             // Messages imported by the foreground sync no longer need a notification.
             val pendingIds = repo.pendingNotificationIds()
-            val alreadyImported = pendingIds.filter(repo::isProcessed)
+            val alreadyImported = pendingIds.filter { repo.isProcessed(it) && !repo.isSelfSentGmailId(it) }
             repo.acknowledgePendingNotifications(alreadyImported)
             val notificationsToPost = pendingIds - alreadyImported.toSet()
             if (notificationsToPost.isNotEmpty()) {
                 logger.info("NOTIFICATION_POST_ATTEMPT pendingCount=${notificationsToPost.size}")
                 if (showIncomingNotification(notificationsToPost.size, logger)) {
                     // Reusing the stable summary ID makes a retry update the same card, not create a duplicate.
+                    if (notificationsToPost.any(repo::isSelfSentGmailId)) {
+                        logger.info("SELF_CHAT_NOTIFICATION_POSTED count=${notificationsToPost.size}")
+                    }
                     repo.acknowledgePendingNotifications(notificationsToPost)
                 }
             }
