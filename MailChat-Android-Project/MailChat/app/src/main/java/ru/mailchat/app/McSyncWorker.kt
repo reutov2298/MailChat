@@ -93,6 +93,8 @@ class McSyncWorker(
                 }
             }
 
+            val ownEmail = repo.myEmail().trim().lowercase()
+
             suspend fun respondToP2PRequest(gmailId: String): Boolean {
                 val full = gmailCall { fresh ->
                     withContext(Dispatchers.IO) { gmail.getMessages(fresh, listOf(gmailId)).firstOrNull() }
@@ -217,7 +219,6 @@ class McSyncWorker(
             var skippedNotMc = 0
             var missingBeforeMetadata = 0
             val distinctIds = changes.messageIds.distinct()
-            val ownEmail = repo.myEmail().trim().lowercase()
             val knownContacts = repo.chats().map { it.email.trim().lowercase() }.toSet()
 
             for (gmailId in distinctIds) {
