@@ -494,6 +494,10 @@ class MainActivity : ComponentActivity() {
 
     private fun startP2PTest(peerEmail: String) {
         val peer = peerEmail.trim().lowercase()
+        if (repo.chats().none { it.email.equals(peer, true) }) {
+            p2pStatus = "Сначала добавьте собеседника в список чатов MC"
+            return
+        }
         if (!peer.contains("@") || peer.length > 254) {
             p2pStatus = "Укажите корректный адрес MC-собеседника"
             return
@@ -2039,7 +2043,7 @@ class MainActivity : ComponentActivity() {
             if (remoteReport.isNotBlank()) {
                 NetworkGroup("Сетевой отчёт второго телефона") { Text(remoteReport, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
-            Text("Первый телефон отправляет подписанный запрос через Gmail. Второй автоматически отвечает свежим отчётом и временными портами. Только после проверки ответа запускаются прямые IPv6 и локальные IPv4 TCP/UDP-пробы. Успех фиксируется только после ответа второго телефона; публичный STUN сам по себе не считается P2P.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Первый телефон отправляет подписанный запрос через Gmail. Второй автоматически отвечает свежим отчётом и временными портами. Для фонового автоответа отправитель должен быть известным контактом MC на втором телефоне. Только после проверки ответа запускаются прямые IPv6 и локальные IPv4 TCP/UDP-пробы. Успех фиксируется только после ответа второго телефона; публичный STUN сам по себе не считается P2P.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 
