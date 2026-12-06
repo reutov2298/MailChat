@@ -811,7 +811,7 @@ class MainActivity : ComponentActivity() {
                     }
                     repo.removePendingHistoryIds(listOf(mail.id))
                     accepted++
-                    logger.info(if (isSelfSend) "SELF_CHAT_NOTIFICATION_POSTED candidate imported; notification queue remains deduplicated" else "Новое сообщение MC сохранено в локальном чате")
+                    logger.info(if (isSelfSend) "SELF_CHAT_IMPORTED: входящая копия сохранена; protocolMessageId=${parsed.messageId}" else "Новое сообщение MC сохранено в локальном чате")
                 }
 
                 val unresolvedHistoryIds = GmailHistorySyncPolicy.unresolvedIds(
