@@ -724,6 +724,10 @@ class MainActivity : ComponentActivity() {
                     val isSelfSend = parsed.sender.trim().equals(ownEmail, true) &&
                         parsed.recipient.trim().equals(ownEmail, true)
                     val chatEmail = if (isSelfSend) ownEmail else parsed.sender
+                    if (isSelfSend) {
+                        logger.info("SELF_CHAT_HISTORY_DETECTED protocolMessageId=${parsed.messageId}")
+                        logger.info("SELF_CHAT_SIGNATURE_VERIFIED protocolMessageId=${parsed.messageId}")
+                    }
                     val index = current.indexOfFirst { it.email.equals(chatEmail, true) }
                     val incomingLocalId = if (isSelfSend) "self-copy:${mail.id}" else parsed.messageId
                     val message = McMessage(
@@ -779,10 +783,6 @@ class MainActivity : ComponentActivity() {
                         addIncomingCopy = if (isSelfSend) incomingCopy == null else linked.isEmpty()
                         if (addIncomingCopy) {
                             updatedMessages.add(message)
-                            if (isSelfSend) {
-                                logger.info("SELF_CHAT_HISTORY_DETECTED protocolMessageId=${parsed.messageId}")
-                                logger.info("SELF_CHAT_SIGNATURE_VERIFIED protocolMessageId=${parsed.messageId}")
-                            }
                         }
                         current[index] = current[index].copy(messages = repo.orderedMessages(updatedMessages))
                     }
@@ -795,10 +795,10 @@ class MainActivity : ComponentActivity() {
                             title = if (!existing.nameManuallySet && incomingName != null) incomingName else existing.title,
                             senderName = incomingName ?: existing.senderName,
                             avatarUrl = incomingAvatar ?: existing.avatarUrl,
-                            messages = if (addIncomingCopy) repo.orderedMessages(existing.messages + message) else existing.messages
+                            messages = existing.messages
                         )
                     } else {
-                        current.add(McChat(parsed.sender, title = incomingName ?: parsed.sender,
+                        current.add(McChat(chatEmail, title = incomingName ?: chatEmail,
                             messages = listOf(message), senderName = incomingName,
                             avatarUrl = incomingAvatar))
                     }
