@@ -44,7 +44,7 @@ class McLogger(context: Context) {
                     val rotationStamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.getDefault()).format(Date())
                     file.appendText(
                         "$rotationStamp [INFO] DIAGNOSTICS_FILE_ROTATED file=${rotated.name} " +
-                            "bytes=${rotated.length()} reason=ACTIVE_SIZE_LIMIT\\n",
+                            "bytes=${rotated.length()} reason=ACTIVE_SIZE_LIMIT\n",
                         Charsets.UTF_8
                     )
                 }
