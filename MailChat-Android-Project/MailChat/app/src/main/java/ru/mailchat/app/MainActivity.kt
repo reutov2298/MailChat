@@ -403,7 +403,7 @@ class MainActivity : ComponentActivity() {
                         val pair = identity.keyPair()
                         gmail.send(
                             fresh, account, to, message.text,                            message.chatId, identity.publicKey(),
-                            messageId = message.id, sequence = message.sequence,
+                            messageId = message.protocolMessageId, sequence = message.sequence,
                             messageVersion = message.version, messageType = messageType,
                             messageTimestamp = message.timestamp,
                             senderName = repo.ownProfileName(),
@@ -419,11 +419,15 @@ class MainActivity : ComponentActivity() {
                 repo.saveGmailThread(account, to, sent.threadId, sent.rfcMessageId)
                 repo.saveOutgoingRfcMessageReference(
                     chatEmail = to,
-                    messageId = message.id,
+                    messageId = message.protocolMessageId,
                     version = message.version,
                     recipient = to,
                     rfcMessageId = sent.rfcMessageId
                 )
+                if (to.trim().equals(account.trim(), true)) {
+                    repo.markSelfSentGmailId(sent.id)
+                    logger.info("SELF_CHAT_SEND gmailId=${sent.id}; protocolMessageId=${message.protocolMessageId}")
+                }
                 repo.markProcessed(sent.id)
                 runCatching {
                     gmailRequest { fresh ->
@@ -633,7 +637,7 @@ class MainActivity : ComponentActivity() {
                 var skipped = 0
 
                 for (mail in incoming) {
-                    if (repo.isProcessed(mail.id) && !mail.isDeliveryStatusNotification) {
+                    if (repo.isProcessed(mail.id) && !repo.isSelfSentGmailId(mail.id) && !mail.isDeliveryStatusNotification) {
                         repo.removePendingHistoryIds(listOf(mail.id))
                         skipped++
                         continue
@@ -714,10 +718,15 @@ class MainActivity : ComponentActivity() {
                     logger.info("Криптографическая подпись подтверждена. MC messageId: ${parsed.messageId}")
 
                     val current = repo.chats().toMutableList()
-                    val index = current.indexOfFirst { it.email.equals(parsed.sender, true) }
+                    val ownEmail = (accountEmail.ifBlank { repo.myEmail() }).trim().lowercase()
+                    val isSelfSend = parsed.sender.trim().equals(ownEmail, true) &&
+                        parsed.recipient.trim().equals(ownEmail, true)
+                    val chatEmail = if (isSelfSend) ownEmail else parsed.sender
+                    val index = current.indexOfFirst { it.email.equals(chatEmail, true) }
+                    val incomingLocalId = if (isSelfSend) "self-copy:${mail.id}" else parsed.messageId
                     val message = McMessage(
-                        id = parsed.messageId,
-                        chatId = parsed.chatId,
+                        id = incomingLocalId,
+                        chatId = chatEmail.lowercase(),
                         sender = parsed.sender,
                         recipient = parsed.recipient,
                         text = if (parsed.messageType == "delete") "" else parsed.text,
@@ -727,28 +736,53 @@ class MainActivity : ComponentActivity() {
                         recoveredFromSpam = mail.spam,
                         sequence = parsed.sequence,
                         version = parsed.messageVersion,
-                        deleted = parsed.messageType == "delete"
+                        deleted = parsed.messageType == "delete",
+                        gmailId = mail.id,
+                        protocolMessageId = parsed.messageId
                     )
-                    val existingIndex = if (index >= 0) current[index].messages.indexOfFirst { it.id == parsed.messageId } else -1
-                    if (existingIndex >= 0) {
-                        val existing = current[index].messages[existingIndex]
-                        if (parsed.messageVersion > existing.version) {
-                            val updatedMessages = current[index].messages.toMutableList()
-                            updatedMessages[existingIndex] = existing.copy(
-                                text = message.text,
-                                timestamp = if (parsed.messageType == "edit") System.currentTimeMillis() / 1000L else existing.timestamp,
-                                version = parsed.messageVersion,
-                                sequence = parsed.sequence, deleted = message.deleted
-                            )
-                            current[index] = current[index].copy(messages = repo.orderedMessages(updatedMessages))
-                        } else {
-                            repo.saveGmailThread(accountEmail.ifBlank { repo.myEmail() }, parsed.sender, mail.threadId, mail.headers["message-id"])
+                    var addIncomingCopy = index < 0
+                    if (index >= 0) {
+                        val linked = current[index].messages.filter { it.protocolMessageId == parsed.messageId }
+                        val incomingCopy = linked.firstOrNull { it.incoming }
+                        if (isSelfSend && incomingCopy != null && parsed.messageVersion <= incomingCopy.version) {
+                            repo.saveGmailThread(accountEmail.ifBlank { repo.myEmail() }, chatEmail, mail.threadId, mail.headers["message-id"])
+                            labelIncomingOrAcceptDeletion(mail.id)?.let(repo::setMcLabelId)
+                            repo.markProcessed(mail.id)
+                            repo.markSelfSentImported(mail.id)
+                            repo.removePendingHistoryIds(listOf(mail.id))
+                            skipped++
+                            logger.info("SELF_CHAT_DUPLICATE_SKIPPED protocolMessageId=${parsed.messageId}")
+                            continue
+                        }
+                        if (!isSelfSend && linked.isNotEmpty() && parsed.messageVersion <= linked.maxOf { it.version }) {
+                            repo.saveGmailThread(accountEmail.ifBlank { repo.myEmail() }, chatEmail, mail.threadId, mail.headers["message-id"])
                             labelIncomingOrAcceptDeletion(mail.id)?.let(repo::setMcLabelId)
                             repo.markProcessed(mail.id)
                             repo.removePendingHistoryIds(listOf(mail.id))
                             skipped++
                             continue
                         }
+                        val updatedMessages = current[index].messages.map { existing ->
+                            if (existing.protocolMessageId == parsed.messageId && parsed.messageVersion > existing.version) {
+                                existing.copy(
+                                    text = message.text,
+                                    timestamp = if (parsed.messageType == "edit") System.currentTimeMillis() / 1000L else existing.timestamp,
+                                    version = parsed.messageVersion,
+                                    sequence = parsed.sequence,
+                                    deleted = message.deleted,
+                                    state = if (existing.incoming) DeliveryState.DELIVERED else existing.state
+                                )
+                            } else existing
+                        }.toMutableList()
+                        addIncomingCopy = if (isSelfSend) incomingCopy == null else linked.isEmpty()
+                        if (addIncomingCopy) {
+                            updatedMessages.add(message)
+                            if (isSelfSend) {
+                                logger.info("SELF_CHAT_HISTORY_DETECTED protocolMessageId=${parsed.messageId}")
+                                logger.info("SELF_CHAT_SIGNATURE_VERIFIED protocolMessageId=${parsed.messageId}")
+                            }
+                        }
+                        current[index] = current[index].copy(messages = repo.orderedMessages(updatedMessages))
                     }
 
                     val incomingName = parsed.senderName.trim().takeIf { it.isNotBlank() }
@@ -759,7 +793,7 @@ class MainActivity : ComponentActivity() {
                             title = if (!existing.nameManuallySet && incomingName != null) incomingName else existing.title,
                             senderName = incomingName ?: existing.senderName,
                             avatarUrl = incomingAvatar ?: existing.avatarUrl,
-                            messages = if (existingIndex >= 0) existing.messages else repo.orderedMessages(existing.messages + message)
+                            messages = if (addIncomingCopy) repo.orderedMessages(existing.messages + message) else existing.messages
                         )
                     } else {
                         current.add(McChat(parsed.sender, title = incomingName ?: parsed.sender,
@@ -771,9 +805,13 @@ class MainActivity : ComponentActivity() {
                     repo.saveGmailThread(accountEmail.ifBlank { repo.myEmail() }, parsed.sender, mail.threadId, mail.headers["message-id"])
                     labelIncomingOrAcceptDeletion(mail.id)?.let(repo::setMcLabelId)
                     repo.markProcessed(mail.id)
+                    if (isSelfSend) {
+                        repo.markSelfSentImported(mail.id)
+                        logger.info("SELF_CHAT_IMPORTED protocolMessageId=${parsed.messageId}; gmailId=${mail.id}")
+                    }
                     repo.removePendingHistoryIds(listOf(mail.id))
                     accepted++
-                    logger.info("Новое сообщение MC сохранено в локальном чате")
+                    logger.info(if (isSelfSend) "SELF_CHAT_NOTIFICATION_POSTED candidate imported; notification queue remains deduplicated" else "Новое сообщение MC сохранено в локальном чате")
                 }
 
                 val unresolvedHistoryIds = GmailHistorySyncPolicy.unresolvedIds(
@@ -1327,13 +1365,17 @@ class MainActivity : ComponentActivity() {
                                 } else editing.copy(
                                     text = body, timestamp = System.currentTimeMillis() / 1000L,
                                     version = editing.version + 1L, deleted = false,
-                                    sequence = repo.sequenceForMutation(email.lowercase(), accountEmail, editing.id, editing.sequence),
+                                    sequence = repo.sequenceForMutation(email.lowercase(), accountEmail, editing.protocolMessageId, editing.sequence),
                                     state = DeliveryState.QUEUED
                                 )
                                 val updatedChats = chats.map { currentChat ->
                                     if (currentChat.email.equals(email, true)) {
                                         val messages = if (editing == null) currentChat.messages + outgoing
-                                        else currentChat.messages.map { if (it.id == editing.id) outgoing else it }
+                                        else currentChat.messages.map { if (it.protocolMessageId == editing.protocolMessageId) it.copy(
+                                            text = outgoing.text, timestamp = outgoing.timestamp, version = outgoing.version,
+                                            deleted = false, sequence = outgoing.sequence,
+                                            state = if (it.incoming) DeliveryState.DELIVERED else DeliveryState.QUEUED
+                                        ) else it }
                                         currentChat.copy(messages = repo.orderedMessages(messages))
                                     } else currentChat
                                 }
@@ -1360,12 +1402,18 @@ class MainActivity : ComponentActivity() {
                             onDeleteMessage = { target ->
                                 val deleted = target.copy(
                                     text = "", version = target.version + 1L, deleted = true,
-                                    sequence = repo.sequenceForMutation(email.lowercase(), accountEmail, target.id, target.sequence),
+                                    sequence = repo.sequenceForMutation(email.lowercase(), accountEmail, target.protocolMessageId, target.sequence),
                                     state = DeliveryState.QUEUED
                                 )
                                 chats = chats.map { currentChat ->
                                     if (currentChat.email.equals(email, true)) currentChat.copy(
-                                        messages = repo.orderedMessages(currentChat.messages.map { if (it.id == target.id) deleted else it })
+                                        messages = repo.orderedMessages(currentChat.messages.map { item ->
+                                            if (item.protocolMessageId == target.protocolMessageId) item.copy(
+                                                text = "", version = deleted.version, deleted = true,
+                                                sequence = deleted.sequence,
+                                                state = if (item.incoming) DeliveryState.DELIVERED else DeliveryState.QUEUED
+                                            ) else item
+                                        })
                                     ) else currentChat
                                 }
                                 repo.save(chats)
