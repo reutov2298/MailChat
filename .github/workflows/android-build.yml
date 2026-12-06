@@ -84,6 +84,25 @@ jobs:
           test "$ACTUAL" = "$EXPECTED" || { echo "Signing certificate mismatch"; exit 1; }
           echo "APK identity, versionCode=$VERSION_CODE and permanent signing certificate verified."
 
+      - name: Restore legacy build 74 asset name for build 73 updater
+        if: github.ref == 'refs/heads/fix/mc-upd-03' && github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="mc-v1.1.41-build74-test"
+          DIR="$RUNNER_TEMP/mc-build74-compat"
+          mkdir -p "$DIR"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "app-debug.apk" --dir "$DIR"
+          SOURCE="$DIR/app-debug.apk"
+          COMPAT="$DIR/MC-1.1.41-build74.apk"
+          test -s "$SOURCE"
+          cp "$SOURCE" "$COMPAT"
+          ACTUAL="$(sha256sum "$COMPAT" | awk '{print $1}')"
+          EXPECTED="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq '.body' | sed -n 's/^SHA-256: //p' | tail -1)"
+          test -n "$EXPECTED" && test "$ACTUAL" = "$EXPECTED" || { echo "Build 74 compatibility APK SHA-256 mismatch"; exit 1; }
+          gh release upload "$TAG" "$COMPAT" --repo "$GITHUB_REPOSITORY" --clobber
+
       - name: Prepare update manifest
         if: github.ref == 'refs/heads/fix/mc-upd-03' && github.event_name == 'push'
         run: |
