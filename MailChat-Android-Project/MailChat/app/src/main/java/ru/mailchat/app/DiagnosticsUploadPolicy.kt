@@ -10,8 +10,12 @@ internal object DiagnosticsUploadPolicy {
         totalFiles > processedFiles
 
     fun remotePath(installationId: String, queueFileName: String): String {
-        val safeInstallationId = installationId.replace(Regex("[^A-Za-z0-9_-]"), "_")
-        val safeFileName = queueFileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val safeInstallationId = installationId
+            .replace(Regex("[^A-Za-z0-9_-]"), "_")
+            .trim('.', '_')
+        val safeFileName = queueFileName
+            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .trim('.', '_')
         require(safeInstallationId.isNotBlank()) { "installationId is blank" }
         require(safeFileName.isNotBlank() && safeFileName.endsWith(".log")) { "Invalid queue file name" }
         return "logs/$safeInstallationId/$safeFileName"
