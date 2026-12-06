@@ -521,18 +521,18 @@ class MainActivity : ComponentActivity() {
                 val candidates = p2pDiagnostics.startListeners(snapshot)
                 val sessionId = UUID.randomUUID().toString()
                 activeP2PTest = ActiveP2PTest(sessionId, peer, System.currentTimeMillis())
-                logger.info("P2P_SESSION_BEGIN role=initiator session=\${sessionId} peer=\${peer} installation=\${diagnostics.installationId} network=\${snapshot.networkType}")
-                logger.info("P2P_LOCAL_REPORT_BEGIN session=\${sessionId} source=initiator chars=\${localReport.length}\n\${localReport}\nP2P_LOCAL_REPORT_END session=\${sessionId}")
-                logger.info("P2P_LOCAL_CANDIDATES session=\${sessionId} candidates=\${candidates.toJson()}")
+                logger.info("P2P_SESSION_BEGIN role=initiator session=${sessionId} peer=${peer} installation=${diagnostics.installationId} network=${snapshot.networkType}")
+                logger.info("P2P_LOCAL_REPORT_BEGIN session=${sessionId} source=initiator chars=${localReport.length}\n${localReport}\nP2P_LOCAL_REPORT_END session=${sessionId}")
+                logger.info("P2P_LOCAL_CANDIDATES session=${sessionId} candidates=${candidates.toJson()}")
                 val request = JSONObject()
                     .put("kind", "request")
                     .put("sessionId", sessionId)
                     .put("createdAt", System.currentTimeMillis())
                     .put("report", localReport)
                     .put("candidates", candidates.toJson())
-                logger.info("P2P_REPORT_REQUEST_PREPARED session=\${sessionId} peer=\${peer} reportChars=\${localReport.length} candidates=\${candidates.toJson()}")
+                logger.info("P2P_REPORT_REQUEST_PREPARED session=${sessionId} peer=${peer} reportChars=${localReport.length} candidates=${candidates.toJson()}")
                 sendP2PEvent(peer, request.toString(), "p2p_report_request")
-                logger.info("P2P_REPORT_REQUEST_SENT session=\${sessionId} peer=\${peer}")
+                logger.info("P2P_REPORT_REQUEST_SENT session=${sessionId} peer=${peer}")
                 p2pStatus = "Запрос отправлен. Ожидаем автоматический ответ второго телефона..."
                 lifecycleScope.launch {
                     delay(120_000L)
@@ -575,21 +575,23 @@ class MainActivity : ComponentActivity() {
             return
         }
         val requestReport = payload.optString("report")
-        logger.info("P2P_SESSION_BEGIN role=responder session=\${sessionId} peer=\${parsed.sender} requestAgeMs=\${System.currentTimeMillis() - createdAt} requestReportChars=\${requestReport.length}")
-        logger.info("P2P_REMOTE_REPORT_BEGIN session=\${sessionId} source=initiator chars=\${requestReport.length}\n\${requestReport}\nP2P_REMOTE_REPORT_END session=\${sessionId}")
+        val requestCandidates = McP2PDiagnostics.Candidates.fromJson(payload.optJSONObject("candidates") ?: JSONObject())
+        logger.info("P2P_REMOTE_CANDIDATES session=$sessionId source=initiator candidates=$requestCandidates")
+        logger.info("P2P_SESSION_BEGIN role=responder session=${sessionId} peer=${parsed.sender} requestAgeMs=${System.currentTimeMillis() - createdAt} requestReportChars=${requestReport.length}")
+        logger.info("P2P_REMOTE_REPORT_BEGIN session=${sessionId} source=initiator chars=${requestReport.length}\n${requestReport}\nP2P_REMOTE_REPORT_END session=${sessionId}")
         p2pStatus = "Получен запрос от " + parsed.sender + ". Формируем ответный сетевой отчёт..."
         val snapshot = networkDiagnostics.refreshNow()
         val localReport = snapshot.toReport()
         val candidates = p2pDiagnostics.startListeners(snapshot)
-        logger.info("P2P_LOCAL_REPORT_BEGIN session=\${sessionId} source=responder chars=\${localReport.length}\n\${localReport}\nP2P_LOCAL_REPORT_END session=\${sessionId}")
-        logger.info("P2P_LOCAL_CANDIDATES session=\${sessionId} candidates=\${candidates.toJson()}")
+        logger.info("P2P_LOCAL_REPORT_BEGIN session=${sessionId} source=responder chars=${localReport.length}\n${localReport}\nP2P_LOCAL_REPORT_END session=${sessionId}")
+        logger.info("P2P_LOCAL_CANDIDATES session=${sessionId} candidates=${candidates.toJson()}")
         val response = JSONObject()
             .put("kind", "response")
             .put("sessionId", sessionId)
             .put("createdAt", System.currentTimeMillis())
             .put("report", localReport)
             .put("candidates", candidates.toJson())
-        logger.info("P2P_REPORT_RESPONSE_PREPARED session=\${sessionId} peer=\${parsed.sender} reportChars=\${localReport.length} candidates=\${candidates.toJson()}")
+        logger.info("P2P_REPORT_RESPONSE_PREPARED session=${sessionId} peer=${parsed.sender} reportChars=${localReport.length} candidates=${candidates.toJson()}")
         sendP2PEvent(parsed.sender, response.toString(), "p2p_report_response")
         p2pStatus = "Сетевой отчёт автоматически отправлен устройству " + parsed.sender
         logger.info("P2P_REPORT_RESPONSE_SENT session=" + sessionId + " peer=" + parsed.sender + " candidates=" + candidates.toJson())
@@ -614,16 +616,16 @@ class MainActivity : ComponentActivity() {
         }
         val remoteReport = payload.optString("report")
         p2pRemoteReport = remoteReport.take(12_000)
-        logger.info("P2P_REMOTE_REPORT_BEGIN session=\${active.sessionId} source=responder chars=\${remoteReport.length}\n\${remoteReport}\nP2P_REMOTE_REPORT_END session=\${active.sessionId}")
-        logger.info("P2P_REPORT_RESPONSE_VALIDATED session=" + active.sessionId + " peer=" + parsed.sender + " responseAgeMs=\${System.currentTimeMillis() - createdAt} candidates=" + peerCandidates.toJson())
+        logger.info("P2P_REMOTE_REPORT_BEGIN session=${active.sessionId} source=responder chars=${remoteReport.length}\n${remoteReport}\nP2P_REMOTE_REPORT_END session=${active.sessionId}")
+        logger.info("P2P_REPORT_RESPONSE_VALIDATED session=" + active.sessionId + " peer=" + parsed.sender + " responseAgeMs=${System.currentTimeMillis() - createdAt} candidates=" + peerCandidates.toJson())
         p2pStatus = "Отчёт второго телефона получен и проверен. Выполняем прямые TCP/UDP-пробы..."
         val probeStartedAt = System.currentTimeMillis()
-        logger.info("P2P_PROBES_BEGIN session=\${active.sessionId} candidates=" + peerCandidates.toJson())
+        logger.info("P2P_PROBES_BEGIN session=${active.sessionId} candidates=" + peerCandidates.toJson())
         val results = p2pDiagnostics.testPeer(active.sessionId, peerCandidates)
         results.forEachIndexed { index, result ->
-            logger.info("P2P_PROBE_RESULT session=\${active.sessionId} index=\${index + 1} method=\${result.method} endpoint=\${result.endpoint} success=\${result.success} rttMs=\${result.rttMs ?: -1} reason=\${result.reason}")
+            logger.info("P2P_PROBE_RESULT session=${active.sessionId} index=${index + 1} method=${result.method} endpoint=${result.endpoint} success=${result.success} rttMs=${result.rttMs ?: -1} reason=${result.reason}")
         }
-        logger.info("P2P_PROBES_END session=\${active.sessionId} count=\${results.size} durationMs=\${System.currentTimeMillis() - probeStartedAt}")
+        logger.info("P2P_PROBES_END session=${active.sessionId} count=${results.size} durationMs=${System.currentTimeMillis() - probeStartedAt}")
         p2pResults = results.joinToString("\n") { it.asLine() }.ifBlank { "Нет кандидатов для прямой проверки" }
         val successful = results.filter { it.success }
         p2pStatus = if (successful.isNotEmpty()) {
@@ -631,7 +633,7 @@ class MainActivity : ComponentActivity() {
         } else {
             "Прямое соединение не подтверждено. Ни один проверенный кандидат не ответил."
         }
-        logger.info("P2P_TEST_FINISHED session=" + active.sessionId + " success=" + successful.size + "/" + results.size + " totalDurationMs=\${System.currentTimeMillis() - active.startedAt}; " + p2pResults)
+        logger.info("P2P_TEST_FINISHED session=" + active.sessionId + " success=" + successful.size + "/" + results.size + " totalDurationMs=${System.currentTimeMillis() - active.startedAt}; " + p2pResults)
         activeP2PTest = null
     }
 
