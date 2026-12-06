@@ -32,6 +32,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.clip
 import coil.compose.AsyncImage
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -75,6 +76,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -196,7 +198,11 @@ class MainActivity : ComponentActivity() {
         }
         Security.setProperty("crypto.policy", "unlimited")
         auth = McAuth(this); repo = McRepository(this); logger = McLogger(this); identity = McIdentity(this); diagnostics = McDiagnostics(this); updateManager = McUpdateManager(this)
-        if (intent.action == McUpdateManager.ACTION_OPEN_UPDATE) updateNotice = updateManager.pendingUpdate()
+        updateManager.recordInstallOutcomeOnAppStart()
+        if (intent.action == McUpdateManager.ACTION_OPEN_UPDATE) {
+            logger.info("MC_UPDATE_NOTIFICATION_OPENED pendingBuild=" + (updateManager.pendingUpdate()?.latestVersionCode ?: 0))
+            updateNotice = updateManager.pendingUpdate()
+        }
         logger.onErrorLogged = { McDiagnosticsScheduler.scheduleImmediate(applicationContext) }
         McCrashHandler.install(logger, diagnostics)
         val previousAppVersion = diagnostics.recordAppStart(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
@@ -219,7 +225,7 @@ class MainActivity : ComponentActivity() {
         McDiagnosticsScheduler.scheduleImmediate(this, 60)
         if (!handleAuthIntent(intent) && auth.isConnected()) refreshToken()
         setContent { McApp() }
-        if (updateManager.automaticEnabled()) checkForMcUpdate()
+        if (updateManager.automaticEnabled()) checkForMcUpdate(source = "startup")
         restartAutoSyncLoop()
     }
 
@@ -230,8 +236,9 @@ class MainActivity : ComponentActivity() {
             syncNow(source = "после нажатия уведомления")
         }
         if (intent.action == McUpdateManager.ACTION_OPEN_UPDATE) {
+            logger.info("MC_UPDATE_NOTIFICATION_OPENED pendingBuild=" + (updateManager.pendingUpdate()?.latestVersionCode ?: 0))
             updateNotice = updateManager.pendingUpdate()
-            if (updateNotice == null) checkForMcUpdate()
+            if (updateNotice == null) checkForMcUpdate(source = "notification_fallback")
         }
         handleAuthIntent(intent)
     }
@@ -276,7 +283,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun checkForMcUpdate() {
+    private fun checkForMcUpdate(source: String = "manual") {
         if (!::updateManager.isInitialized || updateCheckInProgress) return
         if (!diagnostics.isConnected()) {
             updateStatus = "Для обновлений подключите GitHub в настройках. Токену нужны права Contents: Read к приватному MailChat."
@@ -285,8 +292,9 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             updateCheckInProgress = true
             updateStatus = "Проверяем обновления MC..."
+            logger.info("MC_UPDATE_UI_CHECK_REQUEST source=" + source)
             try {
-                val result = updateManager.checkAndDownload()
+                val result = updateManager.checkAndDownload(source = source)
                 if (result != null) {
                     updateNotice = result
                     updateStatus = "Загружено обновление ${result.latestVersionName} (build ${result.latestVersionCode})"
@@ -821,6 +829,7 @@ class MainActivity : ComponentActivity() {
         var uploadingLogs by remember { mutableStateOf(false) }
         var connectingGithub by remember { mutableStateOf(false) }
         var automaticUpdates by remember { mutableStateOf(updateManager.automaticEnabled()) }
+        var updateIntervalMinutes by remember { mutableStateOf(updateManager.autoUpdateIntervalMinutes().toString()) }
         var openSeconds by remember { mutableStateOf(repo.openIntervalSeconds().toString()) }
         var minimizedSeconds by remember { mutableStateOf(repo.minimizedIntervalSeconds().toString()) }
         var closedSeconds by remember { mutableStateOf(repo.closedIntervalSeconds().toString()) }
@@ -1224,10 +1233,32 @@ class MainActivity : ComponentActivity() {
                                                 updateManager.setAutomaticEnabled(it)
                                             }
                                         )
-                                        Text("Проверять при запуске и каждые 12 часов", fontSize = 14.sp)
+                                        Text("Проверять при запуске и в фоне", fontSize = 14.sp)
                                     }
+                                    OutlinedTextField(
+                                        value = updateIntervalMinutes,
+                                        onValueChange = { updateIntervalMinutes = it.filter(Char::isDigit).take(6) },
+                                        label = { Text("Интервал фоновой проверки, минут (минимум 15)") },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
                                     Button(
-                                        onClick = { checkForMcUpdate() },
+                                        onClick = {
+                                            val parsed = updateIntervalMinutes.toIntOrNull()
+                                            if (parsed == null || parsed !in 15..525600) {
+                                                updateStatus = "Введите целое число от 15 до 525600 минут."
+                                            } else {
+                                                updateManager.setAutoUpdateIntervalMinutes(parsed)
+                                                updateIntervalMinutes = parsed.toString()
+                                                updateStatus = "Интервал сохранён: " + parsed + " мин. Новое расписание применено."
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) { Text("Сохранить интервал") }
+                                    Text("Минимум 15 минут — ограничение Android WorkManager. Фактический запуск может быть позже из-за Doze, энергосбережения и ограничений производителя.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Button(
+                                        onClick = { checkForMcUpdate(source = "manual") },
                                         enabled = !updateCheckInProgress,
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
@@ -1633,11 +1664,15 @@ class MainActivity : ComponentActivity() {
                 },
                 confirmButton = {
                     TextButton(onClick = {
+                        logger.info("MC_UPDATE_INSTALL_CONFIRM version=" + updateNotice?.latestVersionName + " build=" + updateNotice?.latestVersionCode)
                         val message = updateManager.installPending(this@MainActivity)
                         if (message == null) updateNotice = null else updateStatus = message
                     }) { Text("Установить") }
                 },
-                dismissButton = { TextButton(onClick = { updateNotice = null }) { Text("Позже") } }
+                dismissButton = { TextButton(onClick = {
+                    logger.info("MC_UPDATE_INSTALL_DEFERRED build=" + updateNotice?.latestVersionCode)
+                    updateNotice = null
+                }) { Text("Позже") } }
             )
         }
     }
