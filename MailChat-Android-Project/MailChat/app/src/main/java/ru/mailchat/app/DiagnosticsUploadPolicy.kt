@@ -21,3 +21,25 @@ internal object DiagnosticsUploadPolicy {
         return "logs/$safeInstallationId/$safeFileName"
     }
 }
+
+internal object DiagnosticsQueueProgressPolicy {
+    fun nextProgressAt(
+        previousFiles: Int,
+        previousBytes: Long,
+        previousProgressAt: Long,
+        currentFiles: Int,
+        currentBytes: Long,
+        now: Long
+    ): Long {
+        val queueWasResetOrReduced = currentFiles == 0 ||
+            previousFiles < 0 ||
+            previousProgressAt <= 0L ||
+            (previousFiles == 0 && currentFiles > 0) ||
+            currentFiles < previousFiles ||
+            currentBytes < previousBytes
+        return if (queueWasResetOrReduced) now else previousProgressAt
+    }
+
+    fun stalledAgeMs(currentFiles: Int, progressAt: Long, now: Long): Long =
+        if (currentFiles <= 0 || progressAt <= 0L) 0L else (now - progressAt).coerceAtLeast(0L)
+}
