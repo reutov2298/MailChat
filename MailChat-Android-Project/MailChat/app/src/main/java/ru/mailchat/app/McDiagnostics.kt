@@ -151,7 +151,7 @@ class McDiagnostics(context: Context) {
             if (!response.isSuccessful) {
                 if (response.code == 422) {
                     val existing = readExistingFile(token, filePath)
-                    if (existing == safeLog) {
+                    if (existing != null && sameUploadPayload(existing, safeLog)) {
                         return@withContext "HTTP 200: already stored $filePath"
                     }
                     if (existing != null) {
@@ -166,6 +166,13 @@ class McDiagnostics(context: Context) {
             if (htmlUrl.isNullOrBlank()) "HTTP ${response.code}: журнал загружен: $filePath"
             else "HTTP ${response.code}: журнал загружен: $htmlUrl"
         }
+    }
+
+    private fun sameUploadPayload(existing: String, expected: String): Boolean {
+        val existingHeader = existing.substringBefore('\n')
+        val expectedBody = expected.substringAfter('\n', "")
+        val existingBody = existing.substringAfter('\n', "")
+        return existingHeader.contains("device=$installationId]") && existingBody == expectedBody
     }
 
     private fun readExistingFile(token: String, filePath: String): String? {
