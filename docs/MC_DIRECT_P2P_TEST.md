@@ -6,10 +6,11 @@ Baseline: MC 1.1.49 / build 82
 
 ## Goal
 
-## Implemented milestone — MC 1.1.50 / build 83
+## Implemented milestone — MC 1.1.51 / build 84
 
 The first implementation milestone provides:
 - signed request/response event types carried by the existing MC Gmail transport;
+- background worker handling for the dedicated P2P request event: it downloads and verifies only that event body, sends the reciprocal report automatically, and keeps ephemeral listeners active for up to five minutes;
 - fresh network snapshot generation on both devices;
 - automatic response from the receiving device;
 - matching session ID, recipient/sender checks, report age checks, duplicate request suppression, and a two-minute initiator timeout;
