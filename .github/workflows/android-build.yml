@@ -106,7 +106,7 @@ jobs:
           gh release upload "$TAG" "$COMPAT" --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: Prepare update manifest
-        if: (github.ref == 'refs/heads/fix/mc-upd-03' || (github.ref == 'refs/heads/test/chat-list-auto-scroll-build79' || github.ref == 'refs/heads/test/self-send-build80' || github.ref == 'refs/heads/test/network-diagnostics-live')) && github.event_name == 'push'
+        if: ((github.ref == 'refs/heads/fix/mc-upd-03' || github.ref == 'refs/heads/test/chat-list-auto-scroll-build79' || github.ref == 'refs/heads/test/self-send-build80' || github.ref == 'refs/heads/test/network-diagnostics-live') && github.event_name == 'push') || (github.event_name == 'pull_request' && github.head_ref == 'test/network-diagnostics-live')
         run: |
           set -euo pipefail
           APK="app/build/outputs/apk/debug/app-debug.apk"
