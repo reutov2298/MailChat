@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.FileProvider
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
@@ -48,6 +49,9 @@ class McUpdateManager(context: Context) {
         private const val PREFS = "mc_diagnostics"
         private const val KEY_PENDING_UPDATE = "pending_mc_update"
         private const val KEY_AUTO_UPDATE = "automatic_updates_enabled"
+        private const val KEY_AUTO_UPDATE_INTERVAL_MINUTES = "automatic_update_interval_minutes"
+        private const val KEY_NOTIFIED_UPDATE_VERSION = "notified_update_version_code"
+        private const val KEY_INSTALL_EXPECTED_BUILD = "install_expected_build"
         private const val CHANNEL_ID = "mc_updates"
         private const val NOTIFICATION_ID = 7301
     }
@@ -68,30 +72,42 @@ class McUpdateManager(context: Context) {
     }
 
     fun automaticEnabled(): Boolean = prefs.getBoolean(KEY_AUTO_UPDATE, true)
-
+    fun autoUpdateIntervalMinutes(): Int = prefs.getInt(KEY_AUTO_UPDATE_INTERVAL_MINUTES, 15).coerceIn(15, 525600)
+    fun setAutoUpdateIntervalMinutes(minutes: Int) {
+        require(minutes in 15..525600)
+        prefs.edit().putInt(KEY_AUTO_UPDATE_INTERVAL_MINUTES, minutes).apply()
+        logger.info("MC_UPDATE_INTERVAL_SAVED intervalMinutes=" + minutes)
+        schedulePeriodic()
+    }
     fun setAutomaticEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_UPDATE, enabled).apply()
+        logger.info("MC_UPDATE_AUTOMATIC_ENABLED enabled=" + enabled)
         if (enabled) schedulePeriodic()
         else androidx.work.WorkManager.getInstance(app).cancelUniqueWork("mc-automatic-update-check")
     }
-
     fun schedulePeriodic() {
-        if (!automaticEnabled()) return
-        val request = androidx.work.PeriodicWorkRequestBuilder<McUpdateWorker>(12, TimeUnit.HOURS)
-            .setConstraints(
-                androidx.work.Constraints.Builder()
-                    .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
-                    .build()
-            )
+        if (!automaticEnabled()) { logger.info("MC_UPDATE_SCHEDULE_SKIPPED reason=disabled"); return }
+        val interval = autoUpdateIntervalMinutes()
+        val request = androidx.work.PeriodicWorkRequestBuilder<McUpdateWorker>(interval.toLong(), TimeUnit.MINUTES)
+            .setConstraints(androidx.work.Constraints.Builder().setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build())
             .build()
         androidx.work.WorkManager.getInstance(app).enqueueUniquePeriodicWork(
-            "mc-automatic-update-check",
-            androidx.work.ExistingPeriodicWorkPolicy.UPDATE,
-            request
+            "mc-automatic-update-check", androidx.work.ExistingPeriodicWorkPolicy.UPDATE, request
         )
+        logger.info("MC_UPDATE_SCHEDULED workId=" + request.id + " intervalMinutes=" + interval + " networkConstraint=CONNECTED")
+    }
+    fun recordInstallOutcomeOnAppStart() {
+        val expected = prefs.getInt(KEY_INSTALL_EXPECTED_BUILD, 0)
+        if (expected <= 0) return
+        val installed = BuildConfig.VERSION_CODE >= expected
+        logger.info("MC_UPDATE_INSTALL_RESULT result=" + if (installed) "installed" else "installer_returned_without_update" +
+            " expectedBuild=" + expected + " installedBuild=" + BuildConfig.VERSION_CODE)
+        prefs.edit().remove(KEY_INSTALL_EXPECTED_BUILD).apply()
     }
 
-    suspend fun checkAndDownload(): McUpdateResult? = withContext(Dispatchers.IO) {
+    suspend fun checkAndDownload(source: String = "manual"): McUpdateResult? = withContext(Dispatchers.IO) {
+        val checkStartedAt = System.currentTimeMillis()
+        logger.info("MC_UPDATE_CHECK_START source=" + source + " installedVersion=" + BuildConfig.VERSION_NAME + " installedBuild=" + BuildConfig.VERSION_CODE)
         val token = prefs.getString("github_token", null)?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("Сначала подключите GitHub в настройках MC")
         // The diagnostics token may not have permission to read the private app repository.
@@ -118,6 +134,7 @@ class McUpdateManager(context: Context) {
             page++
         }
 
+        logger.info("MC_UPDATE_RELEASES_FETCHED source=" + source + " releases=" + releases.size + " pages=" + page)
         val currentCode = BuildConfig.VERSION_CODE
         val parsed = releases.mapNotNull { release ->
             val assets = release.optJSONArray("assets") ?: return@mapNotNull null
@@ -140,6 +157,7 @@ class McUpdateManager(context: Context) {
                 throw IOException("Этап: разбор манифеста релиза " + release.optString("tag_name") + ": некорректный JSON", e)
             }
             val code = json.optInt("versionCode", -1)
+            logger.info("MC_UPDATE_RELEASE_MANIFEST tag=" + release.optString("tag_name") + " build=" + code)
             if (!McUpdateVersionPolicy.isNewerThan(currentCode, code)) return@mapNotNull null
             val apkName = json.optString("apkAsset").trim()
             val releaseAssets = (0 until assets.length()).map { i ->
@@ -175,11 +193,14 @@ class McUpdateManager(context: Context) {
                 prefs.edit().remove(KEY_PENDING_UPDATE).apply()
                 oldPending.apkFile.delete()
             }
+            logger.info("MC_UPDATE_CHECK_COMPLETE source=" + source + " result=no_update elapsedMs=" + (System.currentTimeMillis() - checkStartedAt))
             return@withContext null
         }
         val latest = parsed.last()
+        logger.info("MC_UPDATE_FOUND source=" + source + " version=" + latest.versionName + " build=" + latest.versionCode + " releasesToInstall=" + parsed.size)
         val alreadyDownloaded = pendingUpdate()
         if (alreadyDownloaded?.latestVersionCode == latest.versionCode && alreadyDownloaded.apkFile.isFile) {
+            logger.info("MC_UPDATE_DOWNLOAD_REUSED build=" + latest.versionCode + " bytes=" + alreadyDownloaded.apkFile.length())
             return@withContext alreadyDownloaded
         }
         require(latest.sha256.matches(Regex("[a-f0-9]{64}"))) {
@@ -188,15 +209,20 @@ class McUpdateManager(context: Context) {
         val updateDir = File(app.filesDir, "updates").apply { mkdirs() }
         val temp = File(updateDir, "mc-update.apk.part")
         val finalApk = File(updateDir, "mc-update.apk")
+        val downloadStartedAt = System.currentTimeMillis()
+        logger.info("MC_UPDATE_DOWNLOAD_START build=" + latest.versionCode)
         val apkBytes = try {
             downloadAssetBytes(latest.apkAssetUrl, token)
         } catch (e: Exception) {
             throw IOException("Этап: скачивание APK build " + latest.versionCode + ": " + e.message, e)
         }
         temp.writeBytes(apkBytes)
+        logger.info("MC_UPDATE_DOWNLOAD_COMPLETE build=" + latest.versionCode + " bytes=" + apkBytes.size + " elapsedMs=" + (System.currentTimeMillis() - downloadStartedAt))
         val actualHash = MessageDigest.getInstance("SHA-256").digest(apkBytes)
             .joinToString("") { "%02x".format(it) }
-        if (!actualHash.equals(latest.sha256, true)) {
+        val hashMatches = actualHash.equals(latest.sha256, true)
+        logger.info("MC_UPDATE_SHA256_CHECK build=" + latest.versionCode + " expected=" + latest.sha256 + " actual=" + actualHash + " passed=" + hashMatches)
+        if (!hashMatches) {
             temp.delete()
             throw SecurityException("SHA-256 APK не совпадает с манифестом. Установка отменена.")
         }
@@ -211,6 +237,7 @@ class McUpdateManager(context: Context) {
         }
         val result = McUpdateResult(history, latest.versionName, latest.versionCode, finalApk)
         prefs.edit().putString(KEY_PENDING_UPDATE, encodePending(result)).apply()
+        logger.info("MC_UPDATE_PENDING_SAVED version=" + result.latestVersionName + " build=" + result.latestVersionCode + " bytes=" + finalApk.length() + " elapsedMs=" + (System.currentTimeMillis() - checkStartedAt))
         result
     }
 
@@ -232,27 +259,40 @@ class McUpdateManager(context: Context) {
 
     fun installPending(activity: Activity): String? {
         val pending = pendingUpdate() ?: return "Сначала проверьте наличие обновлений"
+        logger.info("MC_UPDATE_INSTALL_FLOW_START build=" + pending.latestVersionCode)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.packageManager.canRequestPackageInstalls()) {
+            logger.warn("MC_UPDATE_INSTALL_PERMISSION_REQUIRED build=" + pending.latestVersionCode)
             activity.startActivity(
                 Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}"))
             )
             return "Разрешите установку приложений для MC, затем вернитесь и нажмите «Установить» ещё раз."
         }
+        prefs.edit().putInt(KEY_INSTALL_EXPECTED_BUILD, pending.latestVersionCode).apply()
         val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", pending.apkFile)
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
+        logger.info("MC_UPDATE_INSTALLER_LAUNCH build=" + pending.latestVersionCode + " bytes=" + pending.apkFile.length())
         activity.startActivity(intent)
         return null
     }
 
-    fun showUpdateNotification(result: McUpdateResult) {
+    fun showUpdateNotificationOnce(result: McUpdateResult): Boolean {
+        if (prefs.getInt(KEY_NOTIFIED_UPDATE_VERSION, 0) == result.latestVersionCode) {
+            logger.info("MC_UPDATE_NOTIFICATION_SKIPPED reason=already_notified build=" + result.latestVersionCode)
+            return false
+        }
         val manager = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= 26) {
             manager.createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, "Обновления MC", NotificationManager.IMPORTANCE_DEFAULT)
             )
+        }
+        if (!NotificationManagerCompat.from(app).areNotificationsEnabled() ||
+            (Build.VERSION.SDK_INT >= 26 && manager.getNotificationChannel(CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE)) {
+            logger.warn("MC_UPDATE_NOTIFICATION_SKIPPED reason=notifications_disabled build=" + result.latestVersionCode)
+            return false
         }
         val open = Intent(app, MainActivity::class.java).setAction(ACTION_OPEN_UPDATE)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -271,9 +311,13 @@ class McUpdateManager(context: Context) {
                 .setAutoCancel(true)
                 .build()
         )
+        prefs.edit().putInt(KEY_NOTIFIED_UPDATE_VERSION, result.latestVersionCode).apply()
+        logger.info("MC_UPDATE_NOTIFICATION_SHOWN build=" + result.latestVersionCode + " oncePerVersion=true")
+        return true
     }
 
     private fun verifyPackageAndSignature(apk: File, expectedCode: Int, expectedName: String) {
+        logger.info("MC_UPDATE_APK_VALIDATION_START build=" + expectedCode + " bytes=" + apk.length())
         val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
         @Suppress("DEPRECATION")
         val archive = app.packageManager.getPackageArchiveInfo(apk.absolutePath, flags)
@@ -299,8 +343,11 @@ class McUpdateManager(context: Context) {
         val installedSigners = signerDigests(installed)
         val archiveSigners = signerDigests(archive)
         if (installedSigners.isEmpty() || archiveSigners != installedSigners) {
+            logger.error("MC_UPDATE_SIGNATURE_CHECK build=" + expectedCode + " passed=false")
             throw SecurityException("Подпись APK не совпадает с установленной MC. Установка отменена.")
         }
+        logger.info("MC_UPDATE_SIGNATURE_CHECK build=" + expectedCode + " passed=true")
+        logger.info("MC_UPDATE_APK_VALIDATION_COMPLETE version=" + expectedName + " build=" + expectedCode)
     }
 
     private fun apiRequest(url: String, token: String): String {
