@@ -40,3 +40,6 @@ Build 82 adds a live network diagnostics screen and a chat composer action that 
 - Unit test checks report structure and key fields.
 - GitHub Actions must run testDebugUnitTest and assembleDebug.
 - Device checks still required: switch Wi-Fi/mobile data, verify live values change, inspect STUN on networks that permit UDP, insert the report in a chat, edit it, send it, and verify it arrives at the other MC instance.
+
+- Also display Android-reported signal strength, estimated upstream/downstream bandwidth, metered status, VPN state, active routes/gateways and configured proxy where the OS exposes them. Bandwidth values are Android estimates, not measured throughput.
+- Wi-Fi SSID and detailed cellular identifiers are intentionally not collected because they can require additional sensitive permissions and are not necessary for the initial P2P connectivity profile.
