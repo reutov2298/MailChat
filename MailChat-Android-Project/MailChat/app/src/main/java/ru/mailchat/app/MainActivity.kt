@@ -2168,9 +2168,15 @@ class MainActivity : ComponentActivity() {
                     logger.info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=$fastInterval source=FOREGROUND")
                 }
                 delay(intervalSeconds * 1000L)
+                val dueFastInterval = repo.fastPollIntervalSeconds()
+                if (dueFastInterval == null && repo.finishFastPollingIfExpired()) {
+                    logger.info("FAST_POLL_FINISHED source=FOREGROUND")
+                } else if (dueFastInterval != null && repo.recordFastPollInterval(dueFastInterval)) {
+                    logger.info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=$dueFastInterval source=FOREGROUND")
+                }
                 if (token != null && appForeground) {
                     if (!syncInProgress) {
-                        syncNow(source = if (fastInterval != null) "ускоренная после отправки" else "автоматическая")
+                        syncNow(source = if (dueFastInterval != null) "ускоренная после отправки" else "автоматическая")
                     }
                     while (isActive && syncInProgress) delay(250)
                 }
