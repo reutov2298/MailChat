@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
   pull_request:
   push:
-    branches: [main, test/email-body-template, test/gmail-sync-v2, test/sync-lock-recovery, test/diagnostics-notifications-reliability, feature/automatic-diagnostics, fix/mc-diag-02-upload-reliability, feature/mc-auto-update, feature/mc-auto-update-settings, fix/mc-upd-03, test/chat-list-auto-scroll-build79, test/self-send-build80, test/network-diagnostics-live]
+    branches: [main, test/email-body-template, test/gmail-sync-v2, test/sync-lock-recovery, test/diagnostics-notifications-reliability, feature/automatic-diagnostics, fix/mc-diag-02-upload-reliability, feature/mc-auto-update, feature/mc-auto-update-settings, fix/mc-upd-03, test/chat-list-auto-scroll-build79, test/self-send-build80, test/network-diagnostics-live, recovery/mc-build86-adaptive-polling]
 
 jobs:
   build:
@@ -106,7 +106,7 @@ jobs:
           gh release upload "$TAG" "$COMPAT" --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: Prepare update manifest
-        if: ((github.ref == 'refs/heads/fix/mc-upd-03' || github.ref == 'refs/heads/test/chat-list-auto-scroll-build79' || github.ref == 'refs/heads/test/self-send-build80' || github.ref == 'refs/heads/test/network-diagnostics-live') && github.event_name == 'push') || (github.event_name == 'pull_request' && github.head_ref == 'test/network-diagnostics-live')
+        if: ((github.ref == 'refs/heads/fix/mc-upd-03' || github.ref == 'refs/heads/test/chat-list-auto-scroll-build79' || github.ref == 'refs/heads/test/self-send-build80' || github.ref == 'refs/heads/test/network-diagnostics-live' || github.ref == 'refs/heads/recovery/mc-build86-adaptive-polling') && github.event_name == 'push') || (github.event_name == 'pull_request' && github.head_ref == 'test/network-diagnostics-live')
         run: |
           set -euo pipefail
           APK="app/build/outputs/apk/debug/app-debug.apk"
@@ -123,7 +123,7 @@ jobs:
              app/build/outputs/apk/debug/mc-update.json
 
       - name: Publish APK and update manifest to private test release
-        if: (github.ref == 'refs/heads/fix/mc-upd-03' || (github.ref == 'refs/heads/test/chat-list-auto-scroll-build79' || github.ref == 'refs/heads/test/self-send-build80' || github.ref == 'refs/heads/test/network-diagnostics-live')) && github.event_name == 'push'
+        if: (github.ref == 'refs/heads/fix/mc-upd-03' || (github.ref == 'refs/heads/test/chat-list-auto-scroll-build79' || github.ref == 'refs/heads/test/self-send-build80' || github.ref == 'refs/heads/test/network-diagnostics-live' || github.ref == 'refs/heads/recovery/mc-build86-adaptive-polling')) && github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
