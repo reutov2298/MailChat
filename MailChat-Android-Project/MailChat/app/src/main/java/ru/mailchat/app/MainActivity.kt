@@ -2157,6 +2157,7 @@ class MainActivity : ComponentActivity() {
         autoSyncJob?.cancel()
         if (!::repo.isInitialized || !appForeground) return
         autoSyncJob = lifecycleScope.launch {
+            var lastCheckStartedAt = 0L
             while (isActive && appForeground) {
                 val now = System.currentTimeMillis()
                 val fastInterval = repo.fastPollIntervalSeconds(now)
@@ -2167,7 +2168,10 @@ class MainActivity : ComponentActivity() {
                 if (fastInterval != null && repo.recordFastPollInterval(fastInterval)) {
                     logger.info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=$fastInterval source=FOREGROUND")
                 }
-                delay(intervalSeconds * 1000L)
+                val intervalMillis = intervalSeconds * 1000L
+                val elapsedSinceLastCheck = if (lastCheckStartedAt == 0L) 0L else
+                    (System.nanoTime() / 1_000_000L - lastCheckStartedAt).coerceAtLeast(0L)
+                delay((intervalMillis - elapsedSinceLastCheck).coerceAtLeast(0L))
                 val dueFastInterval = repo.fastPollIntervalSeconds()
                 if (dueFastInterval == null && repo.finishFastPollingIfExpired()) {
                     logger.info("FAST_POLL_FINISHED source=FOREGROUND")
@@ -2175,10 +2179,12 @@ class MainActivity : ComponentActivity() {
                     logger.info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=$dueFastInterval source=FOREGROUND")
                 }
                 if (token != null && appForeground) {
-                    if (!syncInProgress) {
+                    while (isActive && syncInProgress) delay(100)
+                    if (isActive && appForeground && !syncInProgress) {
+                        lastCheckStartedAt = System.nanoTime() / 1_000_000L
                         syncNow(source = if (dueFastInterval != null) "ускоренная после отправки" else "автоматическая")
+                        while (isActive && syncInProgress) delay(100)
                     }
-                    while (isActive && syncInProgress) delay(250)
                 }
             }
         }
