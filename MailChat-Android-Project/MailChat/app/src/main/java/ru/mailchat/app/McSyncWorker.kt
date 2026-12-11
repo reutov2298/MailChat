@@ -121,6 +121,7 @@ class McSyncWorker(
             }
 
             var notificationCount = 0
+            var replyCandidateCount = 0
             var skippedAlreadyProcessed = 0
             var skippedAlreadyScanned = 0
             var skippedNotMc = 0
@@ -184,6 +185,7 @@ class McSyncWorker(
                     // Persist the candidate before advancing the deduplication marker or History cursor.
                     repo.enqueuePendingNotification(gmailId)
                     notificationCount++
+                    if (senderFromHeader != ownEmail) replyCandidateCount++
                     logger.info("NOTIFICATION_DETECTED source=GMAIL_HISTORY")
                 } else {
                     skippedNotMc++
@@ -206,8 +208,8 @@ class McSyncWorker(
                     repo.acknowledgePendingNotifications(notificationsToPost)
                 }
             }
-            if (notificationCount > 0 && repo.fastPollIntervalSeconds() != null) {
-                logger.info("FAST_POLL_REPLY_RECEIVED source=BACKGROUND count=$notificationCount")
+            if (replyCandidateCount > 0 && repo.fastPollIntervalSeconds() != null) {
+                logger.info("FAST_POLL_REPLY_RECEIVED source=BACKGROUND count=$replyCandidateCount")
             }
             if (changes.historyId.isNotBlank()) repo.setNotificationHistoryId(changes.historyId)
             logger.info(
