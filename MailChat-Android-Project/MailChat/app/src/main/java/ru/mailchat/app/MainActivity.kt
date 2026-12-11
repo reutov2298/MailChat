@@ -429,6 +429,19 @@ class MainActivity : ComponentActivity() {
                     logger.info("SELF_CHAT_SEND gmailId=${sent.id}; protocolMessageId=${message.protocolMessageId}")
                 }
                 repo.markProcessed(sent.id)
+                if (messageType == "text") {
+                    val wasFastPolling = repo.startFastPolling()
+                    if (wasFastPolling) {
+                        logger.info("FAST_POLL_RESET reason=OUTGOING_TEXT messageId=${message.protocolMessageId}")
+                    } else {
+                        logger.info("FAST_POLL_STARTED reason=OUTGOING_TEXT messageId=${message.protocolMessageId} durationSeconds=180")
+                    }
+                    if (repo.recordFastPollInterval(5)) {
+                        logger.info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=5 source=SEND")
+                    }
+                    restartAutoSyncLoop()
+                    McSyncScheduler.scheduleNext(applicationContext, replace = true)
+                }
                 runCatching {
                     gmailRequest { fresh ->
                         withContext(Dispatchers.IO) {
@@ -498,6 +511,10 @@ class MainActivity : ComponentActivity() {
 
     private suspend fun performSync(source: String, done: (String) -> Unit) {
         val t = token ?: run { done("Нет подключения Gmail"); return }
+        val fastPollInterval = repo.fastPollIntervalSeconds()
+        if (fastPollInterval != null) {
+            logger.info("FAST_POLL_CHECK source=FOREGROUND intervalSeconds=$fastPollInterval")
+        }
         val lockOwner = UUID.randomUUID().toString()
         var lockAcquired = false
         var lockHeartbeatJob: Job? = null
@@ -643,6 +660,7 @@ class MainActivity : ComponentActivity() {
                 logger.add("Gmail: получено новых сообщений для проверки: ${incoming.size}")
 
                 var accepted = 0
+                var acceptedReplies = 0
                 var skipped = 0
 
                 for (mail in incoming) {
@@ -822,6 +840,7 @@ class MainActivity : ComponentActivity() {
                     }
                     repo.removePendingHistoryIds(listOf(mail.id))
                     accepted++
+                    if (!isSelfSend) acceptedReplies++
                     logger.info(if (isSelfSend) "SELF_CHAT_IMPORTED: входящая копия сохранена; protocolMessageId=${parsed.messageId}" else "Новое сообщение MC сохранено в локальном чате")
                 }
 
@@ -838,6 +857,9 @@ class MainActivity : ComponentActivity() {
                 if (nextHistoryId.isNotBlank()) repo.setHistoryId(nextHistoryId)
                 chats = repo.chats()
                 logger.info("Синхронизация завершена. History cursor сохранён; обработка повторных Gmail ID исключена")
+                if (acceptedReplies > 0 && repo.fastPollIntervalSeconds() != null) {
+                    logger.info("FAST_POLL_REPLY_RECEIVED source=FOREGROUND count=$acceptedReplies")
+                }
                 if (accepted > 0) playIncomingSound()
                 logger.add("Проверка Gmail завершена. Получено: $accepted; пропущено: $skipped; всего проверено: ${incoming.size}")
                 result = "Проверка завершена. Новых сообщений: $accepted"
@@ -2136,12 +2158,34 @@ class MainActivity : ComponentActivity() {
         autoSyncJob?.cancel()
         if (!::repo.isInitialized || !appForeground) return
         autoSyncJob = lifecycleScope.launch {
+            var lastCheckStartedAt = 0L
             while (isActive && appForeground) {
-                // Foreground sync is the full sync path; keep it to about once per minute.
-                delay(repo.openIntervalSeconds().coerceAtLeast(60) * 1000L)
+                val now = System.currentTimeMillis()
+                val fastInterval = repo.fastPollIntervalSeconds(now)
+                if (fastInterval == null && repo.finishFastPollingIfExpired(now)) {
+                    logger.info("FAST_POLL_FINISHED source=FOREGROUND")
+                }
+                val intervalSeconds = fastInterval ?: repo.openIntervalSeconds().coerceAtLeast(60)
+                if (fastInterval != null && repo.recordFastPollInterval(fastInterval)) {
+                    logger.info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=$fastInterval source=FOREGROUND")
+                }
+                val intervalMillis = intervalSeconds * 1000L
+                val elapsedSinceLastCheck = if (lastCheckStartedAt == 0L) 0L else
+                    (System.nanoTime() / 1_000_000L - lastCheckStartedAt).coerceAtLeast(0L)
+                delay((intervalMillis - elapsedSinceLastCheck).coerceAtLeast(0L))
+                val dueFastInterval = repo.fastPollIntervalSeconds()
+                if (dueFastInterval == null && repo.finishFastPollingIfExpired()) {
+                    logger.info("FAST_POLL_FINISHED source=FOREGROUND")
+                } else if (dueFastInterval != null && repo.recordFastPollInterval(dueFastInterval)) {
+                    logger.info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=$dueFastInterval source=FOREGROUND")
+                }
                 if (token != null && appForeground) {
-                    if (!syncInProgress) syncNow(source = "автоматическая")
-                    while (isActive && syncInProgress) delay(250)
+                    while (isActive && syncInProgress) delay(100)
+                    if (isActive && appForeground && !syncInProgress) {
+                        lastCheckStartedAt = System.nanoTime() / 1_000_000L
+                        syncNow(source = if (dueFastInterval != null) "ускоренная после отправки" else "автоматическая")
+                        while (isActive && syncInProgress) delay(100)
+                    }
                 }
             }
         }
