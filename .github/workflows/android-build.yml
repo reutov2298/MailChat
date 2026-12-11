@@ -148,6 +148,39 @@ jobs:
               --title "MC ${VERSION_NAME} build${VERSION_CODE} (TEST)" --notes "$NOTES" --prerelease
           fi
 
+      - name: Prepare stable release manifest
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          SHA256="$(sha256sum "$APK" | awk '{print $1}')"
+          jq --arg sha256 "$SHA256" --arg apkAsset "app-debug.apk" '. + {sha256: $sha256, apkAsset: $apkAsset}' "$GITHUB_WORKSPACE/release-notes/current.json" > app/build/outputs/apk/debug/mc-update.json
+          jq -e '.versionName and .versionCode and (.sha256 | length == 64)' app/build/outputs/apk/debug/mc-update.json
+
+      - name: Publish stable GitHub release
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION_NAME="$(jq -r .versionName "$GITHUB_WORKSPACE/release-notes/current.json")"
+          VERSION_CODE="$(jq -r .versionCode "$GITHUB_WORKSPACE/release-notes/current.json")"
+          TAG="mc-v${VERSION_NAME}-build${VERSION_CODE}"
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          MANIFEST="app/build/outputs/apk/debug/mc-update.json"
+          NOTES_FILE="$GITHUB_WORKSPACE/release-notes/current.json"
+          NOTES="$(jq -r '["MC Android " + .versionName + " (build " + (.versionCode|tostring) + ")", "", "Добавлено:"] + [.added[] | "- " + .] + ["", "Исправлено:"] + [.fixed[] | "- " + .] + ["", "Изменено:"] + [.changed[] | "- " + .] | join("\n")' "$NOTES_FILE")"
+          NOTES="$NOTES
+
+          Commit: $GITHUB_SHA
+          SHA-256: $(jq -r .sha256 "$MANIFEST")"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" "$MANIFEST#mc-update.json" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "MC ${VERSION_NAME} build${VERSION_CODE}" --notes "$NOTES" --prerelease=false
+          else
+            gh release create "$TAG" "$APK" "$MANIFEST#mc-update.json" --repo "$GITHUB_REPOSITORY" --title "MC ${VERSION_NAME} build${VERSION_CODE}" --notes "$NOTES"
+          fi
+
       - name: Upload APK artifact (optional fallback)
         uses: actions/upload-artifact@v4
         continue-on-error: true
