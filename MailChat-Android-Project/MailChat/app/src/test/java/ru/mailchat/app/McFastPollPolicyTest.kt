@@ -1,6 +1,7 @@
 package ru.mailchat.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class McFastPollPolicyTest {
@@ -24,7 +25,7 @@ class McFastPollPolicyTest {
 
     @Test
     fun stopsFastPollingAtThreeMinutes() {
-        assertEquals(null, McFastPollPolicy.intervalSeconds(1_000L, 181_000L))
+        assertNull(McFastPollPolicy.intervalSeconds(1_000L, 181_000L))
     }
 
     @Test
