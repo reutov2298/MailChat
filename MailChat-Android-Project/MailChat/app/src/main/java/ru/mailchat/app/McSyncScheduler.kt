@@ -32,7 +32,12 @@ object McSyncScheduler {
         }
 
         val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-        val delaySeconds = McSyncIntervalPolicy.backgroundDelaySeconds(
+        val fastInterval = repository.fastPollIntervalSeconds()
+        if (fastInterval == null && repository.finishFastPollingIfExpired()) McLogger(context).info("FAST_POLL_FINISHED source=BACKGROUND_SCHEDULER")
+        if (fastInterval != null && repository.recordFastPollInterval(fastInterval)) {
+            McLogger(context).info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=${fastInterval} source=BACKGROUND")
+        }
+        val delaySeconds = fastInterval?.toLong() ?: McSyncIntervalPolicy.backgroundDelaySeconds(
             screenInteractive = powerManager.isInteractive,
             minimizedSeconds = repository.minimizedIntervalSeconds(),
             closedSeconds = repository.closedIntervalSeconds()
