@@ -440,6 +440,7 @@ class MainActivity : ComponentActivity() {
                         logger.info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=5 source=SEND")
                     }
                     restartAutoSyncLoop()
+                    McSyncScheduler.scheduleNext(applicationContext, replace = true)
                 }
                 runCatching {
                     gmailRequest { fresh ->
