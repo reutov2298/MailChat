@@ -39,6 +39,7 @@ class McSyncWorker(
         logger.onErrorLogged = { McDiagnosticsScheduler.scheduleImmediate(applicationContext) }
         val workStartedAt = System.currentTimeMillis()
         logger.info("WORK_STARTED worker=McSyncWorker attempt=$runAttemptCount id=$id")
+        repo.fastPollIntervalSeconds()?.let { logger.info("FAST_POLL_CHECK source=BACKGROUND intervalSeconds=$it") }
         val lockOwner = UUID.randomUUID().toString()
         var lockAcquired = false
         var lockHeartbeatJob: Job? = null
@@ -204,6 +205,9 @@ class McSyncWorker(
                     }
                     repo.acknowledgePendingNotifications(notificationsToPost)
                 }
+            }
+            if (notificationCount > 0 && repo.fastPollIntervalSeconds() != null) {
+                logger.info("FAST_POLL_REPLY_RECEIVED source=BACKGROUND count=$notificationCount")
             }
             if (changes.historyId.isNotBlank()) repo.setNotificationHistoryId(changes.historyId)
             logger.info(
