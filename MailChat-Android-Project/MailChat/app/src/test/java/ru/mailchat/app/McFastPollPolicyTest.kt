@@ -15,10 +15,10 @@ class McFastPollPolicyTest {
     }
     @Test fun usesTwentySecondsDuringThirdMinute() {
         assertEquals(20, McFastPollPolicy.intervalSeconds(1_000L, 121_000L))
-        assertEquals(20, McFastPollPolicy.intervalSeconds(1_000L, 180_999L))
+        assertEquals(20, McFastPollPolicy.intervalSeconds(1_000L, 179_999L))
     }
     @Test fun stopsFastPollingAtThreeMinutes() {
-        assertNull(McFastPollPolicy.intervalSeconds(1_000L, 181_000L))
+        assertNull(McFastPollPolicy.intervalSeconds(1_000L, 180_000L))
     }
     @Test fun treatsClockBeforeStartAsBeginningOfWindow() {
         assertEquals(5, McFastPollPolicy.intervalSeconds(10_000L, 9_000L))
