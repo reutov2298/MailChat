@@ -138,6 +138,7 @@ class McSyncWorker(
                 logger.info("P2P_REMOTE_REPORT_BEGIN session=${sessionId} source=initiator chars=${requestReport.length}\n${requestReport}\nP2P_REMOTE_REPORT_END session=${sessionId}")
                 val network = McNetworkDiagnostics(applicationContext)
                 val p2p = McP2PDiagnostics { logger.info(it) }
+                p2p.traceLifecycle(sessionId, "P2P_SESSION_BEGIN", "background_responder", diagnostics.installationId, "request_accepted", "requestAgeMs=" + (System.currentTimeMillis() - createdAt))
                 try {
                     val snapshot = network.refreshNow()
                     val localReport = snapshot.toReport()
