@@ -529,6 +529,7 @@ class MainActivity : ComponentActivity() {
                 val sessionId = UUID.randomUUID().toString()
                 val candidates = p2pDiagnostics.startListeners(snapshot, sessionId, "initiator", diagnostics.installationId)
                 activeP2PTest = ActiveP2PTest(sessionId, peer, System.currentTimeMillis())
+                p2pDiagnostics.traceLifecycle(sessionId, "P2P_SESSION_BEGIN", "initiator", diagnostics.installationId, "started", snapshot.networkType)
                 logger.info("P2P_SESSION_BEGIN role=initiator session=${sessionId} peer=${peer} installation=${diagnostics.installationId} network=${snapshot.networkType}")
                 logger.info("P2P_LOCAL_REPORT_BEGIN session=${sessionId} source=initiator chars=${localReport.length}\n${localReport}\nP2P_LOCAL_REPORT_END session=${sessionId}")
                 logger.info("P2P_LOCAL_CANDIDATES session=${sessionId} candidates=${candidates.toJson()}")
@@ -578,6 +579,7 @@ class MainActivity : ComponentActivity() {
         val requestReport = payload.optString("report")
         val requestCandidates = McP2PDiagnostics.Candidates.fromJson(payload.optJSONObject("candidates") ?: JSONObject())
         logger.info("P2P_REMOTE_CANDIDATES session=$sessionId source=initiator candidates=$requestCandidates")
+        p2pDiagnostics.traceLifecycle(sessionId, "P2P_SESSION_BEGIN", "responder", diagnostics.installationId, "request_accepted", "requestAgeMs=" + (System.currentTimeMillis() - createdAt))
         logger.info("P2P_SESSION_BEGIN role=responder session=${sessionId} peer=${parsed.sender} requestAgeMs=${System.currentTimeMillis() - createdAt} requestReportChars=${requestReport.length}")
         logger.info("P2P_REMOTE_REPORT_BEGIN session=${sessionId} source=initiator chars=${requestReport.length}\n${requestReport}\nP2P_REMOTE_REPORT_END session=${sessionId}")
         p2pStatus = "Получен запрос от " + parsed.sender + ". Формируем ответный сетевой отчёт..."
