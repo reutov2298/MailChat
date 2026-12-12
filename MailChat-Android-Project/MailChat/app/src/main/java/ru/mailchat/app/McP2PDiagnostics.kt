@@ -389,7 +389,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     }.getOrDefault(false)
 
     private fun sha256(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
     private fun loss(acked: Int): Int = ((PACKET_COUNT - acked) * 100) / PACKET_COUNT
 
@@ -433,6 +433,18 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             item.put(key, extras.get(key))
         }
         trace("P2P_TRACE " + item)
+    }
+
+    fun traceLifecycle(
+        sessionId: String,
+        event: String,
+        role: String,
+        installationId: String,
+        result: String,
+        detail: String? = null
+    ) {
+        emit(sessionId, event, role, installationId, result = result,
+            extras = JSONObject().put("detail", detail ?: JSONObject.NULL))
     }
 
     fun keepAliveFor(durationMs: Long) {
