@@ -181,6 +181,7 @@ class McSyncWorker(
                         }.also(repo::setMcLabelId)
                     }.onFailure { logger.warn("BACKGROUND_P2P_RESPONSE_LABEL_FAILED: " + it.javaClass.simpleName) }
                     sessionStore.completeRequest(sessionId)
+                    p2p.traceLifecycle(sessionId, "P2P_SESSION_COMPLETED", "background_responder", diagnostics.installationId, "response_sent")
                     logger.info("P2P_SESSION_COMPLETED session=" + sessionId + " role=background_responder result=response_sent")
                     // Keep the advertised ephemeral sockets alive long enough for the initiator
                     // to receive the response and run its direct probes, without a permanent service.
@@ -191,6 +192,7 @@ class McSyncWorker(
                     return true
                 } catch (e: Exception) {
                     sessionStore.releaseRequest(sessionId)
+                    p2p.traceLifecycle(sessionId, "P2P_SESSION_FAILED", "background_responder", diagnostics.installationId, "response_failed", e.message)
                     logger.error("P2P_SESSION_FAILED session=" + sessionId + " role=background_responder class=" + e.javaClass.simpleName + " reason=" + e.message.orEmpty().take(200))
                     p2p.shutdown()
                     throw e
