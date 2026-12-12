@@ -207,7 +207,7 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = false
         }
         Security.setProperty("crypto.policy", "unlimited")
-        auth = McAuth(this); repo = McRepository(this); logger = McLogger(this); identity = McIdentity(this); diagnostics = McDiagnostics(this); networkDiagnostics = McNetworkDiagnostics(this); p2pDiagnostics = McP2PDiagnostics(); updateManager = McUpdateManager(this)
+        auth = McAuth(this); repo = McRepository(this); logger = McLogger(this); identity = McIdentity(this); diagnostics = McDiagnostics(this); networkDiagnostics = McNetworkDiagnostics(this); p2pDiagnostics = McP2PDiagnostics { logger.info(it) }; updateManager = McUpdateManager(this)
         updateManager.recordInstallOutcomeOnAppStart()
         if (intent.action == McUpdateManager.ACTION_OPEN_UPDATE) {
             logger.info("MC_UPDATE_NOTIFICATION_OPENED pendingBuild=" + (updateManager.pendingUpdate()?.latestVersionCode ?: 0))
@@ -526,8 +526,8 @@ class MainActivity : ComponentActivity() {
                 p2pStatus = "Обновляем сетевые параметры и запускаем P2P-порты..."
                 val snapshot = networkDiagnostics.refreshNow()
                 val localReport = snapshot.toReport()
-                val candidates = p2pDiagnostics.startListeners(snapshot)
                 val sessionId = UUID.randomUUID().toString()
+                val candidates = p2pDiagnostics.startListeners(snapshot, sessionId, "initiator", diagnostics.installationId)
                 activeP2PTest = ActiveP2PTest(sessionId, peer, System.currentTimeMillis())
                 logger.info("P2P_SESSION_BEGIN role=initiator session=${sessionId} peer=${peer} installation=${diagnostics.installationId} network=${snapshot.networkType}")
                 logger.info("P2P_LOCAL_REPORT_BEGIN session=${sessionId} source=initiator chars=${localReport.length}\n${localReport}\nP2P_LOCAL_REPORT_END session=${sessionId}")
@@ -559,15 +559,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun rememberP2PRequest(sessionId: String): Boolean {
-        val prefs = getSharedPreferences("mc_p2p_sessions", MODE_PRIVATE)
-        val key = "handled_requests"
-        val known = prefs.getStringSet(key, emptySet())?.toMutableSet() ?: mutableSetOf()
-        if (sessionId in known) return false
-        known.add(sessionId)
-        prefs.edit().putStringSet(key, known.toList().takeLast(100).toSet()).apply()
-        return true
-    }
+    private fun rememberP2PRequest(sessionId: String): Boolean =
+        McP2PSessionStore(this).claimRequest(sessionId, "foreground")
 
     private suspend fun handleP2PReportRequest(parsed: McProtocol.Parsed) {
         val payload = JSONObject(parsed.text)
@@ -579,7 +572,7 @@ class MainActivity : ComponentActivity() {
         require(!parsed.sender.equals(parsed.recipient, true)) { "Запрос не может быть адресован самому себе" }
         require(parsed.recipient.equals(accountEmail.ifBlank { repo.myEmail() }, true)) { "Запрос адресован другому аккаунту" }
         if (!rememberP2PRequest(sessionId)) {
-            logger.info("P2P_REQUEST_DUPLICATE_IGNORED session=" + sessionId)
+            logger.info("P2P_DUPLICATE_REQUEST_IGNORED session=" + sessionId)
             return
         }
         val requestReport = payload.optString("report")
@@ -590,7 +583,7 @@ class MainActivity : ComponentActivity() {
         p2pStatus = "Получен запрос от " + parsed.sender + ". Формируем ответный сетевой отчёт..."
         val snapshot = networkDiagnostics.refreshNow()
         val localReport = snapshot.toReport()
-        val candidates = p2pDiagnostics.startListeners(snapshot)
+        val candidates = p2pDiagnostics.startListeners(snapshot, sessionId, "responder", diagnostics.installationId)
         logger.info("P2P_LOCAL_REPORT_BEGIN session=${sessionId} source=responder chars=${localReport.length}\n${localReport}\nP2P_LOCAL_REPORT_END session=${sessionId}")
         logger.info("P2P_LOCAL_CANDIDATES session=${sessionId} candidates=${candidates.toJson()}")
         val response = JSONObject()
@@ -601,6 +594,8 @@ class MainActivity : ComponentActivity() {
             .put("candidates", candidates.toJson())
         logger.info("P2P_REPORT_RESPONSE_PREPARED session=${sessionId} peer=${parsed.sender} reportChars=${localReport.length} candidates=${candidates.toJson()}")
         sendP2PEvent(parsed.sender, response.toString(), "p2p_report_response")
+        McP2PSessionStore(this).completeRequest(sessionId)
+        logger.info("P2P_SESSION_COMPLETED session=" + sessionId + " role=responder result=response_sent")
         p2pStatus = "Сетевой отчёт автоматически отправлен устройству " + parsed.sender
         logger.info("P2P_REPORT_RESPONSE_SENT session=" + sessionId + " peer=" + parsed.sender + " candidates=" + candidates.toJson())
     }
@@ -618,6 +613,11 @@ class MainActivity : ComponentActivity() {
         require(payload.optString("sessionId") == active.sessionId) { "ID сессии в отчёте не совпадает с запросом" }
         val createdAt = payload.optLong("createdAt", 0L)
         require(createdAt > 0L && System.currentTimeMillis() - createdAt in 0L..300_000L) { "Ответный отчёт устарел" }
+        val responseStore = McP2PSessionStore(this)
+        if (!responseStore.claimResponse(active.sessionId, "foreground")) {
+            logger.info("P2P_DUPLICATE_RESPONSE_IGNORED session=" + active.sessionId + " messageId=" + parsed.messageId)
+            return
+        }
         val peerCandidates = McP2PDiagnostics.Candidates.fromJson(payload.optJSONObject("candidates") ?: JSONObject())
         require(listOf(peerCandidates.tcp4, peerCandidates.udp4, peerCandidates.tcp6, peerCandidates.udp6).any { it > 0 }) {
             "В ответном отчёте нет доступных P2P-портов"
@@ -629,7 +629,7 @@ class MainActivity : ComponentActivity() {
         p2pStatus = "Отчёт второго телефона получен и проверен. Выполняем прямые TCP/UDP-пробы..."
         val probeStartedAt = System.currentTimeMillis()
         logger.info("P2P_PROBES_BEGIN session=${active.sessionId} candidates=" + peerCandidates.toJson())
-        val results = p2pDiagnostics.testPeer(active.sessionId, peerCandidates)
+        val results = p2pDiagnostics.testPeer(active.sessionId, peerCandidates, "initiator", diagnostics.installationId)
         results.forEachIndexed { index, result ->
             logger.info("P2P_PROBE_RESULT session=${active.sessionId} index=${index + 1} method=${result.method} endpoint=${result.endpoint} success=${result.success} rttMs=${result.rttMs ?: -1} reason=${result.reason}")
         }
@@ -642,6 +642,7 @@ class MainActivity : ComponentActivity() {
             "Прямое соединение не подтверждено. Ни один проверенный кандидат не ответил."
         }
         logger.info("P2P_TEST_FINISHED session=" + active.sessionId + " success=" + successful.size + "/" + results.size + " totalDurationMs=${System.currentTimeMillis() - active.startedAt}; " + p2pResults)
+        responseStore.completeResponse(active.sessionId)
         activeP2PTest = null
     }
 
@@ -929,6 +930,9 @@ class MainActivity : ComponentActivity() {
                             if (parsed.messageType == "p2p_report_request") handleP2PReportRequest(parsed)
                             else handleP2PReportResponse(parsed)
                         } catch (e: Exception) {
+                            val failedSessionId = runCatching { JSONObject(parsed.text).optString("sessionId") }.getOrDefault("")
+                            if (parsed.messageType == "p2p_report_request") McP2PSessionStore(this).releaseRequest(failedSessionId)
+                            if (parsed.messageType == "p2p_report_response") McP2PSessionStore(this).releaseResponse(failedSessionId)
                             logger.error("P2P_EVENT_REJECTED type=" + parsed.messageType + " id=" + parsed.messageId + ": " + e.javaClass.simpleName + ": " + e.message.orEmpty().take(220))
                             if (parsed.messageType == "p2p_report_response") {
                                 activeP2PTest = null
