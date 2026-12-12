@@ -67,13 +67,13 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         val bytesSent: Int,
         val bytesAcked: Int,
         val throughputKbps: Double?,
-        val packetLossPercent: Int
+        val packetLossPercent: Int?
     ) {
         fun asLine(): String {
             val speed = throughputKbps?.let { String.format(Locale.US, "%.1f Кбит/с", it) } ?: "—"
             return "$method $endpoint: " +
                 if (success) "10/10 пакетов, RTT=" + (rttMs ?: "—") + " мс, потери=" + packetLossPercent + "%, скорость=" + speed
-                else "не удалось: " + reason + "; ACK=" + packetsAcked + "/" + packetsSent + ", потери=" + packetLossPercent + "%"
+                else "не удалось: " + reason + "; ACK=" + packetsAcked + "/" + packetsSent + ", потери=" + (packetLossPercent?.toString() ?: "—") + "%"
         }
     }
 
@@ -261,11 +261,12 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 handshakeStarted = true
                 val challenge = challenge(sessionId)
                 emit(sessionId, "P2P_HANDSHAKE_BEGIN", role, installationId, method, localEndpoint, endpoint, result = "started")
+                val handshakeStartedAt = System.nanoTime()
                 val reader = socket.getInputStream().bufferedReader(Charsets.UTF_8)
                 val writer = socket.getOutputStream().bufferedWriter(Charsets.UTF_8)
                 writer.write(challenge); writer.newLine(); writer.flush()
                 if (reader.readLine() != challenge) throw IllegalStateException("TCP handshake challenge mismatch")
-                val rtt = (System.nanoTime() - started) / 1_000_000L
+                val rtt = (System.nanoTime() - handshakeStartedAt) / 1_000_000L
                 emit(sessionId, "P2P_HANDSHAKE_SUCCESS", role, installationId, method, localEndpoint, endpoint, rtt, "echo_verified")
                 emit(sessionId, "P2P_RTT_MEASURED", role, installationId, method, localEndpoint, endpoint, rtt, "measured")
                 transferStarted = System.nanoTime()
@@ -275,7 +276,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     writer.write(frame); writer.newLine(); writer.flush()
                     packetsSent++; bytesSent += PACKET_BYTES
                     emit(sessionId, "P2P_DATA_SENT", role, installationId, method, localEndpoint, endpoint,
-                        result = "sent", extras = JSONObject().put("packetId", packetId).put("bytes", PACKET_BYTES))
+                        result = "sent", extras = JSONObject().put("packetId", packetId).put("bytes", PACKET_BYTES).put("checksum", dataFrame(sessionId, packetId).split("|", limit = 5)[3]))
                     val ack = reader.readLine()
                     if (ack != frame || !validDataFrame(ack, sessionId, packetId)) {
                         throw IllegalStateException("TCP ACK/checksum mismatch packet=" + packetId)
@@ -289,7 +290,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             val speed = bytesAcked * 8.0 / elapsed
             ProbeResult(method, endpoint, packetsAcked == PACKET_COUNT, (System.nanoTime() - started) / 1_000_000L,
                 "TCP transfer ACK=" + packetsAcked + "/" + PACKET_COUNT,
-                packetsSent, packetsAcked, bytesSent, bytesAcked, speed, loss(packetsAcked))
+                packetsSent, packetsAcked, bytesSent, bytesAcked, speed, loss(packetsSent, packetsAcked))
         } catch (e: Exception) {
             if (handshakeStarted) emit(sessionId, "P2P_HANDSHAKE_FAILED", role, installationId, method,
                 localEndpoint, endpoint, (System.nanoTime() - started) / 1_000_000L,
@@ -322,10 +323,9 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 val address = InetAddress.getByName(host)
                 socket.connect(address, port)
                 localEndpoint = socket.localSocketAddress?.toString()
-                emit(sessionId, "P2P_CONNECT_SUCCESS", role, installationId, method, localEndpoint, endpoint,
-                    (System.nanoTime() - started) / 1_000_000L, "udp_peer_selected")
                 handshakeStarted = true
                 emit(sessionId, "P2P_HANDSHAKE_BEGIN", role, installationId, method, localEndpoint, endpoint, result = "started")
+                val handshakeStartedAt = System.nanoTime()
                 val challenge = challenge(sessionId).toByteArray(Charsets.UTF_8)
                 socket.send(DatagramPacket(challenge, challenge.size))
                 val response = ByteArray(512)
@@ -333,7 +333,9 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 socket.receive(packet)
                 val echoed = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
                 if (echoed != String(challenge, Charsets.UTF_8)) throw IllegalStateException("UDP handshake challenge mismatch")
-                val rtt = (System.nanoTime() - started) / 1_000_000L
+                emit(sessionId, "P2P_CONNECT_SUCCESS", role, installationId, method, localEndpoint, endpoint,
+                    (System.nanoTime() - started) / 1_000_000L, "udp_echo_reached")
+                val rtt = (System.nanoTime() - handshakeStartedAt) / 1_000_000L
                 emit(sessionId, "P2P_HANDSHAKE_SUCCESS", role, installationId, method, localEndpoint, endpoint, rtt, "echo_verified")
                 emit(sessionId, "P2P_RTT_MEASURED", role, installationId, method, localEndpoint, endpoint, rtt, "measured")
                 transferStarted = System.nanoTime()
@@ -391,7 +393,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     private fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
-    private fun loss(acked: Int): Int = ((PACKET_COUNT - acked) * 100) / PACKET_COUNT
+    private fun loss(sent: Int, acked: Int): Int? = if (sent <= 0) null else (((sent - acked).coerceAtLeast(0)) * 100) / sent
 
     private fun emit(
         sessionId: String,
