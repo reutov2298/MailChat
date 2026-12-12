@@ -123,10 +123,9 @@ class McSyncWorker(
                     repo.markNotificationSeen(gmailId)
                     return true
                 }
-                val sessionPrefs = applicationContext.getSharedPreferences("mc_p2p_sessions", Context.MODE_PRIVATE)
-                val handled = sessionPrefs.getStringSet("handled_requests", emptySet())?.toSet().orEmpty()
-                if (sessionId in handled) {
-                    logger.info("BACKGROUND_P2P_DUPLICATE_IGNORED session=" + sessionId)
+                val sessionStore = McP2PSessionStore(applicationContext)
+                if (!sessionStore.claimRequest(sessionId, "background")) {
+                    logger.info("P2P_DUPLICATE_REQUEST_IGNORED session=" + sessionId + " source=background")
                     repo.markProcessed(gmailId)
                     repo.markNotificationSeen(gmailId)
                     return true
@@ -138,11 +137,11 @@ class McSyncWorker(
                 logger.info("P2P_SESSION_BEGIN role=background_responder session=${sessionId} peer=${parsed.sender} installation=${diagnostics.installationId} requestAgeMs=${System.currentTimeMillis() - createdAt} requestReportChars=${requestReport.length}")
                 logger.info("P2P_REMOTE_REPORT_BEGIN session=${sessionId} source=initiator chars=${requestReport.length}\n${requestReport}\nP2P_REMOTE_REPORT_END session=${sessionId}")
                 val network = McNetworkDiagnostics(applicationContext)
-                val p2p = McP2PDiagnostics()
+                val p2p = McP2PDiagnostics { logger.info(it) }
                 try {
                     val snapshot = network.refreshNow()
                     val localReport = snapshot.toReport()
-                    val candidates = p2p.startListeners(snapshot)
+                    val candidates = p2p.startListeners(snapshot, sessionId, "background_responder", diagnostics.installationId)
                     logger.info("P2P_LOCAL_REPORT_BEGIN session=${sessionId} source=background_responder chars=${localReport.length}\n${localReport}\nP2P_LOCAL_REPORT_END session=${sessionId}")
                     logger.info("P2P_LOCAL_CANDIDATES session=${sessionId} candidates=${candidates.toJson()}")
                     val response = JSONObject()
@@ -180,8 +179,8 @@ class McSyncWorker(
                             }
                         }.also(repo::setMcLabelId)
                     }.onFailure { logger.warn("BACKGROUND_P2P_RESPONSE_LABEL_FAILED: " + it.javaClass.simpleName) }
-                    val updated = (handled + sessionId).toList().takeLast(100).toSet()
-                    sessionPrefs.edit().putStringSet("handled_requests", updated).apply()
+                    sessionStore.completeRequest(sessionId)
+                    logger.info("P2P_SESSION_COMPLETED session=" + sessionId + " role=background_responder result=response_sent")
                     // Keep the advertised ephemeral sockets alive long enough for the initiator
                     // to receive the response and run its direct probes, without a permanent service.
                     p2p.keepAliveFor(300_000L)
@@ -190,6 +189,8 @@ class McSyncWorker(
                     logger.info("BACKGROUND_P2P_RESPONSE_SENT session=" + sessionId + " peer=" + parsed.sender + " gmailId=" + sent.id + " socketsKeepAliveMs=300000 candidates=" + candidates.toJson())
                     return true
                 } catch (e: Exception) {
+                    sessionStore.releaseRequest(sessionId)
+                    logger.error("P2P_SESSION_FAILED session=" + sessionId + " role=background_responder class=" + e.javaClass.simpleName + " reason=" + e.message.orEmpty().take(200))
                     p2p.shutdown()
                     throw e
                 } finally {
