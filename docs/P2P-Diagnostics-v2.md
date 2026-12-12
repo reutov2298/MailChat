@@ -50,5 +50,5 @@ The test frames are isolated from the MC chat database and message protocol. No 
 
 - Version: **1.1.55**
 - Version code: **88**
-- Branch: `test/p2p-diagnostics-v2`
+- Branch: `test/p2p-diagnostics-v2-release` (isolated test-release build from `test/p2p-diagnostics-v2`)
 - Base: test release **1.1.54 / build 87**, commit `ea2a92fa24a98ecdf26c0b0da98947393e2e6194`
