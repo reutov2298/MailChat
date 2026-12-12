@@ -63,7 +63,7 @@ class McP2PSessionStore(context: Context) {
         val keys = states.keys().asSequence().toList()
         if (keys.size <= MAX_SESSIONS * 2) return
         val oldest = keys.sortedBy { states.optJSONObject(it)?.optLong("updatedAt", 0L) ?: 0L }
-        oldest.take(keys.size - MAX_SESSIONS * 2).forEach(states::remove)
+        oldest.take(keys.size - MAX_SESSIONS * 2).forEach { states.remove(it) }
     }
 
     companion object {
