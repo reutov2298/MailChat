@@ -597,6 +597,7 @@ class MainActivity : ComponentActivity() {
         logger.info("P2P_REPORT_RESPONSE_PREPARED session=${sessionId} peer=${parsed.sender} reportChars=${localReport.length} candidates=${candidates.toJson()}")
         sendP2PEvent(parsed.sender, response.toString(), "p2p_report_response")
         McP2PSessionStore(this).completeRequest(sessionId)
+        p2pDiagnostics.traceLifecycle(sessionId, "P2P_SESSION_COMPLETED", "responder", diagnostics.installationId, "response_sent")
         logger.info("P2P_SESSION_COMPLETED session=" + sessionId + " role=responder result=response_sent")
         p2pStatus = "Сетевой отчёт автоматически отправлен устройству " + parsed.sender
         logger.info("P2P_REPORT_RESPONSE_SENT session=" + sessionId + " peer=" + parsed.sender + " candidates=" + candidates.toJson())
@@ -933,7 +934,10 @@ class MainActivity : ComponentActivity() {
                             else handleP2PReportResponse(parsed)
                         } catch (e: Exception) {
                             val failedSessionId = runCatching { JSONObject(parsed.text).optString("sessionId") }.getOrDefault("")
-                            if (parsed.messageType == "p2p_report_request") McP2PSessionStore(this).releaseRequest(failedSessionId)
+                            if (parsed.messageType == "p2p_report_request") {
+                                McP2PSessionStore(this).releaseRequest(failedSessionId)
+                                p2pDiagnostics.traceLifecycle(failedSessionId, "P2P_SESSION_FAILED", "responder", diagnostics.installationId, "request_failed", e.message)
+                            }
                             if (parsed.messageType == "p2p_report_response") McP2PSessionStore(this).releaseResponse(failedSessionId)
                             logger.error("P2P_EVENT_REJECTED type=" + parsed.messageType + " id=" + parsed.messageId + ": " + e.javaClass.simpleName + ": " + e.message.orEmpty().take(220))
                             if (parsed.messageType == "p2p_report_response") {
