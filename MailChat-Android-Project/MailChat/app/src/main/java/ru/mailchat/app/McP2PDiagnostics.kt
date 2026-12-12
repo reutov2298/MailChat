@@ -71,9 +71,10 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     ) {
         fun asLine(): String {
             val speed = throughputKbps?.let { String.format(Locale.US, "%.1f Кбит/с", it) } ?: "—"
+            val loss = packetLossPercent?.let { it.toString() + "%" } ?: "—"
             return "$method $endpoint: " +
-                if (success) "10/10 пакетов, RTT=" + (rttMs ?: "—") + " мс, потери=" + packetLossPercent + "%, скорость=" + speed
-                else "не удалось: " + reason + "; ACK=" + packetsAcked + "/" + packetsSent + ", потери=" + (packetLossPercent?.toString() ?: "—") + "%"
+                if (success) "10/10 пакетов, RTT=" + (rttMs ?: "—") + " мс, потери=" + loss + ", скорость=" + speed
+                else "не удалось: " + reason + "; ACK=" + packetsAcked + "/" + packetsSent + ", потери=" + loss
         }
     }
 
@@ -345,7 +346,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     socket.send(DatagramPacket(frame, frame.size))
                     packetsSent++; bytesSent += PACKET_BYTES
                     emit(sessionId, "P2P_DATA_SENT", role, installationId, method, localEndpoint, endpoint,
-                        result = "sent", extras = JSONObject().put("packetId", packetId).put("bytes", PACKET_BYTES))
+                        result = "sent", extras = JSONObject().put("packetId", packetId).put("bytes", PACKET_BYTES).put("checksum", dataFrame(sessionId, packetId).split("|", limit = 5)[3]))
                     val ackBytes = ByteArray(MAX_FRAME_BYTES)
                     val ack = DatagramPacket(ackBytes, ackBytes.size)
                     socket.receive(ack)
