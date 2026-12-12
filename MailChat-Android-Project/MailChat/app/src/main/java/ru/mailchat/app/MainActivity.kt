@@ -938,7 +938,10 @@ class MainActivity : ComponentActivity() {
                                 McP2PSessionStore(this).releaseRequest(failedSessionId)
                                 p2pDiagnostics.traceLifecycle(failedSessionId, "P2P_SESSION_FAILED", "responder", diagnostics.installationId, "request_failed", e.message)
                             }
-                            if (parsed.messageType == "p2p_report_response") McP2PSessionStore(this).releaseResponse(failedSessionId)
+                            if (parsed.messageType == "p2p_report_response") {
+                                McP2PSessionStore(this).releaseResponse(failedSessionId)
+                                p2pDiagnostics.traceLifecycle(failedSessionId, "P2P_SESSION_FAILED", "initiator", diagnostics.installationId, "response_failed", e.message)
+                            }
                             logger.error("P2P_EVENT_REJECTED type=" + parsed.messageType + " id=" + parsed.messageId + ": " + e.javaClass.simpleName + ": " + e.message.orEmpty().take(220))
                             if (parsed.messageType == "p2p_report_response") {
                                 activeP2PTest = null
