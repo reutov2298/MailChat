@@ -299,7 +299,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 localEndpoint, endpoint, (System.nanoTime() - started) / 1_000_000L,
                 "failed", e.javaClass.simpleName, e.message)
             ProbeResult(method, endpoint, false, null, e.message ?: e.javaClass.simpleName,
-                packetsSent, packetsAcked, bytesSent, bytesAcked, null, loss(packetsAcked))
+                packetsSent, packetsAcked, bytesSent, bytesAcked, null, loss(packetsSent, packetsAcked))
         }
     }
 
@@ -362,7 +362,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             val speed = bytesAcked * 8.0 / elapsed
             ProbeResult(method, endpoint, packetsAcked == PACKET_COUNT, (System.nanoTime() - started) / 1_000_000L,
                 "UDP transfer ACK=" + packetsAcked + "/" + PACKET_COUNT,
-                packetsSent, packetsAcked, bytesSent, bytesAcked, speed, loss(packetsAcked))
+                packetsSent, packetsAcked, bytesSent, bytesAcked, speed, loss(packetsSent, packetsAcked))
         } catch (e: Exception) {
             if (handshakeStarted) emit(sessionId, "P2P_HANDSHAKE_FAILED", role, installationId, method,
                 localEndpoint, endpoint, (System.nanoTime() - started) / 1_000_000L,
@@ -371,7 +371,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 localEndpoint, endpoint, (System.nanoTime() - started) / 1_000_000L,
                 "failed", e.javaClass.simpleName, e.message)
             ProbeResult(method, endpoint, false, null, e.message ?: e.javaClass.simpleName,
-                packetsSent, packetsAcked, bytesSent, bytesAcked, null, loss(packetsAcked))
+                packetsSent, packetsAcked, bytesSent, bytesAcked, null, loss(packetsSent, packetsAcked))
         }
     }
 
