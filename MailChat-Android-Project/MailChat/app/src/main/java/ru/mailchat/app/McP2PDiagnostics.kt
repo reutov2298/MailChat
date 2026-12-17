@@ -27,6 +27,57 @@ import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
+ * Conservative filtering for addresses advertised to a remote peer.
+ * These checks classify address scope; they do not prove reachability.
+ */
+internal object McP2PCandidateAddressPolicy {
+    fun publicIpv4(value: String): String {
+        val parts = value.trim().split('.')
+        if (parts.size != 4) return ""
+        val octets = parts.map { it.toIntOrNull()?.takeIf { n -> n in 0..255 } ?: return "" }
+        val a = octets[0]; val b = octets[1]; val c = octets[2]; val d = octets[3]
+        val rejected = when {
+            a == 0 || a == 10 || a == 127 -> true
+            a == 100 && b in 64..127 -> true
+            a == 169 && b == 254 -> true
+            a == 172 && b in 16..31 -> true
+            a == 192 && b == 0 && c == 0 -> true
+            a == 192 && b == 0 && c == 2 -> true
+            a == 192 && b == 88 && c == 99 -> true
+            a == 192 && b == 168 -> true
+            a == 198 && b in 18..19 -> true
+            a == 198 && b == 51 && c == 100 -> true
+            a == 203 && b == 0 && c == 113 -> true
+            a >= 224 -> true
+            else -> false
+        }
+        if (rejected || (a == 255 && b == 255 && c == 255 && d == 255)) return ""
+        return octets.joinToString(".")
+    }
+
+    fun publicIpv6(value: String): String {
+        val address = value.trim().substringBefore('%')
+        if (!address.contains(':') || address.length > 64) return ""
+        val parsed = runCatching { InetAddress.getByName(address) }.getOrNull() as? java.net.Inet6Address ?: return ""
+        val bytes = parsed.address
+        if (parsed.isAnyLocalAddress || parsed.isLoopbackAddress || parsed.isLinkLocalAddress ||
+            parsed.isSiteLocalAddress || parsed.isMulticastAddress) return ""
+        if ((bytes[0].toInt() and 0xfe) == 0xfc) return ""
+        if (bytes.take(10).all { it == 0.toByte() } &&
+            bytes[10] == 0xff.toByte() && bytes[11] == 0xff.toByte()) return ""
+        if ((bytes[0].toInt() and 0xff) == 0x20 &&
+            (bytes[1].toInt() and 0xff) == 0x01 &&
+            (bytes[2].toInt() and 0xff) == 0x0d &&
+            (bytes[3].toInt() and 0xff) == 0xb8) return ""
+        if ((bytes[0].toInt() and 0xff) == 0x20 &&
+            (bytes[1].toInt() and 0xff) == 0x01 &&
+            (bytes[2].toInt() and 0xff) == 0x00 &&
+            (bytes[3].toInt() and 0xf0) == 0x10) return ""
+        return parsed.hostAddress.substringBefore('%').lowercase(Locale.ROOT)
+    }
+}
+
+/**
  * Direct reachability and synthetic throughput diagnostics.
  * Only synthetic 1 KiB test payloads are sent; MC chat content is never passed here.
  */
@@ -129,21 +180,26 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             }
         }.getOrNull()
 
+        // Local interface IPv4 addresses are not remotely routable candidates.
+        // Public IP observation does not prove that the local listener port is mapped.
+        val ipv4 = McP2PCandidateAddressPolicy.publicIpv4(snapshot.publicIpv4)
+        val ipv6 = McP2PCandidateAddressPolicy.publicIpv6(snapshot.publicIpv6)
         val result = Candidates(
-            ipv4 = snapshot.localIpv4.takeIf { it.contains('.') && it != "—" }.orEmpty(),
-            ipv6 = snapshot.publicIpv6.takeIf { value ->
-                value.contains(':') && value != "—" && value != "Недоступен" &&
-                    !value.startsWith("fe80", true) && !value.startsWith("fc", true) &&
-                    !value.startsWith("fd", true)
-            }.orEmpty(),
-            tcp4 = tcp4?.localPort ?: 0,
-            udp4 = udp4?.localPort ?: 0,
-            tcp6 = tcp6?.localPort ?: 0,
-            udp6 = udp6?.localPort ?: 0
+            ipv4 = ipv4,
+            ipv6 = ipv6,
+            tcp4 = (tcp4?.localPort ?: 0).takeIf { ipv4.isNotBlank() } ?: 0,
+            udp4 = (udp4?.localPort ?: 0).takeIf { ipv4.isNotBlank() } ?: 0,
+            tcp6 = (tcp6?.localPort ?: 0).takeIf { ipv6.isNotBlank() } ?: 0,
+            udp6 = (udp6?.localPort ?: 0).takeIf { ipv6.isNotBlank() } ?: 0
         )
         candidates = result
         emit(sessionId, "P2P_CANDIDATES_COLLECTED", role, installationId, result = "ready",
-            extras = JSONObject().put("candidates", result.toJson()))
+            extras = JSONObject()
+                .put("candidates", result.toJson())
+                .put("ipv4Source", if (ipv4.isBlank()) "rejected_or_unavailable" else "external_ip_probe_unmapped_port")
+                .put("ipv6Source", if (ipv6.isBlank()) "rejected_or_unavailable" else "global_ipv6_interface_address")
+                .put("localIpv4Advertised", false)
+                .put("natPortMappingVerified", false))
         return result
     }
 
