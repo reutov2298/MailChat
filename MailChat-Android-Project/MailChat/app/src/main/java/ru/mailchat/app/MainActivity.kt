@@ -544,11 +544,14 @@ class MainActivity : ComponentActivity() {
                 logger.info("P2P_REPORT_REQUEST_SENT session=${sessionId} peer=${peer}")
                 p2pStatus = "Запрос отправлен. Ожидаем автоматический ответ второго телефона..."
                 lifecycleScope.launch {
-                    delay(120_000L)
+                    // A request may take up to 5 minutes to reach the peer, and its
+                    // response has its own 5-minute freshness window. Keep the
+                    // matching initiator session alive for that full protocol window.
+                    delay(600_000L)
                     if (activeP2PTest?.sessionId == sessionId) {
                         activeP2PTest = null
-                        p2pStatus = "Истекло время ожидания ответного сетевого отчёта. Запустите тест повторно."
-                        logger.warn("P2P_TEST_TIMEOUT session=" + sessionId + " peer=" + peer)
+                        p2pStatus = "Истекло 10 минут ожидания ответного сетевого отчёта. Запустите тест повторно."
+                        logger.warn("P2P_TEST_TIMEOUT session=" + sessionId + " peer=" + peer + " reason=protocol_response_window_expired maxWaitMs=600000")
                     }
                 }
                 logger.info("P2P_TEST_STARTED session=" + sessionId + " peer=" + peer + " candidates=" + candidates.toJson())
