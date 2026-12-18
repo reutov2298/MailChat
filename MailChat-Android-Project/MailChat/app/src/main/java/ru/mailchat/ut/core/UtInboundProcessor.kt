@@ -5,14 +5,10 @@ import ru.mailchat.ut.api.UtFrame
 
 sealed interface InboundResult {
     data object Incomplete : InboundResult
-    data object Duplicate : InboundResult
-    data class Persisted(val transfer: IncomingTransfer) : InboundResult
+    data object DuplicateWithoutInboxRecord : InboundResult
+    data class Persisted(val transfer: IncomingTransfer, val duplicate: Boolean = false) : InboundResult
 }
 
-/**
- * Authenticated inbound pipeline. The adapter/security boundary must authenticate senderNodeId
- * before calling this class. ACK eligibility is returned only after Inbox commit.
- */
 class UtInboundProcessor(
     private val localNodeId: String,
     private val reassembler: FrameReassembler,
@@ -30,12 +26,14 @@ class UtInboundProcessor(
     fun accept(frame: UtFrame, adapterId: String): InboundResult {
         require(frame.recipientNodeId == localNodeId) { "UT frame addressed to another node" }
         val now = clock()
-        if (dedup.contains(frame.senderNodeId, frame.transferId, now)) return InboundResult.Duplicate
+        if (dedup.contains(frame.senderNodeId, frame.transferId, now)) {
+            val existing = inbox.get(frame.senderNodeId, frame.transferId)
+                ?: return InboundResult.DuplicateWithoutInboxRecord
+            return InboundResult.Persisted(existing, duplicate = true)
+        }
         val complete = reassembler.accept(frame, adapterId, now) ?: return InboundResult.Incomplete
         val stored = inbox.persist(complete)
-        // Inbox first: a crash before recording dedup is safe because persist is idempotent.
         dedup.record(complete.senderNodeId, complete.transferId, now + dedupRetentionMs)
-        return if (stored == InboxPersistResult.INSERTED) InboundResult.Persisted(complete)
-        else InboundResult.Duplicate
+        return InboundResult.Persisted(complete, duplicate = stored == InboxPersistResult.ALREADY_EXISTS)
     }
 }
