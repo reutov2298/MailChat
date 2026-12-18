@@ -143,6 +143,13 @@ interface UtTransportAdapter {
 
     suspend fun cancel(frameId: String): Boolean
 
+    /** Sends a transport receipt. Return false when this adapter cannot send receipts. */
+    suspend fun sendReceipt(
+        endpoint: AdapterEndpoint,
+        frameId: String,
+        level: AdapterAcknowledgementLevel
+    ): Boolean = false
+
     fun observeEvents(): Flow<AdapterEvent>
 
     suspend fun shutdown()
