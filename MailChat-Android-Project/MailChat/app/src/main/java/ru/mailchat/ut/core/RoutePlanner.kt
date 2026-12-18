@@ -3,6 +3,8 @@ package ru.mailchat.ut.core
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import ru.mailchat.ut.api.AdapterAvailability
 import ru.mailchat.ut.api.AdapterEndpoint
 import ru.mailchat.ut.api.AdapterStatus
