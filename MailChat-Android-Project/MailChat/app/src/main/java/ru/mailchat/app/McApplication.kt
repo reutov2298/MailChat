@@ -23,7 +23,6 @@ class McApplication : Application(), UtRuntimeProvider {
         super.onCreate()
         McUtRuntimeComposition.install(applicationContext)
         if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) return
-        if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) return
         applicationScope.launch {
             if (ensureUtRuntimeStarted() != null) {
                 WorkManagerUtDispatchScheduler.enqueueRecovery(applicationContext)
