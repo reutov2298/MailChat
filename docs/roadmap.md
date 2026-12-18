@@ -222,3 +222,14 @@
 - Раздел 3 (UT Runtime) в работе. Runtime increment 1 прошёл push CI run 1037. Исправление двойной подписки на adapter event stream отправлено в ветку и ожидает CI.
 - Runtime пока не связан с WorkManager/Application factory; Gmail/P2P adapters отсутствуют; outbound fragmentation не подключена к coordinator; MC использует legacy delivery paths.
 - PR #39 остаётся Draft и не слит в main. APK/release не публиковались.
+
+
+## Актуальная контрольная точка — UT Runtime increment 3
+
+- Раздел 1 UT Core foundation — реализован; ранее подтверждён CI на foundation commit.
+- Раздел 2 inbound pipeline — реализован и проверен CI runs 1026/1027; двухтелефонной проверки нет.
+- Раздел 3 UT Runtime — в работе: single event collector, inbound auth boundary, durable Inbox replay/live subscription, outbound fragment dispatch, unique per-transfer WorkManager jobs, startup recovery worker и Application factory host добавлены в код.
+- Последний подтверждённый runtime CI (runs 1052/1053, IDs 50369484636 / 50369491995) относится к более раннему SHA d2ab813004882239009949c085869274ebe877d2; новые runtime изменения требуют полного CI на актуальном HEAD.
+- Реальная factory будет подключена вместе с Gmail/P2P adapter composition; до этого legacy MC transport paths не меняются.
+- Раздел 4 (Gmail/P2P adapters), раздел 5 (MC ↔ UT integration), раздел 6 (первая интеграционная APK) ещё не начаты.
+- PR #39 Draft, не слит; main и production updater/version metadata не изменялись; release assets не публиковались.
