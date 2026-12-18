@@ -1,6 +1,8 @@
 package ru.mailchat.app
 
-import org.json.JSONObject
+import com.google.gson.Gson
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import java.security.KeyFactory
 import java.security.PublicKey
 import java.security.spec.X509EncodedKeySpec
@@ -17,12 +19,13 @@ object McUtApplicationCodec {
     private const val MAX_TEXT_BYTES = 1_500_000
     private const val PROTOCOL = "3"
     private const val VERSION = "1.0.0-prototype"
+    private val gson = Gson()
 
     fun senderIdentity(payload: ByteArray): Pair<String, String> {
         require(payload.isNotEmpty() && payload.size <= 2_100_000)
-        val json = JSONObject(String(payload, Charsets.UTF_8))
-        require(json.getString("schema") == SCHEMA)
-        return json.getString("sender").trim().lowercase(Locale.ROOT) to json.getString("publicKey")
+        val json = JsonParser.parseString(String(payload, Charsets.UTF_8)).asJsonObject
+        require(json.get("schema")?.asString == SCHEMA)
+        return json.get("sender").asString.trim().lowercase(Locale.ROOT) to json.get("publicKey").asString
     }
 
     fun transferIdFor(message: McMessage): ru.mailchat.ut.api.TransferId {
@@ -69,28 +72,28 @@ object McUtApplicationCodec {
         )
         val canonical = McProtocol.canonical(input).toByteArray(Charsets.UTF_8)
         val signature = sign(canonical)
-        return JSONObject()
-            .put("schema", SCHEMA)
-            .put("messageId", input.messageId)
-            .put("chatId", input.chatId)
-            .put("senderId", input.senderId)
-            .put("sender", input.sender)
-            .put("recipient", input.recipient)
-            .put("version", input.version)
-            .put("messageType", input.messageType)
-            .put("timestamp", input.timestamp)
-            .put("sequence", input.sequence)
-            .put("keyId", input.keyId)
-            .put("publicKey", input.publicKey)
-            .put("textBase64", Base64.getUrlEncoder().withoutPadding().encodeToString(input.text.toByteArray(Charsets.UTF_8)))
-            .put("messageVersion", input.messageVersion)
-            .put("protocol", input.protocol)
-            .put("senderName", input.senderName)
-            .put("senderAvatarUrl", input.senderAvatarUrl)
-            .put("signatureAlgorithm", "Ed25519")
-            .put("signature", signature)
-            .toString()
-            .toByteArray(Charsets.UTF_8)
+        val json = JsonObject().apply {
+            addProperty("schema", SCHEMA)
+            addProperty("messageId", input.messageId)
+            addProperty("chatId", input.chatId)
+            addProperty("senderId", input.senderId)
+            addProperty("sender", input.sender)
+            addProperty("recipient", input.recipient)
+            addProperty("version", input.version)
+            addProperty("messageType", input.messageType)
+            addProperty("timestamp", input.timestamp)
+            addProperty("sequence", input.sequence)
+            addProperty("keyId", input.keyId)
+            addProperty("publicKey", input.publicKey)
+            addProperty("textBase64", Base64.getUrlEncoder().withoutPadding().encodeToString(input.text.toByteArray(Charsets.UTF_8)))
+            addProperty("messageVersion", input.messageVersion)
+            addProperty("protocol", input.protocol)
+            addProperty("senderName", input.senderName)
+            addProperty("senderAvatarUrl", input.senderAvatarUrl)
+            addProperty("signatureAlgorithm", "Ed25519")
+            addProperty("signature", signature)
+        }
+        return gson.toJson(json).toByteArray(Charsets.UTF_8)
     }
 
     fun decode(
@@ -100,33 +103,35 @@ object McUtApplicationCodec {
         nowSeconds: Long = System.currentTimeMillis() / 1000L
     ): McProtocol.Parsed {
         require(payload.isNotEmpty() && payload.size <= 2_100_000) { "UT MC envelope size is invalid" }
-        val json = JSONObject(String(payload, Charsets.UTF_8))
-        require(json.getString("schema") == SCHEMA) { "Unsupported MC UT envelope schema" }
-        require(json.getString("protocol") == PROTOCOL) { "Unsupported MC UT protocol" }
-        require(json.getString("signatureAlgorithm") == "Ed25519") { "Unsupported MC signature algorithm" }
+        val json = JsonParser.parseString(String(payload, Charsets.UTF_8)).asJsonObject
+        fun required(name: String): String = json.get(name)?.takeUnless { it.isJsonNull }?.asString
+            ?: throw IllegalArgumentException("MC UT envelope field missing: $name")
+        require(required("schema") == SCHEMA) { "Unsupported MC UT envelope schema" }
+        require(required("protocol") == PROTOCOL) { "Unsupported MC UT protocol" }
+        require(required("signatureAlgorithm") == "Ed25519") { "Unsupported MC signature algorithm" }
 
-        val messageId = json.getString("messageId")
-        val chatId = json.getString("chatId")
-        val senderId = json.getString("senderId")
-        val sender = json.getString("sender").trim().lowercase(Locale.ROOT)
-        val recipient = json.getString("recipient").trim().lowercase(Locale.ROOT)
-        val version = json.getString("version")
-        val type = json.getString("messageType")
-        val timestamp = json.getString("timestamp").toLong()
-        val sequence = json.getString("sequence").toLong()
-        val keyId = json.getString("keyId")
-        val publicKey = json.getString("publicKey")
-        val encodedText = json.getString("textBase64")
+        val messageId = required("messageId")
+        val chatId = required("chatId")
+        val senderId = required("senderId")
+        val sender = required("sender").trim().lowercase(Locale.ROOT)
+        val recipient = required("recipient").trim().lowercase(Locale.ROOT)
+        val version = required("version")
+        val type = required("messageType")
+        val timestamp = required("timestamp").toLong()
+        val sequence = required("sequence").toLong()
+        val keyId = required("keyId")
+        val publicKey = required("publicKey")
+        val encodedText = required("textBase64")
         require(encodedText.length <= 2_100_000) { "MC UT text field is too large" }
         val textBytes = Base64.getUrlDecoder().decode(encodedText)
         require(textBytes.size <= MAX_TEXT_BYTES) { "MC UT text field is too large" }
         val decodedText = String(textBytes, Charsets.UTF_8)
         require(decodedText.toByteArray(Charsets.UTF_8).contentEquals(textBytes)) { "MC UT text is not valid UTF-8" }
         val text = McProtocol.normalizeText(decodedText)
-        val messageVersion = json.getString("messageVersion").toLong()
-        val senderName = json.optString("senderName").take(200)
-        val senderAvatar = json.optString("senderAvatarUrl").take(700)
-        val signature = json.getString("signature")
+        val messageVersion = required("messageVersion").toLong()
+        val senderName = json.get("senderName")?.takeUnless { it.isJsonNull }?.asString.orEmpty().take(200)
+        val senderAvatar = json.get("senderAvatarUrl")?.takeUnless { it.isJsonNull }?.asString.orEmpty().take(700)
+        val signature = required("signature")
 
         require(messageId.isNotBlank() && chatId.isNotBlank() && senderId.isNotBlank())
         require(sender.isNotBlank() && sender == keyId.lowercase(Locale.ROOT))
