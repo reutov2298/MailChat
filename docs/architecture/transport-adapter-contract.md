@@ -1,6 +1,6 @@
 # Контракт транспортного адаптера UT
 
-**Статус:** согласовано как архитектурная основа UT v1; реализация интерфейсов и адаптеров ещё не выполнена.
+**Статус:** согласовано как архитектурная основа UT v1. Базовые Kotlin-модели, UtClient API и интерфейс UtTransportAdapter добавлены в feature-ветку; конкретные Gmail/P2P и экспериментальные адаптеры и интеграция с MC ещё не выполнены.
 
 ## 1. Цель и термины
 
@@ -225,7 +225,7 @@ sealed interface AdapterEvent {
 
     data class ReceiptObserved(
         val frameId: String,
-        val level: AcknowledgementLevel
+        val level: AdapterAcknowledgementLevel
     ) : AdapterEvent
 
     data class Diagnostic(
