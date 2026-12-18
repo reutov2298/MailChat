@@ -26,7 +26,7 @@ class McP2PMultiSessionTest {
             "session-peer-two-0002", "local@example.com", "peer2@example.com",
             "local@example.com", Base64.getEncoder().encodeToString(peer2.public.encoded),
             InetSocketAddress("192.0.2.11", 41002), local
-        )
+        ) { true }
 
         assertTrue(diagnostics.markDirectDataChannelAuthenticated("session-peer-one-0001"))
         assertTrue(diagnostics.markDirectDataChannelAuthenticated("session-peer-two-0002"))
