@@ -1,5 +1,6 @@
 package ru.mailchat.app
 
+import android.net.Network
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -9,7 +10,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
 import org.json.JSONObject
+import org.json.JSONArray
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -75,6 +78,24 @@ internal object McP2PCandidateAddressPolicy {
             (bytes[3].toInt() and 0xf0) == 0x10) return ""
         return parsed.hostAddress.substringBefore('%').lowercase(Locale.ROOT)
     }
+
+    /** Local interface address allowed for binding; it is not automatically public. */
+    fun localIpv4(value: String): String {
+        val parts = value.trim().split('.')
+        if (parts.size != 4) return ""
+        val octets = parts.map { it.toIntOrNull()?.takeIf { n -> n in 0..255 } ?: return "" }
+        val a = octets[0]; val b = octets[1]; val c = octets[2]; val d = octets[3]
+        if (a == 0 || a == 127 || (a == 169 && b == 254) || a >= 224 ||
+            (a == 255 && b == 255 && c == 255 && d == 255)) return ""
+        return octets.joinToString(".")
+    }
+
+    /** A public HTTPS IP lookup alone cannot validate a TCP listener port. */
+    fun directTcpIpv4(localAddress: String, observedPublicAddress: String): String {
+        val local = publicIpv4(localAddress)
+        val observed = publicIpv4(observedPublicAddress)
+        return if (local.isNotBlank() && local == observed) local else ""
+    }
 }
 
 /**
@@ -133,74 +154,165 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     private val tcpServers = CopyOnWriteArrayList<ServerSocket>()
     private val udpServers = CopyOnWriteArrayList<DatagramSocket>()
     private val listenerJobs = CopyOnWriteArrayList<Job>()
+    private val listenerMutex = Mutex()
     @Volatile private var candidates: Candidates? = null
+    @Volatile private var candidateFingerprint: String? = null
+    @Volatile private var activeNetwork: Network? = null
 
-    @Synchronized
-    fun startListeners(
+    /**
+     * Opens listeners on the active Android network and gathers STUN mappings
+     * on the exact UDP/IPv4 listener socket that will subsequently serve P2P.
+     */
+    suspend fun startListeners(
         snapshot: McNetworkSnapshot,
         sessionId: String = "",
         role: String = "unknown",
         installationId: String = ""
     ): Candidates {
-        candidates?.let { existing ->
-            emit(sessionId, "P2P_CANDIDATES_COLLECTED", role, installationId, result = "reused",
-                extras = JSONObject().put("candidates", existing.toJson()))
-            return existing
-        }
-        val tcp4 = runCatching {
-            ServerSocket(0, 8, InetAddress.getByName("0.0.0.0")).also { server ->
-                server.soTimeout = 1000
-                tcpServers += server
-                listenerJobs += scope.launch { acceptLoop(server) }
-            }
-        }.getOrNull()
-        val udp4 = runCatching {
-            DatagramSocket(null).also { socket ->
-                socket.reuseAddress = false
-                socket.bind(InetSocketAddress(InetAddress.getByName("0.0.0.0"), 0))
-                socket.soTimeout = 1000
-                udpServers += socket
-                listenerJobs += scope.launch { udpLoop(socket) }
-            }
-        }.getOrNull()
-        val tcp6 = runCatching {
-            ServerSocket(0, 8, InetAddress.getByName("::")).also { server ->
-                server.soTimeout = 1000
-                tcpServers += server
-                listenerJobs += scope.launch { acceptLoop(server) }
-            }
-        }.getOrNull()
-        val udp6 = runCatching {
-            DatagramSocket(null).also { socket ->
-                socket.reuseAddress = false
-                socket.bind(InetSocketAddress(InetAddress.getByName("::"), 0))
-                socket.soTimeout = 1000
-                udpServers += socket
-                listenerJobs += scope.launch { udpLoop(socket) }
-            }
-        }.getOrNull()
+        listenerMutex.lock()
+        try {
+            return withContext(Dispatchers.IO) {
+                val fingerprint = listOf(
+                    snapshot.androidNetwork?.networkHandle ?: -1L,
+                    snapshot.interfaceName, snapshot.localIpv4, snapshot.localIpv6,
+                    snapshot.publicIpv4, snapshot.updatedAt
+                ).joinToString("|")
+                candidates?.takeIf { candidateFingerprint == fingerprint }?.let { existing ->
+                    emit(sessionId, "P2P_CANDIDATES_COLLECTED", role, installationId, result = "reused",
+                        extras = JSONObject().put("candidates", existing.toJson()))
+                    return@withContext existing
+                }
 
-        // Local interface IPv4 addresses are not remotely routable candidates.
-        // Public IP observation does not prove that the local listener port is mapped.
-        val ipv4 = McP2PCandidateAddressPolicy.publicIpv4(snapshot.publicIpv4)
-        val ipv6 = McP2PCandidateAddressPolicy.publicIpv6(snapshot.publicIpv6)
-        val result = Candidates(
-            ipv4 = ipv4,
-            ipv6 = ipv6,
-            tcp4 = (tcp4?.localPort ?: 0).takeIf { ipv4.isNotBlank() } ?: 0,
-            udp4 = (udp4?.localPort ?: 0).takeIf { ipv4.isNotBlank() } ?: 0,
-            tcp6 = (tcp6?.localPort ?: 0).takeIf { ipv6.isNotBlank() } ?: 0,
-            udp6 = (udp6?.localPort ?: 0).takeIf { ipv6.isNotBlank() } ?: 0
-        )
-        candidates = result
-        emit(sessionId, "P2P_CANDIDATES_COLLECTED", role, installationId, result = "ready",
-            extras = JSONObject()
-                .put("candidates", result.toJson())
-                .put("ipv4Source", if (ipv4.isBlank()) "rejected_or_unavailable" else "external_ip_probe_unmapped_port")
-                .put("ipv6Source", if (ipv6.isBlank()) "rejected_or_unavailable" else "global_ipv6_interface_address")
-                .put("localIpv4Advertised", false)
-                .put("natPortMappingVerified", false))
-        return result
+                closeListeners()
+                activeNetwork = snapshot.androidNetwork
+                candidateFingerprint = fingerprint
+
+                val local4 = McP2PCandidateAddressPolicy.localIpv4(snapshot.localIpv4)
+                val direct4 = McP2PCandidateAddressPolicy.directTcpIpv4(local4, snapshot.publicIpv4)
+                val local6 = McP2PCandidateAddressPolicy.publicIpv6(snapshot.localIpv6)
+
+                // IPv4 TCP is advertised only when the active interface itself owns
+                // the observed public address. An HTTPS IP lookup cannot prove a port mapping.
+                val tcp4 = if (direct4.isNotBlank()) runCatching {
+                    ServerSocket(0, 8, InetAddress.getByName(direct4)).also { it.soTimeout = 1000 }
+                }.getOrNull() else null
+                // This UDP socket remains open after STUN. Its mapped port is the P2P port.
+                val udp4 = if (local4.isNotBlank()) createUdpListener(local4, activeNetwork) else null
+                // Global IPv6 addresses are taken only from the active Network's LinkProperties.
+                val tcp6 = if (local6.isNotBlank()) runCatching {
+                    ServerSocket(0, 8, InetAddress.getByName(local6)).also { it.soTimeout = 1000 }
+                }.getOrNull() else null
+                val udp6 = if (local6.isNotBlank()) createUdpListener(local6, activeNetwork) else null
+
+                // Both STUN providers are queried through the actual IPv4 P2P UDP socket.
+                val stun4 = udp4?.let { McStunBinding.probe(it, activeNetwork, addressFamily = 4) }.orEmpty()
+                val mapped4 = stun4.firstNotNullOfOrNull { probe ->
+                    val mapping = probe.mapping ?: return@firstNotNullOfOrNull null
+                    val publicAddress = McP2PCandidateAddressPolicy.publicIpv4(mapping.address)
+                    if (publicAddress.isBlank() || mapping.port !in 1..65535) null
+                    else McStunBinding.Mapping(publicAddress, mapping.port)
+                }
+
+                val candidateIpv4 = mapped4?.address ?: direct4
+                val tcp4Port = if (candidateIpv4.isNotBlank() && candidateIpv4 == direct4) tcp4?.localPort ?: 0 else 0
+                val udp4Port = when {
+                    mapped4 != null && mapped4.address == candidateIpv4 -> mapped4.port
+                    candidateIpv4.isNotBlank() && candidateIpv4 == direct4 -> udp4?.localPort ?: 0
+                    else -> 0
+                }
+                val result = Candidates(
+                    ipv4 = candidateIpv4,
+                    ipv6 = local6,
+                    tcp4 = tcp4Port,
+                    udp4 = udp4Port,
+                    tcp6 = tcp6?.localPort ?: 0,
+                    udp6 = udp6?.localPort ?: 0
+                )
+
+                tcp4?.let { tcpServers += it; listenerJobs += scope.launch { acceptLoop(it) } }
+                udp4?.let { it.soTimeout = 1000; udpServers += it; listenerJobs += scope.launch { udpLoop(it) } }
+                tcp6?.let { tcpServers += it; listenerJobs += scope.launch { acceptLoop(it) } }
+                udp6?.let { it.soTimeout = 1000; udpServers += it; listenerJobs += scope.launch { udpLoop(it) } }
+
+                val successfulMappings = stun4.mapNotNull { it.mapping }
+                val mappingConsistency = when {
+                    successfulMappings.isEmpty() -> "unavailable"
+                    successfulMappings.size == 1 -> "single_server"
+                    successfulMappings.map { it.address to it.port }.distinct().size == 1 -> "consistent"
+                    else -> "destination_dependent"
+                }
+                val stunJson = JSONArray()
+                stun4.forEach { probe ->
+                    stunJson.put(JSONObject()
+                        .put("endpoint", probe.endpoint.toString())
+                        .put("serverAddress", probe.serverAddress)
+                        .put("status", probe.status)
+                        .put("mappedAddress", probe.mapping?.address ?: JSONObject.NULL)
+                        .put("mappedPort", probe.mapping?.port ?: JSONObject.NULL)
+                        .put("elapsedMs", probe.elapsedMs)
+                        .put("reason", probe.reason))
+                }
+
+                candidates = result
+                emit(sessionId, "P2P_CANDIDATES_COLLECTED", role, installationId, result = "ready",
+                    extras = JSONObject()
+                        .put("candidates", result.toJson())
+                        .put("activeInterface", snapshot.interfaceName)
+                        .put("networkHandle", snapshot.androidNetwork?.networkHandle ?: JSONObject.NULL)
+                        .put("localIpv4", local4)
+                        .put("localIpv6", local6)
+                        .put("observedPublicIpv4", McP2PCandidateAddressPolicy.publicIpv4(snapshot.publicIpv4))
+                        .put("directTcpIpv4", direct4)
+                        .put("udp4SocketStatus", if (udp4 != null) "bound" else if (local4.isBlank()) "no_active_ipv4" else "bind_failed")
+                        .put("udp4LocalPort", udp4?.localPort ?: 0)
+                        .put("udp4MappedEndpoint", mapped4?.toString() ?: "")
+                        .put("tcp4SocketStatus", if (tcp4 != null) "bound" else "not_directly_addressable")
+                        .put("tcp4LocalPort", tcp4?.localPort ?: 0)
+                        .put("tcp6SocketStatus", if (tcp6 != null) "bound" else "no_global_ipv6_or_bind_failed")
+                        .put("tcp6LocalPort", tcp6?.localPort ?: 0)
+                        .put("udp6SocketStatus", if (udp6 != null) "bound" else "no_global_ipv6_or_bind_failed")
+                        .put("udp6LocalPort", udp6?.localPort ?: 0)
+                        .put("ipv4Source", when {
+                            mapped4 != null -> "stun_same_p2p_udp_socket"
+                            direct4.isNotBlank() -> "direct_global_interface_address"
+                            else -> "unverified_unavailable"
+                        })
+                        .put("ipv6Source", if (local6.isNotBlank()) "active_network_global_interface_address" else "unavailable")
+                        .put("tcp4Source", if (tcp4Port > 0) "direct_global_interface_address" else "not_verified")
+                        .put("udp4Source", when {
+                            mapped4 != null -> "stun_same_p2p_udp_socket"
+                            udp4Port > 0 -> "direct_global_interface_address"
+                            else -> "not_verified"
+                        })
+                        .put("stunAttempts", stunJson)
+                        .put("stunMappingConsistency", mappingConsistency)
+                        .put("natPortMappingVerified", mapped4 != null || direct4.isNotBlank()))
+                trace("P2P_STUN_SOCKET_RESULT session=$sessionId interface=\${snapshot.interfaceName} local4=$local4 localPort=\${udp4?.localPort ?: 0} mapped=\${mapped4 ?: "none"} consistency=$mappingConsistency attempts=\${stun4.joinToString { it.endpoint.toString() + ":" + it.status }}")
+                result
+            }
+        } finally {
+            listenerMutex.unlock()
+        }
+    }
+
+    private fun createUdpListener(localAddress: String, network: Network?): DatagramSocket? = runCatching {
+        DatagramSocket(null).also { socket ->
+            socket.reuseAddress = false
+            network?.bindSocket(socket)
+            socket.bind(InetSocketAddress(InetAddress.getByName(localAddress), 0))
+            socket.soTimeout = 1000
+        }
+    }.getOrNull()
+
+    private fun closeListeners() {
+        tcpServers.forEach { runCatching { it.close() } }
+        udpServers.forEach { runCatching { it.close() } }
+        listenerJobs.forEach { it.cancel() }
+        tcpServers.clear()
+        udpServers.clear()
+        listenerJobs.clear()
+        candidates = null
+        candidateFingerprint = null
     }
 
     private suspend fun acceptLoop(server: ServerSocket) {
@@ -310,6 +422,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         emit(sessionId, "P2P_CONNECT_ATTEMPT", role, installationId, method, remoteEndpoint = endpoint, result = "started")
         return try {
             Socket().use { socket ->
+                activeNetwork?.bindSocket(socket)
                 socket.connect(InetSocketAddress(InetAddress.getByName(host), port), CONNECT_TIMEOUT_MS)
                 socket.soTimeout = READ_TIMEOUT_MS
                 localEndpoint = socket.localSocketAddress?.toString()
@@ -375,7 +488,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         var transferStarted = started
         emit(sessionId, "P2P_CONNECT_ATTEMPT", role, installationId, method, remoteEndpoint = endpoint, result = "started")
         return try {
-            DatagramSocket().use { socket ->
+            DatagramSocket(null).use { socket ->
+                activeNetwork?.bindSocket(socket)
                 socket.soTimeout = READ_TIMEOUT_MS
                 val address = InetAddress.getByName(host)
                 socket.connect(address, port)
@@ -515,13 +629,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
 
     @Synchronized
     fun close() {
-        tcpServers.forEach { runCatching { it.close() } }
-        udpServers.forEach { runCatching { it.close() } }
-        listenerJobs.forEach { it.cancel() }
-        tcpServers.clear()
-        udpServers.clear()
-        listenerJobs.clear()
-        candidates = null
+        closeListeners()
+        activeNetwork = null
     }
 
     fun shutdown() {

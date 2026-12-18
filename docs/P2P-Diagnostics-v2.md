@@ -1,4 +1,4 @@
-# MC P2P diagnostics v2 — build 88
+# MC P2P diagnostics v2 — build 90
 
 ## Scope
 
@@ -52,3 +52,36 @@ The test frames are isolated from the MC chat database and message protocol. No 
 - Version code: **88**
 - Branch: `test/p2p-diagnostics-v2`
 - Base: test release **1.1.54 / build 87**, commit `ea2a92fa24a98ecdf26c0b0da98947393e2e6194`
+
+
+## Исправление candidate gathering — MC 1.1.57 / build 90
+
+### Как было исправлено
+
+В предыдущей реализации P2P IPv4-кандидат составлялся из внешнего IP, найденного через HTTPS, и локального ephemeral-порта. При этом STUN выполнялся на другом временном UDP-сокете. Такое объединение не доказывало, что внешний порт соответствует P2P listener.
+
+Теперь:
+
+- IPv4/UDP listener создаётся и привязывается к активной Android Network и адресу активного интерфейса.
+- Google и Cloudflare STUN Binding requests отправляются через этот же UDP listener socket.
+- После получения STUN-ответов сокет не закрывается и продолжает обслуживать входящие P2P challenge/data-пакеты.
+- Внешний UDP endpoint берётся из XOR-MAPPED-ADDRESS/MAPPED-ADDRESS фактического P2P-сокета. Ответ проверяется по источнику, Binding Success, magic cookie, Transaction ID и границам атрибутов.
+- Если STUN не ответил или mapping не прошёл проверку, IPv4/UDP-порт не публикуется, кроме случая прямого глобального адреса, назначенного активному интерфейсу.
+- IPv4/TCP listener создаётся и объявляется только когда IPv4 активного интерфейса совпадает с публичным адресом, наблюдаемым через HTTPS. STUN UDP mapping не используется для вывода о TCP port mapping.
+- IPv6 listeners привязываются к конкретному глобальному IPv6 активной Android Network.
+- Исходящие TCP/UDP P2P-пробы также привязываются к snapshot Network, чтобы диагностика не уходила через случайный интерфейс при наличии VPN/нескольких сетей.
+
+### Новые диагностические поля
+
+Событие `P2P_CANDIDATES_COLLECTED` теперь содержит активный интерфейс/networkHandle, локальные адреса и порты listener-сокетов, источник каждого кандидата, список STUN-попыток, полученные mappings и согласованность отображений между STUN-провайдерами.
+
+Значения источника:
+- `stun_same_p2p_udp_socket` — внешний IPv4/UDP endpoint получен на фактическом P2P-сокете.
+- `direct_global_interface_address` — глобальный адрес непосредственно назначен активному интерфейсу.
+- `unverified_unavailable` / `not_verified` — кандидат не подтверждён и не публикуется.
+
+`destination_dependent` означает, что разные STUN-провайдеры увидели разные отображения одного UDP-сокета. Это диагностический признак зависимости от назначения, а не окончательная классификация NAT.
+
+### Ограничения
+
+Успешный STUN-ответ подтверждает исходящий обмен с данным STUN endpoint и наблюдаемое им отображение. Он не доказывает входящую достижимость от второго телефона. Фактический успех по-прежнему определяется только прямым session-bound challenge/response между устройствами. Relay и сторонний сервер передачи чата не добавлены.

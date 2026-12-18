@@ -54,3 +54,19 @@ class McP2PCandidateAddressPolicyTest {
         }
     }
 }
+
+    @Test
+    fun tcpIpv4RequiresThePublicAddressToBelongToTheActiveInterface() {
+        assertEquals("", McP2PCandidateAddressPolicy.directTcpIpv4("10.20.30.40", "203.0.113.7"))
+        assertEquals("", McP2PCandidateAddressPolicy.directTcpIpv4("100.64.10.2", "203.0.113.7"))
+        assertEquals("8.8.4.4", McP2PCandidateAddressPolicy.directTcpIpv4("8.8.4.4", "8.8.4.4"))
+    }
+
+    @Test
+    fun localIpv4CanBeUsedForBindingWithoutBeingAdvertisedAsPublic() {
+        assertEquals("198.18.0.1", McP2PCandidateAddressPolicy.localIpv4("198.18.0.1"))
+        assertEquals("10.0.0.8", McP2PCandidateAddressPolicy.localIpv4("10.0.0.8"))
+        assertEquals("", McP2PCandidateAddressPolicy.localIpv4("127.0.0.1"))
+        assertEquals("", McP2PCandidateAddressPolicy.localIpv4("169.254.1.1"))
+        assertEquals("", McP2PCandidateAddressPolicy.localIpv4("not-an-ip"))
+    }

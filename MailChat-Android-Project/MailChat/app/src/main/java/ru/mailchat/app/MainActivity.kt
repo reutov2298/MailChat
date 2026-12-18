@@ -2169,6 +2169,7 @@ class MainActivity : ComponentActivity() {
                 NetworkRow("TCP/443", snapshot.tcp443)
                 NetworkRow("UDP", snapshot.udp)
                 NetworkRow("STUN endpoint", snapshot.stunEndpoint)
+                NetworkRow("Результаты STUN-серверов", snapshot.stunDetails)
                 NetworkRow("RTT до STUN", snapshot.rttMs)
                 NetworkRow("NAT / CGNAT", snapshot.nat)
                 NetworkRow("P2P-кандидаты", snapshot.p2pCandidates)

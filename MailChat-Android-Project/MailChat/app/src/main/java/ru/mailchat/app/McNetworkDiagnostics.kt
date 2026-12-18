@@ -40,8 +40,11 @@ data class McNetworkSnapshot(
     val tcp443: String = "Проверяется",
     val udp: String = "Проверяется",
     val stunEndpoint: String = "Проверяется",
+    val stunDetails: String = "—",
     val rttMs: String = "—",
     val nat: String = "Не определён",
+    /** The exact Android network used for this snapshot; never serialized into reports. */
+    val androidNetwork: Network? = null,
     val p2pCandidates: String = "—",
     val restrictions: String = "Проверяется",
     val updatedAt: Long = 0L,
@@ -77,6 +80,7 @@ data class McNetworkSnapshot(
             "TCP/443: " + tcp443,
             "UDP/STUN: " + udp,
             "STUN endpoint: " + stunEndpoint,
+            "STUN попытки: " + stunDetails,
             "RTT: " + rttMs,
             "NAT: " + nat,
             "P2P-кандидаты: " + p2pCandidates,
@@ -149,24 +153,26 @@ class McNetworkDiagnostics(context: Context) {
             delay(250)
             val system = readSystemSnapshot()
             mutableState.value = system
-            val public4 = probe { fetchText("https://api.ipify.org") } ?: "Недоступен"
-            val public6 = probe { fetchText("https://api6.ipify.org") } ?: "Недоступен"
-            val tcp = probe { testTcp443() }
-            val stun = probe { testStun() }
+            val public4 = probe { fetchText("https://api.ipify.org", system.androidNetwork) } ?: "Недоступен"
+            val public6 = probe { fetchText("https://api6.ipify.org", system.androidNetwork) } ?: "Недоступен"
+            val tcp = probe { testTcp443(system.androidNetwork) }
+            val stun = probe { testStun(system.androidNetwork) } ?: StunDiagnosticSummary(emptyList(), "STUN socket setup failed")
+            val hasStunMapping = stun.probes.any { it.mapping != null }
             val limitations = mutableListOf<String>()
             if (public4 == "Недоступен" && public6 == "Недоступен") limitations += "публичный IP не получен"
-            if (stun == null) limitations += "UDP/STUN не подтверждён"
+            if (!hasStunMapping) limitations += "UDP/STUN не подтверждён"
             if (tcp == null) limitations += "TCP/443 не подтверждён"
             mutableState.value = system.copy(
                 publicIpv4 = public4,
                 publicIpv6 = public6,
                 tcp443 = tcp?.first ?: "Не проверено",
-                udp = if (stun != null) "Доступен (STUN-ответ получен)" else "Не подтверждён (STUN недоступен)",
-                stunEndpoint = stun?.second ?: "Ответ не получен",
-                rttMs = stun?.third?.let { it.toString() + " мс" } ?: "—",
-                nat = "Не определён: одного STUN-теста недостаточно",
+                udp = if (hasStunMapping) "Доступен (получен STUN Binding Success)" else "Не подтверждён (STUN-ответ не получен или некорректен)",
+                stunEndpoint = stun.best?.let { it.endpoint.toString() + " → " + it.mapping } ?: "Ответ не получен",
+                stunDetails = stun.details,
+                rttMs = stun.best?.elapsedMs?.let { it.toString() + " мс" } ?: "—",
+                nat = "Не определён: STUN-наблюдений недостаточно для классификации NAT",
                 p2pCandidates = "host: " + (if (system.localIpv4 != "—" || system.localIpv6 != "—") "есть" else "нет") +
-                    "; srflx: " + (if (stun != null) "есть" else "нет"),
+                    "; srflx: " + (if (hasStunMapping) "есть" else "нет"),
                 restrictions = limitations.joinToString("; ").ifBlank { "Явных ограничений по выполненным проверкам нет" },
                 updatedAt = System.currentTimeMillis(),
                 checking = false
@@ -187,13 +193,18 @@ class McNetworkDiagnostics(context: Context) {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH) -> "Bluetooth"
             else -> "Другая сеть"
         }
-        val addresses = runCatching {
-            NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
-                .filter { it.isUp && !it.isLoopback }
-                .flatMap { iface -> iface.inetAddresses.toList().filterNot { it.isLoopbackAddress }.map { iface.name to it } }
-        }.getOrDefault(emptyList())
-        val ipv4 = addresses.firstOrNull { it.second is Inet4Address }?.second?.hostAddress ?: "—"
-        val ipv6 = addresses.firstOrNull { it.second is Inet6Address && !it.second.isLinkLocalAddress }?.second?.hostAddress?.substringBefore('%') ?: "—"
+        // Only addresses advertised by the active Android Network are eligible.
+        // Do not scan NetworkInterface globally: VPN/tun and stale interfaces can
+        // otherwise win the "first address" race and be reported as the active path.
+        val activeAddresses = links?.linkAddresses?.map { it.address }.orEmpty()
+        val ipv4 = activeAddresses.firstOrNull {
+            it is Inet4Address && !it.isAnyLocalAddress && !it.isLoopbackAddress &&
+                !it.isLinkLocalAddress && !it.isMulticastAddress
+        }?.hostAddress ?: "—"
+        val ipv6 = activeAddresses.firstOrNull {
+            it is Inet6Address && !it.isAnyLocalAddress && !it.isLoopbackAddress &&
+                !it.isLinkLocalAddress && !it.isSiteLocalAddress && !it.isMulticastAddress
+        }?.hostAddress?.substringBefore('%') ?: "—"
         val dns = links?.dnsServers?.joinToString(", ") { it.hostAddress ?: it.toString() } ?: "—"
         val internet = when {
             caps == null -> "Нет активной сети"
@@ -216,6 +227,7 @@ class McNetworkDiagnostics(context: Context) {
             routes = links?.routes?.joinToString("; ") { route -> route.destination.toString() + " via " + (route.gateway?.hostAddress ?: "direct") } ?: "—",
             proxy = links?.httpProxy?.let { it.host + ":" + it.port } ?: "Не настроен",
             internet = internet,
+            androidNetwork = network,
             tcp443 = "Проверяется",
             udp = "Проверяется",
             stunEndpoint = "Проверяется",
@@ -233,12 +245,26 @@ class McNetworkDiagnostics(context: Context) {
         null
     }
 
-    private fun fetchText(address: String): String {
-        val connection = URL(address).openConnection() as HttpsURLConnection
+    private data class StunDiagnosticSummary(
+        val probes: List<McStunBinding.Probe>,
+        val setupFailure: String = ""
+    ) {
+        val best: McStunBinding.Probe? get() = probes.firstOrNull { it.mapping != null }
+        val details: String get() = probes.joinToString("; ") { probe ->
+            probe.endpoint.toString() + " [" + probe.status + "]" +
+                (probe.mapping?.let { " mapped=" + it } ?: "") +
+                (probe.serverAddress.takeIf { it.isNotBlank() }?.let { " server=" + it } ?: "") +
+                (probe.reason.takeIf { it.isNotBlank() }?.let { " reason=" + it } ?: "")
+        }.ifBlank { setupFailure.ifBlank { "STUN не выполнялся" } }
+    }
+
+    private fun fetchText(address: String, network: Network?): String {
+        val url = URL(address)
+        val connection = (network?.openConnection(url) ?: url.openConnection()) as HttpsURLConnection
         connection.connectTimeout = 2500
         connection.readTimeout = 2500
         connection.requestMethod = "GET"
-        connection.setRequestProperty("User-Agent", "MC-Network-Diagnostics/1")
+        connection.setRequestProperty("User-Agent", "MC-Network-Diagnostics/2")
         return try {
             connection.inputStream.bufferedReader().use { it.readText().trim().take(80) }
         } finally {
@@ -246,62 +272,24 @@ class McNetworkDiagnostics(context: Context) {
         }
     }
 
-    private fun testTcp443(): Pair<String, Long> {
+    private fun testTcp443(network: Network?): Pair<String, Long> {
         val started = System.nanoTime()
-        Socket().use { it.connect(InetSocketAddress("1.1.1.1", 443), 1800) }
+        Socket().use { socket ->
+            network?.bindSocket(socket)
+            socket.connect(InetSocketAddress("1.1.1.1", 443), 1800)
+        }
         return "Доступен" to ((System.nanoTime() - started) / 1_000_000L)
     }
 
-    private fun testStun(): Triple<String, String, Long>? {
-        val host = "stun.l.google.com"
-        val tx = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }
-        val request = ByteBuffer.allocate(20).order(ByteOrder.BIG_ENDIAN)
-            .putShort(0x0001.toShort()).putShort(0x0000.toShort()).putInt(0x2112A442).put(tx).array()
-        DatagramSocket().use { socket ->
-            socket.soTimeout = 2200
-            val started = System.nanoTime()
-            socket.send(DatagramPacket(request, request.size, InetAddress.getByName(host), 19302))
-            val response = ByteArray(1500)
-            val packet = DatagramPacket(response, response.size)
-            socket.receive(packet)
-            val rtt = (System.nanoTime() - started) / 1_000_000L
-            if (packet.length < 20) return null
-            val buffer = ByteBuffer.wrap(response, 0, packet.length).order(ByteOrder.BIG_ENDIAN)
-            val messageType = buffer.short.toInt() and 0xffff
-            val messageLength = buffer.short.toInt() and 0xffff
-            val cookie = buffer.int
-            if (messageType != 0x0101 || cookie != 0x2112A442 || messageLength + 20 > packet.length) return null
-            val responseTx = ByteArray(12)
-            buffer.get(responseTx)
-            if (!responseTx.contentEquals(tx)) return null
-            var mapped = "Адрес не найден"
-            while (buffer.position() + 4 <= packet.length) {
-                val attrType = buffer.short.toInt() and 0xffff
-                val attrLength = buffer.short.toInt() and 0xffff
-                if (buffer.position() + attrLength > packet.length) break
-                val start = buffer.position()
-                if (attrType == 0x0020 || attrType == 0x0001) {
-                    val family = response[start + 1].toInt() and 0xff
-                    val rawPort = ((response[start + 2].toInt() and 0xff) shl 8) or (response[start + 3].toInt() and 0xff)
-                    val xor = attrType == 0x0020
-                    val mappedPort = if (xor) rawPort xor 0x2112 else rawPort
-                    val bytes = when (family) {
-                        0x01 -> response.copyOfRange(start + 4, start + 8)
-                        0x02 -> response.copyOfRange(start + 4, start + 20)
-                        else -> null
-                    }
-                    if (bytes != null) {
-                        if (xor) {
-                            val mask = ByteBuffer.allocate(16).order(ByteOrder.BIG_ENDIAN).putInt(0x2112A442).put(tx).array()
-                            for (i in bytes.indices) bytes[i] = (bytes[i].toInt() xor (mask[i].toInt() and 0xff)).toByte()
-                        }
-                        mapped = InetAddress.getByAddress(bytes).hostAddress + ":" + mappedPort
-                    }
-                    break
-                }
-                buffer.position(start + attrLength + (attrLength % 4))
-            }
-            return Triple("Доступен", mapped, rtt)
+    private fun testStun(network: Network?): StunDiagnosticSummary = try {
+        val probes = DatagramSocket(null).use { socket ->
+            network?.bindSocket(socket)
+            socket.bind(InetSocketAddress(0))
+            McStunBinding.probe(socket, network, addressFamily = 4)
         }
+        StunDiagnosticSummary(probes)
+    } catch (e: Exception) {
+        StunDiagnosticSummary(emptyList(), "STUN socket setup failed: " +
+            e.javaClass.simpleName + ": " + e.message.orEmpty().take(140))
     }
 }

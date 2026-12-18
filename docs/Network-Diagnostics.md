@@ -1,4 +1,4 @@
-# MC network diagnostics — build 82
+# MC network diagnostics — build 90
 
 ## Scope
 
@@ -17,14 +17,14 @@ Build 82 adds a live network diagnostics screen and a chat composer action that 
 - Active transport type, interface name, local IPv4/IPv6, DNS servers, link MTU, Android internet/validated capability.
 - Public IPv4/IPv6 lookups through api.ipify.org and api6.ipify.org.
 - TCP connectivity probe to 1.1.1.1:443.
-- STUN Binding request to stun.l.google.com:19302, including mapped address/port and round-trip time when a valid response is received.
+- STUN Binding requests to Google STUN (stun.l.google.com:19302) and Cloudflare STUN (stun.cloudflare.com:3478), including DNS result, response validation, mapped address/port, RTT and per-endpoint failure reason.
 - Host and server-reflexive candidate availability indicators.
 
 ## Accuracy and limitations
 
 - Public-address lookup and STUN are outbound requests to third-party infrastructure. Those services can observe the network's public source address. MC does not send the report to them; the user explicitly chooses whether to share it in a chat.
 - A successful STUN Binding response proves that this outbound UDP request/response path worked at the time of the test. It does not prove arbitrary UDP reachability or that inbound P2P will work.
-- A single STUN server cannot reliably classify NAT behavior, detect CGNAT, prove inbound reachability, or determine symmetric NAT. These are deliberately displayed as undetermined rather than guessed.
+- Two STUN providers provide independent observations but still cannot reliably classify all NAT behavior, detect CGNAT conclusively, prove inbound reachability, or guarantee a peer-specific mapping. These are displayed as undetermined rather than guessed.
 - Packet loss, throughput, Wi-Fi SSID, router configuration, and carrier NAT details are not exposed by this first implementation.
 - No passwords, tokens, cookies, cryptographic keys, MAC addresses, or message contents are included in the report.
 
@@ -49,3 +49,17 @@ Build 82 adds a live network diagnostics screen and a chat composer action that 
 Начиная с MC 1.1.53 / build 86 локальный журнал содержит полный сетевой отчёт каждой стороны и полную последовательность P2P-сессии: запрос/ответ, кандидаты, адреса и порты, временные отметки, результаты отдельных TCP/UDP-проб, RTT, ошибки, тайм-ауты и итоговую длительность. Это относится как к обработке запроса на открытом экране, так и к автоматическому фоновому ответу через WorkManager.
 
 Для отправки в приватный репозиторий MailChat-Diagnostics должен быть настроен GitHub-токен в MC. Загрузка выполняется существующей очередью диагностики при наличии сети. Секреты и OAuth-токены не должны попадать в журнал; email очищается перед загрузкой, IP и технические сетевые параметры оставляются.
+
+
+## Исправление активной сети и STUN — MC 1.1.57 / build 90
+
+- Локальные IPv4/IPv6 берутся из `LinkProperties` выбранной Android `Network`, а не из первого попавшегося адреса всех системных интерфейсов. Это исключает выбор устаревшего или постороннего tun-интерфейса как активного пути.
+- В снимке сети сохраняется объект активной `Network` только внутри процесса. Он не включается в пользовательский отчёт. DNS, HTTPS-проверки, исходящий TCP и исходящие P2P-пробы привязываются к той же Android Network.
+- STUN проверяет два независимых endpoint. Для каждого фиксируются DNS-адрес, статус, полученное отображение, RTT и причина отказа. Binding Success принимается только после проверки типа сообщения, magic cookie, длины, Transaction ID и адресного атрибута.
+- В P2P IPv4/UDP STUN выполняется на том же UDP-сокете, который остаётся слушателем P2P. Полученный внешний порт относится именно к этому сокету; он не переносится с отдельного временного сокета.
+- IPv4/TCP-кандидат публикуется только при совпадении глобального IPv4 активного интерфейса с адресом, наблюдаемым внешней HTTPS-проверкой. Публичный IP без подтверждённого TCP mapping больше не соединяется с произвольным локальным портом.
+- IPv4/UDP-кандидат публикуется только при корректном STUN mapping на P2P-сокете либо при непосредственном глобальном адресе интерфейса. Если подтверждения нет, соответствующий порт равен 0 и не тестируется.
+- IPv6-кандидаты берутся только из глобальных адресов активной сети, а слушатели привязываются к конкретному адресу, а не к wildcard `::`.
+- Несовпадение STUN mappings между провайдерами отмечается как `destination_dependent`; единичный успешный ответ не трактуется как классификация NAT или гарантия входящей доступности.
+
+Автоматическая проверка: `McStunBindingTest` покрывает создание Binding Request, XOR-MAPPED-ADDRESS IPv4/IPv6, MAPPED-ADDRESS, неправильный Transaction ID, неправильный тип и повреждённую длину. `McP2PCandidateAddressPolicyTest` проверяет запрет TCP-кандидата, когда локальный и наблюдаемый публичный адреса различаются.

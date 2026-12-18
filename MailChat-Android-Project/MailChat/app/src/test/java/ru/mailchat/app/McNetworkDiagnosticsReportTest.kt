@@ -22,6 +22,7 @@ class McNetworkDiagnosticsReportTest {
         assertTrue(report.contains("Локальный IPv4: 192.168.1.20"))
         assertTrue(report.contains("Публичный IPv4: 203.0.113.10"))
         assertTrue(report.contains("UDP/STUN: Доступен"))
+        assertTrue(report.contains("STUN попытки:"))
         assertTrue(report.contains("NAT: Не определён"))
         assertTrue(report.contains("ID отчёта:"))
     }
