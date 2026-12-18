@@ -101,7 +101,9 @@ data class StoredTransfer(
     val attemptCount: Int = 0,
     val updatedAtMs: Long = System.currentTimeMillis(),
     val selectedAdapterId: String? = null,
-    val lastError: TransportError? = null
+    val lastError: TransportError? = null,
+    val nextAttemptAtMs: Long? = null,
+    val acceptedAdapterIds: List<String> = emptyList()
 )
 
 sealed interface TransferEvent {
