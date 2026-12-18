@@ -138,6 +138,7 @@ internal object McP2PUdpPunchPolicy {
  * Only synthetic 1 KiB test payloads are sent; MC chat content is never passed here.
  */
 class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
+    private companion object { const val DIRECT_DATA_RETRY_ATTEMPTS = 3 }
     data class Candidates(
         val ipv4: String,
         val ipv6: String,
