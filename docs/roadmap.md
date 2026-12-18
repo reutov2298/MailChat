@@ -249,3 +249,19 @@
 - Проверены unit tests, signed APK build и package/signature. Release/update manifest/publish steps skipped.
 - Следующий этап — раздел 4: Gmail/P2P adapters и wire receipts. Factory composition уже определена, но активируется только после регистрации реальных адаптеров и identity/auth/endpoint dependencies.
 - PR #39 остаётся Draft; main не менялся; APK/release не публиковались.
+
+
+## Закрытие раздела 4 — Gmail и P2P adapters
+
+- [x] Реальный Gmail adapter поверх существующего GmailTransport.
+- [x] Gmail send/receive envelopes ut_frame / ut_receipt, deterministic IDs и sender-key binding.
+- [x] Gmail History ingress handoff после durable Inbox commit; deferred queue при выключенном Runtime; spam/trash/deleted semantics.
+- [x] Реальный IP/P2P adapter поверх существующих authenticated direct sessions.
+- [x] Multi-session discovery, per-session handler lifecycle, stable link IDs, link ACK отдельно от UT peer receipt.
+- [x] Safe P2P UT frame budget 24 KiB и tests.
+- [x] Feature flag default-off, kill switch, legacy rollback paths.
+- [x] Unit/contract tests и CI runs 1375/1376 success.
+- [ ] Двухтелефонные Gmail/P2P испытания — перенесены в раздел 6, не заявлять как выполненные.
+- [ ] MC ↔ UtClient integration и прикладное шифрование — раздел 5.
+
+Кодовый SHA: 81c337b0fd7365f3020cf3588becd2794a267b09. Следующий этап — раздел 5.
