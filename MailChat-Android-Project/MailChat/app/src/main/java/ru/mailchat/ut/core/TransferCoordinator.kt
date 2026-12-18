@@ -121,6 +121,7 @@ class TransferCoordinator(
             .filter { record ->
                 record.request.expiresAtMs <= now ||
                     record.state == TransferState.QUEUED ||
+                    record.state == TransferState.DISPATCHING ||
                     ((record.state == TransferState.RETRY_WAIT ||
                         record.state == TransferState.WAITING_FOR_ACK) &&
                         (record.nextAttemptAtMs == null || record.nextAttemptAtMs <= now))
@@ -197,7 +198,26 @@ class TransferCoordinator(
                 .also { check(outbox.update(it)) { "UT Outbox transfer disappeared during dispatch" } }
 
             val routePlan = try {
-                routePlanner.plan(record.request)
+                val excludedAdapterIds = if (
+                    previouslyAcceptedAdapterIds.isNotEmpty() &&
+                    record.request.policy != DeliveryPolicy.SINGLE
+                ) {
+                    previouslyAcceptedAdapterIds.toSet()
+                } else {
+                    emptySet()
+                }
+                val alternativePlan = routePlanner.plan(
+                    record.request,
+                    excludedAdapterIds = excludedAdapterIds
+                )
+                // Prefer a new adapter after an ACK timeout. If every other
+                // route is unavailable, retry the previously accepted path
+                // with the same frameId so a late ACK can still complete it.
+                if (alternativePlan.isEmpty && excludedAdapterIds.isNotEmpty()) {
+                    routePlanner.plan(record.request)
+                } else {
+                    alternativePlan
+                }
             } catch (error: Exception) {
                 val transportError = TransportError(
                     TransportErrorCode.INTERNAL,
