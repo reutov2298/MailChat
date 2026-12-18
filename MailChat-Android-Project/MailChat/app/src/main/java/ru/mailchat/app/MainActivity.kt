@@ -1449,9 +1449,14 @@ class MainActivity : ComponentActivity() {
                                 }
                                 // A self-sent Gmail ID is marked processed by the send path,
                                 // but must still be fetched once to create its incoming copy.
-                                val pendingIds = GmailHistorySyncPolicy.fetchablePendingIds(
-                                    allPending, processedIds, retryDueIds, selfSentPendingIds
-                                )
+                                val deferredUtIds = if (McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
+                                    repo.pendingDeferredUtTransportIds()
+                                } else emptySet()
+                                val pendingIds = (
+                                    GmailHistorySyncPolicy.fetchablePendingIds(
+                                        allPending, processedIds, retryDueIds, selfSentPendingIds
+                                    ) + deferredUtIds
+                                ).distinct()
                                 val waitingRetry = allPending.count {
                                     (it !in processedIds || it in selfSentPendingIds) && it !in retryDueSet
                                 }
@@ -1534,7 +1539,9 @@ class MainActivity : ComponentActivity() {
                 val utPersistenceWaiters = linkedMapOf<Pair<String, String>, Triple<GmailAdapter, String, String>>()
 
                 for (mail in incoming) {
-                    if (repo.isProcessed(mail.id) && !repo.isSelfSentGmailId(mail.id) && !mail.isDeliveryStatusNotification) {
+                    if (repo.isProcessed(mail.id) && !repo.isSelfSentGmailId(mail.id) &&
+                        !repo.isDeferredUtTransportMessage(mail.id) && !mail.isDeliveryStatusNotification
+                    ) {
                         repo.removePendingHistoryIds(listOf(mail.id))
                         skipped++
                         continue
@@ -1622,12 +1629,14 @@ class MainActivity : ComponentActivity() {
                             repo.markProcessed(mail.id)
                             repo.markSelfSentImported(mail.id)
                             repo.removePendingHistoryIds(listOf(mail.id))
+                            repo.removeDeferredUtTransportMessages(listOf(mail.id))
                             skipped++
                             logger.info("UT_GMAIL_SELF_SENT_SKIPPED messageId=${parsed.messageId}; gmailId=${mail.id}")
                             continue
                         }
                         if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
-                            logger.error("UT envelope отложен: Runtime выключен; Gmail History ID останется в очереди")
+                            repo.deferUtTransportMessage(mail.id)
+                            logger.info("UT envelope отложен до включения Runtime; gmailId=${mail.id}")
                             skipped++
                             continue
                         }
@@ -1700,6 +1709,7 @@ class MainActivity : ComponentActivity() {
                                 labelIncomingOrAcceptDeletion(mail.id)?.let(repo::setMcLabelId)
                                 repo.markProcessed(mail.id)
                                 repo.removePendingHistoryIds(listOf(mail.id))
+                                repo.removeDeferredUtTransportMessages(listOf(mail.id))
                                 logger.info("UT_GMAIL_RECEIPT_ACCEPTED frameId=$frameId; level=$level")
                             }
                         }
