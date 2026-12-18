@@ -23,6 +23,19 @@ enum class AdapterAcknowledgementLevel {
     PEER_UT_RECEIVED
 }
 
+/**
+ * Progress reported after an adapter accepted a frame.
+ *
+ * These events describe transport/provider progress only. In particular,
+ * NETWORK_DELIVERY_REPORTED is not proof that the peer MC/UT application
+ * received or processed the frame. Only PEER_UT_RECEIVED is a peer receipt.
+ */
+enum class AdapterSendProgressStage {
+    SUBMITTED_TO_NETWORK,
+    NETWORK_DELIVERY_REPORTED,
+    FAILED
+}
+
 data class TransportCapabilities(
     val canSend: Boolean,
     val canReceive: Boolean,
@@ -90,6 +103,7 @@ sealed interface DiscoveryResult {
 }
 
 sealed interface AdapterSendResult {
+    /** The adapter accepted the frame locally; this is not peer delivery. */
     data class Accepted(val localReceiptId: String? = null) : AdapterSendResult
     data class Rejected(val error: TransportError) : AdapterSendResult
 }
@@ -103,6 +117,25 @@ sealed interface AdapterEvent {
     data class AvailabilityChanged(
         val status: AdapterStatus
     ) : AdapterEvent
+
+    /**
+     * Asynchronous provider/network progress for a previously accepted frame.
+     * This must never be promoted to a peer-application acknowledgement.
+     */
+    data class SendProgress(
+        val frameId: String,
+        val stage: AdapterSendProgressStage,
+        val timestampMs: Long,
+        val error: TransportError? = null
+    ) : AdapterEvent {
+        init {
+            require(frameId.isNotBlank()) { "Send progress frameId is required" }
+            require(timestampMs > 0L) { "Send progress timestamp must be positive" }
+            require((stage == AdapterSendProgressStage.FAILED) == (error != null)) {
+                "FAILED progress requires an error; successful progress must not carry one"
+            }
+        }
+    }
 
     data class ReceiptObserved(
         val frameId: String,

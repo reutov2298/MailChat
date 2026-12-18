@@ -185,28 +185,30 @@ data class AdapterEndpoint(
 
 ```kotlin
 sealed interface AdapterSendResult {
-    data class Accepted(
-        val localReceiptId: String? = null
-    ) : AdapterSendResult
-
-    data class Rejected(
-        val error: TransportError
-    ) : AdapterSendResult
+    data class Accepted(val localReceiptId: String? = null) : AdapterSendResult
+    data class Rejected(val error: TransportError) : AdapterSendResult
 }
 ```
 
-`Accepted` означает только, что адаптер принял кадр для выполнения операции. Это не означает, что удалённый телефон получил сообщение.
+`Accepted` означает только, что адаптер локально принял кадр для выполнения операции. Для Android SMS это не означает, что SMS уже передана оператору. `Rejected` возвращается для синхронного отказа: например, отсутствующего разрешения, неподдерживаемой операции или некорректного кадра.
+
+После локального принятия адаптер может сообщать асинхронный прогресс через `AdapterEvent.SendProgress`:
+- `SUBMITTED_TO_NETWORK` — адаптер получил подтверждение успешной передачи кадра в сеть/службу канала;
+- `NETWORK_DELIVERY_REPORTED` — канал сообщил о доставке на сетевом уровне, если такая отчётность поддерживается;
+- `FAILED` — асинхронная отправка завершилась ошибкой; причина передаётся через нормализованный `TransportError`.
+
+Эти события — наблюдаемые факты провайдера, а не подтверждение получения приложением на другом телефоне.
 
 Уровни подтверждения:
-
 1. **UT_QUEUED** — задание сохранено в очереди UT.
-2. **ADAPTER_ACCEPTED** — адаптер принял кадр.
-3. **SERVICE_ACCEPTED** — внешний почтовый/SMS/иной сервис подтвердил приём, если он предоставляет такой факт.
-4. **PEER_UT_RECEIVED** — UT на другом устройстве собрал и подтвердил передачу.
-5. **MC_ACCEPTED** — MC получателя принял пакет после своей проверки.
-6. **READ** — пользователь прочитал сообщение; это исключительно прикладной статус MC.
+2. **ADAPTER_ACCEPTED** — адаптер локально принял кадр.
+3. **SERVICE_ACCEPTED / SUBMITTED_TO_NETWORK** — канал подтвердил приём/передачу кадра на своей стороне, если предоставляет такой факт.
+4. **NETWORK_DELIVERY_REPORTED** — оператор/сервис сообщил о сетевой доставке; это не доказывает, что приложение-получатель получило или обработало пакет.
+5. **PEER_UT_RECEIVED** — UT на другом устройстве принял и подтвердил передачу.
+6. **MC_ACCEPTED** — MC получателя принял пакет после своей проверки.
+7. **READ** — пользователь прочитал сообщение; это исключительно прикладной статус MC.
 
-Уровни 5 и 6 не выставляются адаптером. Они принадлежат MC. Если канал не может доказать определённый уровень, он не должен имитировать подтверждение.
+Уровни 6 и 7 не выставляются адаптером. Они принадлежат MC. Если канал не может доказать определённый уровень, он не должен имитировать подтверждение удалённого получения.
 
 Для подтверждения удалённого получения UT использует отдельный служебный ACK-пакет. Ответ может прийти через другой транспорт, не обязательно через исходный.
 
@@ -214,28 +216,26 @@ sealed interface AdapterSendResult {
 
 ```kotlin
 sealed interface AdapterEvent {
-    data class IncomingFrame(
-        val endpoint: AdapterEndpoint,
-        val frame: UtFrame
+    data class IncomingFrame(val endpoint: AdapterEndpoint, val frame: UtFrame) : AdapterEvent
+    data class AvailabilityChanged(val status: AdapterStatus) : AdapterEvent
+    data class SendProgress(
+        val frameId: String,
+        val stage: AdapterSendProgressStage,
+        val timestampMs: Long,
+        val error: TransportError? = null
     ) : AdapterEvent
-
-    data class AvailabilityChanged(
-        val status: AdapterStatus
-    ) : AdapterEvent
-
     data class ReceiptObserved(
         val frameId: String,
         val level: AdapterAcknowledgementLevel
     ) : AdapterEvent
-
     data class Diagnostic(
         val code: String,
-        val attributes: Map<String, String>
+        val attributes: Map<String, String> = emptyMap()
     ) : AdapterEvent
 }
 ```
 
-События прогресса и конечного состояния Transfer формирует UT Core на основании результатов адаптеров и собственных ACK. Адаптер сообщает только наблюдаемые факты своего канала. В Kotlin API поле ReceiptObserved использует AdapterAcknowledgementLevel, который не содержит MC_ACCEPTED и READ.
+`SendProgress` сообщает только о прогрессе внешнего канала. `ReceiptObserved(PEER_UT_RECEIVED)` остаётся отдельным событием и принимается только после подтверждения удалённым UT. Сетевой delivery report нельзя преобразовывать в peer ACK, MC_ACCEPTED или READ.
 
 ## 8. Ошибки и повторы
 
@@ -336,3 +336,21 @@ UT Core владеет общей политикой повторов, тайм-
 - Перед выпуском UT как конфиденциального канала требуется отдельный аудит и утверждение сквозного шифрования MC. UT не должен самостоятельно изобретать или подменять криптографию MC.
 
 Это ограничение не блокирует проектирование транспортной абстракции, но блокирует заявления о конфиденциальности тех потоков, для которых шифрование фактически не реализовано и не проверено.
+
+
+## 15. SMS-специализация общего контракта (Phase 0)
+
+SMS-адаптер реализует общий `UtTransportAdapter` и дополнительный типизированный интерфейс `SmsTransportAdapter`. Общие routing/status/frame модели остаются в UT API; SMS-специфичные возможности вынесены в `SmsTransportCapabilities`, чтобы не добавлять поля про SIM и GSM в контракты Bluetooth, P2P и почты.
+
+Специализация объявляет:
+- поддерживаемые текстовые кодировки GSM-7 и/или UCS-2;
+- поддержку multipart SMS;
+- возможность запросить delivery report;
+- возможность выбрать SIM/subscription;
+- необходимость SIM;
+- необходимость явного согласия пользователя на отправку;
+- известный предел частей, если он достоверно известен адаптеру.
+
+Реестр требует, чтобы адаптер с `TransportFamily.SMS` реализовывал `SmsTransportAdapter`, а SMS-профиль не мог быть прикреплён к другому transport family.
+
+Фаза 0 не реализует отправку через Android SmsManager, разрешения, чтение входящих SMS, выбор SIM в runtime или оценку тарифа. Цена зависит от оператора и плана пользователя и не должна выдумываться адаптером. Подробный контракт и тестовый стенд: [SMS adapter Phase 0](../transports/sms-adapter-contract.md).
