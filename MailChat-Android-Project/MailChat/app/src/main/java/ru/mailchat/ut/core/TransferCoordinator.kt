@@ -2,12 +2,14 @@ package ru.mailchat.ut.core
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import ru.mailchat.ut.api.AdapterAcknowledgementLevel
@@ -113,24 +115,26 @@ class TransferCoordinator(
         adapterCollectors.clear()
     }
 
-    suspend fun dispatchPending(limit: Int = 100): List<DispatchOutcome> {
-        require(limit >= 0)
-        if (limit == 0) return emptyList()
-        val now = nowMs()
-        return outbox.listPending(limit)
-            .filter { record ->
-                record.request.expiresAtMs <= now ||
-                    record.state == TransferState.QUEUED ||
-                    record.state == TransferState.DISPATCHING ||
-                    ((record.state == TransferState.RETRY_WAIT ||
-                        record.state == TransferState.WAITING_FOR_ACK) &&
-                        (record.nextAttemptAtMs == null || record.nextAttemptAtMs <= now))
-            }
-            .map { dispatch(it.request.transferId) }
-    }
+    suspend fun dispatchPending(limit: Int = 100): List<DispatchOutcome> =
+        withContext(Dispatchers.IO) {
+            require(limit >= 0)
+            if (limit == 0) return@withContext emptyList()
+            val now = nowMs()
+            outbox.listPending(limit)
+                .filter { record ->
+                    record.request.expiresAtMs <= now ||
+                        record.state == TransferState.QUEUED ||
+                        record.state == TransferState.DISPATCHING ||
+                        ((record.state == TransferState.RETRY_WAIT ||
+                            record.state == TransferState.WAITING_FOR_ACK) &&
+                            (record.nextAttemptAtMs == null || record.nextAttemptAtMs <= now))
+                }
+                .map { dispatch(it.request.transferId) }
+        }
 
     suspend fun dispatch(transferId: TransferId): DispatchOutcome =
-        lockFor(transferId).withLock {
+        withContext(Dispatchers.IO) {
+            lockFor(transferId).withLock {
             var record = outbox.get(transferId)
                 ?: return@withLock DispatchOutcome.Skipped(transferId, "Transfer not found")
 
@@ -362,10 +366,12 @@ class TransferCoordinator(
                     )
                 scheduleFailure(record, error)
             }
+            }
         }
 
     suspend fun cancel(transferId: TransferId): Boolean =
-        lockFor(transferId).withLock {
+        withContext(Dispatchers.IO) {
+            lockFor(transferId).withLock {
             val record = outbox.get(transferId) ?: return@withLock false
             if (record.state.isTerminal()) return@withLock false
 
@@ -387,6 +393,7 @@ class TransferCoordinator(
             if (!outbox.update(updated)) return@withLock false
             emitState(updated, "Cancelled")
             true
+            }
         }
 
     /**
@@ -397,9 +404,9 @@ class TransferCoordinator(
         adapterId: String,
         frameId: String,
         level: AdapterAcknowledgementLevel
-    ): Boolean {
-        val transferId = transferIdFromFrameId(frameId) ?: return false
-        return lockFor(transferId).withLock {
+    ): Boolean = withContext(Dispatchers.IO) {
+        val transferId = transferIdFromFrameId(frameId) ?: return@withContext false
+        lockFor(transferId).withLock {
             val record = outbox.get(transferId) ?: return@withLock false
             if (record.state != TransferState.WAITING_FOR_ACK) return@withLock false
             if (adapterId !in record.acceptedAdapterIds) return@withLock false
