@@ -474,7 +474,7 @@ class GmailTransport {
         fun modify(id: String) {
             val body = JSONObject()
                 .put("addLabelIds", org.json.JSONArray().put(id))
-                .put("removeLabelIds", org.json.JSONArray().put("INBOX").put("SPAM"))
+                .put("removeLabelIds", org.json.JSONArray().put("INBOX"))
                 .toString()
             request(GmailConfig.GMAIL_API + "/messages/" + messageId + "/modify", token, "POST", body)
         }
