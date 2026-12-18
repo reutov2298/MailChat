@@ -6,7 +6,7 @@ import ru.mailchat.ut.api.UtFrame
 
 /** Splits opaque MC bytes into bounded UT frames. The overhead reserve is conservative. */
 class FrameFragmenter(
-    private val overheadReserveBytes: Int = 256,
+    private val overheadReserveBytes: Int = 512,
     private val maxFragments: Int = 4096
 ) {
     fun fragment(transfer: OutboundTransfer, senderNodeId: String, maxFrameBytes: Int): List<UtFrame> {
