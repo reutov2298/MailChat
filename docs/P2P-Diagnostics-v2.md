@@ -114,3 +114,6 @@ The test frames are isolated from the MC chat database and message protocol. No 
 Критерий подтверждения: успешный `P2P_UDP_HOLE_PUNCH_SUCCEEDED` должен иметь `sameAdvertisedListenerSocket=true`, после него должны пройти 10 synthetic data ACK; в журналах обеих установок должно быть видно выполнение проб с ролями `initiator` и `responder`. Сам факт STUN Binding Success не считается успешным P2P.
 
 Ограничение: повторный STUN запрос обнаруживает изменение mapping, но не гарантирует, что провайдер не использует destination-dependent mapping между STUN-сервером и peer. Если mapping изменился, это явно фиксируется в `P2P_STUN_KEEPALIVE_RESULT`; такое событие само по себе не доказывает прямую достижимость, и требуется повторный обмен кандидатами/проверка. Relay/TURN и серверная ретрансляция данных не добавлялись.
+
+
+CI для build 91 должен подтвердить unit-тесты, сборку APK, package/version identity, постоянную подпись и проверку update manifest в рамках workflow `android-build.yml` для ветки `test/p2p-diagnostics-v2`.
