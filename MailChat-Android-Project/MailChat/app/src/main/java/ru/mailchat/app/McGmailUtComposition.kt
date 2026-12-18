@@ -41,6 +41,7 @@ class McGmailUtMessageLifecycle(
             repository.markProcessed(id)
             repository.removePendingHistoryIds(listOf(id))
             repository.removeDeferredUtTransportMessages(listOf(id))
+            repository.removeDeferredUtTransportMessages(listOf(id))
         }
     }
 
@@ -49,6 +50,7 @@ class McGmailUtMessageLifecycle(
             repository.markProcessed(gmailMessageId)
             repository.markSelfSentImported(gmailMessageId)
             repository.removePendingHistoryIds(listOf(gmailMessageId))
+            repository.removeDeferredUtTransportMessages(listOf(gmailMessageId))
             repository.removeDeferredUtTransportMessages(listOf(gmailMessageId))
         }
     }
