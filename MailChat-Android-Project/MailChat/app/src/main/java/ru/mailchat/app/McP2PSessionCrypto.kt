@@ -42,7 +42,8 @@ internal object McP2PSessionCrypto {
         remotePublicKey: String,
         sessionId: String,
         localAddress: String,
-        remoteAddress: String
+        remoteAddress: String,
+        transcriptHash: String = ""
     ): ByteArray {
         require(sessionId.length in 16..64) { "Invalid P2P session id" }
         val local = normalizeAddress(localAddress)
@@ -57,8 +58,11 @@ internal object McP2PSessionCrypto {
         val sharedSecret = agreement.generateSecret()
         try {
             val participants = listOf(local, remote).sorted()
+            require(transcriptHash.isEmpty() || transcriptHash.matches(Regex("^[0-9a-f]{64}$"))) {
+                "Invalid P2P handshake transcript hash"
+            }
             val context = ("MC-P2P-X25519-v1\n" + sessionId + "\n" +
-                participants[0] + "\n" + participants[1]).toByteArray(Charsets.UTF_8)
+                participants[0] + "\n" + participants[1] + "\n" + transcriptHash).toByteArray(Charsets.UTF_8)
             val salt = MessageDigest.getInstance("SHA-256").digest(context)
             return hkdfSha256(sharedSecret, salt, context, KEY_BYTES)
         } finally {
