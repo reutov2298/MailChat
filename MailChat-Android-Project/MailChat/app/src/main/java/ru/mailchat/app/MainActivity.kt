@@ -47,8 +47,13 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SettingsEthernet
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -101,6 +106,10 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.util.concurrent.ConcurrentHashMap
+import org.json.JSONObject
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -171,7 +180,36 @@ class MainActivity : ComponentActivity() {
     private lateinit var logger: McLogger
     private lateinit var identity: McIdentity
     private lateinit var diagnostics: McDiagnostics
+    private lateinit var networkDiagnostics: McNetworkDiagnostics
+    private lateinit var p2pDiagnostics: McP2PDiagnostics
     private lateinit var updateManager: McUpdateManager
+    private var p2pStatus by mutableStateOf("Тест P2P не запущен")
+    private var p2pResults by mutableStateOf("")
+    private var p2pRemoteReport by mutableStateOf("")
+    private var p2pPeerEmail by mutableStateOf("")
+    private var p2pUiStage by mutableStateOf("idle")
+    private var p2pUiSessionId by mutableStateOf("")
+    private var p2pUiPeer by mutableStateOf("")
+    private var p2pUiRole by mutableStateOf("")
+    private var p2pUiStatus by mutableStateOf("")
+    private var p2pUiStartedAt by mutableLongStateOf(0L)
+    private var p2pUiTransport by mutableStateOf("")
+    private var p2pUiRttMs by mutableStateOf<Long?>(null)
+    private var p2pUiPacketsSent by mutableIntStateOf(0)
+    private var p2pUiPacketsReceived by mutableIntStateOf(0)
+    private var p2pUiLostPackets by mutableIntStateOf(0)
+    private var p2pUiBytesSent by mutableLongStateOf(0L)
+    private var p2pUiBytesReceived by mutableLongStateOf(0L)
+    private var p2pUiSendBytesPerSecond by mutableLongStateOf(0L)
+    private var p2pUiReceiveBytesPerSecond by mutableLongStateOf(0L)
+    private data class ActiveP2PTest(val sessionId: String, val peerEmail: String, val startedAt: Long)
+    private data class P2PPeerPath(val sessionId: String, val peerEmail: String, val endpoint: InetSocketAddress, val transport: String)
+    private var p2pPeerPath: P2PPeerPath? = null
+    private val pendingP2PHandshakes = ConcurrentHashMap<String, McP2PHandshake.InitiatorState>()
+    private val p2pIncomingMessageLock = Any()
+    private data class PendingPeerTrust(val peerEmail: String, val publicKey: String, val previousPublicKey: String?)
+    private var activeP2PTest: ActiveP2PTest? = null
+    private var pendingPeerTrust by mutableStateOf<PendingPeerTrust?>(null)
     private var updateNotice by mutableStateOf<McUpdateResult?>(null)
     private var updateStatus by mutableStateOf("")
     private var updateCheckInProgress by mutableStateOf(false)
@@ -197,7 +235,7 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = false
         }
         Security.setProperty("crypto.policy", "unlimited")
-        auth = McAuth(this); repo = McRepository(this); logger = McLogger(this); identity = McIdentity(this); diagnostics = McDiagnostics(this); updateManager = McUpdateManager(this)
+        auth = McAuth(this); repo = McRepository(this); logger = McLogger(this); identity = McIdentity(this); diagnostics = McDiagnostics(this); networkDiagnostics = McNetworkDiagnostics(this); p2pDiagnostics = McP2PRuntime.diagnostics { logger.info(it) }; updateManager = McUpdateManager(this)
         updateManager.recordInstallOutcomeOnAppStart()
         if (intent.action == McUpdateManager.ACTION_OPEN_UPDATE) {
             logger.info("MC_UPDATE_NOTIFICATION_OPENED pendingBuild=" + (updateManager.pendingUpdate()?.latestVersionCode ?: 0))
@@ -393,6 +431,53 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun sendMessage(to: String, message: McMessage, messageType: String, done: (String?) -> Unit) {
+        val p2pSessionActive = messageType == "text" && p2pUiPeer.equals(to, true) &&
+            McP2PConnectionStatePolicy.isActive(p2pUiStage)
+        if (p2pSessionActive) {
+            val channelReady = p2pDiagnostics.hasDirectDataChannel(p2pUiSessionId)
+            if (!McP2PConnectionStatePolicy.shouldSendDirect(p2pUiStage, channelReady)) {
+                logger.warn("P2P_CHAT_MESSAGE_BLOCKED messageId=" + message.protocolMessageId +
+                    " session=" + p2pUiSessionId + " stage=" + p2pUiStage + " dataChannelReady=" + channelReady)
+                done("P2P ещё устанавливает защищённый канал. Сообщение не отправлено; Gmail не использовался.")
+                return
+            }
+            logger.info("P2P_CHAT_MESSAGE_SEND_STARTED messageId=" + message.protocolMessageId +
+                " session=" + p2pUiSessionId + " peer=" + to)
+            lifecycleScope.launch {
+                try {
+                    val payload = JSONObject()
+                        .put("protocol", "MC-P2P-MESSAGE")
+                        .put("version", 1)
+                        .put("messageId", message.protocolMessageId)
+                        .put("text", message.text)
+                        .put("timestamp", message.timestamp)
+                        .put("messageSequence", message.sequence)
+                        .put("messageVersion", message.version)
+                    val delivered = p2pDiagnostics.sendDirectDataFrame(
+                        "message", message.protocolMessageId, payload.toString().toByteArray(Charsets.UTF_8)
+                    )
+                    if (!delivered) throw IllegalStateException("Нет подтверждения доставки от второго устройства")
+                    logger.info("P2P_CHAT_MESSAGE_ACK_RECEIVED messageId=" + message.protocolMessageId +
+                        " session=" + p2pUiSessionId + " peer=" + to)
+                    val updated = repo.chats().map { chat ->
+                        if (!chat.email.equals(to, true)) chat else chat.copy(messages = chat.messages.map { item ->
+                            if (item.protocolMessageId == message.protocolMessageId && item.version == message.version)
+                                item.copy(state = DeliveryState.DELIVERED, transport = "p2p") else item
+                        })
+                    }
+                    repo.save(updated)
+                    chats = repo.chats()
+                    logger.info("P2P_CHAT_MESSAGE_DELIVERED messageId=" + message.protocolMessageId + " peer=" + to)
+                    done(null)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logger.error("P2P_CHAT_MESSAGE_SEND_FAILED messageId=" + message.protocolMessageId + " reason=" + e.javaClass.simpleName)
+                    done("Прямая P2P-доставка не подтверждена: " + (e.message ?: e.javaClass.simpleName))
+                }
+            }
+            return
+        }
         val t = token ?: run { done("Сначала подключите Gmail"); return }
         lifecycleScope.launch {
             try {
@@ -431,14 +516,9 @@ class MainActivity : ComponentActivity() {
                 repo.markProcessed(sent.id)
                 if (messageType == "text") {
                     val wasFastPolling = repo.startFastPolling()
-                    if (wasFastPolling) {
-                        logger.info("FAST_POLL_RESET reason=OUTGOING_TEXT messageId=${message.protocolMessageId}")
-                    } else {
-                        logger.info("FAST_POLL_STARTED reason=OUTGOING_TEXT messageId=${message.protocolMessageId} durationSeconds=180")
-                    }
-                    if (repo.recordFastPollInterval(5)) {
-                        logger.info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=5 source=SEND")
-                    }
+                    if (wasFastPolling) logger.info("FAST_POLL_RESET reason=OUTGOING_TEXT messageId=${message.protocolMessageId}")
+                    else logger.info("FAST_POLL_STARTED reason=OUTGOING_TEXT messageId=${message.protocolMessageId} durationSeconds=180")
+                    if (repo.recordFastPollInterval(5)) logger.info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=5 source=SEND")
                     restartAutoSyncLoop()
                     McSyncScheduler.scheduleNext(applicationContext, replace = true)
                 }
@@ -461,6 +541,793 @@ class MainActivity : ComponentActivity() {
                 done(e.message ?: "Ошибка отправки")
             }
         }
+    }
+
+    private suspend fun sendP2PEvent(to: String, payload: String, type: String) {
+        val account = accountEmail.ifBlank { repo.myEmail() }
+        require(account.isNotBlank()) { "Не определён аккаунт Gmail отправителя" }
+        val sent = gmailRequest { fresh ->
+            withContext(Dispatchers.IO) {
+                val pair = identity.keyPair()
+                gmail.send(
+                    fresh, account, to, payload, to.trim().lowercase(), identity.publicKey(),
+                    messageId = UUID.randomUUID().toString(),
+                    sequence = repo.nextSequence(to.trim().lowercase(), account),
+                    messageVersion = 2L,
+                    messageType = type,
+                    messageTimestamp = System.currentTimeMillis() / 1000L,
+                    senderName = repo.ownProfileName(),
+                    senderAvatarUrl = repo.ownProfileAvatar(),
+                    showTechnicalInfo = false
+                ) { bytes -> McCrypto.sign(pair, bytes) }
+            }
+        }
+        repo.saveGmailThread(account, to, sent.threadId, sent.rfcMessageId)
+        repo.markProcessed(sent.id)
+        runCatching {
+            gmailRequest { fresh ->
+                withContext(Dispatchers.IO) {
+                    val labelId = repo.mcLabelId().ifBlank { gmail.ensureMcLabel(fresh).also(repo::setMcLabelId) }
+                    gmail.labelSent(fresh, sent.id, labelId)
+                }
+            }.also(repo::setMcLabelId)
+        }.onFailure { logger.warn("P2P-событие отправлено, но не удалось установить метку MC: " + it.javaClass.simpleName) }
+        logger.info("P2P_EVENT_SENT type=" + type + " to=" + to + " gmailId=" + sent.id)
+    }
+
+    private fun ensureP2PPeerTrusted(peer: String): Boolean {
+        val candidate = repo.chats()
+            .firstOrNull { it.email.equals(peer, true) }
+            ?.messages
+            ?.filter { it.incoming && it.sender.equals(peer, true) && it.senderPublicKey.isNotBlank() }
+            ?.maxByOrNull { it.timestamp }
+            ?.senderPublicKey
+            ?.takeIf { it.isNotBlank() }
+            ?: identity.peerKeyCandidate(peer)
+        if (candidate.isNullOrBlank()) {
+            p2pStatus = "Нет ключа собеседника из проверенного входящего сообщения MC. Сначала получите от него сообщение."
+            return false
+        }
+        val previous = identity.trustedPeerPublicKey(peer)
+        return when (identity.peerKeyStatus(peer, candidate)) {
+            McPeerTrustPolicy.Decision.TRUSTED -> true
+            McPeerTrustPolicy.Decision.TRUST_REQUIRED -> {
+                pendingPeerTrust = PendingPeerTrust(peer, candidate, null)
+                false
+            }
+            McPeerTrustPolicy.Decision.KEY_CHANGED -> {
+                pendingPeerTrust = PendingPeerTrust(peer, candidate, previous)
+                false
+            }
+            McPeerTrustPolicy.Decision.INVALID_KEY -> {
+                p2pStatus = "Получен некорректный публичный ключ собеседника. P2P заблокирован."
+                false
+            }
+        }
+    }
+
+    private fun canonicalP2PChatId(first: String, second: String): String =
+        listOf(first.trim().lowercase(Locale.ROOT), second.trim().lowercase(Locale.ROOT)).sorted().first()
+
+    private fun udpEndpointFor(method: String, candidates: McP2PDiagnostics.Candidates): InetSocketAddress? {
+        val pair = when (method) {
+            "IPv4/UDP" -> candidates.ipv4 to candidates.udp4
+            "IPv6/UDP" -> candidates.ipv6 to candidates.udp6
+            else -> return null
+        }
+        if (pair.first.isBlank() || pair.second !in 1..65535) return null
+        return runCatching { InetSocketAddress(InetAddress.getByName(pair.first), pair.second) }.getOrNull()
+    }
+
+    private fun configureP2PDataChannel(
+        sessionId: String, peer: String, endpoint: InetSocketAddress, peerPublicKey: String
+    ) {
+        val own = accountEmail.ifBlank { repo.myEmail() }.trim().lowercase(Locale.ROOT)
+        require(identity.trustedPeerPublicKey(peer) == peerPublicKey) { "P2P peer key is no longer pinned" }
+        p2pDiagnostics.configureDirectDataChannel(
+            sessionId, own, peer, canonicalP2PChatId(own, peer), peerPublicKey, endpoint, identity.keyPair()
+        ) { frame -> persistIncomingP2PFrame(frame) }
+        logger.info("P2P_DATA_CHANNEL_READY session=" + sessionId + " peer=" + peer + " endpoint=" + endpoint)
+    }
+
+    private suspend fun persistIncomingP2PFrame(verified: McP2PFrameCodec.VerifiedFrame): Boolean {
+        val frame = verified.frame
+        if (frame.kind == "handshake_offer") {
+            val sessionId = frame.sessionId
+            require(sessionId == p2pUiSessionId && frame.sender.equals(p2pUiPeer, true))
+            require(frame.recipient.equals(accountEmail.ifBlank { repo.myEmail() }, true))
+            val envelope = JSONObject(String(frame.payload, Charsets.UTF_8))
+            require(envelope.optString("sessionId") == sessionId)
+            val offer = McP2PHandshakeCodec.decodeOffer(envelope.optString("offer"))
+            require(offer.sessionId == sessionId && offer.initiator.equals(frame.sender, true) &&
+                offer.responder.equals(frame.recipient, true))
+            val pinned = identity.trustedPeerPublicKey(frame.sender)
+                ?: throw IllegalStateException("Ключ инициатора не закреплён")
+            val responder = McP2PHandshake.acceptOffer(offer, pinned, identity.keyPair())
+            if (!McP2PSessionStore(this).claimHandshakeOffer(sessionId, frame.sender, offer.nonce)) {
+                throw IllegalStateException("Повторный P2P handshake offer отклонён")
+            }
+            val responseEnvelope = JSONObject().put("sessionId", sessionId)
+                .put("response", McP2PHandshakeCodec.encodeResponse(responder.response))
+            val responseSent = p2pDiagnostics.sendDirectDataFrame(
+                "handshake_response", UUID.randomUUID().toString(),
+                responseEnvelope.toString().toByteArray(Charsets.UTF_8)
+            )
+            require(responseSent) { "Не удалось получить подтверждение UDP handshake response" }
+            require(p2pDiagnostics.markDirectDataChannelAuthenticated(sessionId)) {
+                "Не удалось активировать аутентифицированный UDP-канал"
+            }
+            p2pUiStage = "connected"
+            p2pUiStatus = "P2P: прямое соединение установлено. Личность собеседника подтверждена Ed25519."
+            persistP2PUiState()
+            logger.info("P2P_HANDSHAKE_SUCCEEDED transport=UDP role=responder session=" + sessionId + " peer=" + frame.sender)
+            return true
+        }
+        if (frame.kind == "handshake_response") {
+            val sessionId = frame.sessionId
+            val state = pendingP2PHandshakes[sessionId]
+                ?: throw IllegalStateException("Нет ожидающего UDP handshake offer")
+            require(sessionId == p2pUiSessionId && frame.sender.equals(state.offer.responder, true))
+            require(frame.recipient.equals(state.offer.initiator, true))
+            val pinned = identity.trustedPeerPublicKey(frame.sender)
+                ?: throw IllegalStateException("Ключ ответчика не закреплён")
+            val envelope = JSONObject(String(frame.payload, Charsets.UTF_8))
+            require(envelope.optString("sessionId") == sessionId)
+            val response = McP2PHandshakeCodec.decodeResponse(envelope.optString("response"))
+            McP2PHandshake.finishInitiator(state, response, pinned)
+            pendingP2PHandshakes.remove(sessionId, state)
+            require(p2pDiagnostics.markDirectDataChannelAuthenticated(sessionId)) {
+                "Не удалось активировать аутентифицированный UDP-канал"
+            }
+            p2pUiStage = "connected"
+            p2pUiStatus = "P2P: прямое соединение установлено. Личность собеседника подтверждена Ed25519."
+            persistP2PUiState()
+            logger.info("P2P_HANDSHAKE_SUCCEEDED transport=UDP role=initiator session=" + sessionId + " peer=" + frame.sender)
+            return true
+        }
+        return synchronized(p2pIncomingMessageLock) {
+        if (frame.kind == "disconnect") {
+            return@synchronized try {
+                val own = accountEmail.ifBlank { repo.myEmail() }.trim().lowercase(Locale.ROOT)
+                require(frame.recipient.equals(own, true))
+                val command = JSONObject(String(frame.payload, Charsets.UTF_8))
+                require(command.optString("kind") == "disconnect" && command.optString("sessionId") == frame.sessionId)
+                lifecycleScope.launch {
+                    delay(350L) // allow the encrypted ACK to leave the listener before closing it
+                    McP2PRuntime.cancelMonitor(frame.sessionId)
+                    p2pDiagnostics.clearDirectDataChannel(frame.sessionId)
+                    p2pDiagnostics.close()
+                    p2pPeerPath = null
+                    p2pUiStage = "disconnected"
+                    p2pUiStatus = "Собеседник завершил P2P-сессию по прямому каналу."
+                    persistP2PUiState()
+                    logger.info("P2P_DISCONNECT_RECEIVED_OVER_DATA_CHANNEL session=" + frame.sessionId)
+                }
+                true
+            } catch (e: Exception) {
+                logger.warn("P2P_DISCONNECT_FRAME_REJECTED session=" + frame.sessionId + " reason=" + e.javaClass.simpleName)
+                false
+            }
+        }
+        if (frame.kind != "message") return@synchronized false
+        try {
+            val own = accountEmail.ifBlank { repo.myEmail() }.trim().lowercase(Locale.ROOT)
+            require(frame.recipient.equals(own, true))
+            require(frame.chatId == canonicalP2PChatId(frame.sender, frame.recipient))
+            val payload = JSONObject(String(frame.payload, Charsets.UTF_8))
+            require(payload.optString("protocol") == "MC-P2P-MESSAGE" && payload.optInt("version") == 1)
+            val messageId = payload.optString("messageId")
+            require(messageId == frame.messageId && messageId.isNotBlank())
+            val body = payload.optString("text")
+            require(body.isNotBlank() && body.toByteArray(Charsets.UTF_8).size <= McP2PFrameCodec.MAX_PAYLOAD_BYTES)
+            val timestamp = payload.optLong("timestamp", 0L)
+            val sequence = payload.optLong("messageSequence", 0L)
+            val version = payload.optLong("messageVersion", 0L)
+            require(timestamp > 0L && sequence > 0L && version == 1L)
+            val current = repo.chats()
+            val chat = current.firstOrNull { it.email.equals(frame.sender, true) } ?: McChat(frame.sender)
+            val existing = chat.messages.firstOrNull {
+                it.protocolMessageId == messageId && it.version == version && it.sender.equals(frame.sender, true)
+            }
+            if (existing != null) return@synchronized existing.text == body
+            require(chat.messages.none { it.protocolMessageId == messageId && it.sender.equals(frame.sender, true) }) {
+                "P2P message id collision"
+            }
+            val incoming = McMessage(
+                id = "p2p:" + messageId, chatId = frame.sender, sender = frame.sender, recipient = own,
+                text = body, timestamp = timestamp, incoming = true, state = DeliveryState.DELIVERED,
+                sequence = sequence, version = version, transport = "p2p", protocolMessageId = messageId,
+                senderPublicKey = verified.senderPublicKey
+            )
+            val updated = current.filterNot { it.email.equals(frame.sender, true) } +
+                chat.copy(messages = repo.orderedMessages(chat.messages + incoming))
+            repo.save(updated)
+            runOnUiThread { chats = repo.chats() }
+            logger.info("P2P_CHAT_MESSAGE_PERSISTED session=" + frame.sessionId + " messageId=" + messageId)
+            true
+        } catch (e: Exception) {
+            logger.error("P2P_CHAT_MESSAGE_REJECTED messageId=" + frame.messageId + " reason=" + e.javaClass.simpleName)
+            false
+        }
+        }
+    }
+
+    private suspend fun beginP2PHandshake(sessionId: String, peer: String) {
+        val path = p2pPeerPath?.takeIf { it.sessionId == sessionId && it.peerEmail.equals(peer, true) }
+            ?: throw IllegalStateException("Нет проверенного UDP endpoint для handshake")
+        val pinned = identity.trustedPeerPublicKey(peer)
+            ?: throw IllegalStateException("Нет закреплённого ключа собеседника")
+        val startedAt = System.nanoTime()
+        val state = McP2PHandshake.createOffer(identity.keyPair(), sessionId, accountEmail.ifBlank { repo.myEmail() }, peer)
+        check(pendingP2PHandshakes.putIfAbsent(sessionId, state) == null) { "Handshake уже запущен для этой сессии" }
+        val envelope = JSONObject().put("sessionId", sessionId)
+            .put("offer", McP2PHandshakeCodec.encodeOffer(state.offer))
+        try {
+            configureP2PDataChannel(sessionId, peer, path.endpoint, pinned)
+            p2pUiStage = "handshaking"
+            p2pUiStatus = "Прямой UDP-путь найден. Выполняем Ed25519 handshake непосредственно по UDP."
+            persistP2PUiState()
+            logger.info("P2P_HANDSHAKE_UDP_STARTED session=$sessionId peer=$peer endpoint=${path.endpoint}")
+            val accepted = p2pDiagnostics.sendDirectDataFrame(
+                "handshake_offer", UUID.randomUUID().toString(),
+                envelope.toString().toByteArray(Charsets.UTF_8)
+            )
+            require(accepted && p2pDiagnostics.hasDirectDataChannel(sessionId)) {
+                "Не получено подтверждение прямого UDP handshake"
+            }
+            val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+            logger.info("P2P_HANDSHAKE_UDP_COMPLETED session=$sessionId peer=$peer durationMs=$elapsedMs")
+        } catch (e: Exception) {
+            pendingP2PHandshakes.remove(sessionId, state)
+            if (!p2pDiagnostics.hasDirectDataChannel(sessionId)) {
+                p2pUiStage = "failed"
+                p2pUiStatus = "Прямой UDP handshake не завершён: " + (e.message ?: e.javaClass.simpleName)
+                persistP2PUiState()
+            }
+            throw e
+        }
+    }
+
+    private suspend fun handleP2PHandshakeOffer(parsed: McProtocol.Parsed) {
+        val envelope = JSONObject(parsed.text)
+        val sessionId = envelope.optString("sessionId")
+        require(sessionId.isNotBlank() && sessionId == p2pUiSessionId)
+        require(parsed.sender.equals(p2pUiPeer, true))
+        require(parsed.recipient.equals(accountEmail.ifBlank { repo.myEmail() }, true))
+        val path = p2pPeerPath?.takeIf { it.sessionId == sessionId && it.peerEmail.equals(parsed.sender, true) }
+            ?: throw IllegalStateException("Для handshake нет подтверждённого UDP endpoint")
+        val offer = McP2PHandshakeCodec.decodeOffer(envelope.optString("offer"))
+        require(offer.sessionId == sessionId && offer.initiator.equals(parsed.sender, true) &&
+            offer.responder.equals(parsed.recipient, true))
+        val pinned = identity.trustedPeerPublicKey(parsed.sender)
+            ?: throw IllegalStateException("Ключ инициатора не закреплён")
+        val responder = McP2PHandshake.acceptOffer(offer, pinned, identity.keyPair())
+        if (!McP2PSessionStore(this).claimHandshakeOffer(sessionId, parsed.sender, offer.nonce)) {
+            throw IllegalStateException("Повторный P2P handshake offer отклонён")
+        }
+        try {
+            configureP2PDataChannel(sessionId, parsed.sender, path.endpoint, pinned)
+            val responseEnvelope = JSONObject().put("sessionId", sessionId)
+                .put("response", McP2PHandshakeCodec.encodeResponse(responder.response))
+            sendP2PEvent(parsed.sender, responseEnvelope.toString(), "p2p_handshake_response")
+            p2pDiagnostics.markDirectDataChannelAuthenticated(sessionId)
+            p2pUiStage = "connected"
+            p2pUiStatus = "P2P-канал аутентифицирован ключами Ed25519. Текст передаётся открыто."
+            persistP2PUiState()
+            logger.info("P2P_HANDSHAKE_SUCCEEDED role=responder session=" + sessionId + " peer=" + parsed.sender)
+        } catch (e: Exception) {
+            p2pDiagnostics.clearDirectDataChannel(sessionId)
+            throw e
+        }
+    }
+
+    private suspend fun handleP2PHandshakeResponse(parsed: McProtocol.Parsed) {
+        val envelope = JSONObject(parsed.text)
+        val sessionId = envelope.optString("sessionId")
+        val state = pendingP2PHandshakes[sessionId]
+            ?: throw IllegalStateException("Нет ожидающего handshake offer для ответа")
+        require(sessionId == p2pUiSessionId && parsed.sender.equals(state.offer.responder, true))
+        require(parsed.recipient.equals(state.offer.initiator, true))
+        val path = p2pPeerPath?.takeIf { it.sessionId == sessionId && it.peerEmail.equals(parsed.sender, true) }
+            ?: throw IllegalStateException("Проверенный UDP endpoint потерян")
+        val pinned = identity.trustedPeerPublicKey(parsed.sender)
+            ?: throw IllegalStateException("Ключ ответчика не закреплён")
+        val response = McP2PHandshakeCodec.decodeResponse(envelope.optString("response"))
+        McP2PHandshake.finishInitiator(state, response, pinned)
+        try {
+            configureP2PDataChannel(sessionId, parsed.sender, path.endpoint, pinned)
+            pendingP2PHandshakes.remove(sessionId, state)
+            p2pDiagnostics.markDirectDataChannelAuthenticated(sessionId)
+            p2pUiStage = "connected"
+            p2pUiStatus = "P2P-канал аутентифицирован ключами Ed25519. Текст передаётся открыто."
+            persistP2PUiState()
+            logger.info("P2P_HANDSHAKE_SUCCEEDED role=initiator session=" + sessionId + " peer=" + parsed.sender)
+        } catch (e: Exception) {
+            p2pDiagnostics.clearDirectDataChannel(sessionId)
+            throw e
+        }
+    }
+
+    private fun startP2PTest(peerEmail: String) {
+        p2pPeerPath = null
+        pendingP2PHandshakes.clear()
+        val peer = peerEmail.trim().lowercase()
+        if (p2pUiPeer.equals(peer, true) && p2pUiSessionId.isNotBlank() && McP2PConnectionStatePolicy.isActive(p2pUiStage)) { disconnectP2P(peer); return }
+        if (p2pUiStage == "disconnecting") return
+        if (!peer.contains("@") || peer.length > 254) {
+            p2pStatus = "Укажите корректный адрес MC-собеседника"
+            return
+        }
+        if (repo.chats().none { it.email.equals(peer, true) }) {
+            p2pStatus = "Сначала добавьте собеседника в список чатов MC"
+            return
+        }
+        if (token == null) {
+            p2pStatus = "Сначала подключите Gmail"
+            return
+        }
+        if (!ensureP2PPeerTrusted(peer)) return
+        if (activeP2PTest != null) {
+            p2pStatus = "Тест P2P уже выполняется"
+            return
+        }
+        lifecycleScope.launch {
+            try {
+                p2pPeerEmail = peer
+                p2pResults = ""
+                p2pRemoteReport = ""
+                p2pStatus = "Обновляем сетевые параметры и запускаем P2P-порты..."
+                val sessionId = UUID.randomUUID().toString()
+                p2pUiSessionId = sessionId
+                p2pUiPeer = peer
+                p2pUiRole = "initiator"
+                p2pUiStage = "preparing"
+                p2pUiStatus = "Подготавливаем сетевые интерфейсы и P2P-сокеты"
+                p2pUiStartedAt = System.currentTimeMillis()
+                p2pUiTransport = ""
+                p2pUiRttMs = null
+                p2pUiPacketsSent = 0
+                p2pUiPacketsReceived = 0
+                p2pUiLostPackets = 0
+                p2pUiBytesSent = 0L
+                p2pUiBytesReceived = 0L
+                p2pUiSendBytesPerSecond = 0L
+                p2pUiReceiveBytesPerSecond = 0L
+                persistP2PUiState()
+                val snapshot = networkDiagnostics.refreshNow()
+                val candidates = p2pDiagnostics.startListeners(snapshot, sessionId, "initiator", diagnostics.installationId)
+                val localReport = snapshot.toReport() + "\n\n" + p2pDiagnostics.localSocketReport()
+                activeP2PTest = ActiveP2PTest(sessionId, peer, System.currentTimeMillis())
+                p2pDiagnostics.traceLifecycle(sessionId, "P2P_SESSION_BEGIN", "initiator", diagnostics.installationId, "started", snapshot.networkType)
+                logger.info("P2P_SESSION_BEGIN role=initiator session=${sessionId} peer=${peer} installation=${diagnostics.installationId} network=${snapshot.networkType}")
+                logger.info("P2P_LOCAL_REPORT_BEGIN session=${sessionId} source=initiator chars=${localReport.length}\n${localReport}\nP2P_LOCAL_REPORT_END session=${sessionId}")
+                logger.info("P2P_LOCAL_CANDIDATES session=${sessionId} candidates=${candidates.toJson()}")
+                val request = JSONObject()
+                    .put("kind", "request")
+                    .put("sessionId", sessionId)
+                    .put("createdAt", System.currentTimeMillis())
+                    .put("report", localReport)
+                    .put("candidates", candidates.toJson())
+                logger.info("P2P_REPORT_REQUEST_PREPARED session=${sessionId} peer=${peer} reportChars=${localReport.length} candidates=${candidates.toJson()}")
+                sendP2PEvent(peer, request.toString(), "p2p_report_request")
+                logger.info("P2P_REPORT_REQUEST_SENT session=${sessionId} peer=${peer}")
+                val wasFastPolling = repo.startFastPolling()
+                repo.recordFastPollInterval(5)
+                logger.info("FAST_POLL_STARTED reason=P2P_REQUEST session=${sessionId} reset=${wasFastPolling} durationSeconds=180 firstIntervalSeconds=5")
+                p2pUiStage = "waiting_peer"
+                p2pUiStatus = "Запрос отправлен. Часто проверяем Gmail и ожидаем ответ абонента."
+                persistP2PUiState()
+                restartAutoSyncLoop()
+                McSyncScheduler.scheduleNext(applicationContext, replace = true)
+                p2pStatus = "Запрос отправлен. Ожидаем автоматический ответ второго телефона..."
+                lifecycleScope.launch {
+                    // A request may take up to 5 minutes to reach the peer, and its
+                    // response has its own 5-minute freshness window. Keep the
+                    // matching initiator session alive for that full protocol window.
+                    delay(600_000L)
+                    if (activeP2PTest?.sessionId == sessionId) {
+                        activeP2PTest = null
+                        p2pStatus = "Истекло 10 минут ожидания ответного сетевого отчёта. Запустите тест повторно."
+                        logger.warn("P2P_TEST_TIMEOUT session=" + sessionId + " peer=" + peer + " reason=protocol_response_window_expired maxWaitMs=600000")
+                    }
+                }
+                logger.info("P2P_TEST_STARTED session=" + sessionId + " peer=" + peer + " candidates=" + candidates.toJson())
+            } catch (e: Exception) {
+                activeP2PTest = null
+                p2pUiStage = "failed"
+                p2pUiStatus = "Не удалось начать тест: " + (e.message ?: e.javaClass.simpleName)
+                p2pStatus = p2pUiStatus
+                logger.error("P2P_TEST_START_FAILED: " + e.javaClass.simpleName + ": " + e.message.orEmpty().take(240))
+            }
+        }
+    }
+
+    private fun disconnectP2P(peerEmail: String) {
+        val sessionId = p2pUiSessionId
+        val peer = peerEmail.trim().lowercase()
+        if (sessionId.isBlank() || !p2pUiPeer.equals(peer, true)) return
+        p2pUiStage = "disconnecting"
+        p2pUiStatus = "Завершаем P2P-сессию и уведомляем собеседника…"
+        persistP2PUiState()
+        logger.info("P2P_DISCONNECT_REQUESTED session=$sessionId peer=$peer source=local_icon")
+        lifecycleScope.launch {
+            try {
+                val payload = JSONObject().put("kind", "disconnect").put("sessionId", sessionId).put("createdAt", System.currentTimeMillis())
+                val directDisconnectSent = if (p2pDiagnostics.hasDirectDataChannel(sessionId)) {
+                    p2pDiagnostics.sendDirectDataFrame(
+                        "disconnect", UUID.randomUUID().toString(), payload.toString().toByteArray(Charsets.UTF_8)
+                    )
+                } else false
+                if (directDisconnectSent) {
+                    logger.info("P2P_DISCONNECT_COMMAND_SENT_OVER_DATA_CHANNEL session=" + sessionId + " peer=" + peer)
+                } else {
+                    sendP2PEvent(peer, payload.toString(), "p2p_disconnect")
+                    logger.info("P2P_DISCONNECT_COMMAND_SENT_OVER_GMAIL_SIGNALING session=" + sessionId + " peer=" + peer)
+                }
+                McP2PRuntime.cancelMonitor(sessionId)
+                p2pDiagnostics.clearDirectDataChannel(sessionId)
+                p2pDiagnostics.close()
+                pendingP2PHandshakes.remove(sessionId)
+                p2pPeerPath = null
+                activeP2PTest = null
+                p2pUiStage = "disconnected"
+                p2pUiStatus = "P2P-сессия завершена. Для нового соединения нажмите иконку ещё раз."
+                persistP2PUiState()
+                logger.info("P2P_SESSION_DISCONNECTED session=$sessionId peer=$peer local=true notificationSent=true")
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                McP2PRuntime.cancelMonitor(sessionId); p2pDiagnostics.clearDirectDataChannel(sessionId); p2pDiagnostics.close()
+                pendingP2PHandshakes.remove(sessionId); p2pPeerPath = null; activeP2PTest = null
+                p2pUiStage = "disconnected"
+                p2pUiStatus = "Локальный канал закрыт; уведомление собеседнику не отправлено: " + (e.message ?: e.javaClass.simpleName)
+                persistP2PUiState()
+                logger.warn("P2P_DISCONNECT_NOTIFY_FAILED session=$sessionId reason=${e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private suspend fun handleP2PDisconnect(parsed: McProtocol.Parsed) {
+        val payload = JSONObject(parsed.text)
+        val sessionId = payload.optString("sessionId")
+        require(payload.optString("kind") == "disconnect") { "Неверный тип P2P disconnect" }
+        require(sessionId.isNotBlank() && sessionId == p2pUiSessionId) { "P2P disconnect относится к другой сессии" }
+        require(parsed.sender.equals(p2pUiPeer, true)) { "P2P disconnect пришёл не от собеседника текущей сессии" }
+        McP2PRuntime.cancelMonitor(sessionId); p2pDiagnostics.clearDirectDataChannel(sessionId); p2pDiagnostics.close()
+        pendingP2PHandshakes.remove(sessionId); p2pPeerPath = null; activeP2PTest = null
+        p2pUiStage = "disconnected"
+        p2pUiStatus = "Собеседник завершил P2P-сессию. Нажмите иконку, чтобы подключиться снова."
+        persistP2PUiState()
+        logger.info("P2P_SESSION_DISCONNECTED session=$sessionId peer=${parsed.sender} local=false remote=true")
+    }
+
+    private fun rememberP2PRequest(sessionId: String): Boolean =
+        McP2PSessionStore(this).claimRequest(sessionId, "foreground")
+
+    private suspend fun handleP2PReportRequest(parsed: McProtocol.Parsed) {
+        val payload = JSONObject(parsed.text)
+        val sessionId = payload.optString("sessionId")
+        val createdAt = payload.optLong("createdAt", 0L)
+        require(payload.optString("kind") == "request") { "Неверный тип запроса сетевого отчёта" }
+        require(runCatching { UUID.fromString(sessionId) }.isSuccess) { "Некорректный ID P2P-сессии" }
+        require(createdAt > 0L && System.currentTimeMillis() - createdAt in 0L..300_000L) { "Запрос P2P устарел" }
+        require(!parsed.sender.equals(parsed.recipient, true)) { "Запрос не может быть адресован самому себе" }
+        require(parsed.recipient.equals(accountEmail.ifBlank { repo.myEmail() }, true)) { "Запрос адресован другому аккаунту" }
+        if (!rememberP2PRequest(sessionId)) {
+            logger.info("P2P_DUPLICATE_REQUEST_IGNORED session=" + sessionId)
+            return
+        }
+        val requestReport = payload.optString("report")
+        val requestCandidates = McP2PDiagnostics.Candidates.fromJson(payload.optJSONObject("candidates") ?: JSONObject())
+        logger.info("P2P_REMOTE_CANDIDATES session=$sessionId source=initiator candidates=$requestCandidates")
+        p2pDiagnostics.traceLifecycle(sessionId, "P2P_SESSION_BEGIN", "responder", diagnostics.installationId, "request_accepted", "requestAgeMs=" + (System.currentTimeMillis() - createdAt))
+        logger.info("P2P_SESSION_BEGIN role=responder session=${sessionId} peer=${parsed.sender} requestAgeMs=${System.currentTimeMillis() - createdAt} requestReportChars=${requestReport.length}")
+        logger.info("P2P_REMOTE_REPORT_BEGIN session=${sessionId} source=initiator chars=${requestReport.length}\n${requestReport}\nP2P_REMOTE_REPORT_END session=${sessionId}")
+        p2pPeerEmail = parsed.sender.trim().lowercase()
+        activeP2PTest = ActiveP2PTest(sessionId, parsed.sender, System.currentTimeMillis())
+        p2pUiSessionId = sessionId
+        p2pUiPeer = parsed.sender.trim().lowercase()
+        p2pUiRole = "responder"
+        p2pUiStage = "request_received"
+        p2pUiStatus = "Получен запрос от абонента. Подготавливаем ответ и сетевые кандидаты."
+        p2pUiStartedAt = System.currentTimeMillis()
+        persistP2PUiState()
+        p2pUiTransport = ""
+        p2pUiRttMs = null
+        p2pUiPacketsSent = 0
+        p2pUiPacketsReceived = 0
+        p2pUiLostPackets = 0
+        p2pStatus = "Получен запрос от " + parsed.sender + ". Формируем ответный сетевой отчёт..."
+        val snapshot = networkDiagnostics.refreshNow()
+        val candidates = p2pDiagnostics.startListeners(snapshot, sessionId, "responder", diagnostics.installationId)
+        val localReport = snapshot.toReport() + "\n\n" + p2pDiagnostics.localSocketReport()
+        logger.info("P2P_LOCAL_REPORT_BEGIN session=${sessionId} source=responder chars=${localReport.length}\n${localReport}\nP2P_LOCAL_REPORT_END session=${sessionId}")
+        logger.info("P2P_LOCAL_CANDIDATES session=${sessionId} candidates=${candidates.toJson()}")
+        val response = JSONObject()
+            .put("kind", "response")
+            .put("sessionId", sessionId)
+            .put("createdAt", System.currentTimeMillis())
+            .put("report", localReport)
+            .put("candidates", candidates.toJson())
+        logger.info("P2P_REPORT_RESPONSE_PREPARED session=${sessionId} peer=${parsed.sender} reportChars=${localReport.length} candidates=${candidates.toJson()}")
+        p2pUiStage = "responding"
+        p2pUiStatus = "Ответ отправляется. Запускаем встречные прямые UDP/TCP-пробы."
+        persistP2PUiState()
+        sendP2PEvent(parsed.sender, response.toString(), "p2p_report_response")
+        McP2PSessionStore(this).completeRequest(sessionId)
+        logger.info("P2P_REPORT_RESPONSE_SENT session=" + sessionId + " peer=" + parsed.sender + " candidates=" + candidates.toJson())
+
+        // The responder must punch from its already-advertised listener socket too.
+        // This overlaps the initiator's probes and opens both sides' NAT mappings.
+        p2pUiStage = "probing"
+        p2pUiStatus = "Ответ отправлен. Проверяем прямые UDP/TCP-кандидаты второго устройства."
+        persistP2PUiState()
+        val responderProbeStartedAt = System.currentTimeMillis()
+        logger.info("P2P_RESPONDER_PROBES_BEGIN session=" + sessionId + " candidates=" + requestCandidates.toJson())
+        val responderResults = p2pDiagnostics.testPeer(
+            sessionId, requestCandidates, "responder", diagnostics.installationId
+        )
+        responderResults.forEachIndexed { index, result ->
+            logger.info("P2P_RESPONDER_PROBE_RESULT session=" + sessionId + " index=" + (index + 1) +
+                " method=" + result.method + " endpoint=" + result.endpoint + " success=" + result.success +
+                " rttMs=" + (result.rttMs ?: -1) + " reason=" + result.reason)
+        }
+        logger.info("P2P_RESPONDER_PROBES_END session=" + sessionId + " count=" + responderResults.size +
+            " durationMs=" + (System.currentTimeMillis() - responderProbeStartedAt))
+        val responderSuccessful = responderResults.filter { it.success }
+        p2pStatus = if (responderSuccessful.isNotEmpty()) {
+            "Ответчик подтвердил прямой путь: " + responderSuccessful.joinToString { it.method }
+        } else {
+            "Отчёт отправлен. Ответчик не подтвердил входящий прямой путь."
+        }
+        logger.info("P2P_RESPONDER_TEST_FINISHED session=" + sessionId + " success=" +
+            responderSuccessful.size + "/" + responderResults.size + " result=" +
+            responderResults.joinToString("; ") { it.asLine() })
+        val udpSelected = responderSuccessful.firstOrNull { it.method.endsWith("/UDP") }
+        val selected = udpSelected ?: responderSuccessful.firstOrNull()
+        if (udpSelected != null) {
+            val endpoint = udpEndpointFor(udpSelected.method, requestCandidates)
+            if (endpoint != null) {
+                p2pPeerPath = P2PPeerPath(sessionId, parsed.sender.trim().lowercase(), endpoint, udpSelected.method)
+                val pinned = identity.trustedPeerPublicKey(parsed.sender)
+                    ?: throw IllegalStateException("Ключ инициатора не закреплён")
+                configureP2PDataChannel(sessionId, parsed.sender, endpoint, pinned)
+                logger.info("P2P_HANDSHAKE_UDP_RECEIVER_READY session=$sessionId peer=${parsed.sender} endpoint=$endpoint")
+            }
+        }
+        if (selected != null) {
+            p2pUiTransport = selected.method
+            p2pUiRttMs = selected.rttMs
+            p2pUiPacketsSent = selected.packetsSent
+            p2pUiPacketsReceived = selected.packetsAcked
+            p2pUiLostPackets = (selected.packetsSent - selected.packetsAcked).coerceAtLeast(0)
+            if (selected.method == "IPv4/UDP" || selected.method == "IPv6/UDP") {
+                launchP2PStabilityMonitor(sessionId, requestCandidates, selected.method, "responder")
+            } else {
+                p2pUiStage = "failed"
+                p2pUiStatus = "Прямой TCP-путь проверен, но защищённый P2P data-channel по TCP не реализован. Сессия не подключена."
+                logger.warn("P2P_TCP_PATH_NOT_PRODUCTION_CHANNEL session=" + sessionId + " peer=" + parsed.sender)
+                persistP2PUiState()
+                activeP2PTest = null
+            }
+        } else {
+            p2pUiStage = "failed"
+            p2pUiStatus = "Ответ отправлен, но прямой путь не подтверждён."
+            persistP2PUiState()
+            activeP2PTest = null
+        }
+    }
+
+    private suspend fun handleP2PReportResponse(parsed: McProtocol.Parsed) {
+        val active = activeP2PTest
+        if (active == null) {
+            logger.info("P2P_RESPONSE_IGNORED_NO_ACTIVE_SESSION messageId=" + parsed.messageId)
+            return
+        }
+        require(parsed.sender.equals(active.peerEmail, true)) { "Ответ пришёл не от выбранного собеседника" }
+        require(parsed.recipient.equals(accountEmail.ifBlank { repo.myEmail() }, true)) { "Ответ адресован другому аккаунту" }
+        val payload = JSONObject(parsed.text)
+        require(payload.optString("kind") == "response") { "Неверный тип ответного отчёта" }
+        require(payload.optString("sessionId") == active.sessionId) { "ID сессии в отчёте не совпадает с запросом" }
+        val createdAt = payload.optLong("createdAt", 0L)
+        require(createdAt > 0L && System.currentTimeMillis() - createdAt in 0L..300_000L) { "Ответный отчёт устарел" }
+        val responseStore = McP2PSessionStore(this)
+        if (!responseStore.claimResponse(active.sessionId, "foreground")) {
+            logger.info("P2P_DUPLICATE_RESPONSE_IGNORED session=" + active.sessionId + " messageId=" + parsed.messageId)
+            return
+        }
+        val peerCandidates = McP2PDiagnostics.Candidates.fromJson(payload.optJSONObject("candidates") ?: JSONObject())
+        val remoteReport = payload.optString("report")
+        p2pRemoteReport = remoteReport.take(12_000)
+        val peerHasCandidate =
+            (peerCandidates.ipv4.isNotBlank() && (peerCandidates.tcp4 > 0 || peerCandidates.udp4 > 0)) ||
+            (peerCandidates.ipv6.isNotBlank() && (peerCandidates.tcp6 > 0 || peerCandidates.udp6 > 0))
+        if (!peerHasCandidate) {
+            val reason = "В ответном отчёте нет подтверждённых публичных P2P-кандидатов"
+            logger.warn("P2P_PEER_NO_USABLE_CANDIDATES session=" + active.sessionId +
+                " peer=" + parsed.sender + " candidates=" + peerCandidates.toJson() + " reason=no_verified_public_endpoint")
+            p2pResults = reason
+            p2pStatus = "Отчёт второго телефона получен, но прямых кандидатов для проверки нет."
+            p2pUiStage = "failed"
+            p2pUiStatus = reason
+            persistP2PUiState()
+            p2pDiagnostics.traceLifecycle(active.sessionId, "P2P_SESSION_FAILED", "initiator",
+                diagnostics.installationId, "no_candidates", reason)
+            logger.warn("P2P_TEST_FINISHED session=" + active.sessionId + " success=0/0 reason=no_candidates")
+            responseStore.completeResponse(active.sessionId)
+            activeP2PTest = null
+            return
+        }
+        logger.info("P2P_REMOTE_REPORT_BEGIN session=${active.sessionId} source=responder chars=${remoteReport.length}\n${remoteReport}\nP2P_REMOTE_REPORT_END session=${active.sessionId}")
+        logger.info("P2P_REPORT_RESPONSE_VALIDATED session=" + active.sessionId + " peer=" + parsed.sender + " responseAgeMs=${System.currentTimeMillis() - createdAt} candidates=" + peerCandidates.toJson())
+        p2pUiStage = "probing"
+        p2pUiStatus = "Ответ абонента проверен. Проверяем прямые UDP/TCP-кандидаты."
+        persistP2PUiState()
+        p2pStatus = "Отчёт второго телефона получен и проверен. Выполняем прямые TCP/UDP-пробы..."
+        val probeStartedAt = System.currentTimeMillis()
+        logger.info("P2P_PROBES_BEGIN session=${active.sessionId} candidates=" + peerCandidates.toJson())
+        val results = p2pDiagnostics.testPeer(active.sessionId, peerCandidates, "initiator", diagnostics.installationId)
+        results.forEachIndexed { index, result ->
+            logger.info("P2P_PROBE_RESULT session=${active.sessionId} index=${index + 1} method=${result.method} endpoint=${result.endpoint} success=${result.success} rttMs=${result.rttMs ?: -1} reason=${result.reason}")
+        }
+        logger.info("P2P_PROBES_END session=${active.sessionId} count=${results.size} durationMs=${System.currentTimeMillis() - probeStartedAt}")
+        p2pResults = results.joinToString("\n") { it.asLine() }.ifBlank { "Нет кандидатов для прямой проверки" }
+        val successful = results.filter { it.success }
+        p2pStatus = if (successful.isNotEmpty()) {
+            "Прямое соединение подтверждено: " + successful.joinToString { it.method }
+        } else {
+            "Прямое соединение не подтверждено. Ни один проверенный кандидат не ответил."
+        }
+        logger.info("P2P_TEST_FINISHED session=" + active.sessionId + " success=" + successful.size + "/" + results.size + " totalDurationMs=${System.currentTimeMillis() - active.startedAt}; " + p2pResults)
+        responseStore.completeResponse(active.sessionId)
+        val udpSelected = successful.firstOrNull { it.method.endsWith("/UDP") }
+        val selected = udpSelected ?: successful.firstOrNull()
+        if (udpSelected != null) {
+            val endpoint = udpEndpointFor(udpSelected.method, peerCandidates)
+            if (endpoint != null) p2pPeerPath = P2PPeerPath(active.sessionId, active.peerEmail.trim().lowercase(), endpoint, udpSelected.method)
+        }
+        if (selected != null) {
+            p2pUiTransport = selected.method
+            p2pUiRttMs = selected.rttMs
+            p2pUiPacketsSent = selected.packetsSent
+            p2pUiPacketsReceived = selected.packetsAcked
+            p2pUiLostPackets = (selected.packetsSent - selected.packetsAcked).coerceAtLeast(0)
+            if (selected.method == "IPv4/UDP" || selected.method == "IPv6/UDP") {
+                launchP2PStabilityMonitor(active.sessionId, peerCandidates, selected.method, "initiator")
+                beginP2PHandshake(active.sessionId, active.peerEmail)
+            } else {
+                p2pUiStage = "failed"
+                p2pUiStatus = "Прямой TCP-путь проверен, но защищённый P2P data-channel по TCP не реализован. Сессия не подключена."
+                logger.warn("P2P_TCP_PATH_NOT_PRODUCTION_CHANNEL session=" + active.sessionId + " peer=" + active.peerEmail)
+                persistP2PUiState()
+                activeP2PTest = null
+            }
+        } else {
+            p2pUiStage = "failed"
+            p2pUiStatus = "Прямое соединение не подтверждено."
+            persistP2PUiState()
+            activeP2PTest = null
+        }
+    }
+
+    private fun launchP2PStabilityMonitor(
+        sessionId: String,
+        peerCandidates: McP2PDiagnostics.Candidates,
+        method: String,
+        role: String
+    ) {
+        p2pUiStage = "stability"
+        p2pUiStatus = "Прямой UDP-путь подтверждён. Проверяем 20 секунд; пакет раз в секунду. Защищённый канал устанавливается отдельно."
+        persistP2PUiState()
+        McP2PRuntime.launchMonitor(sessionId) {
+            try {
+                val stability = p2pDiagnostics.monitorUdpPeer(
+                    sessionId, peerCandidates, method, role, diagnostics.installationId
+                ) { sample ->
+                    runOnUiThread {
+                        if (p2pUiSessionId == sessionId) {
+                            p2pUiPacketsSent = sample.packetsSent
+                            p2pUiPacketsReceived = sample.packetsReceived
+                            p2pUiLostPackets = sample.lostPackets
+                            p2pUiRttMs = sample.lastRttMs
+                            p2pUiBytesSent = sample.bytesSent
+                            p2pUiBytesReceived = sample.bytesReceived
+                            p2pUiSendBytesPerSecond = sample.sendBytesPerSecond
+                            p2pUiReceiveBytesPerSecond = sample.receiveBytesPerSecond
+                            if (p2pUiStage == "stability") {
+                                p2pUiStatus = if (sample.connected) {
+                                    "UDP-путь отвечает. Проверка: " + (sample.elapsedMs / 1000L) + " / 20 секунд."
+                                } else {
+                                    "Нет ответа от абонента. Проверяем восстановление…"
+                                }
+                            }
+                            persistP2PUiState()
+                        }
+                    }
+                }
+                if (p2pUiSessionId == sessionId) {
+                    val channelReady = p2pDiagnostics.hasDirectDataChannel(sessionId)
+                    p2pUiStage = McP2PConnectionStatePolicy.stageAfterStability(p2pUiStage, channelReady)
+                    p2pUiStatus = when {
+                        channelReady -> "Аутентифицированный P2P-канал активен. Проверка завершена; потери: " +
+                            stability.packetLossPercent + "%. UDP listener оставлен активным."
+                        p2pUiStage == "handshaking" -> "UDP-путь проверен. Ожидается завершение аутентифицированного handshake; отправка пока заблокирована."
+                        p2pUiStage == "failed" -> "UDP-путь проверен, но зашифрованный data-channel отсутствует. Требуется переподключение."
+                        else -> p2pUiStatus
+                    }
+                    logger.info("P2P_STABILITY_MONITOR_COMPLETED session=" + sessionId +
+                        " packetsSent=" + stability.packetsSent + " packetsReceived=" + stability.packetsReceived +
+                        " lostPackets=" + stability.lostPackets + " dataChannelReady=" + channelReady +
+                        " resultingStage=" + p2pUiStage)
+                    persistP2PUiState()
+                }
+            } catch (e: CancellationException) {
+                logger.info("P2P_STABILITY_MONITOR_CANCELLED session=$sessionId reason=coroutine_cancelled")
+                throw e
+            } catch (e: Exception) {
+                if (p2pUiSessionId == sessionId && p2pUiStage !in setOf("disconnecting", "disconnected")) {
+                    p2pUiStage = "failed"
+                    p2pUiStatus = "Проверка устойчивости прервана: " + (e.message ?: e.javaClass.simpleName)
+                    persistP2PUiState()
+                }
+                logger.error("P2P_STABILITY_MONITOR_FAILED session=" + sessionId + " reason=" + e.javaClass.simpleName)
+            } finally {
+                if (activeP2PTest?.sessionId == sessionId) activeP2PTest = null
+            }
+        }
+    }
+
+    private fun persistP2PUiState() {
+        if (p2pUiSessionId.isBlank() || p2pUiPeer.isBlank()) return
+        runCatching {
+            McP2PSessionStore(this).saveMonitorState(
+                sessionId = p2pUiSessionId,
+                peerEmail = p2pUiPeer,
+                role = p2pUiRole,
+                stage = p2pUiStage,
+                statusText = p2pUiStatus,
+                startedAt = p2pUiStartedAt,
+                transport = p2pUiTransport,
+                rttMs = p2pUiRttMs,
+                packetsSent = p2pUiPacketsSent,
+                packetsReceived = p2pUiPacketsReceived,
+                lostPackets = p2pUiLostPackets,
+                bytesSent = p2pUiBytesSent,
+                bytesReceived = p2pUiBytesReceived,
+                sendBytesPerSecond = p2pUiSendBytesPerSecond,
+                receiveBytesPerSecond = p2pUiReceiveBytesPerSecond
+            )
+        }.onFailure { logger.warn("P2P_UI_STATE_PERSIST_FAILED: " + it.javaClass.simpleName) }
+    }
+
+    private fun restoreP2PUiState(peerEmail: String) {
+        if (peerEmail.isBlank()) return
+        val state = McP2PSessionStore(this).monitorState(peerEmail) ?: return
+        p2pUiSessionId = state.optString("sessionId")
+        p2pUiPeer = state.optString("peerEmail")
+        p2pUiRole = state.optString("role")
+        p2pUiStage = state.optString("stage", "idle")
+        p2pUiStatus = state.optString("status")
+        if (p2pUiStage in setOf("connected", "handshaking", "stability") &&
+            !p2pDiagnostics.hasDirectDataChannel(p2pUiSessionId)) {
+            p2pUiStage = "disconnected"
+            p2pUiStatus = "После перезапуска приложения прямой канал закрыт. Нажмите иконку для нового соединения."
+            logger.info("P2P_STALE_SESSION_CLEARED session=" + p2pUiSessionId + " reason=data_channel_not_restored")
+        }
+        p2pUiStartedAt = state.optLong("startedAt", 0L)
+        p2pUiTransport = state.optString("transport")
+        p2pUiRttMs = if (state.isNull("rttMs")) null else state.optLong("rttMs")
+        p2pUiPacketsSent = state.optInt("packetsSent", 0)
+        p2pUiPacketsReceived = state.optInt("packetsReceived", 0)
+        p2pUiLostPackets = state.optInt("lostPackets", 0)
+        p2pUiBytesSent = state.optLong("bytesSent", 0L)
+        p2pUiBytesReceived = state.optLong("bytesReceived", 0L)
+        p2pUiSendBytesPerSecond = state.optLong("sendBytesPerSecond", 0L)
+        p2pUiReceiveBytesPerSecond = state.optLong("receiveBytesPerSecond", 0L)
+        p2pStatus = p2pUiStatus
+        if (p2pUiRole == "initiator" && p2pUiStage == "waiting_peer") {
+            activeP2PTest = ActiveP2PTest(p2pUiSessionId, p2pUiPeer, p2pUiStartedAt)
+        }
+        logger.info("P2P_UI_STATE_RESTORED session=" + p2pUiSessionId + " peer=" + p2pUiPeer + " stage=" + p2pUiStage)
     }
 
     private val syncQueue = mutableListOf<Pair<String, MutableList<(String) -> Unit>>>()
@@ -511,10 +1378,6 @@ class MainActivity : ComponentActivity() {
 
     private suspend fun performSync(source: String, done: (String) -> Unit) {
         val t = token ?: run { done("Нет подключения Gmail"); return }
-        val fastPollInterval = repo.fastPollIntervalSeconds()
-        if (fastPollInterval != null) {
-            logger.info("FAST_POLL_CHECK source=FOREGROUND intervalSeconds=$fastPollInterval")
-        }
         val lockOwner = UUID.randomUUID().toString()
         var lockAcquired = false
         var lockHeartbeatJob: Job? = null
@@ -744,7 +1607,46 @@ class MainActivity : ComponentActivity() {
                         skipped++
                         continue
                     }
-                    logger.info("Криптографическая подпись подтверждена. MC messageId: ${parsed.messageId}")
+                    logger.info("Криптографическая подпись подтверждена. MC messageId: " + parsed.messageId)
+
+                    if (parsed.messageType in setOf("p2p_report_request", "p2p_report_response", "p2p_disconnect", "p2p_handshake_offer", "p2p_handshake_response")) {
+                        try {
+                            when (parsed.messageType) {
+                                "p2p_report_request" -> handleP2PReportRequest(parsed)
+                                "p2p_report_response" -> handleP2PReportResponse(parsed)
+                                "p2p_disconnect" -> handleP2PDisconnect(parsed)
+                                "p2p_handshake_offer" -> handleP2PHandshakeOffer(parsed)
+                                "p2p_handshake_response" -> handleP2PHandshakeResponse(parsed)
+                            }
+                        } catch (e: Exception) {
+                            val failedSessionId = runCatching { JSONObject(parsed.text).optString("sessionId") }.getOrDefault("")
+                            if (parsed.messageType == "p2p_report_request") {
+                                McP2PSessionStore(this).releaseRequest(failedSessionId)
+                                p2pDiagnostics.traceLifecycle(failedSessionId, "P2P_SESSION_FAILED", "responder", diagnostics.installationId, "request_failed", e.message)
+                            }
+                            if (parsed.messageType == "p2p_report_response") {
+                                McP2PSessionStore(this).releaseResponse(failedSessionId)
+                                p2pDiagnostics.traceLifecycle(failedSessionId, "P2P_SESSION_FAILED", "initiator", diagnostics.installationId, "response_failed", e.message)
+                            }
+                            logger.error("P2P_EVENT_REJECTED type=" + parsed.messageType + " id=" + parsed.messageId + ": " + e.javaClass.simpleName + ": " + e.message.orEmpty().take(220))
+                            if (parsed.messageType == "p2p_report_response" ||
+                                parsed.messageType == "p2p_handshake_offer" ||
+                                parsed.messageType == "p2p_handshake_response") {
+                                if (parsed.messageType == "p2p_handshake_response") pendingP2PHandshakes.remove(failedSessionId)
+                                p2pDiagnostics.clearDirectDataChannel(failedSessionId)
+                                activeP2PTest = null
+                                p2pUiStage = "failed"
+                                p2pUiStatus = "P2P handshake отклонён: " + (e.message ?: "ошибка проверки")
+                                persistP2PUiState()
+                                p2pStatus = p2pUiStatus
+                            }
+                        }
+                        labelIncomingOrAcceptDeletion(mail.id)?.let(repo::setMcLabelId)
+                        repo.markProcessed(mail.id)
+                        repo.removePendingHistoryIds(listOf(mail.id))
+                        skipped++
+                        continue
+                    }
 
                     val current = repo.chats().toMutableList()
                     val ownEmail = (accountEmail.ifBlank { repo.myEmail() }).trim().lowercase()
@@ -771,7 +1673,9 @@ class MainActivity : ComponentActivity() {
                         version = parsed.messageVersion,
                         deleted = parsed.messageType == "delete",
                         gmailId = mail.id,
-                        protocolMessageId = parsed.messageId
+                        protocolMessageId = parsed.messageId,
+                        transport = "gmail",
+                        senderPublicKey = parsed.senderPublicKey
                     )
                     var addIncomingCopy = index < 0
                     if (index >= 0) {
@@ -858,7 +1762,7 @@ class MainActivity : ComponentActivity() {
                 chats = repo.chats()
                 logger.info("Синхронизация завершена. History cursor сохранён; обработка повторных Gmail ID исключена")
                 if (acceptedReplies > 0 && repo.fastPollIntervalSeconds() != null) {
-                    logger.info("FAST_POLL_REPLY_RECEIVED source=FOREGROUND count=$acceptedReplies")
+                    logger.info("FAST_POLL_REPLY_RECEIVED source=FOREGROUND count=${acceptedReplies}")
                 }
                 if (accepted > 0) playIncomingSound()
                 logger.add("Проверка Gmail завершена. Получено: $accepted; пропущено: $skipped; всего проверено: ${incoming.size}")
@@ -886,6 +1790,8 @@ class MainActivity : ComponentActivity() {
             mutableStateOf(repo.lastChat().takeIf { saved -> saved.isNotBlank() && chats.any { it.email.equals(saved, true) } })
         }
         var settings by remember { mutableStateOf(false) }
+        var networkSettings by remember { mutableStateOf(false) }
+        val networkSnapshot by networkDiagnostics.state.collectAsState()
         var chatAppearanceSettings by remember { mutableStateOf(false) }
         var chatMetadataAlphaPercent by remember { mutableIntStateOf(repo.chatMetadataAlphaPercent()) }
         var chatMetadataFontSizeSp by remember { mutableIntStateOf(repo.chatMetadataFontSizeSp()) }
@@ -964,8 +1870,9 @@ class MainActivity : ComponentActivity() {
             getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
         }
         val refresh = authChanged
-        BackHandler(enabled = settings || logs || chatAppearanceSettings || selected != null) {
+        BackHandler(enabled = settings || logs || chatAppearanceSettings || networkSettings || selected != null) {
             when {
+                networkSettings -> { networkSettings = false; settings = true }
                 chatAppearanceSettings -> chatAppearanceSettings = false
                 logs -> logs = false
                 settings -> { applySyncSettings(); settings = false }
@@ -976,7 +1883,7 @@ class MainActivity : ComponentActivity() {
             Scaffold(
                 modifier = Modifier,
                 floatingActionButton = {
-                    if (!settings && !logs && !chatAppearanceSettings && selected == null) {
+                    if (!settings && !logs && !chatAppearanceSettings && !networkSettings && selected == null) {
                         FloatingActionButton(onClick = { showNew = true }, shape = CircleShape) {
                             Icon(Icons.Default.Add, contentDescription = "Новый чат")
                         }
@@ -1006,9 +1913,10 @@ class MainActivity : ComponentActivity() {
                     }
                 },
                 topBar = {
+                Column {
                 TopAppBar(title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (!logs && !settings && !chatAppearanceSettings) {
+                        if (!logs && !settings && !chatAppearanceSettings && !networkSettings) {
                             if (selectedChat != null) {
                                 HeaderAvatar(
                                     selectedChat.avatarUrl,
@@ -1028,6 +1936,7 @@ class MainActivity : ComponentActivity() {
                             Text(
                                 when {
                                     logs -> "Логирование"
+                                    networkSettings -> "Сетевые параметры"
                                     chatAppearanceSettings -> "Настройка чата"
                                     settings -> "Настройки"
                                     authResolving -> "Подключение..."
@@ -1053,8 +1962,9 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }, navigationIcon = {
-                    if (selected != null || settings || logs || chatAppearanceSettings) IconButton(onClick = {
+                    if (selected != null || settings || logs || chatAppearanceSettings || networkSettings) IconButton(onClick = {
                         when {
+                            networkSettings -> { networkSettings = false; settings = true }
                             chatAppearanceSettings -> chatAppearanceSettings = false
                                         logs -> logs = false
                             settings -> { applySyncSettings(); settings = false }
@@ -1062,15 +1972,29 @@ class MainActivity : ComponentActivity() {
                         }
                     }) { Icon(Icons.Default.ArrowBack, "Назад") }
                 }, actions = {
-                    if (!settings && !logs && !chatAppearanceSettings && selected == null) {
+                    if (!settings && !logs && !chatAppearanceSettings && !networkSettings && selected == null) {
                         IconButton(onClick = { settings = true }) { Icon(Icons.Default.Settings, "Настройки") }
-                    } else if (!settings && !logs && selectedChat != null) {
+                    } else if (!settings && !logs && !networkSettings && selectedChat != null) {
                         IconButton(onClick = {
                             contactName = if (selectedChat.nameManuallySet) selectedChat.title else selectedChat.senderName.orEmpty()
                             editContactProfile = true
                         }) { Icon(Icons.Default.Edit, "Профиль собеседника") }
                     }
                 }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Navy))
+                if (!logs && !settings && !chatAppearanceSettings && !networkSettings &&
+                    selectedChat != null && p2pUiSessionId.isNotBlank() &&
+                    p2pUiPeer.equals(selectedChat.email, true)
+                ) {
+                    P2PMonitorCard(
+                        sessionId = p2pUiSessionId, stage = p2pUiStage, status = p2pUiStatus,
+                        startedAt = p2pUiStartedAt, transport = p2pUiTransport, rttMs = p2pUiRttMs,
+                        packetsSent = p2pUiPacketsSent, packetsReceived = p2pUiPacketsReceived,
+                        lostPackets = p2pUiLostPackets, bytesSent = p2pUiBytesSent, bytesReceived = p2pUiBytesReceived,
+                        sendBytesPerSecond = p2pUiSendBytesPerSecond, receiveBytesPerSecond = p2pUiReceiveBytesPerSecond,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+                }
             }) { padding ->
                 when {
                     authResolving -> Box(Modifier.padding(padding).fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1155,6 +2079,16 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                    networkSettings -> NetworkDiagnosticsScreen(
+                        networkSnapshot,
+                        Modifier.padding(padding).fillMaxSize(),
+                        peerEmail = p2pPeerEmail,
+                        p2pStatus = p2pStatus,
+                        p2pResults = p2pResults,
+                        remoteReport = p2pRemoteReport,
+                        onPeerEmailChange = { p2pPeerEmail = it },
+                        onStartP2P = { startP2PTest(it) }
+                    )
                     chatAppearanceSettings -> Column(
                         Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1231,6 +2165,15 @@ class MainActivity : ComponentActivity() {
                                     OutlinedButton(onClick = { chatAppearanceSettings = true }, modifier = Modifier.fillMaxWidth()) {
                                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                             Text("Настройка чата")
+                                            Spacer(Modifier.weight(1f))
+                                            Icon(Icons.Default.ArrowBack, contentDescription = null, modifier = Modifier.graphicsLayer(rotationZ = 180f))
+                                        }
+                                    }
+                                    OutlinedButton(onClick = { settings = false; networkSettings = true }, modifier = Modifier.fillMaxWidth()) {
+                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(Icons.Default.SettingsEthernet, contentDescription = null)
+                                            Spacer(Modifier.width(10.dp))
+                                            Text("Сетевые параметры")
                                             Spacer(Modifier.weight(1f))
                                             Icon(Icons.Default.ArrowBack, contentDescription = null, modifier = Modifier.graphicsLayer(rotationZ = 180f))
                                         }
@@ -1391,6 +2334,21 @@ class MainActivity : ComponentActivity() {
                             chatCardAlphaPercent = chatCardAlphaPercent,
                             chatMessageFontSizeSp = chatMessageFontSizeSp,
                             onRefresh = { syncNow(source = "жест обновления переписки") },
+                            onNetworkReport = { networkDiagnostics.report() },
+                            p2pSessionId = if (p2pUiPeer.equals(email, true)) p2pUiSessionId else "",
+                            p2pStage = p2pUiStage,
+                            p2pMonitorStatus = p2pUiStatus,
+                            p2pStartedAt = p2pUiStartedAt,
+                            p2pTransport = p2pUiTransport,
+                            p2pRttMs = p2pUiRttMs,
+                            p2pPacketsSent = p2pUiPacketsSent,
+                            p2pPacketsReceived = p2pUiPacketsReceived,
+                            p2pLostPackets = p2pUiLostPackets,
+                            p2pBytesSent = p2pUiBytesSent,
+                            p2pBytesReceived = p2pUiBytesReceived,
+                            p2pSendBytesPerSecond = p2pUiSendBytesPerSecond,
+                            p2pReceiveBytesPerSecond = p2pUiReceiveBytesPerSecond,
+                            onStartP2P = { startP2PTest(it) },
                             onSend = { body, editing ->
                                 val outgoing = if (editing == null) {
                                     McMessage(
@@ -1427,12 +2385,13 @@ class MainActivity : ComponentActivity() {
                                         if (currentChat.email.equals(email, true)) currentChat.copy(
                                             messages = currentChat.messages.map { item ->
                                                 if (item.id == outgoing.id && item.version == outgoing.version)
-                                                    persistedFailure ?: item.copy(state = if (error == null) DeliveryState.SENT_TO_GMAIL else DeliveryState.FAILED)
+                                                    if (error == null && item.transport == "p2p" && item.state == DeliveryState.DELIVERED) item
+                                                    else persistedFailure ?: item.copy(state = if (error == null) DeliveryState.SENT_TO_GMAIL else DeliveryState.FAILED, transport = if (error == null) "gmail" else item.transport)
                                                 else item
                                             }
                                         ) else currentChat
                                     }
-                                    repo.save(chats); status = error ?: "Принято Gmail"; authChanged++
+                                    repo.save(chats); status = error ?: if (outgoing.transport == "p2p") "Доставлено P2P" else "Принято Gmail"; authChanged++
                                 }
                             },
                             onDeleteMessage = { target ->
@@ -1462,7 +2421,7 @@ class MainActivity : ComponentActivity() {
                                         if (currentChat.email.equals(email, true)) currentChat.copy(
                                             messages = currentChat.messages.map { item ->
                                                 if (item.id == deleted.id && item.version == deleted.version)
-                                                    persistedFailure ?: item.copy(state = if (error == null) DeliveryState.SENT_TO_GMAIL else DeliveryState.FAILED)
+                                                    persistedFailure ?: item.copy(state = if (error == null) DeliveryState.SENT_TO_GMAIL else DeliveryState.FAILED, transport = if (error == null) "gmail" else item.transport)
                                                 else item
                                             }
                                         ) else currentChat
@@ -1734,6 +2693,47 @@ class MainActivity : ComponentActivity() {
                 dismissButton = { TextButton(onClick = { editContactProfile = false }) { Text("Отмена") } }
             )
         }
+        pendingPeerTrust?.let { pending ->
+            val isRotation = pending.previousPublicKey != null
+            AlertDialog(
+                onDismissRequest = { pendingPeerTrust = null },
+                title = { Text(if (isRotation) "Ключ собеседника изменился" else "Подтвердить ключ собеседника") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(pending.peerEmail, fontWeight = FontWeight.SemiBold)
+                        if (isRotation) {
+                            Text("Текущий fingerprint:")
+                            Text(McPeerTrustPolicy.fingerprint(pending.previousPublicKey!!), fontWeight = FontWeight.Bold)
+                        }
+                        Text("Полученный fingerprint:")
+                        Text(McPeerTrustPolicy.fingerprint(pending.publicKey), fontWeight = FontWeight.Bold)
+                        Text(
+                            if (isRotation)
+                                "Смена ключа может означать переустановку приложения или подмену личности. Сверьте новый fingerprint с собеседником по независимому каналу. Не подтверждайте его только на основании письма."
+                            else
+                                "Первое подключение P2P требует проверки личности. Сверьте fingerprint с собеседником по независимому каналу. Подпись письма сама по себе не доказывает, что ключ принадлежит этому адресу."
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val saved = identity.pinPeerPublicKey(
+                            pending.peerEmail, pending.publicKey, pending.previousPublicKey
+                        )
+                        pendingPeerTrust = null
+                        if (saved) {
+                            logger.info("P2P_PEER_KEY_PINNED peer=${pending.peerEmail} fingerprint=${McPeerTrustPolicy.fingerprint(pending.publicKey)} rotation=$isRotation")
+                            startP2PTest(pending.peerEmail)
+                        } else {
+                            p2pStatus = "Не удалось закрепить ключ. Ключ мог измениться повторно; повторите проверку."
+                        }
+                    }) { Text(if (isRotation) "Подтвердить замену" else "Доверять ключу") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingPeerTrust = null }) { Text("Отмена") }
+                }
+            )
+        }
         updateNotice?.let { available ->
             AlertDialog(
                 onDismissRequest = { updateNotice = null },
@@ -1782,6 +2782,375 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+
+    @Composable
+    private fun NetworkDiagnosticsScreen(
+        snapshot: McNetworkSnapshot,
+        modifier: Modifier = Modifier,
+        peerEmail: String,
+        p2pStatus: String,
+        p2pResults: String,
+        remoteReport: String,
+        onPeerEmailChange: (String) -> Unit,
+        onStartP2P: (String) -> Unit
+    ) {
+        var deviceDetails by remember { mutableStateOf(false) }
+        var connectionDetails by remember { mutableStateOf(false) }
+        var ipDetails by remember { mutableStateOf(false) }
+        var probeDetails by remember { mutableStateOf(false) }
+        var reportDetails by remember { mutableStateOf(false) }
+        val statusLower = p2pStatus.lowercase(Locale.ROOT)
+        val waiting = activeP2PTest != null
+        val reportReceived = remoteReport.isNotBlank()
+        val probesDone = p2pResults.isNotBlank()
+        val connected = statusLower.contains("прямое соединение подтверждено") && !statusLower.contains("не подтверждено")
+        val failed = !waiting && (statusLower.contains("не удалось") || statusLower.contains("истекло") || statusLower.contains("не подтверждено"))
+        val accent = when { connected -> Color(0xFF35C98A); failed -> Color(0xFFFF7272); waiting -> Color(0xFFFFC45C); else -> Color(0xFF65A9F5) }
+        val updated = if (snapshot.updatedAt > 0) java.text.SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(snapshot.updatedAt)) else "—"
+
+        Column(
+            modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Live network overview
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF17283B)),
+                shape = RoundedCornerShape(22.dp)
+            ) {
+                Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("СЕТЬ MC", color = Color(0xFF9FB5CA), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                            Text(snapshot.networkType.ifBlank { "Сеть определяется" }, color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                            Text("Обновлено: $updated", color = Color(0xFFB7C7D6), fontSize = 12.sp)
+                        }
+                        if (snapshot.checking) CircularProgressIndicator(Modifier.size(24.dp), color = Color(0xFF65A9F5), strokeWidth = 2.dp)
+                        else Surface(color = Color(0xFF24445F), shape = CircleShape) {
+                            Text("LIVE", Modifier.padding(horizontal = 11.dp, vertical = 6.dp), color = Color(0xFFB9DCFF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                        NetworkMetric("ИНТЕРНЕТ", snapshot.internet, Modifier.weight(1f))
+                        NetworkMetric("VPN", snapshot.vpn, Modifier.weight(1f))
+                    }
+                    Text("Параметры обновляются автоматически — экран перезапускать не нужно.", color = Color(0xFFB7C7D6), fontSize = 12.sp)
+                }
+            }
+
+            Text("P2P СОЕДИНЕНИЕ", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.2.sp)
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(20.dp)
+            ) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                when { connected -> "Прямой путь найден"; failed -> "Проверка завершена"; waiting -> "Проверяем устройства"; reportReceived -> "Отчёт второго телефона получен"; else -> "Готово к проверке" },
+                                fontSize = 19.sp, fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                when { connected -> "Есть подтверждённый ответ по прямому каналу"; failed -> "Посмотрите причину ниже и попробуйте ещё раз"; waiting -> "Ожидаем обмен отчётами и проверяем кандидаты"; reportReceived -> "Можно посмотреть параметры второго устройства"; else -> "Нужен адрес MC второго телефона" },
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp
+                            )
+                        }
+                        Surface(color = accent.copy(alpha = 0.15f), shape = CircleShape) {
+                            Text(when { connected -> "OK"; failed -> "!"; waiting -> "…"; reportReceived -> "2/2"; else -> "—" },
+                                Modifier.padding(horizontal = 13.dp, vertical = 8.dp), color = accent, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        NetworkMetric("ЭТОТ ТЕЛЕФОН", snapshot.deviceModel.ifBlank { "Устройство" }, Modifier.weight(1f))
+                        NetworkMetric("ВТОРОЙ ТЕЛЕФОН", if (reportReceived) "Отчёт получен" else "Ожидает ответа", Modifier.weight(1f))
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                        NetworkStage("1", "Запрос отправлен", waiting || reportReceived || probesDone || connected || failed)
+                        NetworkStage("2", "Ответный отчёт получен", reportReceived)
+                        NetworkStage("3", "Прямые TCP / UDP-пробы", probesDone)
+                        NetworkStage("4", "Прямая связь подтверждена", connected)
+                    }
+                    OutlinedTextField(
+                        value = peerEmail,
+                        onValueChange = onPeerEmailChange,
+                        label = { Text("Gmail второго телефона") },
+                        placeholder = { Text("name@gmail.com") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    Button(
+                        onClick = { onStartP2P(peerEmail) },
+                        enabled = token != null && peerEmail.contains("@") && !waiting,
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        shape = RoundedCornerShape(15.dp)
+                    ) {
+                        if (waiting) {
+                            CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text("Выполняется проверка…")
+                        } else Text(if (probesDone || reportReceived || failed || connected) "Повторить проверку P2P" else "Проверить P2P")
+                    }
+                    Text(p2pStatus, color = if (failed) Color(0xFFFF7272) else MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    if (p2pResults.isNotBlank()) {
+                        HorizontalDivider()
+                        Text("РЕЗУЛЬТАТЫ ПРОБ", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.sp)
+                        p2pResults.lines().forEach { line ->
+                            if (line.isNotBlank()) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                                    val ok = line.contains("success=true", true) || line.contains("успеш", true) || line.contains("доступ", true)
+                                    Text(if (ok) "●" else "○", color = if (ok) Color(0xFF35C98A) else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(end = 9.dp, top = 1.dp))
+                                    Text(line, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Text("СЕТЬ ЭТОГО ТЕЛЕФОНА", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.2.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                NetworkMetric("ЛОКАЛЬНЫЙ IPv4", snapshot.localIpv4, Modifier.weight(1f))
+                NetworkMetric("ПУБЛИЧНЫЙ IPv4", snapshot.publicIpv4, Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                NetworkMetric("ЛОКАЛЬНЫЙ IPv6", snapshot.localIpv6, Modifier.weight(1f))
+                NetworkMetric("ПУБЛИЧНЫЙ IPv6", snapshot.publicIpv6, Modifier.weight(1f))
+            }
+
+            NetworkExpandable("IP и интерфейсы", ipDetails, { ipDetails = it }) {
+                NetworkRow("Локальный IPv4", snapshot.localIpv4)
+                NetworkRow("Локальный IPv6", snapshot.localIpv6)
+                NetworkRow("Публичный IPv4", snapshot.publicIpv4)
+                NetworkRow("Публичный IPv6", snapshot.publicIpv6)
+                NetworkRow("Интерфейс", snapshot.interfaceName)
+                NetworkRow("MTU", snapshot.mtu)
+                NetworkRow("Маршруты / шлюз", snapshot.routes)
+            }
+            NetworkExpandable("Проверки сети и NAT", probeDetails, { probeDetails = it }) {
+                NetworkRow("TCP/443", snapshot.tcp443)
+                NetworkRow("UDP", snapshot.udp)
+                NetworkRow("STUN endpoint", snapshot.stunEndpoint)
+                NetworkRow("Результаты STUN-серверов", snapshot.stunDetails)
+                NetworkRow("RTT до STUN", snapshot.rttMs)
+                NetworkRow("NAT / CGNAT", snapshot.nat)
+                NetworkRow("P2P-кандидаты", snapshot.p2pCandidates)
+                NetworkRow("Ограничения", snapshot.restrictions)
+            }
+            NetworkExpandable("Подключение и маршрутизация", connectionDetails, { connectionDetails = it }) {
+                NetworkRow("Тип сети", snapshot.networkType)
+                NetworkRow("Интернет", snapshot.internet)
+                NetworkRow("Уровень сигнала", snapshot.signalStrength)
+                NetworkRow("Скорость вниз (оценка Android)", snapshot.downstreamBandwidth)
+                NetworkRow("Скорость вверх (оценка Android)", snapshot.upstreamBandwidth)
+                NetworkRow("Тарифицируемая сеть", snapshot.metered)
+                NetworkRow("VPN", snapshot.vpn)
+                NetworkRow("Прокси", snapshot.proxy)
+                NetworkRow("DNS-серверы", snapshot.dnsServers)
+            }
+            NetworkExpandable("Устройство и версия MC", deviceDetails, { deviceDetails = it }) {
+                NetworkRow("Модель", snapshot.deviceModel)
+                NetworkRow("Android", snapshot.androidVersion)
+                NetworkRow("Версия MC", snapshot.appVersion)
+                NetworkRow("Время снимка", updated)
+            }
+            if (remoteReport.isNotBlank()) {
+                NetworkExpandable("Полный отчёт второго телефона", reportDetails, { reportDetails = it }) {
+                    Text(remoteReport, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Text(
+                "Важно: STUN подтверждает исходящий UDP и внешний endpoint, но сам по себе не доказывает доступность входящего соединения. P2P считается успешным только после реального ответа второго телефона. Фоновый автоответ может задерживаться ограничениями Android.",
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+
+    @Composable
+    private fun NetworkMetric(label: String, value: String, modifier: Modifier = Modifier) {
+        Surface(modifier, color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f), shape = RoundedCornerShape(14.dp)) {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(label, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 0.5.sp)
+                Text(value.ifBlank { "Не определено" }, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+
+    @Composable
+    private fun NetworkStage(number: String, title: String, done: Boolean) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Surface(color = if (done) Color(0xFF35C98A).copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant, shape = CircleShape) {
+                Text(if (done) "✓" else number, Modifier.padding(horizontal = 9.dp, vertical = 5.dp), color = if (done) Color(0xFF35C98A) else MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+            Text(title, Modifier.padding(start = 10.dp).weight(1f), fontSize = 13.sp, color = if (done) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if (done) "Готово" else "Ожидание", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+
+    @Composable
+    private fun NetworkExpandable(title: String, expanded: Boolean, onExpandedChange: (Boolean) -> Unit, content: @Composable ColumnScope.() -> Unit) {
+        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+            Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Row(Modifier.fillMaxWidth().clickable { onExpandedChange(!expanded) }, verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Text(if (expanded) "Свернуть  −" else "Подробнее  +", color = Blue, fontSize = 12.sp)
+                }
+                if (expanded) content()
+            }
+        }
+    }
+
+    @Composable
+    private fun NetworkGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Text(title, fontWeight = FontWeight.Bold)
+                content()
+            }
+        }
+    }
+
+    @Composable
+    private fun NetworkRow(label: String, value: String) {
+        Column(Modifier.fillMaxWidth()) {
+            Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(value, fontSize = 14.sp)
+        }
+    }
+
+    @Composable
+    private fun P2PMonitorCard(
+        sessionId: String, stage: String, status: String, startedAt: Long,
+        transport: String, rttMs: Long?, packetsSent: Int, packetsReceived: Int,
+        lostPackets: Int, bytesSent: Long, bytesReceived: Long,
+        sendBytesPerSecond: Long, receiveBytesPerSecond: Long, modifier: Modifier = Modifier
+    ) {
+        var collapsed by remember(sessionId) { mutableStateOf(true) }
+        val active = stage in setOf("preparing", "waiting_peer", "request_received", "responding", "probing", "handshaking", "stability")
+        val connected = stage == "connected"
+        val failed = stage in setOf("failed", "disconnected")
+        val accent = if (connected) Color(0xFF35C98A) else if (failed) Color(0xFFFF7272) else Color(0xFF65A9F5)
+        val stripColor = if (connected) Color(0xFF168447) else if (failed) Color(0xFF9B3030) else Color(0xFF285F9B)
+        val now by produceState(System.currentTimeMillis(), sessionId, stage) {
+            while (stage !in setOf("failed", "disconnected")) { value = System.currentTimeMillis(); delay(1_000L) }
+        }
+        val seconds = ((now - startedAt).coerceAtLeast(0L) / 1000L)
+        val timer = "%02d:%02d:%02d".format(Locale.US, seconds / 3600, (seconds / 60) % 60, seconds % 60)
+        val label = when (stage) {
+            "preparing" -> "Подготовка устройств"
+            "waiting_peer" -> "Ожидаем абонента"
+            "request_received" -> "Входящий запрос"
+            "responding" -> "Отправляем ответ"
+            "probing" -> "Проверяем прямые маршруты"
+            "handshaking" -> "Проверяем Ed25519 handshake"
+            "stability" -> "Проверка устойчивости"
+            "connected" -> "Прямое соединение установлено"
+            "disconnecting" -> "Завершаем сессию"
+            "disconnected" -> "Соединение разорвано"
+            "failed" -> "Соединение не установлено"
+            else -> "P2P"
+        }
+        if (collapsed) {
+            Surface(
+                modifier = modifier.fillMaxWidth().clickable { collapsed = false },
+                color = stripColor,
+                shape = RoundedCornerShape(7.dp)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 29.dp).padding(horizontal = 11.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.SettingsEthernet, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        when {
+                            connected -> "P2P: прямое соединение установлено"
+                            failed -> "P2P: ${label.lowercase(Locale.ROOT)}"
+                            else -> "P2P: ${label.lowercase(Locale.ROOT)}"
+                        },
+                        color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
+                    )
+                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Раскрыть монитор P2P", tint = Color.White, modifier = Modifier.size(18.dp))
+                }
+            }
+        } else {
+            Card(
+                modifier = modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF132B3C))
+            ) {
+                Column(Modifier.fillMaxWidth().padding(11.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Surface(color = accent.copy(alpha = 0.16f), shape = CircleShape, modifier = Modifier.size(32.dp)) {
+                            Box(contentAlignment = Alignment.Center) { Icon(Icons.Default.SettingsEthernet, null, tint = accent) }
+                        }
+                        Spacer(Modifier.width(9.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("P2P · ПРЯМОЕ СОЕДИНЕНИЕ", color = Color(0xFFB9CDDE), fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                            Text(label, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Surface(color = accent.copy(alpha = 0.16f), shape = RoundedCornerShape(20.dp)) {
+                            Text(if (connected) "УСТАНОВЛЕНО" else if (failed) "ОШИБКА" else "В ПРОЦЕССЕ",
+                                Modifier.padding(horizontal = 8.dp, vertical = 4.dp), color = accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        }
+                        IconButton(onClick = { collapsed = true }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Свернуть монитор P2P", tint = Color(0xFFD4E0E9))
+                        }
+                    }
+                    if (active) LinearProgressIndicator(Modifier.fillMaxWidth(), color = accent, trackColor = Color(0xFF294253))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("ВРЕМЯ СЕССИИ", color = Color(0xFF8FA7B9), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                            Text(timer, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text("ТРАНСПОРТ", color = Color(0xFF8FA7B9), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                            Text(transport.ifBlank { "Определяется" }, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    Text(status.ifBlank { "Ожидаем сетевые события…" }, color = Color(0xFFD4E0E9), fontSize = 12.sp, lineHeight = 16.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        P2PMetric("RTT", if (rttMs == null) "—" else rttMs.toString() + " мс")
+                        P2PMetric("ПАКЕТЫ ↑", packetsSent.toString())
+                        P2PMetric("ПАКЕТЫ ↓", packetsReceived.toString())
+                        P2PMetric("ПОТЕРИ", lostPackets.toString())
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        P2PMetric("СКОРОСТЬ ↑", formatP2PRate(sendBytesPerSecond))
+                        P2PMetric("СКОРОСТЬ ↓", formatP2PRate(receiveBytesPerSecond))
+                        P2PMetric("ТРАФИК ↑", formatP2PBytes(bytesSent))
+                        P2PMetric("ТРАФИК ↓", formatP2PBytes(bytesReceived))
+                    }
+                    Text("Скорость и объём — диагностические UDP-пакеты, не пользовательские сообщения.", color = Color(0xFF91A9BA), fontSize = 9.sp)
+                    Text("ID " + sessionId.take(8), color = Color(0xFF8299AA), fontSize = 9.sp)
+                }
+            }
+        }
+    }
+
+    private fun formatP2PBytes(bytes: Long): String = when {
+        bytes >= 1024L * 1024L -> String.format(Locale.US, "%.2f МБ", bytes / (1024.0 * 1024.0))
+        bytes >= 1024L -> String.format(Locale.US, "%.1f КБ", bytes / 1024.0)
+        else -> "$bytes Б"
+    }
+
+    private fun formatP2PRate(bytesPerSecond: Long): String = when {
+        bytesPerSecond >= 1024L * 1024L -> String.format(Locale.US, "%.1f МБ/с", bytesPerSecond / (1024.0 * 1024.0))
+        bytesPerSecond >= 1024L -> String.format(Locale.US, "%.1f КБ/с", bytesPerSecond / 1024.0)
+        else -> "$bytesPerSecond Б/с"
+    }
+
+    @Composable
+    private fun RowScope.P2PMetric(label: String, value: String) {
+        Column(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(Color(0xFF1D394B)).padding(7.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, color = Color(0xFF91A9BA), fontSize = 8.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            Text(value, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        }
+    }
+
     @Composable private fun Conversation(
         chat: McChat,
         modifier: Modifier,
@@ -1791,11 +3160,25 @@ class MainActivity : ComponentActivity() {
         chatCardAlphaPercent: Int,
         chatMessageFontSizeSp: Int,
         onRefresh: () -> Unit,
+        onNetworkReport: () -> String,
+        p2pSessionId: String,
+        p2pStage: String,
+        p2pMonitorStatus: String,
+        p2pStartedAt: Long,
+        p2pTransport: String,
+        p2pRttMs: Long?,
+        p2pPacketsSent: Int,
+        p2pPacketsReceived: Int,
+        p2pLostPackets: Int,
+        p2pBytesSent: Long,
+        p2pBytesReceived: Long,
+        p2pSendBytesPerSecond: Long,
+        p2pReceiveBytesPerSecond: Long,
+        onStartP2P: (String) -> Unit,
         onSend: (String, McMessage?) -> Unit,
         onDeleteMessage: (McMessage) -> Unit
     ) {
         var draft by remember(chat.email) { mutableStateOf(TextFieldValue("")) }
-        var emojiKeyboardRequested by remember(chat.email) { mutableStateOf(false) }
         var editingMessage by remember(chat.email) { mutableStateOf<McMessage?>(null) }
         var actionMessage by remember(chat.email) { mutableStateOf<McMessage?>(null) }
         var actionMenuPosition by remember(chat.email) { mutableStateOf(IntOffset.Zero) }
@@ -1960,6 +3343,13 @@ class MainActivity : ComponentActivity() {
                                         if (message.version > 1L) {
                                             Text("изменено   ", fontSize = chatMetadataFontSizeSp.sp, color = dateTimeColor, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
                                         }
+                                        if (message.transport == "p2p" || message.transport == "gmail") {
+                                            Text(
+                                                message.transport.uppercase(Locale.ROOT) + "  ",
+                                                fontSize = chatMetadataFontSizeSp.sp,
+                                                color = dateTimeColor
+                                            )
+                                        }
                                         Text(
                                             ChatAppearanceSettingsPolicy.formatTimestamp(
                                                 message.timestamp * 1000L,
@@ -2036,19 +3426,13 @@ class MainActivity : ComponentActivity() {
                 shape = RoundedCornerShape(26.dp)
             ) {
                 Row(Modifier.padding(start = 5.dp, end = 5.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = {
-                            // Android exposes no public API for forcing an arbitrary IME into its emoji sub-layout.
-                            // Keep the text field active and request the system IME; the icon reflects the requested mode.
-                            emojiKeyboardRequested = !emojiKeyboardRequested
-                            messageInputFocusRequester.requestFocus()
-                            keyboardController?.show()
-                        }
-                    ) {
+                    val p2pConnected = p2pStage in setOf("stability", "connected")
+                    val p2pBusy = p2pStage in setOf("preparing", "waiting_peer", "request_received", "responding", "probing", "handshaking", "disconnecting")
+                    IconButton(onClick = { onStartP2P(chat.email) }, enabled = !p2pBusy || p2pConnected) {
                         Icon(
-                            imageVector = if (emojiKeyboardRequested) Icons.Filled.Keyboard else Icons.Filled.EmojiEmotions,
-                            contentDescription = if (emojiKeyboardRequested) "Обычная клавиатура" else "Эмодзи",
-                            tint = Color(0xFFB8C6D3)
+                            if (p2pConnected) Icons.Default.Link else Icons.Default.LinkOff,
+                            contentDescription = if (p2pConnected) "Разорвать P2P-сессию" else "Установить P2P-соединение",
+                            tint = when { p2pBusy && !p2pConnected -> Color(0xFF65A9F5); p2pConnected -> Color(0xFF35C98A); else -> Color(0xFFB8C6D3) }
                         )
                     }
                     BasicTextField(
@@ -2162,22 +3546,19 @@ class MainActivity : ComponentActivity() {
             while (isActive && appForeground) {
                 val now = System.currentTimeMillis()
                 val fastInterval = repo.fastPollIntervalSeconds(now)
-                if (fastInterval == null && repo.finishFastPollingIfExpired(now)) {
-                    logger.info("FAST_POLL_FINISHED source=FOREGROUND")
-                }
+                if (fastInterval == null && repo.finishFastPollingIfExpired(now)) logger.info("FAST_POLL_FINISHED source=FOREGROUND")
                 val intervalSeconds = fastInterval ?: repo.openIntervalSeconds().coerceAtLeast(60)
                 if (fastInterval != null && repo.recordFastPollInterval(fastInterval)) {
-                    logger.info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=$fastInterval source=FOREGROUND")
+                    logger.info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=${fastInterval} source=FOREGROUND")
                 }
                 val intervalMillis = intervalSeconds * 1000L
                 val elapsedSinceLastCheck = if (lastCheckStartedAt == 0L) 0L else
                     (System.nanoTime() / 1_000_000L - lastCheckStartedAt).coerceAtLeast(0L)
                 delay((intervalMillis - elapsedSinceLastCheck).coerceAtLeast(0L))
                 val dueFastInterval = repo.fastPollIntervalSeconds()
-                if (dueFastInterval == null && repo.finishFastPollingIfExpired()) {
-                    logger.info("FAST_POLL_FINISHED source=FOREGROUND")
-                } else if (dueFastInterval != null && repo.recordFastPollInterval(dueFastInterval)) {
-                    logger.info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=$dueFastInterval source=FOREGROUND")
+                if (dueFastInterval == null && repo.finishFastPollingIfExpired()) logger.info("FAST_POLL_FINISHED source=FOREGROUND")
+                else if (dueFastInterval != null && repo.recordFastPollInterval(dueFastInterval)) {
+                    logger.info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=${dueFastInterval} source=FOREGROUND")
                 }
                 if (token != null && appForeground) {
                     while (isActive && syncInProgress) delay(100)
@@ -2194,7 +3575,9 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         appForeground = true
+        if (::networkDiagnostics.isInitialized) networkDiagnostics.start()
         if (::repo.isInitialized) {
+            restoreP2PUiState(repo.lastChat())
             repo.setAppForeground(true)
             McSyncScheduler.cancelBackground(this)
             chats = repo.chats()
@@ -2204,6 +3587,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         appForeground = false
+        if (::networkDiagnostics.isInitialized) networkDiagnostics.stop()
         if (::repo.isInitialized) {
             repo.setAppForeground(false)
             autoSyncJob?.cancel()
@@ -2229,5 +3613,5 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onDestroy() { autoSyncJob?.cancel(); super.onDestroy(); if (::auth.isInitialized) auth.close() }
+    override fun onDestroy() { autoSyncJob?.cancel(); if (::networkDiagnostics.isInitialized) networkDiagnostics.close(); super.onDestroy(); if (::auth.isInitialized) auth.close() }
 }

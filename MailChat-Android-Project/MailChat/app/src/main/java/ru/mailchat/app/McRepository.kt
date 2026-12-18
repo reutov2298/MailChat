@@ -313,6 +313,39 @@ class McRepository(context: Context) {
             .putString("own_profile_avatar", avatar.orEmpty().take(700)).apply()
     }
 
+    /** Starts or restarts the adaptive Gmail polling window after a successful text send. */
+    fun startFastPolling(nowMillis: Long = System.currentTimeMillis()): Boolean = synchronized(fastPollLock) {
+        val previousStart = prefs.getLong("fast_poll_started_at", 0L)
+        val wasActive = previousStart > 0L && McFastPollPolicy.intervalSeconds(previousStart, nowMillis) != null
+        check(prefs.edit().putLong("fast_poll_started_at", nowMillis).remove("fast_poll_last_interval").commit()) {
+            "Не удалось сохранить окно ускоренной проверки Gmail"
+        }
+        wasActive
+    }
+
+    fun fastPollIntervalSeconds(nowMillis: Long = System.currentTimeMillis()): Int? = synchronized(fastPollLock) {
+        val startedAt = prefs.getLong("fast_poll_started_at", 0L)
+        if (startedAt <= 0L) null else McFastPollPolicy.intervalSeconds(startedAt, nowMillis)
+    }
+
+    fun finishFastPollingIfExpired(nowMillis: Long = System.currentTimeMillis()): Boolean = synchronized(fastPollLock) {
+        val startedAt = prefs.getLong("fast_poll_started_at", 0L)
+        if (startedAt <= 0L || McFastPollPolicy.intervalSeconds(startedAt, nowMillis) != null) return@synchronized false
+        check(prefs.edit().remove("fast_poll_started_at").remove("fast_poll_last_interval").commit()) {
+            "Не удалось завершить окно ускоренной проверки Gmail"
+        }
+        true
+    }
+
+    fun recordFastPollInterval(intervalSeconds: Int): Boolean = synchronized(fastPollLock) {
+        val previous = prefs.getInt("fast_poll_last_interval", 0)
+        if (previous == intervalSeconds) return@synchronized false
+        check(prefs.edit().putInt("fast_poll_last_interval", intervalSeconds).commit()) {
+            "Не удалось сохранить текущий интервал ускоренной проверки Gmail"
+        }
+        true
+    }
+
     fun openIntervalSeconds(): Int = prefs.getInt("sync_open_seconds", 60).coerceAtLeast(60)
     fun minimizedIntervalSeconds(): Int = prefs.getInt("sync_minimized_seconds", 30)
     fun closedIntervalSeconds(): Int = prefs.getInt("sync_closed_seconds", 60)
@@ -387,42 +420,6 @@ class McRepository(context: Context) {
             .remove("sync_lock_heartbeat_at")
             .putLong("sync_lock_until", 0L)
             .commit()) { "Не удалось освободить блокировку синхронизации" }
-        true
-    }
-
-    /** Starts or restarts the three-minute adaptive polling window after a successful text send. */
-    fun startFastPolling(nowMillis: Long = System.currentTimeMillis()): Boolean = synchronized(fastPollLock) {
-        val previousStart = prefs.getLong("fast_poll_started_at", 0L)
-        val wasActive = previousStart > 0L && McFastPollPolicy.intervalSeconds(previousStart, nowMillis) != null
-        check(prefs.edit()
-            .putLong("fast_poll_started_at", nowMillis)
-            .remove("fast_poll_last_interval")
-            .commit()) { "Не удалось сохранить окно ускоренной проверки Gmail" }
-        wasActive
-    }
-
-    fun fastPollIntervalSeconds(nowMillis: Long = System.currentTimeMillis()): Int? = synchronized(fastPollLock) {
-        val startedAt = prefs.getLong("fast_poll_started_at", 0L)
-        if (startedAt <= 0L) null else McFastPollPolicy.intervalSeconds(startedAt, nowMillis)
-    }
-
-    /** Clears an expired window exactly once so only one scheduler writes FAST_POLL_FINISHED. */
-    fun finishFastPollingIfExpired(nowMillis: Long = System.currentTimeMillis()): Boolean = synchronized(fastPollLock) {
-        val startedAt = prefs.getLong("fast_poll_started_at", 0L)
-        if (startedAt <= 0L || McFastPollPolicy.intervalSeconds(startedAt, nowMillis) != null) return@synchronized false
-        check(prefs.edit().remove("fast_poll_started_at").remove("fast_poll_last_interval").commit()) {
-            "Не удалось завершить окно ускоренной проверки Gmail"
-        }
-        true
-    }
-
-    /** Returns true only when the effective fast-poll interval actually changes. */
-    fun recordFastPollInterval(intervalSeconds: Int): Boolean = synchronized(fastPollLock) {
-        val previous = prefs.getInt("fast_poll_last_interval", 0)
-        if (previous == intervalSeconds) return@synchronized false
-        check(prefs.edit().putInt("fast_poll_last_interval", intervalSeconds).commit()) {
-            "Не удалось сохранить текущий интервал ускоренной проверки Gmail"
-        }
         true
     }
 
@@ -571,7 +568,9 @@ class McRepository(context: Context) {
                     m.optString("errorReason"),
                     m.optString("errorDiagnostics"),
                     m.optString("gmailId"),
-                    m.optString("protocolMessageId").ifBlank { m.optString("id") }
+                    m.optString("protocolMessageId").ifBlank { m.optString("id") },
+                    m.optString("transport"),
+                    m.optString("senderPublicKey")
                 )
             }
             val email = j.optString("email")
@@ -607,6 +606,8 @@ class McRepository(context: Context) {
                         .put("errorCode", m.errorCode).put("errorReason", m.errorReason)
                         .put("errorDiagnostics", m.errorDiagnostics).put("gmailId", m.gmailId)
                         .put("protocolMessageId", m.protocolMessageId)
+                        .put("transport", m.transport)
+                        .put("senderPublicKey", m.senderPublicKey)
                 )
             }
             root.put(JSONObject().put("email", c.email).put("title", c.title).put("nameManuallySet", c.nameManuallySet).put("senderName", c.senderName).put("avatarUrl", c.avatarUrl).put("messages", messages))
