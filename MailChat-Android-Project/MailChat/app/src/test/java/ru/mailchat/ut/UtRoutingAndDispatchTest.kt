@@ -287,6 +287,88 @@ class UtRoutingAndDispatchTest {
     }
 
     @Test
+    fun acknowledgementTimeoutPrefersAnUnconfirmedAdapter() = runBlocking {
+        var clock = now
+        val store = FileUtOutboxStore(temporaryFolder.newFolder("ack-failover-outbox"))
+        val registry = UtAdapterRegistry()
+        val first = adapter("test.a")
+        val second = adapter("test.b")
+        registry.register(first)
+        registry.register(second)
+        val endpoints = InMemoryUtEndpointDirectory { clock }
+        endpoints.put("node-recipient-01", endpoint("test.a"))
+        endpoints.put("node-recipient-01", endpoint("test.b"))
+        val coordinator = TransferCoordinator(
+            store,
+            registry,
+            RoutePlanner(registry, endpoints, nowMs = { clock }),
+            localNodeId = "node-local-01",
+            nowMs = { clock },
+            acknowledgementTimeoutMs = 1_000L
+        )
+        val outbound = request(policy = DeliveryPolicy.AUTO)
+        store.enqueue(StoredTransfer(request = outbound, updatedAtMs = clock))
+
+        coordinator.dispatch(outbound.transferId)
+        assertEquals(1, first.sentFrames.size)
+        assertEquals(0, second.sentFrames.size)
+        assertEquals(listOf("test.a"), store.get(outbound.transferId)!!.acceptedAdapterIds)
+
+        clock += 1_001L
+        val retry = coordinator.dispatchPending()
+        assertTrue(retry.single() is DispatchOutcome.WaitingForAcknowledgement)
+        assertEquals(1, first.sentFrames.size)
+        assertEquals(1, second.sentFrames.size)
+        assertEquals(
+            setOf("test.a", "test.b"),
+            store.get(outbound.transferId)!!.acceptedAdapterIds.toSet()
+        )
+        assertEquals(first.sentFrames.single().frameId, second.sentFrames.single().frameId)
+
+        // A late ACK from the initial path remains valid after failover.
+        assertTrue(
+            coordinator.handleReceipt(
+                "test.a",
+                outbound.transferId.value + "-0000",
+                AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+            )
+        )
+        assertEquals(TransferState.COMPLETED, store.get(outbound.transferId)!!.state)
+    }
+
+    @Test
+    fun dispatchPendingRecoversRecordsLeftInDispatchingState() = runBlocking {
+        val store = FileUtOutboxStore(temporaryFolder.newFolder("dispatch-recovery-outbox"))
+        val registry = UtAdapterRegistry()
+        val sending = adapter("test.recover")
+        registry.register(sending)
+        val endpoints = InMemoryUtEndpointDirectory { now }
+        endpoints.put("node-recipient-01", endpoint("test.recover"))
+        val coordinator = TransferCoordinator(
+            store,
+            registry,
+            RoutePlanner(registry, endpoints, nowMs = { now }),
+            localNodeId = "node-local-01",
+            nowMs = { now }
+        )
+        val outbound = request(id = "transfer-recovery-01")
+        store.enqueue(
+            StoredTransfer(
+                request = outbound,
+                state = TransferState.DISPATCHING,
+                attemptCount = 1,
+                updatedAtMs = now
+            )
+        )
+
+        val outcomes = coordinator.dispatchPending()
+        assertEquals(1, outcomes.size)
+        assertTrue(outcomes.single() is DispatchOutcome.WaitingForAcknowledgement)
+        assertEquals(1, sending.sentFrames.size)
+        assertEquals(TransferState.WAITING_FOR_ACK, store.get(outbound.transferId)!!.state)
+    }
+
+    @Test
     fun retryableFailurePersistsRetryTimeAndDoesNotDispatchEarly() = runBlocking {
         val store = FileUtOutboxStore(temporaryFolder.newFolder("retry-outbox"))
         val registry = UtAdapterRegistry()
