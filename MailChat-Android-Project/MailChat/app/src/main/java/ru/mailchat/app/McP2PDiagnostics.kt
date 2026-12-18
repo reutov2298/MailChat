@@ -2,6 +2,9 @@ package ru.mailchat.app
 
 import android.net.Network
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -113,7 +116,8 @@ internal object McP2PCandidateAddressPolicy {
  * The actual socket I/O remains inside McP2PDiagnostics.
  */
 internal object McP2PUdpPunchPolicy {
-    const val PUNCH_WINDOW_MS = 6_000L
+    // Gmail report delivery can be delayed; keep both peers sending long enough to overlap.
+    const val PUNCH_WINDOW_MS = 90_000L
     const val RETRY_INTERVAL_MS = 200L
     const val DATA_ACK_TIMEOUT_MS = 2_500L
     const val STUN_KEEPALIVE_INTERVAL_MS = 15_000L
@@ -187,7 +191,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         val completion: CompletableDeferred<McStunBinding.Mapping?>
     )
     private data class UdpExchangeResult(
-        val peerSource: SocketAddress,
+        val peerSource: SocketAddress?,
         val sendAttempts: Int
     )
 
@@ -572,7 +576,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         }
         return try {
             val source = withTimeoutOrNull(timeoutMs) { waiting.await() }
-            source?.let { UdpExchangeResult(it, attempts.get()) }
+            UdpExchangeResult(source, attempts.get())
         } finally {
             sender.cancel()
             udpWaiters.remove(payload, waiting)
@@ -600,12 +604,19 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 result = "no_candidates", errorReason = "No usable peer endpoints")
             return@withContext results
         }
-        for ((method, host, port) in endpoints) {
-            results += if (method.endsWith("TCP")) {
-                probeTcp(sessionId, role, installationId, method, host, port)
-            } else {
-                probeUdp(sessionId, role, installationId, method, host, port)
-            }
+        val udpEndpoints = endpoints.filter { it.first.endsWith("UDP") }
+        val tcpEndpoints = endpoints.filter { it.first.endsWith("TCP") }
+
+        // Keep each candidate family sending at the same time. A sequential IPv4
+        // attempt can otherwise consume most of the NAT overlap window before IPv6 starts.
+        val udpResults = coroutineScope {
+            udpEndpoints.map { (method, host, port) ->
+                async { probeUdp(sessionId, role, installationId, method, host, port) }
+            }.awaitAll()
+        }
+        results += udpResults
+        for ((method, host, port) in tcpEndpoints) {
+            results += probeTcp(sessionId, role, installationId, method, host, port)
         }
         val successful = results.filter { it.success }
         val durationMs = (System.nanoTime() - startedAt) / 1_000_000L
@@ -715,12 +726,19 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             val handshakeStartedAt = System.nanoTime()
             val challenge = challenge(sessionId)
             val handshakeResult = udpExchangeWithPunchBurst(socket, target, challenge, UDP_PUNCH_WINDOW_MS)
-                ?: throw SocketTimeoutException("UDP hole-punch timed out after " + UDP_PUNCH_WINDOW_MS + "ms")
-            emit(sessionId, "P2P_UDP_HOLE_PUNCH_SUCCEEDED", role, installationId, method, localEndpoint, endpoint,
-                (System.nanoTime() - handshakeStartedAt) / 1_000_000L, "echo_verified",
-                extras = JSONObject().put("peerObservedSource", handshakeResult.peerSource.toString())
+                ?: throw SocketTimeoutException("UDP hole-punch could not start")
+            emit(sessionId, if (handshakeResult.peerSource != null) "P2P_UDP_HOLE_PUNCH_SUCCEEDED" else "P2P_UDP_HOLE_PUNCH_FAILED",
+                role, installationId, method, localEndpoint, endpoint,
+                (System.nanoTime() - handshakeStartedAt) / 1_000_000L,
+                if (handshakeResult.peerSource != null) "echo_verified" else "no_peer_echo",
+                errorReason = if (handshakeResult.peerSource == null) "No peer echo within " + UDP_PUNCH_WINDOW_MS + "ms" else null,
+                extras = JSONObject().put("peerObservedSource", handshakeResult.peerSource?.toString() ?: JSONObject.NULL)
                     .put("sendAttempts", handshakeResult.sendAttempts)
+                    .put("windowMs", UDP_PUNCH_WINDOW_MS)
                     .put("sameAdvertisedListenerSocket", true))
+            if (handshakeResult.peerSource == null) {
+                throw SocketTimeoutException("UDP hole-punch timed out after " + UDP_PUNCH_WINDOW_MS + "ms")
+            }
             emit(sessionId, "P2P_CONNECT_SUCCESS", role, installationId, method, localEndpoint, endpoint,
                 (System.nanoTime() - started) / 1_000_000L, "udp_echo_reached")
             val rtt = (System.nanoTime() - handshakeStartedAt) / 1_000_000L
@@ -730,13 +748,20 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             repeat(PACKET_COUNT) { index ->
                 val packetId = index + 1
                 val frame = dataFrame(sessionId, role, packetId)
+                // Count one logical payload frame even when its repeated UDP sends time out.
+                packetsSent++
+                bytesSent += PACKET_BYTES
                 val ackResult = udpExchangeWithPunchBurst(socket, target, frame, UDP_DATA_ACK_TIMEOUT_MS)
-                    ?: throw SocketTimeoutException("UDP ACK timeout packet=" + packetId + " after " + UDP_DATA_ACK_TIMEOUT_MS + "ms")
-                packetsSent += ackResult.sendAttempts
-                bytesSent += PACKET_BYTES * ackResult.sendAttempts
+                    ?: throw SocketTimeoutException("UDP ACK probe could not start packet=" + packetId)
                 emit(sessionId, "P2P_DATA_SENT", role, installationId, method, localEndpoint, endpoint,
                     result = "sent", extras = JSONObject().put("packetId", packetId).put("bytes", PACKET_BYTES)
-                        .put("checksum", frame.split("|", limit = 6)[4]))
+                        .put("checksum", frame.split("|", limit = 6)[4])
+                        .put("sendAttempts", ackResult.sendAttempts)
+                        .put("peerEchoReceived", ackResult.peerSource != null))
+                if (ackResult.peerSource == null) {
+                    throw SocketTimeoutException("UDP ACK timeout packet=" + packetId +
+                        " after " + UDP_DATA_ACK_TIMEOUT_MS + "ms")
+                }
                 if (!validDataFrame(frame, sessionId, packetId)) {
                     throw IllegalStateException("UDP frame/checksum validation failed packet=" + packetId)
                 }

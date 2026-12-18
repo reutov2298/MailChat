@@ -165,7 +165,7 @@ Show both peer reports, each attempted method, timestamps, measured values, and 
 - Запустить P2P-тест с одного устройства и дождаться автоматического отчёта и проб ответчика.
 - В диагностике обеих установок проверить события `P2P_UDP_HOLE_PUNCH_STARTED`, `P2P_UDP_HOLE_PUNCH_SUCCEEDED`, `P2P_STUN_KEEPALIVE_RESULT`, `P2P_RESPONDER_PROBES_BEGIN` и `P2P_TEST_FINISHED`.
 - В успешной UDP-пробе должно быть `sameAdvertisedListenerSocket=true`; локальный порт в событиях пробы должен совпадать с портом UDP listener из `P2P_CANDIDATES_COLLECTED`.
-- Убедиться, что для UDP выполнены 10/10 synthetic data ACK и зафиксированы RTT, потери и количество повторных отправок.
+- Убедиться, что доступные IPv4/IPv6 UDP-кандидаты стартуют параллельно; окно punch — до 90 секунд с интервалом 200 мс. В успешной пробе должны быть 10/10 synthetic data ACK; при потере ACK `packetsSent` не должен оставаться 0/0, количество повторных отправок хранится отдельно.
 - Сверить логи обеих сторон по одному `sessionId`: ответчик должен запускать пробы по кандидатам инициатора, инициатор — встречные пробы по кандидатам ответчика.
 - Сравнить начальный P2P STUN mapping с последующими keepalive mapping. Изменение адреса/порта должно быть отмечено, а не скрыто.
 - Отчёт должен отдельно показывать STUN временного диагностического сокета и STUN фактического P2P listener socket.
