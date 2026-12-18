@@ -228,7 +228,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
      * The peer key must come from the authenticated MC identity/signalling path;
      * this method intentionally does not learn or trust keys from UDP packets.
      */
-    fun configureDirectDataChannel(
+    internal fun configureDirectDataChannel(
         sessionId: String,
         ownEmail: String,
         peerEmail: String,
@@ -250,7 +250,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         trace("P2P_DATA_CHANNEL_CONFIGURED session=$sessionId peer=$peerEmail endpoint=$peerEndpoint")
     }
 
-    fun clearDirectDataChannel(sessionId: String): Boolean {
+    internal fun clearDirectDataChannel(sessionId: String): Boolean {
         val current = directDataChannel ?: return false
         if (current.sessionId != sessionId) return false
         directDataChannel = null
@@ -259,7 +259,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     }
 
     /** Sends one signed frame over the same bound UDP socket used for direct reachability. */
-    suspend fun sendDirectDataFrame(
+    internal suspend fun sendDirectDataFrame(
         kind: String,
         messageId: String,
         payload: ByteArray
