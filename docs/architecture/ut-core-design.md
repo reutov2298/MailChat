@@ -455,3 +455,22 @@ File Outbox хранит opaque payload в приватном каталоге �
 
 ### Итог раздела 3
 Runtime core реализован и CI-проверен. Application composition factory готова, но должна быть установлена из adapter composition root с реальными Gmail/P2P adapters, identity provider, authenticator и endpoint directory. Без этой конфигурации McApplication не запускает пустой UT runtime. Следующий этап — раздел 4, адаптеры и wire receipts. Двухустройственных тестов пока нет.
+
+
+## 16. Gmail и P2P adapter composition v1
+
+Реальные реализации добавлены в `ru.mailchat.ut.adapters.gmail` и `ru.mailchat.ut.adapters.p2p`.
+
+- GmailAdapter оборачивает существующий `GmailTransport` и MC signed envelope. Он не владеет Gmail History cursor, query, отдельной меткой или polling worker. Входящие UT кадры подаются существующим MC History importer после проверки подписи и pinned key.
+- Gmail wire message types: `ut_frame` и `ut_receipt`, message version 2. Frame/receipt sequence и timestamp подписываются и проверяются; receipt ID стабилен для повторной отправки.
+- Gmail History IDs связываются с `(senderNodeId, transferId)`, а не только с frameId. Все фрагменты из одного History batch сначала передаются адаптеру, после чего MC ожидает transfer-level durable Inbox handoff. Это предотвращает блокировку обработки следующих фрагментов.
+- Только после durable Inbox commit MC-owned `GmailMessageLifecycle` добавляет MC label, сохраняет существующую spam classification, отмечает History IDs обработанными и удаляет их из pending/deferred очередей. При отправке собственные Gmail IDs помечаются как self-sent.
+- IpP2pAdapter оборачивает существующие authenticated direct sessions. Он не добавляет relay. Все активные session IDs доступны для discovery; per-session sequence/ACK/keepalive/monitor lifecycle не смешиваются.
+- P2P link ACK означает только принятие кадра транспортным handler. `PEER_UT_RECEIVED` передаётся отдельным UT receipt только после durable Inbox commit.
+- Максимумы v1: Gmail frame 1 MiB / transfer 8 MiB; P2P frame 32 KiB / transfer 8 MiB.
+
+### Runtime opt-in
+
+UT Runtime default-off. `McApplication` лениво устанавливает composition factory только после включения `McUtFeatureFlags`. Входящие Gmail UT envelopes при выключенном runtime или неподтверждённом peer откладываются в durable deferred queue; после opt-in/trust они снова попадают в существующий History import. При rollback отменяются UT WorkManager jobs и останавливается runtime, но durable Outbox/Inbox не удаляются.
+
+**Оставшаяся граница:** adapters доставляют opaque payload в UT Inbox. Чтение `UtRuntime.incomingTransfers()`, прикладная проверка/расшифровка и запись сообщения в MC принадлежат разделу 5; текущие MC Gmail/P2P пути ещё не удалены.
