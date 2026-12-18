@@ -13,14 +13,14 @@
 | Раздел | Содержание | Состояние |
 |---|---|---|
 | 1 | Основа UT Core: API, Outbox, реестр адаптеров, маршрутизация, coordinator, retry/ACK/recovery | Реализовано в отдельной foundation-ветке; CI ранее проходил на зафиксированном commit. Не слито в main |
-| 2 | Входящий pipeline: Inbox, durable dedup, фрагментация/сборка, проверка адресата, сохранение до ACK | Код добавлен в PR #39; CI сейчас красный из-за трёх ошибок вызова тестового конструктора. Исправление внесено, требуется новый CI |
-| 3 | Единый UT Runtime: связать Outbox, Inbox, coordinator, inbound processor, реестр адаптеров, события и ACK | Не начат |
+| 2 | Входящий pipeline: Inbox, durable dedup, фрагментация/сборка, проверка адресата, сохранение до ACK | Реализовано и проверено CI: runs 1026 и 1027 прошли unit tests, assembleDebug и APK identity/signature. Не проверено на двух телефонах |
+| 3 | Единый UT Runtime: связать Outbox, Inbox, coordinator, inbound processor, реестр адаптеров, события и ACK | В работе: добавлены lifecycle runtime, event collector, sender-auth boundary, durable Inbox replay и ACK-after-persist contract; новый CI ещё не выполнен |
 | 4 | Адаптеры Gmail и P2P поверх существующих транспортов | Не начат |
 | 5 | Интеграция MC ↔ UT: MC передаёт защищённый opaque payload; входящие данные возвращаются в MC ingestion pipeline | Не начат |
 | 6 | Первая интеграционная тестовая APK и двухтелефонная проверка | Не начат |
 | 7 | Полная миграция legacy вызовов, дополнительные транспорты и production hardening | После первой APK; не является условием первой тестовой APK |
 
-**Текущая точка на момент фиксации:** раздел 2, исправление компиляции тестов. PR #39 — Draft, base main, не слит. main не изменён. Успешный CI foundation относится только к прежнему commit и не подтверждает текущую inbound ветку.
+**Текущая точка:** раздел 3, первый runtime increment. Раздел 2 закрыт по CI: runs 1026 (push) и 1027 (PR) на commit `36e1a6e726beaf144749d98a6b2fa9a8028563e5` завершились success; `testDebugUnitTest`, `assembleDebug` и проверка package/signature прошли. Межустройственные тесты не выполнялись. PR #39 остаётся Draft, base main, не слит; main не изменён.
 
 ## 2. Последовательность работ и критерии выхода
 
@@ -95,4 +95,30 @@
 1. Исправить три тестовых вызова UtInboundProcessor, передав часы явно именованным аргументом clock = { now }.
 2. Запустить полный CI PR #39 и устранить все найденные ошибки.
 3. Проверить полноту inbound тестов и актуализировать архитектурные документы.
-4. После зелёного CI закрыть раздел 2 и начать раздел 3 — UT Runtime.
+4. Проверить новый runtime increment в CI; затем добавить WorkManager/lifecycle recovery и тесты повторного запуска.
+
+
+## 5. Журнал реализации — 18.12.2026
+
+### Раздел 2 закрыт по CI
+- CI push run 1026 и PR run 1027 прошли успешно на commit `36e1a6e726beaf144749d98a6b2fa9a8028563e5`.
+- Успешны unit tests, debug APK build и проверка package/signature.
+- Публикация APK/update manifest пропущена workflow; никакой релиз не создавался.
+- Это не заменяет двухтелефонное тестирование.
+
+### Раздел 3 начат: runtime increment 1
+Добавлено:
+- `UtRuntime`: lifecycle owner для зарегистрированных адаптеров, обработка incoming events, делегирование исходящей передачи в `TransferCoordinator`, объединение transfer event streams.
+- `UtInboundAuthenticator`: обязательная внедряемая проверка привязки транспортного peer к senderNodeId; отказ по умолчанию не обходится.
+- `UtTransportAdapter.sendReceipt(...)`: явный контракт отправки транспортного подтверждения; default implementation возвращает false, поэтому неподдерживающий адаптер не может притвориться, что ACK отправлен.
+- Incoming frame обрабатывается только после проверки adapter/endpoint и sender authentication. `PEER_UT_RECEIVED` запрашивается только для `Persisted`, после Inbox commit. Неполные/отклонённые кадры не ACK-аются.
+- Pending Inbox replay и `markIncomingDelivered` для будущего подтверждения со стороны MC.
+- Unit-тесты на ACK-after-persist, auth rejection и adapter/endpoint mismatch.
+
+**Пока не завершено в разделе 3:**
+- Новый runtime commit ещё не прошёл CI.
+- Не реализован WorkManager worker/уникальная durable dispatch scheduling.
+- Не подключён application-level runtime factory/DI.
+- `sendReceipt` пока только контракт: конкретные Gmail/P2P wire ACK реализуются вместе с адаптерами в разделе 4.
+- Outbound coordinator пока отправляет один кадр; сквозная fragment dispatch должна быть отдельно подключена и покрыта тестами до реальных крупных payload.
+- Sender authentication остаётся injected boundary: конкретная привязка к P2P/Gmail identity будет реализована адаптером, а не фиктивным permissive default.
