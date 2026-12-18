@@ -7,7 +7,6 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -31,7 +30,6 @@ import ru.mailchat.ut.api.TransportErrorCode
 import ru.mailchat.ut.api.TransportFamily
 import ru.mailchat.ut.api.TransferId
 import ru.mailchat.ut.api.UtFrame
-import ru.mailchat.ut.api.UtTransportAdapter
 import ru.mailchat.ut.core.UtAdapterRegistry
 
 /**
@@ -187,7 +185,6 @@ class SmsAdapterContractTest {
             AdapterSendProgressStage.NETWORK_DELIVERY_REPORTED,
             (event as AdapterEvent.SendProgress).stage
         )
-        assertFalse(event is AdapterEvent.ReceiptObserved)
     }
 
     @Test
