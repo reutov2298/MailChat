@@ -1,0 +1,37 @@
+package ru.mailchat.ut.work
+
+import android.content.Context
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.workDataOf
+import ru.mailchat.ut.api.TransferId
+import ru.mailchat.ut.core.UtDispatchScheduler
+import java.util.concurrent.TimeUnit
+
+/** WorkManager-backed, per-transfer unique scheduling. No periodic polling is used. */
+class WorkManagerUtDispatchScheduler(context: Context) : UtDispatchScheduler {
+    private val workManager = WorkManager.getInstance(context.applicationContext)
+
+    override fun enqueue(transferId: TransferId, delayMs: Long, replaceExisting: Boolean) {
+        val request = OneTimeWorkRequestBuilder<UtDispatchWorker>()
+            .setInputData(workDataOf(UtDispatchWorker.KEY_TRANSFER_ID to transferId.value))
+            .setInitialDelay(delayMs.coerceAtLeast(0L), TimeUnit.MILLISECONDS)
+            .build()
+        val policy = if (replaceExisting) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.APPEND_OR_REPLACE
+        workManager.enqueueUniqueWork(workName(transferId), policy, request)
+    }
+
+    companion object {
+        internal fun workName(transferId: TransferId) = "ut-dispatch-${transferId.value}"
+
+        fun enqueueRecovery(context: Context) {
+            val request = OneTimeWorkRequestBuilder<UtRecoveryWorker>().build()
+            WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
+                "ut-outbox-recovery",
+                ExistingWorkPolicy.KEEP,
+                request
+            )
+        }
+    }
+}
