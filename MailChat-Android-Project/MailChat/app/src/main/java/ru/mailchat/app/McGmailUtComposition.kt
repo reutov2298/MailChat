@@ -38,4 +38,8 @@ class McGmailUtMessageLifecycle(
             repository.removePendingHistoryIds(listOf(id))
         }
     }
+
+    override suspend fun onSent(accessToken: String, gmailMessageId: String) {
+        if (gmailMessageId.isNotBlank()) repository.markProcessed(gmailMessageId)
+    }
 }
