@@ -4,7 +4,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: mc-android-build-${{ github.ref }}
+  group: mc-android-build-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: true
 
 on:
