@@ -5,6 +5,7 @@ import java.security.KeyFactory
 import java.security.PublicKey
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
+import java.util.Locale
 
 /**
  * MC-owned signed application envelope carried opaquely by UT.
@@ -21,7 +22,7 @@ object McUtApplicationCodec {
         require(payload.isNotEmpty() && payload.size <= 2_100_000)
         val json = JSONObject(String(payload, Charsets.UTF_8))
         require(json.getString("schema") == SCHEMA)
-        return json.getString("sender").trim().lowercase() to json.getString("publicKey")
+        return json.getString("sender").trim().lowercase(Locale.ROOT) to json.getString("publicKey")
     }
 
     fun transferIdFor(message: McMessage): ru.mailchat.ut.api.TransferId {
@@ -107,8 +108,8 @@ object McUtApplicationCodec {
         val messageId = json.getString("messageId")
         val chatId = json.getString("chatId")
         val senderId = json.getString("senderId")
-        val sender = json.getString("sender").trim().lowercase()
-        val recipient = json.getString("recipient").trim().lowercase()
+        val sender = json.getString("sender").trim().lowercase(Locale.ROOT)
+        val recipient = json.getString("recipient").trim().lowercase(Locale.ROOT)
         val version = json.getString("version")
         val type = json.getString("messageType")
         val timestamp = json.getString("timestamp").toLong()
@@ -122,7 +123,7 @@ object McUtApplicationCodec {
         val signature = json.getString("signature")
 
         require(messageId.isNotBlank() && chatId.isNotBlank() && senderId.isNotBlank())
-        require(sender.isNotBlank() && sender == keyId.lowercase())
+        require(sender.isNotBlank() && sender == keyId.lowercase(Locale.ROOT))
         require(recipient.equals(ownEmail.trim(), true)) { "MC UT recipient mismatch" }
         require(publicKey == pinnedPublicKey) { "MC UT sender key is not pinned" }
         require(messageTypeAllowed(type)) { "Unsupported MC UT message type" }
