@@ -226,7 +226,7 @@ class GmailAdapter(
         val pendingIds = store?.pendingMessages()?.filterValues { it == frameId }?.keys.orEmpty()
         pendingIds.forEach { messageId ->
             try {
-                gmailCall { token -> io { gateway.labelIncoming(token, messageId, activeLabel) } }
+                labelId = gmailCall { token -> io { gateway.labelIncoming(token, messageId, activeLabel) } }
                 store?.removePendingMessage(messageId)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -343,7 +343,7 @@ class GmailAdapter(
                 else -> return@forEach
             }
             if (headers["x-ut-kind"] == "receipt") {
-                gmailCall { fresh -> io { gateway.labelIncoming(fresh, message.id, activeLabel) } }
+                labelId = gmailCall { fresh -> io { gateway.labelIncoming(fresh, message.id, activeLabel) } }
             }
         }
     }
