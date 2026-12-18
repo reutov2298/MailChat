@@ -83,7 +83,7 @@
 - [ ] Яндекс Почта — отдельный провайдерский адаптер общего почтового транспорта.
 - [ ] Mail.ru — отдельный провайдерский адаптер общего почтового транспорта.
 - [ ] SMS — системный Android-адаптер для передачи небольших пакетов через сеть оператора; пока реализован только контрактный этап, не реальная отправка.
-  - [x] Phase 0: SMS-specific adapter contract, capability profile, normalized send-progress events и fake unit-test adapter (ветка `feature/ut-sms-phase0-contract`; CI ожидается).
+  - [ ] Phase 0: SMS-specific adapter contract, capability profile, normalized send-progress events и fake unit-test adapter (код добавлен в `feature/ut-sms-phase0-contract`; ожидается зелёный CI и проверка PR).
   - [ ] Phase 1: debug-only двусторонняя plaintext-сигнализация IPv4/портов на двух тестовых телефонах.
   - [ ] Phase 2+: ACK/retry, бинарный формат, защищённый MC payload, сжатие, multipart и production fallback; порядок и критерии — в SMS transport specification.
 - [ ] Акустический канал — передача через динамик одного телефона и микрофон другого.
