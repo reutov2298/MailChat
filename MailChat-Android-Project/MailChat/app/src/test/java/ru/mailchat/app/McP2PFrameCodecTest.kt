@@ -35,6 +35,34 @@ class McP2PFrameCodecTest {
     }
 
     @Test
+    fun signedHandshakeOfferFrameRoundTripsBeforeChannelAuthentication() {
+        val original = sample().copy(
+            kind = "handshake_offer",
+            payload = """{"sessionId":"session-123456789","offer":"signed-offer"}""".toByteArray(Charsets.UTF_8)
+        )
+        val encoded = McP2PFrameCodec.encode(original, pair)
+        val verified = McP2PFrameCodec.verify(
+            encoded, original.sessionId, original.sender, original.recipient, publicKey
+        )
+        assertEquals("handshake_offer", verified.frame.kind)
+        assertArrayEquals(original.payload, verified.frame.payload)
+    }
+
+    @Test
+    fun signedHandshakeResponseFrameRoundTripsBeforeChannelAuthentication() {
+        val original = sample().copy(
+            kind = "handshake_response",
+            payload = """{"sessionId":"session-123456789","response":"signed-response"}""".toByteArray(Charsets.UTF_8)
+        )
+        val encoded = McP2PFrameCodec.encode(original, pair)
+        val verified = McP2PFrameCodec.verify(
+            encoded, original.sessionId, original.sender, original.recipient, publicKey
+        )
+        assertEquals("handshake_response", verified.frame.kind)
+        assertArrayEquals(original.payload, verified.frame.payload)
+    }
+
+    @Test
     fun rejectsWrongSession() {
         val frame = sample()
         val encoded = McP2PFrameCodec.encode(frame, pair)

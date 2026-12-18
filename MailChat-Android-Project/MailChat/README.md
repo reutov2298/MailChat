@@ -616,3 +616,24 @@ GitHub Actions workflow: `.github/workflows/android-build.yml`.
 - В поле ввода чата вместо кнопки эмодзи размещена кнопка сетевого отчёта. Отчёт вставляется в черновик и отправляется только по явному нажатию пользователя.
 - NAT/CGNAT и входящая доступность не угадываются: один STUN-тест не позволяет определить их достоверно.
 - Подробности и ограничения: docs/Network-Diagnostics.md.
+
+
+## MC 1.1.71 — build 104: UDP handshake and header monitor
+
+- After the Gmail signalling exchange supplies peer network candidates and the UDP hole-punch path is verified, the signed Ed25519 handshake offer/response is sent directly over the selected UDP socket.
+- The handshake reuses the already pinned persistent identity keys. It does not create additional identity keypairs or trust a key learned from UDP.
+- The signed UDP data channel is provisioned in a non-ready state before the handshake. Chat messages and disconnect commands remain blocked until the receiver has verified the peer signature, session, identities, nonce and transcript; the responder becomes ready after its response receives the initiator's signed ACK.
+- The separate 2.5-second sequential UDP RTT probe was removed from the connection critical path. The successful initial hole-punch exchange supplies an initial timing sample; the background monitor continues detailed RTT/liveness sampling for 20 seconds.
+- The P2P monitor now sits below the chat top bar, not above the message composer. Its collapsed form is a narrow tappable status strip; tapping expands the full metrics panel. The strip reflects connected, in-progress and failed states.
+- Gmail remains the initial signalling transport for exchanging network reports/candidates. Ordinary active-session chat frames remain direct UDP; no relay or fallback delivery is introduced.
+
+### Test checklist for 1.1.71 / build 104
+
+1. On two physical devices, verify the initial candidate/report exchange, UDP hole punching, UDP handshake offer/response and signed ACK in both directions.
+2. Confirm logs contain P2P_HANDSHAKE_UDP_STARTED and P2P_HANDSHAKE_UDP_COMPLETED and that the handshake path does not emit Gmail handshake offer/response sends.
+3. Confirm no chat message is sent before both sides authenticate; after authentication, test bidirectional messages and ACKs.
+4. Verify replayed offers, wrong pinned keys, wrong session IDs and invalid signatures are rejected.
+5. Confirm the connection no longer waits for a separate 2.5-second RTT probe or the 20-second stability monitor.
+6. Confirm the monitor is fixed beneath the chat header, not attached to the composer; test expand/collapse, status changes, message-list scrolling and keyboard visibility.
+7. Verify the green collapsed strip says “P2P: прямое соединение установлено” only when the authenticated data channel is ready.
+8. Verify all unit tests, APK package/version and permanent signing certificate before publishing the private test release.

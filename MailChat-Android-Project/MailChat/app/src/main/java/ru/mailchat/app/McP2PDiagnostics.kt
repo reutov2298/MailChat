@@ -214,7 +214,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         val peerPublicKey: String,
         val peerEndpoint: InetSocketAddress,
         val identity: java.security.KeyPair,
-        val onVerifiedFrame: suspend (McP2PFrameCodec.VerifiedFrame) -> Boolean
+        val onVerifiedFrame: suspend (McP2PFrameCodec.VerifiedFrame) -> Boolean,
+        @Volatile var authenticated: Boolean = false
     )
     @Volatile private var directDataChannel: DirectDataChannel? = null
     private val dataSequence = AtomicLong(0L)
@@ -255,7 +256,16 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         trace("P2P_DATA_CHANNEL_CONFIGURED session=$sessionId peer=$peerEmail endpoint=$peerEndpoint")
     }
 
-    internal fun hasDirectDataChannel(sessionId: String): Boolean = directDataChannel?.sessionId == sessionId
+    internal fun hasDirectDataChannel(sessionId: String): Boolean =
+        directDataChannel?.let { it.sessionId == sessionId && it.authenticated } == true
+
+    internal fun markDirectDataChannelAuthenticated(sessionId: String): Boolean {
+        val channel = directDataChannel ?: return false
+        if (channel.sessionId != sessionId) return false
+        channel.authenticated = true
+        trace("P2P_DATA_CHANNEL_AUTHENTICATED session=$sessionId peer=${channel.peerEmail}")
+        return true
+    }
 
     internal fun clearDirectDataChannel(sessionId: String): Boolean {
         val current = directDataChannel ?: return false
@@ -281,6 +291,11 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     ): Boolean = withContext(Dispatchers.IO) {
         val channel = directDataChannel ?: return@withContext false
         if (kind == "ack") return@withContext false
+        val handshakeKind = kind == "handshake_offer" || kind == "handshake_response"
+        if (channel.authenticated == handshakeKind) {
+            trace("P2P_DATA_SEND_REJECTED reason=frame_kind_not_allowed_for_auth_state kind=$kind authenticated=${channel.authenticated}")
+            return@withContext false
+        }
         val waiter = PendingDataAck(channel.sessionId, CompletableDeferred())
         if (pendingDataAcks.putIfAbsent(messageId, waiter) != null) {
             trace("P2P_DATA_SEND_REJECTED reason=duplicate_pending_ack messageId=$messageId")
@@ -353,6 +368,11 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     val completed = pending?.takeIf { it.sessionId == channel.sessionId }
                         ?.completion?.complete(true) ?: false
                     trace("P2P_DATA_ACK_RECEIVED messageId=${frame.messageId} matched=$completed")
+                    return@launch
+                }
+                val handshakeKind = frame.kind == "handshake_offer" || frame.kind == "handshake_response"
+                if (channel.authenticated == handshakeKind) {
+                    trace("P2P_DATA_FRAME_REJECTED reason=frame_kind_not_allowed_for_auth_state kind=${frame.kind} authenticated=${channel.authenticated}")
                     return@launch
                 }
                 val accepted = channel.onVerifiedFrame(verified)
@@ -952,19 +972,15 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             emit(sessionId, "P2P_CONNECT_SUCCESS", role, installationId, method, localEndpoint, endpoint,
                 (System.nanoTime() - started) / 1_000_000L, "udp_echo_reached")
             val holePunchDurationMs = (System.nanoTime() - handshakeStartedAt) / 1_000_000L
-            // Measure data RTT with a fresh one-shot challenge after reachability is
-            // established. The 90-second NAT overlap wait is never included in RTT.
-            val rttStartedAt = System.nanoTime()
-            val rttProbe = udpExchangeWithPunchBurst(socket, target, challenge(sessionId), 2_500L)
-            val dataRttMs = if (rttProbe?.peerSource != null)
-                (System.nanoTime() - rttStartedAt) / 1_000_000L else null
+            val dataRttMs = holePunchDurationMs
             emit(sessionId, "P2P_UDP_ECHO_VERIFIED", role, installationId, method, localEndpoint, endpoint,
                 dataRttMs, "echo_verified",
-                extras = JSONObject().put("holePunchDurationMs", holePunchDurationMs))
-            emit(sessionId, "P2P_RTT_MEASURED", role, installationId, method, localEndpoint, endpoint,
-                dataRttMs, if (dataRttMs != null) "measured" else "measurement_timeout",
                 extras = JSONObject().put("holePunchDurationMs", holePunchDurationMs)
-                    .put("rttProbeTimeoutMs", 2_500L))
+                    .put("rttSource", "initial_hole_punch_exchange"))
+            emit(sessionId, "P2P_RTT_MEASURED", role, installationId, method, localEndpoint, endpoint,
+                dataRttMs, "measured",
+                extras = JSONObject().put("holePunchDurationMs", holePunchDurationMs)
+                    .put("rttSource", "initial_hole_punch_exchange"))
             transferStarted = System.nanoTime()
             repeat(PACKET_COUNT) { index ->
                 val packetId = index + 1
