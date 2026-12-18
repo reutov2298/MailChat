@@ -1,9 +1,13 @@
 package ru.mailchat.ut
 
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -209,6 +213,34 @@ class UtRuntimeTest {
 
         assertTrue(f.runtime.cancel(transfer.transferId))
         assertEquals(listOf(transfer.transferId), scheduler.cancelled)
+    }
+
+
+    @Test fun incomingFlowReplaysDurableInboxAfterRuntimeWasNotSubscribed() = runBlocking {
+        val f = fixture()
+        val parts = frames()
+        parts.forEach { frame ->
+            f.runtime.handleIncomingFrame("adapter.test", f.endpoint, frame)
+        }
+
+        val replayed = withTimeout(1_000L) { f.runtime.incomingTransfers().first() }
+        assertEquals(parts.first().transferId, replayed.transferId)
+        assertEquals(parts.first().senderNodeId, replayed.senderNodeId)
+        assertEquals(1500, replayed.payload.size)
+    }
+
+    @Test fun incomingFlowReceivesLiveTransferWithoutReplayGap() = runBlocking {
+        val f = fixture()
+        val incoming = async { f.runtime.incomingTransfers().first() }
+        delay(25L)
+        val parts = frames()
+        parts.forEach { frame ->
+            f.runtime.handleIncomingFrame("adapter.test", f.endpoint, frame)
+        }
+
+        val received = withTimeout(1_000L) { incoming.await() }
+        assertEquals(parts.first().transferId, received.transferId)
+        assertEquals(1500, received.payload.size)
     }
 
 }
