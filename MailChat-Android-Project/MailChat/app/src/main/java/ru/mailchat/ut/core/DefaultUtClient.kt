@@ -9,6 +9,7 @@ import ru.mailchat.ut.api.StoredTransfer
 import ru.mailchat.ut.api.TransferEvent
 import ru.mailchat.ut.api.TransferId
 import ru.mailchat.ut.api.TransferState
+import ru.mailchat.ut.api.UtLimits
 import ru.mailchat.ut.api.UtClient
 import ru.mailchat.ut.api.isTerminal
 
@@ -107,7 +108,7 @@ class DefaultUtClient(
             "UT recipientNodeId is too long"
         }
         require(transfer.payload.isNotEmpty()) { "UT payload cannot be empty" }
-        require(transfer.payload.size <= FileUtOutboxStore.MAX_PAYLOAD_BYTES) {
+        require(transfer.payload.size <= UtLimits.MAX_OUTBOUND_PAYLOAD_BYTES) {
             "UT payload exceeds the first Outbox limit"
         }
         require(transfer.createdAtMs > 0L && transfer.expiresAtMs > transfer.createdAtMs) {
