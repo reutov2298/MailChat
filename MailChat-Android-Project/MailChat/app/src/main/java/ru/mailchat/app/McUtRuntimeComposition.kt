@@ -15,12 +15,14 @@ object McUtRuntimeComposition {
     fun install(context: Context) {
         val app = context.applicationContext
         val localNodeId = McUtNodeIdentity.local(app)
+        val authenticator = McUtInboundAuthenticator(app)
         val logger = McLogger(app)
         val factories = listOf(
             UtTransportAdapterFactory { appContext ->
                 GmailAdapter(
                     localNodeId = localNodeId,
-                    tokenProvider = McAuthGmailAccessTokenProvider(appContext)
+                    tokenProvider = McAuthGmailAccessTokenProvider(appContext),
+                    peerIdentityResolver = authenticator
                 )
             },
             UtTransportAdapterFactory { _ ->
@@ -31,7 +33,7 @@ object McUtRuntimeComposition {
         UtRuntimeFactoryRegistry.install(
             DefaultUtRuntimeFactory(
                 localNodeId = localNodeId,
-                authenticator = McUtInboundAuthenticator(app),
+                authenticator = authenticator,
                 adapterFactories = factories,
                 endpointDirectoryFactory = { EncryptedUtEndpointDirectory(it) }
             )
