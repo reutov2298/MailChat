@@ -2814,6 +2814,19 @@ class MainActivity : ComponentActivity() {
                         )
                         pendingPeerTrust = null
                         if (saved) {
+                            if (isRotation) {
+                                McUtRuntimeComposition.removeGmailPeer(
+                                    applicationContext, pending.peerEmail, pending.previousPublicKey
+                                )
+                            }
+                            val gmailNodeId = McUtRuntimeComposition.registerGmailPeer(
+                                applicationContext, pending.peerEmail
+                            )
+                            if (gmailNodeId != null) {
+                                logger.info("UT_GMAIL_PEER_ROUTE_REGISTERED peer=${pending.peerEmail} nodeId=$gmailNodeId")
+                            } else {
+                                logger.warn("UT_GMAIL_PEER_ROUTE_NOT_REGISTERED peer=${pending.peerEmail} reason=trusted_key_missing")
+                            }
                             logger.info("P2P_PEER_KEY_PINNED peer=${pending.peerEmail} fingerprint=${McPeerTrustPolicy.fingerprint(pending.publicKey)} rotation=$isRotation")
                             startP2PTest(pending.peerEmail)
                         } else {
