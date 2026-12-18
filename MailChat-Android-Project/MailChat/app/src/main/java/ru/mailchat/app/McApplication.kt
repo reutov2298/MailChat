@@ -30,8 +30,11 @@ class McApplication : Application(), UtRuntimeProvider {
         }
     }
 
-    override fun getOrCreateUtRuntime(): UtRuntime? = synchronized(this) {
-        runtime ?: UtRuntimeFactoryRegistry.create(applicationContext)?.also { runtime = it }
+    override fun getOrCreateUtRuntime(): UtRuntime? {
+        if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) return null
+        return synchronized(this) {
+            runtime ?: UtRuntimeFactoryRegistry.create(applicationContext)?.also { runtime = it }
+        }
     }
 
     suspend fun ensureUtRuntimeStarted(): UtRuntime? {
