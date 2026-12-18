@@ -25,8 +25,9 @@ class GmailAdapterTest {
         }
         override fun sendReceipt(
             token: String, to: String, senderNodeId: String, recipientNodeId: String,
-            frameId: String, level: AdapterAcknowledgementLevel
+            frameId: String, level: AdapterAcknowledgementLevel, createdAtMs: Long
         ): String {
+            assertEquals(1_800_000_000_000L, createdAtMs)
             assertEquals("test-token", token)
             sentReceipts += Triple(to, frameId, level)
             if (failReceipt) throw java.io.IOException("offline")
