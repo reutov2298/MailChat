@@ -710,8 +710,6 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 packetsSent, packetsAcked, bytesSent, bytesAcked, speed, loss(packetsSent, packetsAcked))
         } catch (e: CancellationException) {
             throw e
-        } catch (e: CancellationException) {
-            throw e
         } catch (e: Exception) {
             if (handshakeStarted) emit(sessionId, "P2P_HANDSHAKE_FAILED", role, installationId, method,
                 localEndpoint, endpoint, (System.nanoTime() - started) / 1_000_000L,
@@ -817,6 +815,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             ProbeResult(method, endpoint, packetsAcked == PACKET_COUNT, dataRttMs,
                 "UDP transfer ACK=" + packetsAcked + "/" + PACKET_COUNT,
                 packetsSent, packetsAcked, bytesSent, bytesAcked, speed, loss(packetsSent, packetsAcked))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             if (handshakeStarted) emit(sessionId, "P2P_HANDSHAKE_FAILED", role, installationId, method,
                 localEndpoint, endpoint, (System.nanoTime() - started) / 1_000_000L,

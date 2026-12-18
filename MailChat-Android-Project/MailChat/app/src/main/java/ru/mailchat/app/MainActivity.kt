@@ -690,11 +690,13 @@ class MainActivity : ComponentActivity() {
             } else {
                 p2pUiStage = "connected"
                 p2pUiStatus = "Прямой TCP-путь проверен; длительный UDP-мониторинг к нему неприменим."
+                persistP2PUiState()
                 activeP2PTest = null
             }
         } else {
             p2pUiStage = "failed"
             p2pUiStatus = "Ответ отправлен, но прямой путь не подтверждён."
+            persistP2PUiState()
             activeP2PTest = null
         }
     }
@@ -743,6 +745,7 @@ class MainActivity : ComponentActivity() {
         logger.info("P2P_REPORT_RESPONSE_VALIDATED session=" + active.sessionId + " peer=" + parsed.sender + " responseAgeMs=${System.currentTimeMillis() - createdAt} candidates=" + peerCandidates.toJson())
         p2pUiStage = "probing"
         p2pUiStatus = "Ответ абонента проверен. Проверяем прямые UDP/TCP-кандидаты."
+        persistP2PUiState()
         p2pStatus = "Отчёт второго телефона получен и проверен. Выполняем прямые TCP/UDP-пробы..."
         val probeStartedAt = System.currentTimeMillis()
         logger.info("P2P_PROBES_BEGIN session=${active.sessionId} candidates=" + peerCandidates.toJson())
@@ -772,6 +775,7 @@ class MainActivity : ComponentActivity() {
             } else {
                 p2pUiStage = "connected"
                 p2pUiStatus = "Прямой TCP-путь проверен; длительный UDP-мониторинг к нему неприменим."
+                persistP2PUiState()
                 activeP2PTest = null
             }
         } else {
@@ -790,6 +794,7 @@ class MainActivity : ComponentActivity() {
     ) {
         p2pUiStage = "stability"
         p2pUiStatus = "Прямой канал подтверждён. Идёт пятиминутная проверка устойчивости."
+        persistP2PUiState()
         lifecycleScope.launch {
             try {
                 val stability = p2pDiagnostics.monitorUdpPeer(
@@ -863,7 +868,7 @@ class MainActivity : ComponentActivity() {
         p2pUiPacketsReceived = state.optInt("packetsReceived", 0)
         p2pUiLostPackets = state.optInt("lostPackets", 0)
         p2pStatus = p2pUiStatus
-        if (p2pUiStage in setOf("preparing", "waiting_peer", "request_received", "responding", "probing", "stability")) {
+        if (p2pUiRole == "initiator" && p2pUiStage == "waiting_peer") {
             activeP2PTest = ActiveP2PTest(p2pUiSessionId, p2pUiPeer, p2pUiStartedAt)
         }
         logger.info("P2P_UI_STATE_RESTORED session=" + p2pUiSessionId + " peer=" + p2pUiPeer + " stage=" + p2pUiStage)
@@ -1167,6 +1172,7 @@ class MainActivity : ComponentActivity() {
                                 activeP2PTest = null
                                 p2pUiStage = "failed"
                                 p2pUiStatus = "Ответный отчёт отклонён: " + (e.message ?: "ошибка проверки")
+                                persistP2PUiState()
                                 p2pStatus = p2pUiStatus
                             }
                         }
@@ -2602,7 +2608,7 @@ class MainActivity : ComponentActivity() {
         val composerBottomPadding = if (isImeVisible) 0.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val keyboardComposerGap = if (isImeVisible) 17.dp else 0.dp
         val chatListBottomPadding = 64.dp + composerBottomPadding + keyboardComposerGap +
-            (if (editingMessage != null) 40.dp else 0.dp)
+            (if (editingMessage != null) 40.dp else 0.dp) + (if (p2pSessionId.isNotBlank()) 174.dp else 0.dp)
         val baseViewConfiguration = LocalViewConfiguration.current
         val longPressViewConfiguration = remember(baseViewConfiguration) {
             object : ViewConfiguration by baseViewConfiguration {
