@@ -454,7 +454,7 @@ class MainActivity : ComponentActivity() {
                         .put("messageSequence", message.sequence)
                         .put("messageVersion", message.version)
                     val delivered = p2pDiagnostics.sendDirectDataFrame(
-                        "message", message.protocolMessageId, payload.toString().toByteArray(Charsets.UTF_8)
+                        p2pUiSessionId, "message", message.protocolMessageId, payload.toString().toByteArray(Charsets.UTF_8)
                     )
                     if (!delivered) throw IllegalStateException("Нет подтверждения доставки от второго устройства")
                     logger.info("P2P_CHAT_MESSAGE_ACK_RECEIVED messageId=" + message.protocolMessageId +
@@ -650,7 +650,7 @@ class MainActivity : ComponentActivity() {
             val responseEnvelope = JSONObject().put("sessionId", sessionId)
                 .put("response", McP2PHandshakeCodec.encodeResponse(responder.response))
             val responseSent = p2pDiagnostics.sendDirectDataFrame(
-                "handshake_response", UUID.randomUUID().toString(),
+                sessionId, "handshake_response", UUID.randomUUID().toString(),
                 responseEnvelope.toString().toByteArray(Charsets.UTF_8)
             )
             require(responseSent) { "Не удалось получить подтверждение UDP handshake response" }
@@ -696,7 +696,6 @@ class MainActivity : ComponentActivity() {
                     delay(350L) // allow the encrypted ACK to leave the listener before closing it
                     McP2PRuntime.cancelMonitor(frame.sessionId)
                     p2pDiagnostics.clearDirectDataChannel(frame.sessionId)
-                    p2pDiagnostics.close()
                     p2pPeerPath = null
                     p2pUiStage = "disconnected"
                     p2pUiStatus = "Собеседник завершил P2P-сессию по прямому каналу."
@@ -769,7 +768,7 @@ class MainActivity : ComponentActivity() {
             persistP2PUiState()
             logger.info("P2P_HANDSHAKE_UDP_STARTED session=$sessionId peer=$peer endpoint=${path.endpoint}")
             val accepted = p2pDiagnostics.sendDirectDataFrame(
-                "handshake_offer", UUID.randomUUID().toString(),
+                sessionId, "handshake_offer", UUID.randomUUID().toString(),
                 envelope.toString().toByteArray(Charsets.UTF_8)
             )
             require(accepted && p2pDiagnostics.hasDirectDataChannel(sessionId)) {
@@ -955,7 +954,7 @@ class MainActivity : ComponentActivity() {
                 val payload = JSONObject().put("kind", "disconnect").put("sessionId", sessionId).put("createdAt", System.currentTimeMillis())
                 val directDisconnectSent = if (p2pDiagnostics.hasDirectDataChannel(sessionId)) {
                     p2pDiagnostics.sendDirectDataFrame(
-                        "disconnect", UUID.randomUUID().toString(), payload.toString().toByteArray(Charsets.UTF_8)
+                        sessionId, "disconnect", UUID.randomUUID().toString(), payload.toString().toByteArray(Charsets.UTF_8)
                     )
                 } else false
                 if (directDisconnectSent) {
@@ -966,7 +965,6 @@ class MainActivity : ComponentActivity() {
                 }
                 McP2PRuntime.cancelMonitor(sessionId)
                 p2pDiagnostics.clearDirectDataChannel(sessionId)
-                p2pDiagnostics.close()
                 pendingP2PHandshakes.remove(sessionId)
                 p2pPeerPath = null
                 activeP2PTest = null
