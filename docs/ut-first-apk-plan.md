@@ -14,13 +14,13 @@
 |---|---|---|
 | 1 | Основа UT Core: API, Outbox, реестр адаптеров, маршрутизация, coordinator, retry/ACK/recovery | Реализовано в отдельной foundation-ветке; CI ранее проходил на зафиксированном commit. Не слито в main |
 | 2 | Входящий pipeline: Inbox, durable dedup, фрагментация/сборка, проверка адресата, сохранение до ACK | Реализовано и проверено CI: runs 1026 и 1027 прошли unit tests, assembleDebug и APK identity/signature. Не проверено на двух телефонах |
-| 3 | Единый UT Runtime: связать Outbox, Inbox, coordinator, inbound processor, реестр адаптеров, события, ACK и фоновые повторы | В работе: lifecycle/event ownership, auth boundary, durable Inbox replay, outbound fragmentation, per-transfer WorkManager scheduling и concrete DefaultUtRuntimeFactory/Application host реализованы в коде; полный CI для текущего HEAD ожидается |
-| 4 | Адаптеры Gmail и P2P поверх существующих транспортов | Не начат |
+| 3 | Единый UT Runtime: связать Outbox, Inbox, coordinator, inbound processor, реестр адаптеров, события, ACK и фоновые повторы | Реализовано и CI-проверено: runs 1126/1127 на SHA a4240a8f; device tests не выполнялись |
+| 4 | Адаптеры Gmail и P2P поверх существующих транспортов | Реализованы, contract/unit tests и CI runs 1375/1376 успешны; двухустройственных испытаний ещё нет |
 | 5 | Интеграция MC ↔ UT: MC передаёт защищённый opaque payload; входящие данные возвращаются в MC ingestion pipeline | Не начат |
 | 6 | Первая интеграционная тестовая APK и двухтелефонная проверка | Не начат |
 | 7 | Полная миграция legacy вызовов, дополнительные транспорты и production hardening | После первой APK; не является условием первой тестовой APK |
 
-**Текущая точка:** раздел 3, runtime increment 3 (background scheduling + outbound fragmentation). Раздел 2 закрыт по CI: runs 1026 (push) и 1027 (PR) на commit `36e1a6e726beaf144749d98a6b2fa9a8028563e5` завершились success; `testDebugUnitTest`, `assembleDebug` и проверка package/signature прошли. Межустройственные тесты не выполнялись. PR #39 остаётся Draft, base main, не слит; main не изменён.
+**Текущая точка:** раздел 5 из 7 — интеграция MC ↔ UT. Разделы 1–4 реализованы и CI-проверены. Для раздела 4 кодовый SHA `81c337b0fd7365f3020cf3588becd2794a267b09`; push run 1375 и PR run 1376 успешны. Между устройствами Gmail/P2P ещё не испытывались. PR #39 остаётся Draft, не слит; main не изменён.
 
 ## 2. Последовательность работ и критерии выхода
 
