@@ -14,7 +14,7 @@
 1. The existing MC composer creates/updates its `McMessage` and persists it locally.
 2. When the UT feature flag is enabled and the peer has a pinned MC public key, MC builds a signed application envelope with the same canonical MC protocol-v3 fields used by Gmail today.
 3. MC submits the envelope as opaque bytes through `UtRuntime.submit(OutboundTransfer)`; UT does not parse or mutate the MC payload.
-4. A valid active direct P2P session selects `p2p.ip`; otherwise the current pinned Gmail address selects `gmail`. The migration uses `SINGLE`, not AUTO/REDUNDANT, to preserve the old routing rule.
+4. A valid active direct P2P session selects `p2p.ip`; otherwise the current pinned Gmail address selects `gmail`. The migration uses `SINGLE`, not AUTO/REDUNDANT, to preserve the old routing rule. After a UT Gmail text send, MC starts the same accelerated Gmail polling window used by the legacy Gmail sender.
 5. Transfer IDs are deterministic for protocol message ID + version + operation. Retries therefore reuse the same durable transfer identity.
 6. A completed UT transfer means the peer UT Inbox durably committed the transfer (`PEER_UT_RECEIVED`). It does not mean the peer MC application accepted or displayed the message. The current UI keeps the single-check/pending-application status and does not mark it as MC-delivered.
 
@@ -44,4 +44,4 @@ The UT envelope is **signed, not encrypted**. It preserves the current MC Ed2551
 
 ## Verification boundary
 
-Unit tests cover the signed envelope round trip, payload tampering, pinned-key mismatch and stable transfer identity. CI must pass unit tests, signed APK build and package/signature verification before this section can be marked CI-verified. No physical two-device test is claimed by this document.
+Unit tests cover the signed envelope round trip, payload tampering, pinned-key mismatch and stable transfer identity. The current branch HEAD is `f3066d2de1d128e8b1219bcb6deaf9d107ea275c`; CI runs 1412/1413 were queued when this document was last updated. CI must pass unit tests, signed APK build and package/signature verification before this section can be marked CI-verified. No physical two-device test is claimed by this document.
