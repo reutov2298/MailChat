@@ -470,7 +470,7 @@ class GmailTransport {
 
     /** Sends an opaque UT frame without invoking MC message parsing, signatures, or keys. */
     fun sendUtFrame(token: String, to: String, frame: ru.mailchat.ut.api.UtFrame): String {
-        require(to.matches(Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\\\.[A-Za-z]{2,}")))
+        require(to.matches(Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")))
         val wire = ru.mailchat.ut.adapters.UtFrameWireCodec.encode(frame)
         val encoded = java.util.Base64.getEncoder().encodeToString(wire)
         val message = buildString {
@@ -511,7 +511,7 @@ class GmailTransport {
         frameId: String,
         level: ru.mailchat.ut.api.AdapterAcknowledgementLevel
     ): String {
-        require(to.matches(Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\\\.[A-Za-z]{2,}")))
+        require(to.matches(Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")))
         require(senderNodeId.isNotBlank() && senderNodeId.length <= 256)
         require(recipientNodeId.isNotBlank() && recipientNodeId.length <= 256)
         require(frameId.matches(Regex("[A-Za-z0-9._:-]{1,256}")))
