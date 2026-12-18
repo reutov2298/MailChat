@@ -17,7 +17,7 @@ class UtDispatchWorker(
         val provider = applicationContext as? UtRuntimeProvider ?: return Result.failure()
         val runtime = provider.getOrCreateUtRuntime() ?: return Result.retry()
         return try {
-            runtime.start(AdapterContext(applicationContext))
+            runtime.start(AdapterContext(applicationContext), schedulePendingWork = false)
             runtime.dispatchFromWorker(transferId)
             Result.success()
         } catch (cancelled: CancellationException) {
