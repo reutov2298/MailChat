@@ -29,7 +29,6 @@ class FileUtInboxStore(private val directory: File) : UtInboxStore {
         if (target.exists()) {
             val existing = read(target).first
             check(existing.payload.contentEquals(transfer.payload)) { "Conflicting UT inbox transfer identity" }
-            check(existing.adapterId == transfer.adapterId) { "Conflicting UT inbox adapter identity" }
             return@synchronized InboxPersistResult.ALREADY_EXISTS
         }
         write(target, transfer, false)
