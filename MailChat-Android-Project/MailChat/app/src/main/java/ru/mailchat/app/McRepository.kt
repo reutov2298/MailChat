@@ -5,7 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class McRepository(context: Context) {
-    companion object { private val syncLock = Any(); private val notificationQueueLock = Any(); private val fastPollLock = Any() }
+    companion object { private val syncLock = Any(); private val notificationQueueLock = Any(); private val fastPollLock = Any(); private val deferredUtLock = Any() }
     private val prefs = context.getSharedPreferences("mc_local", Context.MODE_PRIVATE)
 
     init {
@@ -201,6 +201,45 @@ class McRepository(context: Context) {
         ids.forEach(retryState::remove)
         check(prefs.edit().putStringSet(pendingKey, pending).putString(retryKey, retryState.toString()).commit()) {
             "Не удалось очистить состояние обработки Gmail ID"
+        }
+    }
+
+    /**
+     * UT transport mail is not chat content. When the runtime is disabled, retain
+     * Gmail IDs in a separate durable queue so normal History sync can advance
+     * without losing the envelopes; replay them when UT is enabled.
+     */
+    fun pendingDeferredUtTransportIds(): Set<String> =
+        prefs.getStringSet(mailboxKey("deferred_ut_transport_ids"), emptySet())?.toSet().orEmpty()
+
+    fun isDeferredUtTransportMessage(gmailMessageId: String): Boolean =
+        gmailMessageId in pendingDeferredUtTransportIds()
+
+    fun deferUtTransportMessage(gmailMessageId: String) {
+        if (gmailMessageId.isBlank()) return
+        synchronized(deferredUtLock) {
+            val key = mailboxKey("deferred_ut_transport_ids")
+            val pending = prefs.getStringSet(key, emptySet())?.toMutableSet() ?: mutableSetOf()
+            if (pending.add(gmailMessageId)) {
+                check(prefs.edit().putStringSet(key, pending).commit()) {
+                    "Не удалось сохранить отложенное UT Gmail сообщение"
+                }
+            }
+        }
+        markProcessed(gmailMessageId)
+        removePendingHistoryIds(listOf(gmailMessageId))
+    }
+
+    fun removeDeferredUtTransportMessages(gmailMessageIds: Collection<String>) {
+        if (gmailMessageIds.isEmpty()) return
+        synchronized(deferredUtLock) {
+            val key = mailboxKey("deferred_ut_transport_ids")
+            val pending = prefs.getStringSet(key, emptySet())?.toMutableSet() ?: mutableSetOf()
+            if (pending.removeAll(gmailMessageIds.toSet())) {
+                check(prefs.edit().putStringSet(key, pending).commit()) {
+                    "Не удалось очистить очередь отложенных UT Gmail сообщений"
+                }
+            }
         }
     }
 
@@ -537,6 +576,7 @@ class McRepository(context: Context) {
         }
         markProcessed(gmailId)
         removePendingHistoryIds(listOf(gmailId))
+        removeDeferredUtTransportMessages(listOf(gmailId))
         return true
     }
 
