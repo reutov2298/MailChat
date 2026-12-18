@@ -328,6 +328,56 @@ class UtRoutingAndDispatchTest {
     }
 
     @Test
+    fun lateReceiptFromEarlierAdapterCompletesAfterFailoverRetry() = runBlocking {
+        var clock = now
+        val store = FileUtOutboxStore(temporaryFolder.newFolder("late-receipt-outbox"))
+        val registry = UtAdapterRegistry()
+        val first = adapter("test.first")
+        val second = adapter(
+            "test.second",
+            sendHandler = { _, _ ->
+                AdapterSendResult.Rejected(
+                    TransportError(TransportErrorCode.TEMPORARY, "second path temporarily failed")
+                )
+            }
+        )
+        registry.register(first)
+        registry.register(second)
+        val endpoints = InMemoryUtEndpointDirectory { clock }
+        endpoints.put("node-recipient-01", endpoint("test.first"))
+        endpoints.put("node-recipient-01", endpoint("test.second"))
+        val coordinator = TransferCoordinator(
+            store,
+            registry,
+            RoutePlanner(registry, endpoints, nowMs = { clock }),
+            localNodeId = "node-local-01",
+            nowMs = { clock },
+            acknowledgementTimeoutMs = 1_000L
+        )
+        val outbound = request(policy = DeliveryPolicy.FAILOVER)
+        store.enqueue(StoredTransfer(request = outbound, updatedAtMs = clock))
+
+        coordinator.dispatch(outbound.transferId)
+        assertEquals(listOf("test.first"), store.get(outbound.transferId)!!.acceptedAdapterIds)
+
+        clock += 1_001L
+        first.status = AdapterStatus(AdapterAvailability.UNAVAILABLE, clock)
+        val retry = coordinator.dispatchPending()
+        assertTrue(retry.single() is DispatchOutcome.WaitingForAcknowledgement)
+        assertEquals(1, second.sentFrames.size)
+        assertEquals(listOf("test.first"), store.get(outbound.transferId)!!.acceptedAdapterIds)
+
+        assertTrue(
+            coordinator.handleReceipt(
+                "test.first",
+                outbound.transferId.value + "-0000",
+                AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+            )
+        )
+        assertEquals(TransferState.COMPLETED, store.get(outbound.transferId)!!.state)
+    }
+
+    @Test
     fun redundantPolicySendsToAllSuitableAdaptersAndAcceptsReceiptFromEither() = runBlocking {
         val store = FileUtOutboxStore(temporaryFolder.newFolder("redundant-outbox"))
         val registry = UtAdapterRegistry()
