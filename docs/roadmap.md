@@ -265,3 +265,21 @@
 - Ограничения: live Gmail и двухустройственные P2P tests ещё не выполнены; partial fragment reassembly in-memory; MC application-message integration ещё не выполнена.
 
 **Следующий этап:** раздел 5 из 7 — интеграция MC ↔ UT. Сначала подключить потребление durable `incomingTransfers()` с отметкой `markIncomingDelivered` только после успешной MC persistence; затем перевести новый outbound путь на `UtClient`, не удаляя старые Gmail/P2P пути до сравнения и интеграционных тестов.
+
+
+## Раздел 5 из 7 — интеграция MC ↔ UT (18.12.2026)
+
+- Реализован MC-owned signed application envelope поверх существующего canonical MC protocol v3 и Ed25519; UT получает opaque payload.
+- Outbound chat send переведён на `UtRuntime.submit(OutboundTransfer)` за default-off feature flag; активный direct P2P использует `p2p.ip`, иначе закреплённый Gmail endpoint.
+- Transfer ID детерминирован по protocolMessageId + version + operation.
+- Inbound MC consumer проверяет pinned key, подпись, recipient и senderNodeId; сохраняет text/edit/delete через `McRepository.importUtMessage`; затем помечает UT Inbox item delivered.
+- Gmail History остаётся единственным владельцем cursor/full-sync. После отправки UT Gmail text сохраняется fast-poll schedule.
+- Legacy sender paths остаются для rollback; signaling/handshake P2P пока остаётся на Gmail.
+- UT peer receipt не считается MC application acceptance. Отдельный MC_ACCEPTED receipt пока не реализован; состояние не переводится в полностью доставленное.
+- Feature switch в настройках default-off. При выключении runtime останавливается, durable Outbox/Inbox сохраняются.
+- Безопасность: текущий MC envelope подписан, но не зашифрован; конфиденциальность не заявляется.
+- Добавлены unit tests на signed envelope round-trip, tampering, pinned-key mismatch и стабильность transfer IDs.
+- CI на текущем кодовом HEAD ожидает результата; не считать раздел проверенным CI до завершения unit tests, signed APK build и package/signature verification.
+- Между физическими устройствами не тестировалось; это остаётся разделом 6.
+
+**Следующий этап:** раздел 6 — первая интеграционная тестовая APK и двухтелефонная проверка. Не публиковать release и не сливать PR без отдельного согласования.
