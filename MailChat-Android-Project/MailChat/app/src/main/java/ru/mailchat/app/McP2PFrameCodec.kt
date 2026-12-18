@@ -52,7 +52,7 @@ internal object McP2PFrameCodec {
         validateFrame(frame)
         val publicKey = Base64.getEncoder().encodeToString(keyPair.public.encoded)
         val keyId = keyId(publicKey)
-        val payload = Base64.getEncoder().encodeToString(frame.payload)
+        val payload = String(frame.payload, Charsets.UTF_8)
         val canonical = canonical(frame, publicKey, keyId, payload)
         val signature = McCrypto.sign(keyPair, canonical.toByteArray(Charsets.UTF_8))
         val json = JsonObject().apply {
@@ -96,7 +96,7 @@ internal object McP2PFrameCodec {
             recipient = normalizeAddress(json.get("recipient").asString),
             sequence = json.get("sequence").asLong,
             timestampMs = json.get("timestampMs").asLong,
-            payload = Base64.getDecoder().decode(json.get("payload").asString)
+            payload = json.get("payload").asString.toByteArray(Charsets.UTF_8)
         )
         validateFrame(frame)
         require(frame.sessionId == expectedSessionId) { "P2P session mismatch" }
