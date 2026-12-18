@@ -3,6 +3,7 @@ package ru.mailchat.ut.adapters.gmail
 import android.content.ContextWrapper
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
@@ -60,7 +61,7 @@ class GmailAdapterTest {
         ): String {
             sentReceipts++
             assertEquals("peer@example.com", to)
-            assertEquals("ed25519:" + "a".repeat(64), recipientNodeId)
+            assertEquals("ed25519:" + "b".repeat(64), recipientNodeId)
             return "gmail-receipt-$sentReceipts"
         }
     }
