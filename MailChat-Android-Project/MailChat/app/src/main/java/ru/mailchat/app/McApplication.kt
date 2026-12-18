@@ -12,8 +12,8 @@ import ru.mailchat.ut.work.UtRuntimeProvider
 import ru.mailchat.ut.work.WorkManagerUtDispatchScheduler
 
 /**
- * Application composition host for UT. The factory is installed by the adapter
- * composition layer; until then legacy MC transport startup remains unchanged.
+ * Application composition host for UT. The adapter factory is installed lazily
+ * only after explicit opt-in; default-off leaves legacy MC startup untouched.
  */
 class McApplication : Application(), UtRuntimeProvider {
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
