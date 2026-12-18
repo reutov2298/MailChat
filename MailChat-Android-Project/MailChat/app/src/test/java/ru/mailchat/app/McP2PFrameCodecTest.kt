@@ -58,7 +58,7 @@ class McP2PFrameCodecTest {
         val frame = sample()
         val encoded = McP2PFrameCodec.encode(frame, pair)
         val tampered = String(encoded, Charsets.UTF_8)
-            .replace("Привет", "Пока")
+            .replace("message-123", "message-124")
             .toByteArray(Charsets.UTF_8)
         assertThrows(Exception::class.java) {
             McP2PFrameCodec.verify(tampered, frame.sessionId, frame.sender, frame.recipient, publicKey)
