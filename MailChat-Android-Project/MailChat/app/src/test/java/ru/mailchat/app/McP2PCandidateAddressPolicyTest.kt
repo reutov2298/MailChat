@@ -53,7 +53,6 @@ class McP2PCandidateAddressPolicyTest {
             assertEquals("Must reject $address", "", McP2PCandidateAddressPolicy.publicIpv6(address))
         }
     }
-}
 
     @Test
     fun tcpIpv4RequiresThePublicAddressToBelongToTheActiveInterface() {
@@ -70,3 +69,4 @@ class McP2PCandidateAddressPolicyTest {
         assertEquals("", McP2PCandidateAddressPolicy.localIpv4("169.254.1.1"))
         assertEquals("", McP2PCandidateAddressPolicy.localIpv4("not-an-ip"))
     }
+}
