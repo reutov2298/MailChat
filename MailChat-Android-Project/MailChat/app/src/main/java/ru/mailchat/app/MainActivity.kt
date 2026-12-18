@@ -541,7 +541,7 @@ class MainActivity : ComponentActivity() {
                                 accountEmail.ifBlank { repo.myEmail() },
                                 pinned
                             )
-                            val transport = if (transfer.adapterId == GmailAdapter.ADAPTER_ID) "gmail" else "ip_p2p"
+                            val transport = if (transfer.adapterId == GmailAdapter.ADAPTER_ID) "gmail" else "p2p"
                             val changed = repo.importUtMessage(parsed, transport)
                             val committed = runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
                             if (!committed) {
