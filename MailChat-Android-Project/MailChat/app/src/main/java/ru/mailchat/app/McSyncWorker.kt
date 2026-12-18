@@ -134,6 +134,11 @@ class McSyncWorker(
                 val requestReport = payload?.optString("report").orEmpty()
                 val requestCandidates = McP2PDiagnostics.Candidates.fromJson(payload?.optJSONObject("candidates") ?: JSONObject())
                 logger.info("P2P_REMOTE_CANDIDATES session=$sessionId source=initiator candidates=$requestCandidates")
+                sessionStore.saveMonitorState(
+                    sessionId, parsed.sender, "responder", "request_received",
+                    "Получен входящий P2P-запрос. Фоновый обработчик подготавливает ответ и P2P-сокеты.",
+                    System.currentTimeMillis()
+                )
                 logger.info("P2P_SESSION_BEGIN role=background_responder session=${sessionId} peer=${parsed.sender} installation=${diagnostics.installationId} requestAgeMs=${System.currentTimeMillis() - createdAt} requestReportChars=${requestReport.length}")
                 logger.info("P2P_REMOTE_REPORT_BEGIN session=${sessionId} source=initiator chars=${requestReport.length}\n${requestReport}\nP2P_REMOTE_REPORT_END session=${sessionId}")
                 val network = McNetworkDiagnostics(applicationContext)
@@ -181,6 +186,11 @@ class McSyncWorker(
                         }.also(repo::setMcLabelId)
                     }.onFailure { logger.warn("BACKGROUND_P2P_RESPONSE_LABEL_FAILED: " + it.javaClass.simpleName) }
                     sessionStore.completeRequest(sessionId)
+                    sessionStore.saveMonitorState(
+                        sessionId, parsed.sender, "responder", "probing",
+                        "Ответ отправлен. Прямой P2P listener открыт и ожидает входящие пробы инициатора.",
+                        createdAt
+                    )
                     p2p.traceLifecycle(sessionId, "P2P_SESSION_COMPLETED", "background_responder", diagnostics.installationId, "response_sent")
                     logger.info("P2P_SESSION_COMPLETED session=" + sessionId + " role=background_responder result=response_sent")
                     // Keep the advertised ephemeral sockets alive long enough for the initiator
@@ -189,6 +199,7 @@ class McSyncWorker(
                     repo.markProcessed(gmailId)
                     repo.markNotificationSeen(gmailId)
                     logger.info("BACKGROUND_P2P_RESPONSE_SENT session=" + sessionId + " peer=" + parsed.sender + " gmailId=" + sent.id + " socketsKeepAliveMs=300000 candidates=" + candidates.toJson())
+                    logger.info("P2P_UI_STATE_SAVED session=" + sessionId + " peer=" + parsed.sender + " stage=probing source=background_responder")
                     return true
                 } catch (e: Exception) {
                     sessionStore.releaseRequest(sessionId)

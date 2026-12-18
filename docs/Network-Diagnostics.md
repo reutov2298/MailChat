@@ -70,3 +70,13 @@ Build 82 adds a live network diagnostics screen and a chat composer action that 
 STUN в общем сетевом отчёте выполняется отдельным временным UDP-сокетом и характеризует общую UDP/STUN-доступность выбранной Android Network. Он не является P2P-кандидатом и его mapped port нельзя использовать для подключения к P2P listener. В отчёте соответствующие поля помечены как диагностический STUN.
 
 Для реального IPv4 P2P-кандидата отдельная STUN-проба выполняется на том же UDP listener socket, который остаётся открыт для P2P. Его local port, mapped endpoint, источник STUN-ответа и попытки keepalive записываются отдельно в `P2P_CANDIDATES_COLLECTED`, `P2P_STUN_SOCKET_RESULT` и `P2P_STUN_KEEPALIVE_RESULT`. В P2P-секцию сетевого отчёта включается локальная привязка всех listener-сокетов и рекламируемые кандидаты.
+
+## Chat composer P2P monitor — build 92
+
+The composer network icon now starts a direct P2P test for the peer of the currently open chat. Network-report insertion remains available through the adjacent report action. The monitor panel is rendered above the composer and displays the actual session phase, elapsed time, transport, RTT, packet counters, loss and error/recovery state.
+
+The authenticated recipient sees the incoming request in the same conversation when the app is foregrounded. A background request handler saves the monitor state in McP2PSessionStore and leaves the advertised listener sockets open for the bounded window; the state is restored when the user returns to that conversation.
+
+After the initiator sends the P2P request, Gmail polling uses the same fast-poll window as a normal outgoing text message (5s, 10s, 20s over three minutes, then the normal interval). No separate poller is created.
+
+RTT is sampled with a new challenge after hole punching, separately from the time required to establish NAT overlap. UDP candidate attempts run concurrently and remaining attempts are cancelled after the first verified direct path. A five-minute bidirectional UDP echo monitor records actual liveness, RTT, loss, and recovery. The diagnostic monitor does not claim that production encrypted chat messages are already using this P2P channel.

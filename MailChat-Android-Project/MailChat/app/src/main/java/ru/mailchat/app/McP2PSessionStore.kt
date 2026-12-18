@@ -18,6 +18,44 @@ class McP2PSessionStore(context: Context) {
     fun releaseRequest(sessionId: String) = release("request", sessionId)
     fun releaseResponse(sessionId: String) = release("response", sessionId)
 
+    fun saveMonitorState(
+        sessionId: String,
+        peerEmail: String,
+        role: String,
+        stage: String,
+        statusText: String,
+        startedAt: Long,
+        transport: String = "",
+        rttMs: Long? = null,
+        packetsSent: Int = 0,
+        packetsReceived: Int = 0,
+        lostPackets: Int = 0
+    ) = synchronized(LOCK) {
+        val state = JSONObject()
+            .put("sessionId", sessionId)
+            .put("peerEmail", peerEmail.trim().lowercase())
+            .put("role", role)
+            .put("stage", stage)
+            .put("status", statusText.take(500))
+            .put("startedAt", startedAt)
+            .put("transport", transport)
+            .put("rttMs", rttMs ?: JSONObject.NULL)
+            .put("packetsSent", packetsSent)
+            .put("packetsReceived", packetsReceived)
+            .put("lostPackets", lostPackets)
+            .put("updatedAt", System.currentTimeMillis())
+        check(prefs.edit().putString(MONITOR_STATE_KEY, state.toString()).commit()) {
+            "Не удалось сохранить состояние P2P-монитора"
+        }
+    }
+
+    fun monitorState(peerEmail: String): JSONObject? = synchronized(LOCK) {
+        val state = runCatching { JSONObject(prefs.getString(MONITOR_STATE_KEY, "{}") ?: "{}") }.getOrNull()
+            ?: return@synchronized null
+        if (!state.optString("peerEmail").equals(peerEmail.trim(), true)) return@synchronized null
+        state
+    }
+
     private fun claim(phase: String, sessionId: String, source: String): Boolean = synchronized(LOCK) {
         if (runCatching { UUID.fromString(sessionId) }.isFailure) return@synchronized false
         val now = System.currentTimeMillis()
@@ -68,6 +106,7 @@ class McP2PSessionStore(context: Context) {
 
     companion object {
         private const val STATE_KEY = "session_states_v2"
+        private const val MONITOR_STATE_KEY = "monitor_state_v1"
         private const val MAX_SESSIONS = 100
         private val LOCK = Any()
     }

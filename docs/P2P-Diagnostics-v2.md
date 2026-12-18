@@ -120,3 +120,33 @@ CI для build 91 должен подтвердить unit-тесты, сбор
 
 
 Параметры punch-window уточнены после сопоставления журналов build 90: Gmail-доставка сетевого ответа занимала около 53 секунд. Поэтому build 91 держит двусторонние UDP-пробы до 90 секунд и выполняет IPv4/IPv6 параллельно. Счётчик потерянных payload frames относится к логическим пакетам; число повторных datagram отправок записывается отдельным полем `sendAttempts`.
+
+## P2P Connection Monitor — MC 1.1.59 / build 92
+
+### Chat composer launch and peer identity
+
+- The P2P action in the selected conversation composer starts a signed P2P report request addressed to that conversation's peer. The network-report insertion action remains available as a separate composer action.
+- A session is correlated by one UUID sessionId and the normalized peer email. A duplicate active test is not started.
+- The receiving foreground app renders the incoming request in that same peer conversation, automatically prepares its report, responds, and participates in the direct candidate checks.
+- When the receiving app is backgrounded, McSyncWorker stores a durable monitor state and keeps the advertised listeners available for the bounded response window. The persisted state is restored when the conversation is opened again.
+
+### Accelerated Gmail polling
+
+After the P2P request has been sent, the initiator starts the existing fast-poll policy used after an outgoing text message: 5-second checks for the first minute, 10-second checks until two minutes, 20-second checks until three minutes, then the configured normal interval. The existing shared polling scheduler and sync lock are reused; a second independent polling loop is not created.
+
+### RTT and transport selection
+
+- The 90-second UDP hole-punch overlap duration is recorded separately as holePunchDurationMs.
+- dataRttMs is measured with a fresh challenge after the direct echo has been verified; the Gmail delivery wait and NAT overlap window are excluded.
+- IPv4/IPv6 UDP candidates are attempted concurrently. As soon as one candidate completes the verified direct exchange, the remaining candidate jobs are cancelled and P2P_TRANSPORT_CANCELLED is logged. TCP candidates are tried only if no UDP candidate succeeds, and search stops after the first verified candidate.
+- Cancellation is propagated rather than converted into a failed transport result.
+
+### Peer-level stability monitor
+
+After a verified UDP path is selected, both foreground peers send direct echo challenges over their already advertised P2P listener socket every five seconds for five minutes. Each sample updates sent/received/lost counters, last RTT, and liveness state. The monitor records P2P_CONNECTION_LOST and P2P_CONNECTION_RECOVERED transitions and a final P2P_STABILITY_TEST_RESULT. The listener is not automatically closed at the end of the five-minute observation window; the UI reports that the socket remains open, not that arbitrary future peer reachability is guaranteed.
+
+### Conversation UI
+
+The composer P2P action opens a live monitor panel in the conversation. Both sides see session phase, elapsed session timer, selected transport, RTT, packet counters, loss count, and a concise stage description. The receiver panel is bound to the same sessionId and peer. Monitor state is stored in McP2PSessionStore so it can be restored after the Activity is recreated. The adjacent network-report action remains separate and does not trigger a P2P test.
+
+The monitor is driven by actual protocol transitions and measured samples; it does not display fabricated percentages or simulated progress. A direct diagnostic echo test is still not the production encrypted chat-data channel. No TURN, relay, or server-side message-content forwarding is introduced.

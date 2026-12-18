@@ -25,6 +25,12 @@ class McP2PUdpPunchPolicyTest {
     }
 
     @Test
+    fun verifiedCandidateCancelsOtherTransportAttempts() {
+        assertTrue(McP2PTransportSelectionPolicy.shouldCancelRemaining(true))
+        assertFalse(McP2PTransportSelectionPolicy.shouldCancelRemaining(false))
+    }
+
+    @Test
     fun punchAndKeepaliveIntervalsAreBoundedForMobileNatRefresh() {
         assertTrue(McP2PUdpPunchPolicy.RETRY_INTERVAL_MS in 100L..500L)
         assertTrue(McP2PUdpPunchPolicy.PUNCH_WINDOW_MS in 60_000L..120_000L)
