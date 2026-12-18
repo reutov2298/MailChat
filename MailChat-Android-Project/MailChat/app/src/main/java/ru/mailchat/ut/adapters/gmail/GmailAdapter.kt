@@ -126,7 +126,7 @@ class GmailAdapter(
             throw cancelled
         } catch (error: Exception) {
             events.emit(AdapterEvent.Diagnostic("gmail_receipt_auth_failed", mapOf("error" to error.javaClass.simpleName)))
-            persistenceWaiters.remove(frameId)?.complete(false)
+            persistenceWaiters[frameId]?.complete(false)
             return false
         }
 
