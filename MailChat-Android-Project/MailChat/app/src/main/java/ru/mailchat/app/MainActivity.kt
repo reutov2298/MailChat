@@ -974,7 +974,7 @@ class MainActivity : ComponentActivity() {
                 logger.info("P2P_SESSION_DISCONNECTED session=$sessionId peer=$peer local=true notificationSent=true")
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                McP2PRuntime.cancelMonitor(sessionId); p2pDiagnostics.clearDirectDataChannel(sessionId); p2pDiagnostics.close()
+                McP2PRuntime.cancelMonitor(sessionId); p2pDiagnostics.clearDirectDataChannel(sessionId)
                 pendingP2PHandshakes.remove(sessionId); p2pPeerPath = null; activeP2PTest = null
                 p2pUiStage = "disconnected"
                 p2pUiStatus = "Локальный канал закрыт; уведомление собеседнику не отправлено: " + (e.message ?: e.javaClass.simpleName)
@@ -990,7 +990,7 @@ class MainActivity : ComponentActivity() {
         require(payload.optString("kind") == "disconnect") { "Неверный тип P2P disconnect" }
         require(sessionId.isNotBlank() && sessionId == p2pUiSessionId) { "P2P disconnect относится к другой сессии" }
         require(parsed.sender.equals(p2pUiPeer, true)) { "P2P disconnect пришёл не от собеседника текущей сессии" }
-        McP2PRuntime.cancelMonitor(sessionId); p2pDiagnostics.clearDirectDataChannel(sessionId); p2pDiagnostics.close()
+        McP2PRuntime.cancelMonitor(sessionId); p2pDiagnostics.clearDirectDataChannel(sessionId)
         pendingP2PHandshakes.remove(sessionId); p2pPeerPath = null; activeP2PTest = null
         p2pUiStage = "disconnected"
         p2pUiStatus = "Собеседник завершил P2P-сессию. Нажмите иконку, чтобы подключиться снова."
