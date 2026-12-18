@@ -168,4 +168,21 @@ class GmailAdapterTest {
         adapter.shutdown()
     }
 
+
+    @Test fun allGmailFragmentsShareOneTransferLevelPersistenceWaiter() = runBlocking {
+        val gateway = Gateway()
+        val lifecycle = Lifecycle()
+        val adapter = adapter(gateway, lifecycle)
+        val first = frame().copy(chunkCount = 2)
+        val second = first.copy(frameId = "gmail-ut-0001-0001", chunkIndex = 1, payload = byteArrayOf(4, 5, 6))
+        val endpoint = AdapterEndpoint(GmailAdapter.ADAPTER_ID, peerNode, "peer@example.com")
+
+        assertTrue(adapter.acceptIncomingFrame(endpoint, first, "gmail-fragment-0"))
+        assertTrue(adapter.acceptIncomingFrame(endpoint, second, "gmail-fragment-1"))
+        assertTrue(adapter.sendReceipt(endpoint, "gmail-ut-0001-0000", AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
+        assertTrue(adapter.awaitDurablePersistence(second.frameId))
+        assertEquals(setOf("gmail-fragment-0", "gmail-fragment-1"), lifecycle.finalized.toSet())
+        adapter.shutdown()
+    }
+
 }
