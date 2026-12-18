@@ -104,8 +104,8 @@ class IpP2pAdapter(
                 }
                 sessions.forEach { session ->
                     if (registered.add(session.sessionId)) {
-                        val accepted = bridge.registerHandler(session.sessionId) { kind, _, payload ->
-                            receive(session, kind, payload)
+                        val accepted = bridge.registerHandler(session.sessionId) { kind, messageId, payload ->
+                            receive(session, kind, messageId, payload)
                         }
                         if (!accepted) registered.remove(session.sessionId)
                     }
@@ -197,13 +197,16 @@ class IpP2pAdapter(
     private suspend fun receive(
         session: IpP2pSession,
         kind: String,
+        messageId: String,
         payload: ByteArray
     ): Boolean {
         return try {
             when (kind) {
             KIND_FRAME -> {
                 val frame = UtFrameWireCodec.decode(payload)
-                if (frame.senderNodeId != session.peerNodeId || frame.recipientNodeId != localNodeId) {
+                if (messageId != stableMessageId(frame.frameId) ||
+                    frame.senderNodeId != session.peerNodeId || frame.recipientNodeId != localNodeId
+                ) {
                     return false
                 }
                 events.emit(
@@ -224,7 +227,8 @@ class IpP2pAdapter(
                     AdapterAcknowledgementLevel.valueOf(json.get("level")?.asString.orEmpty())
                 }.getOrNull() ?: return false
                 if (!frameId.matches(Regex("[A-Za-z0-9._:-]{1,256}")) ||
-                    level != AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+                    level != AdapterAcknowledgementLevel.PEER_UT_RECEIVED ||
+                    messageId != stableMessageId("receipt:$frameId:$level")
                 ) return false
                 events.emit(AdapterEvent.ReceiptObserved(frameId, level))
                 true
