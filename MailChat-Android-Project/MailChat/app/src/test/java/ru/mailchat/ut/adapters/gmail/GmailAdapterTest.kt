@@ -17,6 +17,7 @@ class GmailAdapterTest {
     private class Gateway : GmailUtGateway {
         val sentFrames = mutableListOf<Pair<String, UtFrame>>()
         val sentReceipts = mutableListOf<Triple<String, String, AdapterAcknowledgementLevel>>()
+        val receiptTimestamps = mutableListOf<Long>()
         var failReceipt = false
         override fun sendFrame(token: String, to: String, frame: UtFrame): String {
             assertEquals("test-token", token)
@@ -96,6 +97,7 @@ class GmailAdapterTest {
         assertTrue(adapter.sendReceipt(endpoint, incomingFrame.frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
         assertEquals(listOf("gmail-history-id-1"), lifecycle.finalized)
         assertEquals(incomingFrame.frameId, gateway.sentReceipts.single().second)
+        assertEquals(listOf(incomingFrame.createdAtMs), gateway.receiptTimestamps)
         assertEquals(listOf("gmail-receipt-1"), lifecycle.sent)
         adapter.shutdown()
     }
@@ -182,6 +184,33 @@ class GmailAdapterTest {
         assertTrue(adapter.sendReceipt(endpoint, "gmail-ut-0001-0000", AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
         assertTrue(adapter.awaitDurablePersistence(peerNode, second.frameId))
         assertEquals(setOf("gmail-fragment-0", "gmail-fragment-1"), lifecycle.finalized.toSet())
+        adapter.shutdown()
+    }
+
+
+    @Test fun receiptEnvelopeMessageIdIsStableAcrossRetries() {
+        val first = GmailTransportUtGateway.expectedReceiptMessageId(
+            peerNode, localNode, "gmail-ut-0001-0000", AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+        )
+        val second = GmailTransportUtGateway.expectedReceiptMessageId(
+            peerNode, localNode, "gmail-ut-0001-0000", AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+        )
+        assertEquals(first, second)
+    }
+
+    @Test fun acceptsOnlyPinnedPeerReceiptForLocalNode() = runBlocking {
+        val adapter = adapter()
+        val endpoint = AdapterEndpoint(GmailAdapter.ADAPTER_ID, peerNode, "peer@example.com")
+        val receipt = async(start = CoroutineStart.UNDISPATCHED) {
+            withTimeout(2_000L) {
+                adapter.observeEvents().first { it is AdapterEvent.ReceiptObserved }
+            }
+        }
+        assertTrue(adapter.acceptReceipt(
+            endpoint, peerNode, localNode, "gmail-ut-0001-0000", AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+        ))
+        val event = receipt.await() as AdapterEvent.ReceiptObserved
+        assertEquals("gmail-ut-0001-0000", event.frameId)
         adapter.shutdown()
     }
 
