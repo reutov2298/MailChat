@@ -7,6 +7,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import com.google.gson.Gson
+import com.google.gson.JsonObject
 import org.junit.Assert.*
 import org.junit.Test
 import ru.mailchat.ut.adapters.UtFrameWireCodec
@@ -93,12 +95,12 @@ class IpP2pAdapterTest {
         assertEquals(incoming.transferId, event.frame.transferId)
         assertEquals("session-peer-0001", event.endpoint.endpointId)
 
-        val receiptPayload = org.json.JSONObject()
-            .put("frameId", outbound.frameId)
-            .put("level", AdapterAcknowledgementLevel.PEER_UT_RECEIVED.name)
-            .put("senderNodeId", peer1)
-            .put("recipientNodeId", local)
-            .toString().toByteArray()
+        val receiptPayload = Gson().toJson(JsonObject().apply {
+            addProperty("frameId", outbound.frameId)
+            addProperty("level", AdapterAcknowledgementLevel.PEER_UT_RECEIVED.name)
+            addProperty("senderNodeId", peer1)
+            addProperty("recipientNodeId", local)
+        }).toByteArray()
         val receipt = async(start = CoroutineStart.UNDISPATCHED) {
             withTimeout(2_000L) { adapter.observeEvents().first { it is AdapterEvent.ReceiptObserved } }
         }
