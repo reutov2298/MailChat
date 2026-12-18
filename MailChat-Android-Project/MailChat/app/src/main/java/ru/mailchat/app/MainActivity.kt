@@ -2857,8 +2857,10 @@ class MainActivity : ComponentActivity() {
                             val gmailNodeId = McUtRuntimeComposition.registerGmailPeer(
                                 applicationContext, pending.peerEmail
                             )
-                            if (gmailNodeId != null) {
+                            if (gmailNodeId != null && McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
                                 logger.info("UT_GMAIL_PEER_ROUTE_REGISTERED peer=${pending.peerEmail} nodeId=$gmailNodeId")
+                            } else if (gmailNodeId != null) {
+                                logger.info("UT_GMAIL_PEER_ROUTE_DEFERRED peer=${pending.peerEmail}; route will be restored when UT Runtime is enabled")
                             } else {
                                 logger.warn("UT_GMAIL_PEER_ROUTE_NOT_REGISTERED peer=${pending.peerEmail} reason=trusted_key_missing")
                             }
