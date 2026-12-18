@@ -565,7 +565,7 @@ class MainActivity : ComponentActivity() {
                             }?.let { chat.email to it }
                         } ?: return@collect
                         val nextState = when (event.state) {
-                            TransferState.COMPLETED -> DeliveryState.DELIVERED
+                            TransferState.COMPLETED -> DeliveryState.SENT_TO_GMAIL
                             TransferState.FAILED, TransferState.EXPIRED -> DeliveryState.FAILED
                             else -> null
                         } ?: return@collect
@@ -2109,6 +2109,7 @@ class MainActivity : ComponentActivity() {
         var showMailCheckIndicator by remember { mutableStateOf(repo.showMailCheckIndicatorEnabled()) }
         var diagnosticClick by remember { mutableStateOf(repo.diagnosticClickEnabled()) }
         var showTechnicalInfo by remember { mutableStateOf(repo.showTechnicalInfoEnabled()) }
+        var utRuntimeEnabled by remember { mutableStateOf(McUtFeatureFlags.isRuntimeEnabled(applicationContext)) }
         val pendingDeleteDeadlines = remember { mutableStateMapOf<String, Long>().apply { putAll(repo.pendingChatDeletions()) } }
         var deleteCountdownNow by remember { mutableLongStateOf(System.currentTimeMillis()) }
         val logListState = rememberLazyListState()
@@ -2582,6 +2583,38 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         Text("Безопасность: текст первой версии не зашифрован. Закрытый ключ подписи хранится в зашифрованных локальных настройках.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        HorizontalDivider()
+                        Text("Транспорт UT", fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = utRuntimeEnabled,
+                                onCheckedChange = { enabled ->
+                                    utRuntimeEnabled = enabled
+                                    lifecycleScope.launch {
+                                        val changed = (application as? McApplication)?.setUtRuntimeEnabled(enabled) == true
+                                        if (changed && enabled) {
+                                            startUtIntegration()
+                                            status = "UT включён. Новые сообщения пойдут через UT; незавершённые старые передачи сохраняются."
+                                        } else if (changed) {
+                                            utInboxJob?.cancel()
+                                            utEventsJob?.cancel()
+                                            utInboxJob = null
+                                            utEventsJob = null
+                                            status = "UT выключен. Новые сообщения используют прежние пути Gmail/P2P."
+                                        } else {
+                                            utRuntimeEnabled = McUtFeatureFlags.isRuntimeEnabled(applicationContext)
+                                            status = "Не удалось изменить состояние UT Runtime."
+                                        }
+                                    }
+                                }
+                            )
+                            Text("Включить экспериментальный UT", fontSize = 14.sp)
+                        }
+                        Text(
+                            "По умолчанию выключен. Требует закреплённого ключа собеседника. При отсутствии подходящего UT-маршрута сохраняется legacy-путь; подтверждение UT означает сохранение в Inbox собеседника, а не прочтение сообщения.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         HorizontalDivider()
                         Text("Отправка сообщений", fontWeight = FontWeight.Bold)
                         Row(verticalAlignment = Alignment.CenterVertically) {
