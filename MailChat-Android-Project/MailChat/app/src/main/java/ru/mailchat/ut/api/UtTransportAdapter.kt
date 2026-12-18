@@ -127,7 +127,15 @@ sealed interface AdapterEvent {
         val stage: AdapterSendProgressStage,
         val timestampMs: Long,
         val error: TransportError? = null
-    ) : AdapterEvent
+    ) : AdapterEvent {
+        init {
+            require(frameId.isNotBlank()) { "Send progress frameId is required" }
+            require(timestampMs > 0L) { "Send progress timestamp must be positive" }
+            require((stage == AdapterSendProgressStage.FAILED) == (error != null)) {
+                "FAILED progress requires an error; successful progress must not carry one"
+            }
+        }
+    }
 
     data class ReceiptObserved(
         val frameId: String,
