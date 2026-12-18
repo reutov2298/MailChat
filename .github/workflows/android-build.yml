@@ -140,6 +140,11 @@ jobs:
           Branch: $GITHUB_REF_NAME
           Commit: $GITHUB_SHA
           SHA-256: $(jq -r .sha256 "$MANIFEST")"
+
+          # Keep the release tag pinned to the exact commit used for this APK.
+          git tag -f "$TAG" "$GITHUB_SHA"
+          git push origin "refs/tags/$TAG" --force
+
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK" "$MANIFEST#mc-update.json" --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "MC ${VERSION_NAME} build${VERSION_CODE} (TEST)" --notes "$NOTES"
@@ -147,11 +152,3 @@ jobs:
             gh release create "$TAG" "$APK" "$MANIFEST#mc-update.json" --repo "$GITHUB_REPOSITORY" \
               --title "MC ${VERSION_NAME} build${VERSION_CODE} (TEST)" --notes "$NOTES" --prerelease
           fi
-
-      - name: Upload APK artifact (optional fallback)
-        uses: actions/upload-artifact@v4
-        continue-on-error: true
-        with:
-          name: MC-APK-${{ github.run_number }}
-          path: MailChat-Android-Project/MailChat/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
