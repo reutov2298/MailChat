@@ -3026,7 +3026,7 @@ class MainActivity : ComponentActivity() {
         lostPackets: Int, bytesSent: Long, bytesReceived: Long,
         sendBytesPerSecond: Long, receiveBytesPerSecond: Long, modifier: Modifier = Modifier
     ) {
-        var collapsed by remember(sessionId) { mutableStateOf(false) }
+        var collapsed by remember(sessionId) { mutableStateOf(true) }
         val active = stage in setOf("preparing", "waiting_peer", "request_received", "responding", "probing", "handshaking", "stability")
         val connected = stage == "connected"
         val failed = stage in setOf("failed", "disconnected")
@@ -3198,7 +3198,7 @@ class MainActivity : ComponentActivity() {
         val composerBottomPadding = if (isImeVisible) 0.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val keyboardComposerGap = if (isImeVisible) 17.dp else 0.dp
         val chatListBottomPadding = 64.dp + composerBottomPadding + keyboardComposerGap +
-            (if (editingMessage != null) 40.dp else 0.dp) + (if (p2pSessionId.isNotBlank()) 174.dp else 0.dp)
+            (if (editingMessage != null) 40.dp else 0.dp)
         val baseViewConfiguration = LocalViewConfiguration.current
         val longPressViewConfiguration = remember(baseViewConfiguration) {
             object : ViewConfiguration by baseViewConfiguration {

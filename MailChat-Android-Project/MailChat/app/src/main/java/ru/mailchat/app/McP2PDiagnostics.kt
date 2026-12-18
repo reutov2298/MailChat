@@ -220,6 +220,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     @Volatile private var directDataChannel: DirectDataChannel? = null
     private val dataSequence = AtomicLong(0L)
     private val pendingDataAcks = ConcurrentHashMap<String, PendingDataAck>()
+    @Volatile private var peerKeepAliveJob: Job? = null
+    @Volatile private var lastPeerKeepAliveAckAtMs: Long = 0L
     private val dataFrameMagic = byteArrayOf(0x4d, 0x43, 0x46, 0x31) // MCF1
 
     @Volatile private var candidates: Candidates? = null
@@ -263,6 +265,39 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         val channel = directDataChannel ?: return false
         if (channel.sessionId != sessionId) return false
         channel.authenticated = true
+        peerKeepAliveJob?.cancel()
+        lastPeerKeepAliveAckAtMs = System.currentTimeMillis()
+        peerKeepAliveJob = scope.launch(Dispatchers.IO) {
+            var missed = 0
+            trace("P2P_PEER_KEEPALIVE_STARTED session=$sessionId peer=${channel.peerEmail} intervalMs=$PEER_KEEPALIVE_INTERVAL_MS")
+            while (isActive && directDataChannel?.sessionId == sessionId && channel.authenticated) {
+                delay(PEER_KEEPALIVE_INTERVAL_MS)
+                if (!isActive || directDataChannel?.sessionId != sessionId || !channel.authenticated) break
+                val startedNs = System.nanoTime()
+                val sentAtMs = System.currentTimeMillis()
+                val payload = JSONObject().put("sessionId", sessionId).put("sentAtMs", sentAtMs)
+                    .toString().toByteArray(Charsets.UTF_8)
+                val messageId = "hb-" + UUID.randomUUID().toString()
+                val acknowledged = runCatching { sendDirectDataFrame("heartbeat", messageId, payload) }
+                    .getOrElse { error ->
+                        trace("P2P_PEER_KEEPALIVE_ERROR session=$sessionId reason=${error.javaClass.simpleName}")
+                        false
+                    }
+                val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
+                if (acknowledged) {
+                    missed = 0
+                    lastPeerKeepAliveAckAtMs = System.currentTimeMillis()
+                    trace("P2P_PEER_KEEPALIVE_ACK session=$sessionId rttMs=$elapsedMs lastAckAtMs=$lastPeerKeepAliveAckAtMs")
+                } else {
+                    missed++
+                    trace("P2P_PEER_KEEPALIVE_MISSED session=$sessionId consecutiveMisses=$missed elapsedMs=$elapsedMs lastAckAtMs=$lastPeerKeepAliveAckAtMs")
+                    if (missed == PEER_KEEPALIVE_MISSES_BEFORE_DEGRADED) {
+                        trace("P2P_PEER_KEEPALIVE_DEGRADED session=$sessionId action=continue_direct_recovery_probes")
+                    }
+                }
+            }
+            trace("P2P_PEER_KEEPALIVE_STOPPED session=$sessionId")
+        }
         trace("P2P_DATA_CHANNEL_AUTHENTICATED session=$sessionId peer=${channel.peerEmail}")
         return true
     }
@@ -271,6 +306,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         val current = directDataChannel ?: return false
         if (current.sessionId != sessionId) return false
         directDataChannel = null
+        peerKeepAliveJob?.cancel()
+        peerKeepAliveJob = null
         pendingDataAcks.entries.filter { it.value.sessionId == sessionId }.forEach { (id, pending) ->
             pending.completion.complete(false)
             pendingDataAcks.remove(id, pending)
@@ -316,7 +353,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             val encoded = McP2PFrameCodec.encode(frame, channel.identity)
             val packetBytes = dataFrameMagic + encoded
             require(packetBytes.size <= MAX_FRAME_BYTES) { "P2P UDP frame exceeds datagram limit" }
-            for (attempt in 1..DIRECT_DATA_RETRY_ATTEMPTS) {
+            val maxAttempts = if (kind == "heartbeat") 1 else DIRECT_DATA_RETRY_ATTEMPTS
+            for (attempt in 1..maxAttempts) {
                 if (directDataChannel?.sessionId != channel.sessionId) return@withContext false
                 val socket = udpSocketFor(channel.peerEndpoint.address) ?: return@withContext false
                 socket.send(DatagramPacket(packetBytes, packetBytes.size, channel.peerEndpoint))
@@ -375,7 +413,15 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     trace("P2P_DATA_FRAME_REJECTED reason=frame_kind_not_allowed_for_auth_state kind=${frame.kind} authenticated=${channel.authenticated}")
                     return@launch
                 }
-                val accepted = channel.onVerifiedFrame(verified)
+                val accepted = if (frame.kind == "heartbeat") {
+                    require(channel.authenticated) { "Heartbeat before authenticated data channel" }
+                    val heartbeat = JSONObject(String(frame.payload, Charsets.UTF_8))
+                    require(heartbeat.optString("sessionId") == channel.sessionId)
+                    trace("P2P_PEER_KEEPALIVE_RECEIVED session=${channel.sessionId} sentAtMs=${heartbeat.optLong("sentAtMs", 0L)} source=$source")
+                    true
+                } else {
+                    channel.onVerifiedFrame(verified)
+                }
                 trace("P2P_DATA_FRAME_RECEIVED kind=${frame.kind} messageId=${frame.messageId} accepted=$accepted bytes=$receivedBytes")
                 // ACK only after the common application callback confirms durable acceptance.
                 if (accepted && frame.kind != "ack" && directDataChannel?.sessionId == channel.sessionId) {
@@ -589,6 +635,9 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
 
     private fun closeListeners() {
         directDataChannel = null
+        peerKeepAliveJob?.cancel()
+        peerKeepAliveJob = null
+        lastPeerKeepAliveAckAtMs = 0L
         dataSequence.set(0L)
         pendingDataAcks.values.forEach { it.completion.complete(false) }
         pendingDataAcks.clear()
@@ -1254,6 +1303,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
 
     companion object {
         private const val DIRECT_DATA_RETRY_ATTEMPTS = 3
+        private const val PEER_KEEPALIVE_INTERVAL_MS = 10_000L
+        private const val PEER_KEEPALIVE_MISSES_BEFORE_DEGRADED = 3
         const val STABILITY_DURATION_MS = 20_000L
         const val STABILITY_INTERVAL_MS = 1_000L
         const val STABILITY_PROBE_TIMEOUT_MS = 900L
