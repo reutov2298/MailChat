@@ -229,11 +229,10 @@ class UtRuntime(
 
     /** Entry point used by the unique WorkManager worker. */
     suspend fun dispatchFromWorker(transferId: TransferId) {
-        try {
-            coordinator.dispatch(transferId)
-        } finally {
-            scheduleTransfer(transferId, replaceExisting = false)
-        }
+        // If dispatch throws, let WorkManager retry this same request. Only
+        // append a new deadline after the coordinator persisted its outcome.
+        coordinator.dispatch(transferId)
+        scheduleTransfer(transferId, replaceExisting = false)
     }
 
     /** Rebuilds durable one-time work from the Outbox after app/process startup. */
