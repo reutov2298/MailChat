@@ -434,3 +434,14 @@ Ed25519 здесь обеспечивает аутентичность отпр�
 8. Проверить, что при активной P2P-сессии отказ прямой передачи не вызывает незаметный Gmail fallback.
 
 Пока реальный обмен и ACK не подтверждены на двух устройствах, production P2P-доставка считается непроверенной.
+
+
+## MC 1.1.70 / build 103 — исправление P2P handshake signalling
+
+- В build 102 McProtocol.verifyDetailed не включал p2p_handshake_offer и p2p_handshake_response в разрешённый список типов событий. Из-за этого корректно подписанные Gmail signalling сообщения отклонялись как «Неизвестный тип события MC», и обработчики handshake в MainActivity вообще не вызывались.
+- Оба типа добавлены в allowlist. После проверки обычной подписи MC событие передаётся соответствующему обработчику, который дополнительно проверяет sessionId, отправителя/получателя, закреплённый Ed25519 public key, подпись offer/response, nonce, срок действия и transcript binding.
+- Добавлены unit-тесты проверки подписи и приёма обоих типов signalling событий.
+- Диагностические события TCP/UDP echo probes переименованы в P2P_TCP_ECHO_CHECK_BEGIN, P2P_TCP_ECHO_VERIFIED, P2P_UDP_ECHO_CHECK_BEGIN и P2P_UDP_ECHO_VERIFIED. Они больше не смешиваются с реальным P2P_HANDSHAKE_SUCCEEDED, который записывается только после успешной проверки подписанного response и настройки data-channel.
+- Исправлены пользовательские статусы: канал описывается как аутентифицированный Ed25519, а не зашифрованный. Payload остаётся открытым текстом.
+
+**Проверка:** unit-тесты и GitHub Actions должны пройти до публикации build 103. После установки необходим повторный двухсторонний тест: P2P_HANDSHAKE_OFFER_SENT → P2P_HANDSHAKE_SUCCEEDED role=responder → P2P_HANDSHAKE_SUCCEEDED role=initiator, затем передача сообщения, сохранение и ACK. UDP echo success сам по себе не считается handshake или готовностью чата.
