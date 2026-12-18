@@ -569,7 +569,8 @@ class McRepository(context: Context) {
                     m.optString("errorDiagnostics"),
                     m.optString("gmailId"),
                     m.optString("protocolMessageId").ifBlank { m.optString("id") },
-                    m.optString("transport")
+                    m.optString("transport"),
+                    m.optString("senderPublicKey")
                 )
             }
             val email = j.optString("email")
@@ -606,6 +607,7 @@ class McRepository(context: Context) {
                         .put("errorDiagnostics", m.errorDiagnostics).put("gmailId", m.gmailId)
                         .put("protocolMessageId", m.protocolMessageId)
                         .put("transport", m.transport)
+                        .put("senderPublicKey", m.senderPublicKey)
                 )
             }
             root.put(JSONObject().put("email", c.email).put("title", c.title).put("nameManuallySet", c.nameManuallySet).put("senderName", c.senderName).put("avatarUrl", c.avatarUrl).put("messages", messages))

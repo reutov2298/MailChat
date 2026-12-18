@@ -198,7 +198,9 @@ class MainActivity : ComponentActivity() {
     private var p2pUiSendBytesPerSecond by mutableLongStateOf(0L)
     private var p2pUiReceiveBytesPerSecond by mutableLongStateOf(0L)
     private data class ActiveP2PTest(val sessionId: String, val peerEmail: String, val startedAt: Long)
+    private data class PendingPeerTrust(val peerEmail: String, val publicKey: String, val previousPublicKey: String?)
     private var activeP2PTest: ActiveP2PTest? = null
+    private var pendingPeerTrust by mutableStateOf<PendingPeerTrust?>(null)
     private var updateNotice by mutableStateOf<McUpdateResult?>(null)
     private var updateStatus by mutableStateOf("")
     private var updateCheckInProgress by mutableStateOf(false)
@@ -517,6 +519,35 @@ class MainActivity : ComponentActivity() {
         logger.info("P2P_EVENT_SENT type=" + type + " to=" + to + " gmailId=" + sent.id)
     }
 
+    private fun ensureP2PPeerTrusted(peer: String): Boolean {
+        val candidate = repo.chats()
+            .firstOrNull { it.email.equals(peer, true) }
+            ?.messages
+            ?.filter { it.incoming && it.sender.equals(peer, true) && it.senderPublicKey.isNotBlank() }
+            ?.maxByOrNull { it.timestamp }
+            ?.senderPublicKey
+        if (candidate.isNullOrBlank()) {
+            p2pStatus = "Нет ключа собеседника из проверенного входящего сообщения MC. Сначала получите от него сообщение."
+            return false
+        }
+        val previous = identity.trustedPeerPublicKey(peer)
+        return when (identity.peerKeyStatus(peer, candidate)) {
+            McPeerTrustPolicy.Decision.TRUSTED -> true
+            McPeerTrustPolicy.Decision.TRUST_REQUIRED -> {
+                pendingPeerTrust = PendingPeerTrust(peer, candidate, null)
+                false
+            }
+            McPeerTrustPolicy.Decision.KEY_CHANGED -> {
+                pendingPeerTrust = PendingPeerTrust(peer, candidate, previous)
+                false
+            }
+            McPeerTrustPolicy.Decision.INVALID_KEY -> {
+                p2pStatus = "Получен некорректный публичный ключ собеседника. P2P заблокирован."
+                false
+            }
+        }
+    }
+
     private fun startP2PTest(peerEmail: String) {
         val peer = peerEmail.trim().lowercase()
         if (p2pUiPeer.equals(peer, true) && p2pUiSessionId.isNotBlank() && p2pUiStage in setOf("stability", "connected")) { disconnectP2P(peer); return }
@@ -533,6 +564,7 @@ class MainActivity : ComponentActivity() {
             p2pStatus = "Сначала подключите Gmail"
             return
         }
+        if (!ensureP2PPeerTrusted(peer)) return
         if (activeP2PTest != null) {
             p2pStatus = "Тест P2P уже выполняется"
             return
@@ -1282,7 +1314,8 @@ class MainActivity : ComponentActivity() {
                         deleted = parsed.messageType == "delete",
                         gmailId = mail.id,
                         protocolMessageId = parsed.messageId,
-                        transport = "gmail"
+                        transport = "gmail",
+                        senderPublicKey = parsed.senderPublicKey
                     )
                     var addIncomingCopy = index < 0
                     if (index >= 0) {
@@ -2282,6 +2315,47 @@ class MainActivity : ComponentActivity() {
                     }) { Text("Сохранить") }
                 },
                 dismissButton = { TextButton(onClick = { editContactProfile = false }) { Text("Отмена") } }
+            )
+        }
+        pendingPeerTrust?.let { pending ->
+            val isRotation = pending.previousPublicKey != null
+            AlertDialog(
+                onDismissRequest = { pendingPeerTrust = null },
+                title = { Text(if (isRotation) "Ключ собеседника изменился" else "Подтвердить ключ собеседника") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(pending.peerEmail, fontWeight = FontWeight.SemiBold)
+                        if (isRotation) {
+                            Text("Текущий fingerprint:")
+                            Text(McPeerTrustPolicy.fingerprint(pending.previousPublicKey!!), fontWeight = FontWeight.Bold)
+                        }
+                        Text("Полученный fingerprint:")
+                        Text(McPeerTrustPolicy.fingerprint(pending.publicKey), fontWeight = FontWeight.Bold)
+                        Text(
+                            if (isRotation)
+                                "Смена ключа может означать переустановку приложения или подмену личности. Сверьте новый fingerprint с собеседником по независимому каналу. Не подтверждайте его только на основании письма."
+                            else
+                                "Первое подключение P2P требует проверки личности. Сверьте fingerprint с собеседником по независимому каналу. Подпись письма сама по себе не доказывает, что ключ принадлежит этому адресу."
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val saved = identity.pinPeerPublicKey(
+                            pending.peerEmail, pending.publicKey, pending.previousPublicKey
+                        )
+                        pendingPeerTrust = null
+                        if (saved) {
+                            logger.info("P2P_PEER_KEY_PINNED peer=${pending.peerEmail} fingerprint=${McPeerTrustPolicy.fingerprint(pending.publicKey)} rotation=$isRotation")
+                            startP2PTest(pending.peerEmail)
+                        } else {
+                            p2pStatus = "Не удалось закрепить ключ. Ключ мог измениться повторно; повторите проверку."
+                        }
+                    }) { Text(if (isRotation) "Подтвердить замену" else "Доверять ключу") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingPeerTrust = null }) { Text("Отмена") }
+                }
             )
         }
         updateNotice?.let { available ->

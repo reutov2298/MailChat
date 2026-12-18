@@ -17,7 +17,8 @@ object McProtocol {
         val messageVersion: Long = 1L,
         val messageType: String = "text",
         val senderName: String = "",
-        val senderAvatarUrl: String = ""
+        val senderAvatarUrl: String = "",
+        val senderPublicKey: String = ""
     )
 
     data class Verification(
@@ -316,7 +317,7 @@ object McProtocol {
             if (messageVersion <= 0L) return Verification(null, "Некорректная версия сообщения")
             if (messageType == "text" && messageVersion != 1L) return Verification(null, "Некорректная версия нового сообщения")
             if (messageType != "text" && messageVersion < 2L) return Verification(null, "Некорректная версия изменения сообщения")
-            return Verification(Parsed(messageId, chatId, sender, recipient, text, timestamp, sequence, messageVersion, messageType, senderName, senderAvatar), null, diagnostics)
+            return Verification(Parsed(messageId, chatId, sender, recipient, text, timestamp, sequence, messageVersion, messageType, senderName, senderAvatar, normalizedPublicKey), null, diagnostics)
         } catch (e: Exception) {
             val stack = e.stackTrace.take(12).joinToString(" <- ") {
                 "${it.className}.${it.methodName}:${it.lineNumber}"

@@ -27,7 +27,9 @@ data class McMessage(
     // Shared protocol identity for linked outgoing/incoming local copies of a self-send.
     val protocolMessageId: String = id,
     // Actual transport used for this specific message version; empty means legacy/unknown.
-    val transport: String = ""
+    val transport: String = "",
+    // Public key observed in a verified inbound MC message; untrusted until explicitly confirmed.
+    val senderPublicKey: String = ""
 ) {
     fun supportDiagnosticText(): String = buildList {
         add("MC: ошибка обработки входящего сообщения")

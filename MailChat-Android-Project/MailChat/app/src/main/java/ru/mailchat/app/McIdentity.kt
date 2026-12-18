@@ -41,7 +41,7 @@ class McIdentity(context: Context) {
 
     /** Compare a candidate key without ever trusting a key merely because it arrived in Gmail/UDP. */
     @Synchronized
-    fun peerKeyStatus(email: String, candidatePublicKey: String): McPeerTrustPolicy.Decision {
+    internal fun peerKeyStatus(email: String, candidatePublicKey: String): McPeerTrustPolicy.Decision {
         val normalized = normalizePeerEmail(email)
         return McPeerTrustPolicy.evaluate(prefs.getString(peerKeyPreference(normalized), null), candidatePublicKey)
     }

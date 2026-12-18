@@ -278,3 +278,15 @@ The existing UDP listener now has an opt-in application-data channel API in `McP
 - Unit tests cover unknown keys, exact matches, key changes, malformed keys, and fingerprints.
 
 This is only the security foundation. It is not yet wired to the P2P session UI or data channel. Until the user-facing trust confirmation is implemented and the peer key is pinned, production P2P must remain disabled for that peer.
+
+
+## Peer identity confirmation UI — work in progress
+
+- The public key from a successfully verified incoming MC message is retained with that message as an untrusted candidate.
+- Starting a P2P session requires a candidate key from the selected peer and checks it against the encrypted local pin registry.
+- First contact shows a confirmation dialog with a SHA-256 fingerprint and explicitly instructs the user to verify it through an independent channel. The Gmail signature is not presented as proof of account ownership.
+- A changed key is blocked by default and requires an explicit replacement confirmation showing both old and new fingerprints.
+- The accepted key is pinned in encrypted preferences. UDP frames must still match this pinned key.
+- Legacy messages without a stored public key remain unchanged and do not receive a fabricated trust state.
+
+This UI gate protects P2P session startup. The production message dispatcher, durable outbox, cross-transport deduplication, and automatic Gmail fallback are still pending.
