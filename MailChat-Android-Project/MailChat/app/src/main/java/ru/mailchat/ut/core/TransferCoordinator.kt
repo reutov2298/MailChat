@@ -195,8 +195,9 @@ class TransferCoordinator(
                 return@withLock DispatchOutcome.Failed(transferId, error)
             }
 
-            val previouslyAcceptedAdapterIds =
-                if (record.state == TransferState.WAITING_FOR_ACK) record.acceptedAdapterIds else emptyList()
+            // Preserve accepted routes even when the process crashed during a retry
+            // and the durable state was left as DISPATCHING.
+            val previouslyAcceptedAdapterIds = record.acceptedAdapterIds
             record = persistState(record, TransferState.DISPATCHING, now, "Planning transport route")
                 .copy(nextAttemptAtMs = null, acceptedAdapterIds = previouslyAcceptedAdapterIds)
                 .also { check(outbox.update(it)) { "UT Outbox transfer disappeared during dispatch" } }
@@ -222,6 +223,8 @@ class TransferCoordinator(
                 } else {
                     alternativePlan
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
                 val transportError = TransportError(
                     TransportErrorCode.INTERNAL,
