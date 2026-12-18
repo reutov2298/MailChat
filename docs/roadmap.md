@@ -212,3 +212,13 @@
 - В `sendReceipt` default result — false: пока конкретный адаптер не реализует wire ACK, нельзя считать подтверждение отправленным.
 - WorkManager, Application wiring, Gmail/P2P adapters, outbound fragment dispatch и MC integration ещё не завершены.
 - Ветка: `feature/ut-inbound-pipeline-v1`, PR #39 Draft, не слит. `main` не изменён. APK/release не публиковались.
+
+
+## Актуальный статус реализации до первой APK — 18.12.2026
+
+Главный план и критерии: ut-first-apk-plan.md.
+
+- Разделы 1 и 2 реализованы; inbound CI runs 1026/1027 успешны. На двух устройствах не проверено.
+- Раздел 3 (UT Runtime) в работе. Runtime increment 1 прошёл push CI run 1037. Исправление двойной подписки на adapter event stream отправлено в ветку и ожидает CI.
+- Runtime пока не связан с WorkManager/Application factory; Gmail/P2P adapters отсутствуют; outbound fragmentation не подключена к coordinator; MC использует legacy delivery paths.
+- PR #39 остаётся Draft и не слит в main. APK/release не публиковались.
