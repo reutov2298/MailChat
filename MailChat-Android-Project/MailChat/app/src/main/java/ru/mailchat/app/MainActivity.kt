@@ -707,7 +707,7 @@ class MainActivity : ComponentActivity() {
         try {
             sendP2PEvent(peer, envelope.toString(), "p2p_handshake_offer")
             p2pUiStage = "handshaking"
-            p2pUiStatus = "Прямой UDP-путь проверен. Проверяем ключи и устанавливаем шифрованный канал."
+            p2pUiStatus = "Прямой UDP-путь проверен. Проверяем Ed25519-подписи и устанавливаем P2P-канал."
             persistP2PUiState()
             logger.info("P2P_HANDSHAKE_OFFER_SENT session=" + sessionId + " peer=" + peer + " endpoint=" + path.endpoint)
             lifecycleScope.launch {
@@ -750,7 +750,7 @@ class MainActivity : ComponentActivity() {
                 .put("response", McP2PHandshakeCodec.encodeResponse(responder.response))
             sendP2PEvent(parsed.sender, responseEnvelope.toString(), "p2p_handshake_response")
             p2pUiStage = "connected"
-            p2pUiStatus = "Прямой P2P-канал с проверкой Ed25519 установлен. Текст передаётся открыто."
+            p2pUiStatus = "P2P-канал аутентифицирован ключами Ed25519. Текст передаётся открыто."
             persistP2PUiState()
             logger.info("P2P_HANDSHAKE_SUCCEEDED role=responder session=" + sessionId + " peer=" + parsed.sender)
         } catch (e: Exception) {
@@ -776,7 +776,7 @@ class MainActivity : ComponentActivity() {
             configureP2PDataChannel(sessionId, parsed.sender, path.endpoint, pinned)
             pendingP2PHandshakes.remove(sessionId, state)
             p2pUiStage = "connected"
-            p2pUiStatus = "Прямой P2P-канал с проверкой Ed25519 установлен. Текст передаётся открыто."
+            p2pUiStatus = "P2P-канал аутентифицирован ключами Ed25519. Текст передаётся открыто."
             persistP2PUiState()
             logger.info("P2P_HANDSHAKE_SUCCEEDED role=initiator session=" + sessionId + " peer=" + parsed.sender)
         } catch (e: Exception) {
@@ -1179,7 +1179,7 @@ class MainActivity : ComponentActivity() {
                     val channelReady = p2pDiagnostics.hasDirectDataChannel(sessionId)
                     p2pUiStage = McP2PConnectionStatePolicy.stageAfterStability(p2pUiStage, channelReady)
                     p2pUiStatus = when {
-                        channelReady -> "Зашифрованный P2P-канал активен. Проверка завершена; потери: " +
+                        channelReady -> "Аутентифицированный P2P-канал активен. Проверка завершена; потери: " +
                             stability.packetLossPercent + "%. UDP listener оставлен активным."
                         p2pUiStage == "handshaking" -> "UDP-путь проверен. Ожидается завершение аутентифицированного handshake; отправка пока заблокирована."
                         p2pUiStage == "failed" -> "UDP-путь проверен, но зашифрованный data-channel отсутствует. Требуется переподключение."
