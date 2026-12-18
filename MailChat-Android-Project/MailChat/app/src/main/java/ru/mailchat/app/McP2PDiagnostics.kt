@@ -485,6 +485,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                         trace("P2P_DATA_ACK_SENT messageId=${frame.messageId}")
                     }
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 trace("P2P_DATA_FRAME_REJECTED reason=${e.javaClass.simpleName}")
             }
