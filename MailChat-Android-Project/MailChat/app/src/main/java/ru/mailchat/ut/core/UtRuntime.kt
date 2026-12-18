@@ -31,6 +31,8 @@ import ru.mailchat.ut.api.UtFrame
  * Authentication must bind the transport peer to frame.senderNodeId before the
  * inbound processor is allowed to persist or acknowledge the transfer.
  */
+private data class IncomingTransferKey(val senderNodeId: String, val transferId: TransferId)
+
 fun interface UtInboundAuthenticator {
     suspend fun authenticate(
         adapterId: String,
@@ -84,82 +86,98 @@ class UtRuntime(
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         runtimeScope = scope
 
-        val initialized = mutableListOf<ru.mailchat.ut.api.UtTransportAdapter>()
-        registry.all().forEach { adapter ->
-            val adapterId = adapter.descriptor.adapterId
-            try {
-                adapter.initialize(context)
-                val collector = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    try {
-                        adapter.observeEvents().collect { event ->
-                            when (event) {
-                                is AdapterEvent.IncomingFrame ->
-                                    handleIncomingFrame(adapterId, event.endpoint, event.frame)
-                                is AdapterEvent.ReceiptObserved -> {
-                                    val accepted = coordinator.handleReceipt(adapterId, event.frameId, event.level)
-                                    if (accepted) transferIdFromReceiptFrame(event.frameId)?.let(dispatchScheduler::cancel)
+        try {
+            val initialized = mutableListOf<ru.mailchat.ut.api.UtTransportAdapter>()
+            registry.all().forEach { adapter ->
+                val adapterId = adapter.descriptor.adapterId
+                try {
+                    adapter.initialize(context)
+                    val collector = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        try {
+                            adapter.observeEvents().collect { event ->
+                                when (event) {
+                                    is AdapterEvent.IncomingFrame ->
+                                        handleIncomingFrame(adapterId, event.endpoint, event.frame)
+                                    is AdapterEvent.ReceiptObserved -> {
+                                        val accepted = coordinator.handleReceipt(adapterId, event.frameId, event.level)
+                                        if (accepted) transferIdFromReceiptFrame(event.frameId)?.let(dispatchScheduler::cancel)
+                                    }
+                                    is AdapterEvent.AvailabilityChanged ->
+                                        runtimeDiagnostics.emit(
+                                            UtRuntimeDiagnostic("adapter_availability_changed", adapterId)
+                                        )
+                                    is AdapterEvent.Diagnostic ->
+                                        runtimeDiagnostics.emit(
+                                            UtRuntimeDiagnostic(event.code, adapterId, detail = event.attributes.toString())
+                                        )
                                 }
-                                is AdapterEvent.AvailabilityChanged ->
-                                    runtimeDiagnostics.emit(
-                                        UtRuntimeDiagnostic("adapter_availability_changed", adapterId)
-                                    )
-                                is AdapterEvent.Diagnostic ->
-                                    runtimeDiagnostics.emit(
-                                        UtRuntimeDiagnostic(event.code, adapterId, detail = event.attributes.toString())
-                                    )
                             }
+                            runtimeDiagnostics.emit(UtRuntimeDiagnostic("adapter_event_stream_completed", adapterId))
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            runtimeDiagnostics.emit(
+                                UtRuntimeDiagnostic("adapter_event_stream_failed", adapterId, detail = error.javaClass.simpleName)
+                            )
                         }
-                        runtimeDiagnostics.emit(UtRuntimeDiagnostic("adapter_event_stream_completed", adapterId))
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: Exception) {
-                        runtimeDiagnostics.emit(
-                            UtRuntimeDiagnostic("adapter_event_stream_failed", adapterId, detail = error.javaClass.simpleName)
-                        )
                     }
-                }
-                adapterJobs[adapterId] = collector
-                activeAdapters[adapterId] = adapter
-                initialized += adapter
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                adapterJobs.remove(adapterId)?.cancel()
-                runtimeDiagnostics.emit(
-                    UtRuntimeDiagnostic(
-                        "adapter_initialize_failed",
-                        adapterId,
-                        detail = error.javaClass.simpleName
+                    adapterJobs[adapterId] = collector
+                    activeAdapters[adapterId] = adapter
+                    initialized += adapter
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    adapterJobs.remove(adapterId)?.cancel()
+                    runCatching { adapter.shutdown() }
+                    runtimeDiagnostics.emit(
+                        UtRuntimeDiagnostic(
+                            "adapter_initialize_failed",
+                            adapterId,
+                            detail = error.javaClass.simpleName
+                        )
                     )
-                )
+                }
             }
-        }
-
-        // Subscribe to outbound receipts before adapters begin receiving/sending.
-        // Runtime owns the single adapter event collector; the coordinator receives receipts from it.
-        coordinator.start(scope, collectAdapterEvents = false)
-        initialized.forEach { adapter ->
-            val adapterId = adapter.descriptor.adapterId
-            try {
-                adapter.startReceiving()
-                runtimeDiagnostics.emit(UtRuntimeDiagnostic("adapter_started", adapterId))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                adapterJobs.remove(adapterId)?.cancel()
-                activeAdapters.remove(adapterId)
+    
+            // Subscribe to outbound receipts before adapters begin receiving/sending.
+            // Runtime owns the single adapter event collector; the coordinator receives receipts from it.
+            coordinator.start(scope, collectAdapterEvents = false)
+            initialized.forEach { adapter ->
+                val adapterId = adapter.descriptor.adapterId
+                try {
+                    adapter.startReceiving()
+                    runtimeDiagnostics.emit(UtRuntimeDiagnostic("adapter_started", adapterId))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    adapterJobs.remove(adapterId)?.cancel()
+                    activeAdapters.remove(adapterId)
+                    runCatching { adapter.stopReceiving() }
+                    runCatching { adapter.shutdown() }
+                    runtimeDiagnostics.emit(
+                        UtRuntimeDiagnostic(
+                            "adapter_start_failed",
+                            adapterId,
+                            detail = error.javaClass.simpleName
+                        )
+                    )
+                }
+            }
+            if (schedulePendingWork) schedulePendingTransfers()
+    
+        } catch (cancelled: CancellationException) {
+            adapterJobs.values.forEach(Job::cancel)
+            adapterJobs.clear()
+            scope.cancel()
+            runtimeScope = null
+            val adaptersToStop = activeAdapters.values.toList()
+            activeAdapters.clear()
+            adaptersToStop.forEach { adapter ->
                 runCatching { adapter.stopReceiving() }
                 runCatching { adapter.shutdown() }
-                runtimeDiagnostics.emit(
-                    UtRuntimeDiagnostic(
-                        "adapter_start_failed",
-                        adapterId,
-                        detail = error.javaClass.simpleName
-                    )
-                )
             }
+            throw cancelled
         }
-        if (schedulePendingWork) schedulePendingTransfers()
     }
 
     suspend fun stop() = lifecycleMutex.withLock {
@@ -233,10 +251,10 @@ class UtRuntime(
     override fun incomingTransfers(): Flow<IncomingTransfer> = channelFlow {
         // Subscribe before taking the durable snapshot so an Inbox commit cannot
         // land in the gap between replay and live collection.
-        val emittedKeys = ConcurrentHashMap.newKeySet<String>()
+        val emittedKeys = ConcurrentHashMap.newKeySet<IncomingTransferKey>()
         val liveCollector = launch {
             incoming.collect { transfer ->
-                val key = "${transfer.senderNodeId}\\u0000${transfer.transferId.value}"
+                val key = IncomingTransferKey(transfer.senderNodeId, transfer.transferId)
                 if (emittedKeys.add(key)) {
                     send(transfer.copy(payload = transfer.payload.copyOf()))
                 }
