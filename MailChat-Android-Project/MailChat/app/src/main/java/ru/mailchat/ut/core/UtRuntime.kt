@@ -100,7 +100,7 @@ class UtRuntime(
                                         handleIncomingFrame(adapterId, event.endpoint, event.frame)
                                     is AdapterEvent.ReceiptObserved -> {
                                         val accepted = coordinator.handleReceipt(adapterId, event.frameId, event.level)
-                                        if (accepted) transferIdFromReceiptFrame(event.frameId)?.let(dispatchScheduler::cancel)
+                                        if (accepted) transferIdFromReceiptFrame(event.frameId)?.let { cancelScheduledTransfer(it) }
                                     }
                                     is AdapterEvent.AvailabilityChanged ->
                                         runtimeDiagnostics.emit(
@@ -222,7 +222,7 @@ class UtRuntime(
                 scheduleTransfer(id, replaceExisting = true)
             }
         } else {
-            dispatchScheduler.enqueue(id, 0L)
+            scheduleTransfer(id, replaceExisting = true)
         }
         return id
     }
@@ -245,7 +245,27 @@ class UtRuntime(
 
     private suspend fun scheduleTransfer(transferId: TransferId, replaceExisting: Boolean) {
         val delayMs = coordinator.nextDispatchDelayMs(transferId) ?: return
-        dispatchScheduler.enqueue(transferId, delayMs, replaceExisting)
+        try {
+            dispatchScheduler.enqueue(transferId, delayMs, replaceExisting)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            runtimeDiagnostics.emit(
+                UtRuntimeDiagnostic("dispatch_schedule_failed", transferId = transferId, detail = error.javaClass.simpleName)
+            )
+        }
+    }
+
+    private suspend fun cancelScheduledTransfer(transferId: TransferId) {
+        try {
+            dispatchScheduler.cancel(transferId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            runtimeDiagnostics.emit(
+                UtRuntimeDiagnostic("dispatch_schedule_cancel_failed", transferId = transferId, detail = error.javaClass.simpleName)
+            )
+        }
     }
 
     override fun incomingTransfers(): Flow<IncomingTransfer> = channelFlow {
@@ -263,7 +283,7 @@ class UtRuntime(
         try {
             val pending = withContext(Dispatchers.IO) { inbox.listPending(10_000) }
             pending.forEach { transfer ->
-                val key = "${transfer.senderNodeId}\\u0000${transfer.transferId.value}"
+                val key = IncomingTransferKey(transfer.senderNodeId, transfer.transferId)
                 if (emittedKeys.add(key)) {
                     send(transfer.copy(payload = transfer.payload.copyOf()))
                 }
@@ -279,7 +299,7 @@ class UtRuntime(
 
     override suspend fun cancel(transferId: TransferId): Boolean {
         val cancelled = coordinator.cancel(transferId)
-        if (cancelled) dispatchScheduler.cancel(transferId)
+        if (cancelled) cancelScheduledTransfer(transferId)
         return cancelled
     }
 
