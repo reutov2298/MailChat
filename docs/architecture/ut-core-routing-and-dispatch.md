@@ -310,3 +310,33 @@ Coroutine cancellation должна пробрасываться вверх и �
 - повторный ACK после COMPLETED игнорируется.
 
 Все перечисленные тесты должны проходить в общем `testDebugUnitTest`; их наличие не заменяет тест на двух физических устройствах.
+
+## 18. Актуализация после hardening (feature branch)
+
+### Переключение после ACK timeout
+
+`RoutePlanner.plan` теперь принимает `excludedAdapterIds`. При повторной попытке после ACK timeout координатор исключает ранее принявшие адаптеры и выбирает следующий пригодный маршрут. Если альтернатив нет, он строит обычный план и повторяет прежний канал. Стабильный `frameId` сохраняется во всех вариантах.
+
+`acceptedAdapterIds` сохраняется до завершения Transfer, поэтому поздний peer receipt от любого ранее принявшего адаптера остаётся допустимым.
+
+### Crash recovery
+
+`dispatchPending` дополнительно выбирает `DISPATCHING`. Этот статус возможен, если Android завершил процесс между сохранением состояния и окончанием всех adapter attempts. При восстановлении координатор:
+- сохраняет attemptCount;
+- сохраняет acceptedAdapterIds;
+- исключает принявшие адаптеры при поиске альтернатив;
+- при отсутствии альтернатив повторяет прежний маршрут с тем же frameId.
+
+### Исполнение на IO
+
+Проверки доступности/discovery в RoutePlanner и операции Outbox/adapter в DefaultUtClient/TransferCoordinator используют `Dispatchers.IO`. CancellationException пробрасывается и не превращается в обычную временную ошибку. Ошибка metrics provider трактуется как отсутствие свежих измерений и не должна исключать рабочий адаптер.
+
+### Дополненные тесты
+
+В `UtRoutingAndDispatchTest` добавлены:
+- `acknowledgementTimeoutPrefersAnUnconfirmedAdapter`;
+- `dispatchPendingRecoversRecordsLeftInDispatchingState`;
+- `dispatchingRecoveryPreservesPreviouslyAcceptedAdapters`;
+- проверки, что status/discovery и adapter send происходят не на вызывающем UI-потоке.
+
+Текущая проверка CI для этих последних изменений должна быть выполнена после актуального коммита этой feature-ветки. Не переносить статус зелёного CI run 962 автоматически на коммиты, созданные после него.
