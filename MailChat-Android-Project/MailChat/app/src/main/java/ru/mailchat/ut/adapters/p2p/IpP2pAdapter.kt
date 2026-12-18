@@ -10,7 +10,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
-import org.json.JSONObject
+import com.google.gson.Gson
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import ru.mailchat.ut.adapters.UtFrameWireCodec
 import ru.mailchat.ut.api.AdapterAcknowledgementLevel
 import ru.mailchat.ut.api.AdapterAvailability
@@ -166,12 +168,13 @@ class IpP2pAdapter(
         val session = bridge.authenticatedSessions().firstOrNull { it.sessionId == endpoint.endpointId }
             ?: return false
         if (!session.peerAddress.equals(endpoint.opaqueAddress, true)) return false
-        val payload = JSONObject()
-            .put("frameId", frameId)
-            .put("level", level.name)
-            .put("senderNodeId", localNodeId)
-            .put("recipientNodeId", session.peerNodeId)
-            .toString().toByteArray(Charsets.UTF_8)
+        if (!frameId.matches(Regex("[A-Za-z0-9._:-]{1,256}"))) return false
+        val payload = JsonObject().apply {
+            addProperty("frameId", frameId)
+            addProperty("level", level.name)
+            addProperty("senderNodeId", localNodeId)
+            addProperty("recipientNodeId", session.peerNodeId)
+        }.let(Gson()::toJson).toByteArray(Charsets.UTF_8)
         return try {
             bridge.send(
                 session.sessionId, KIND_RECEIPT, stableMessageId("receipt:$frameId:$level"), payload
@@ -212,15 +215,17 @@ class IpP2pAdapter(
                 true
             }
             KIND_RECEIPT -> {
-                val json = JSONObject(String(payload, Charsets.UTF_8))
-                if (json.optString("senderNodeId") != session.peerNodeId ||
-                    json.optString("recipientNodeId") != localNodeId
+                val json = JsonParser.parseString(String(payload, Charsets.UTF_8)).asJsonObject
+                if (json.get("senderNodeId")?.asString != session.peerNodeId ||
+                    json.get("recipientNodeId")?.asString != localNodeId
                 ) return false
-                val frameId = json.optString("frameId")
+                val frameId = json.get("frameId")?.asString.orEmpty()
                 val level = runCatching {
-                    AdapterAcknowledgementLevel.valueOf(json.optString("level"))
+                    AdapterAcknowledgementLevel.valueOf(json.get("level")?.asString.orEmpty())
                 }.getOrNull() ?: return false
-                if (frameId.isBlank() || level == AdapterAcknowledgementLevel.NONE) return false
+                if (!frameId.matches(Regex("[A-Za-z0-9._:-]{1,256}")) ||
+                    level == AdapterAcknowledgementLevel.NONE
+                ) return false
                 events.emit(AdapterEvent.ReceiptObserved(frameId, level))
                 true
             }
