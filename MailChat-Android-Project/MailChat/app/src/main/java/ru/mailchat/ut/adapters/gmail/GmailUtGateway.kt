@@ -77,7 +77,7 @@ class GmailTransportUtGateway(
             token = token,
             to = to,
             text = Gson().toJson(payload),
-            messageId = UUID.randomUUID().toString(),
+            messageId = expectedReceiptMessageId(senderNodeId, recipientNodeId, frameId, level),
             sequence = now,
             timestampSeconds = now / 1000L,
             messageType = MESSAGE_TYPE_RECEIPT
@@ -121,6 +121,15 @@ class GmailTransportUtGateway(
     companion object {
         const val MESSAGE_TYPE_FRAME = "ut_frame"
         const val MESSAGE_TYPE_RECEIPT = "ut_receipt"
+
+        fun expectedReceiptMessageId(
+            senderNodeId: String,
+            recipientNodeId: String,
+            frameId: String,
+            level: AdapterAcknowledgementLevel
+        ): String = UUID.nameUUIDFromBytes(
+            "ut-receipt:$senderNodeId:$recipientNodeId:$frameId:$level".toByteArray(StandardCharsets.UTF_8)
+        ).toString()
         private val EMAIL_PATTERN = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
     }
 }
