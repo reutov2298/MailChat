@@ -359,7 +359,7 @@ UT Core владеет общей политикой повторов, тайм-
 - UT kinds `ut_frame` и `ut_receipt` проходят через существующий подписанный P2P frame codec.
 - Link-level ACK после приёма адаптером не заменяет `PEER_UT_RECEIVED`, который отправляет UT Runtime после durable Inbox commit.
 - Direct channels, sequence counters, pending ACKs, keepalive jobs и runtime monitor jobs разделены по session ID. Очистка одного канала не закрывает другие; общие listeners закрываются после удаления последнего канала.
-- Безопасный payload кадра до 32 KiB; transfer до 8 MiB.
+- Безопасный payload кадра до 24 KiB; transfer до 8 MiB.
 
 ### Совместимость и rollback
 
