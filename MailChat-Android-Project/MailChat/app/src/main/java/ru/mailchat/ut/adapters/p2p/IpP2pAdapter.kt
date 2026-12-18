@@ -108,7 +108,7 @@ class IpP2pAdapter(
                 }
                 val liveIds = sessions.mapTo(HashSet()) { it.sessionId }
                 registered.toList().filterNot(liveIds::contains).forEach { sessionId ->
-                    bridge.unregisterHandler(sessionId)
+                    runCatching { bridge.unregisterHandler(sessionId) }
                     registered.remove(sessionId)
                 }
                 sessions.forEach { session ->
