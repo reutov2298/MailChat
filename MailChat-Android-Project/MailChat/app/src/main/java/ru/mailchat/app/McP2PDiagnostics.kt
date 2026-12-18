@@ -413,19 +413,18 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     }
 
     private fun handleDirectDataPacket(server: DatagramSocket, packet: DatagramPacket) {
-        val source = packet.socketAddress as? InetSocketAddress ?: return
-        val channel = directDataChannels.values.firstOrNull { candidate ->
-            candidate.peerEndpoint.address == source.address && candidate.peerEndpoint.port == source.port
-        } ?: return
         if (packet.length <= dataFrameMagic.size ||
             !packet.data.copyOfRange(packet.offset, packet.offset + dataFrameMagic.size).contentEquals(dataFrameMagic)
         ) return
+        val payload = packet.data.copyOfRange(packet.offset + dataFrameMagic.size, packet.offset + packet.length)
+        val sessionId = runCatching { JSONObject(String(payload, Charsets.UTF_8)).optString("sessionId") }.getOrNull()
+            ?.takeIf { it.isNotBlank() } ?: return
+        val channel = directDataChannels[sessionId] ?: return
         val source = packet.socketAddress as? InetSocketAddress ?: return
         if (source.address != channel.peerEndpoint.address || source.port != channel.peerEndpoint.port) {
             trace("P2P_DATA_FRAME_REJECTED reason=unexpected_endpoint source=$source")
             return
         }
-        val payload = packet.data.copyOfRange(packet.offset + dataFrameMagic.size, packet.offset + packet.length)
         val receivedBytes = packet.length
         scope.launch {
             try {
@@ -468,7 +467,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     }
                 }
                 trace("P2P_DATA_FRAME_RECEIVED kind=${frame.kind} messageId=${frame.messageId} accepted=$accepted bytes=$receivedBytes")
-                // ACK only after the common application callback confirms durable acceptance.
+                // This is a link-level ACK after the adapter accepted the event.
+                // PEER_UT_RECEIVED is sent separately by UtRuntime only after durable Inbox commit.
                 if (accepted && frame.kind != "ack" && directDataChannels[channel.sessionId] === channel) {
                     val ack = McP2PFrameCodec.Frame(
                         kind = "ack", sessionId = channel.sessionId,
