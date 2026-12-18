@@ -2678,7 +2678,7 @@ class MainActivity : ComponentActivity() {
                                         if (currentChat.email.equals(email, true)) currentChat.copy(
                                             messages = currentChat.messages.map { item ->
                                                 if (item.id == outgoing.id && item.version == outgoing.version)
-                                                    if (error == null && item.transport == "ut" && item.state == DeliveryState.QUEUED) item
+                                                    if (error == null && item.transport == "ut") item
                                                     else if (error == null && item.transport == "p2p" && item.state == DeliveryState.DELIVERED) item
                                                     else persistedFailure ?: item.copy(state = if (error == null) DeliveryState.SENT_TO_GMAIL else DeliveryState.FAILED, transport = if (error == null && item.transport != "ut") "gmail" else item.transport)
                                                 else item
