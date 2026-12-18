@@ -8,9 +8,9 @@ class McP2PUdpPunchPolicyTest {
     @Test
     fun retriesContinueUntilResponseOrPunchWindowEnds() {
         assertTrue(McP2PUdpPunchPolicy.shouldRetry(false, 0L, 90_000L))
-        assertTrue(McP2PUdpPunchPolicy.shouldRetry(false, 5_999L, 90_000L))
+        assertTrue(McP2PUdpPunchPolicy.shouldRetry(false, 89_999L, 90_000L))
         assertFalse(McP2PUdpPunchPolicy.shouldRetry(false, 90_000L, 90_000L))
-        assertFalse(McP2PUdpPunchPolicy.shouldRetry(false, 6_001L, 90_000L))
+        assertFalse(McP2PUdpPunchPolicy.shouldRetry(false, 90_001L, 90_000L))
         assertFalse(McP2PUdpPunchPolicy.shouldRetry(true, 100L, 90_000L))
     }
 
