@@ -144,11 +144,11 @@ CI run 1004 на коммите `bda846107f5338f1dde3156ae949dcb4094b9825` ус�
 - Рабочая ветка: feature/ut-inbound-pipeline-v1; Draft PR #39, base main, не слит.
 - Раздел 2 inbound pipeline закрыт по CI (runs 1026/1027); реальных двухтелефонных испытаний нет.
 - Раздел 3 расширен: single adapter event collector, auth boundary, Inbox replay/live race fix, lifecycle cleanup, outbound fragment dispatch, per-transfer unique WorkManager scheduling, recovery worker, Application runtime host/factory contract.
-- Последний подтверждённый CI — SHA d2ab813004882239009949c085869274ebe877d2, push run 1052 / PR run 1053 (IDs 50369484636, 50369491995), success. Более поздние runtime changes пока требуют полного CI.
+- Последний подтверждённый CI — SHA d2ab813004882239009949c085869274ebe877d2, push run 1052 / PR run 1053 (IDs 50369484636, 50369491995), success. Более поздние runtime changes прошли полный CI: push run 1126 (50372148535) и PR run 1127 (50372163388), SHA a4240a8fa3878571583179361d6029df2cca01e5; unit tests, signed APK build и package/signature verification — success.
 - Concrete UtRuntimeFactory должен быть установлен будущим adapter composition layer; не создавать пустой runtime с фиктивными адаптерами. До установки factory legacy MC transport paths остаются действующими.
 - Outbound fragmentation передаёт все chunks по одному выбранному adapter endpoint; adapter accepted считается только после принятия всех chunks. Peer receipt остаётся transfer-level и допустим только после полной durable Inbox commit на принимающей стороне.
 - WorkManager использует уникальную one-time работу по transfer ID, не periodic polling. Startup recovery восстанавливает расписание из durable Outbox. Повторы остаются at-least-once с dedup, не exactly-once.
-- Остаток раздела 3: получить зелёный полный CI на актуальном HEAD; устранить найденные compile/test issues; завершить проверку lifecycle/restart behavior и документировать ограничения. Wire ACK Gmail/P2P относятся к разделу 4.
+- Раздел 3 закрыт по коду и CI. Следующая рабочая точка — раздел 4: реальные Gmail/P2P adapters и wire receipts. Application factory должна быть установлена из composition root только с реальными adapters, корректным node identity, authenticator и endpoint directory. Wire ACK Gmail/P2P относятся к разделу 4.
 - Не сливать PR, не выпускать APK, не менять production version/updater metadata и не удалять legacy transport paths без отдельного согласования.
 
 
@@ -157,3 +157,10 @@ CI run 1004 на коммите `bda846107f5338f1dde3156ae949dcb4094b9825` ус�
 - Factory требует явные node identity, authenticator, минимум один реальный adapter factory и явный endpoint-directory factory. Не подменять эти зависимости permissive/empty defaults.
 - WorkManager unique dispatch отменяется после успешного PEER_UT_RECEIVED и при отмене transfer пользователем.
 - Добавлены тесты replay durable Inbox и live incoming flow. Последний code SHA до документации: 2c38dd8ecac8c6d8600d9fc4258d3b23629029c8; CI runs 1115/1116 ещё выполняются.
+
+
+### Закрытие раздела 3
+- Runtime core завершён; SHA `a4240a8fa3878571583179361d6029df2cca01e5` прошёл push CI #1126 и PR CI #1127 (оба success).
+- В CI: unit tests, signed APK build, package/signature verification — success; release/update manifest/publish steps skipped.
+- PR #39 Draft, не слит. Никаких APK release и изменений production updater/version metadata не делалось.
+- Следующая точка — раздел 4 из 7: Gmail/P2P adapters. Не включать UT в MC pipeline до адаптеров и последующей MC integration.
