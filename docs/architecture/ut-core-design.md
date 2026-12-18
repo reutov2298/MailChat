@@ -379,3 +379,23 @@ File Outbox хранит opaque payload в приватном каталоге �
 - Это at-least-once transport foundation, не exactly-once и не MC_ACCEPTED.
 
 Добавлены unit-тесты durable Inbox, перезапуска хранилища, cross-adapter dedup, переставленных/повторных фрагментов, конфликтов, истечения срока, неверной версии/адресата и правила ACK-after-persist. До CI результат имеет статус «реализовано», не «проверено CI».
+
+
+## 20. UT Runtime: первый lifecycle и inbound increment
+
+**Статус на 18.12.2026:** начальная реализация добавлена в `feature/ut-inbound-pipeline-v1`; CI для runtime increment ожидается.
+
+`UtRuntime` реализует публичный `UtClient` facade поверх submission client и `TransferCoordinator`. Он:
+- инициализирует зарегистрированные адаптеры независимо друг от друга;
+- запускает adapter event collectors до `startReceiving`, а coordinator receipt collectors — до начала приёма, чтобы не потерять ранние события;
+- отправляет pending Outbox в coordinator при старте и dispatch нового задания при активном runtime;
+- передаёт входящие кадры через injected `UtInboundAuthenticator`, затем `UtInboundProcessor` на IO dispatcher;
+- запрашивает `PEER_UT_RECEIVED` только после `InboundResult.Persisted`, когда полный объект уже записан в Inbox;
+- предоставляет durable pending Inbox replay и метод `markIncomingDelivered` для будущего MC ingestion acknowledgement;
+- публикует структурированные runtime diagnostics без payload и секретов.
+
+Контракт `UtTransportAdapter.sendReceipt` по умолчанию возвращает false. Это намеренно fail-closed: адаптер не заявляет отправку ACK, пока не реализует реальный receipt transport. Конкретные wire ACK Gmail/P2P относятся к разделу адаптеров.
+
+Тесты runtime increment проверяют, что неполная передача не ACK-ается, полная передача сначала оказывается в Inbox и лишь затем вызывает receipt, неаутентифицированный sender отклоняется, а несовпадающий adapter/endpoint не допускается.
+
+**Ограничения:** WorkManager и уникальное расписание ещё не подключены; runtime factory не встроен в Application; Gmail/P2P адаптеров пока нет; fragment dispatch исходящего coordinator ещё не реализован; двухтелефонных испытаний нет. Не включать runtime в MC пользовательский путь до завершения следующих интеграционных шагов и отдельного feature flag.
