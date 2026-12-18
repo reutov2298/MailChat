@@ -15,7 +15,7 @@ class UtDispatchWorker(
         val rawId = inputData.getString(KEY_TRANSFER_ID) ?: return Result.failure()
         val transferId = runCatching { TransferId(rawId) }.getOrElse { return Result.failure() }
         val provider = applicationContext as? UtRuntimeProvider ?: return Result.failure()
-        val runtime = provider.getOrCreateUtRuntime() ?: return Result.retry()
+        val runtime = provider.getOrCreateUtRuntime() ?: return Result.failure()
         return try {
             runtime.start(AdapterContext(applicationContext), schedulePendingWork = false)
             runtime.dispatchFromWorker(transferId)
