@@ -55,7 +55,7 @@ class McApplication : Application(), UtRuntimeProvider {
         if (enabled) {
             val activeRuntime = ensureUtRuntimeStarted() ?: return false
             WorkManagerUtDispatchScheduler.enqueueRecovery(applicationContext)
-            return activeRuntime.isRunning()
+            return true
         }
         WorkManagerUtDispatchScheduler.cancelPending(applicationContext)
         val previous = synchronized(this) {
