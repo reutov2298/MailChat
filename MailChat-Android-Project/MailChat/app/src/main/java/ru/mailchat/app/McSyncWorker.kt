@@ -123,6 +123,14 @@ class McSyncWorker(
                     repo.markNotificationSeen(gmailId)
                     return true
                 }
+                val identity = McIdentity(applicationContext)
+                if (parsed.senderPublicKey.isBlank() || !identity.rememberPeerKeyCandidate(parsed.sender, parsed.senderPublicKey)) {
+                    logger.warn("BACKGROUND_P2P_REJECTED gmailId=" + gmailId + " reason=invalid_or_unpersisted_peer_key")
+                    repo.markProcessed(gmailId)
+                    repo.markNotificationSeen(gmailId)
+                    return true
+                }
+                logger.info("P2P_PEER_KEY_CANDIDATE_SAVED source=background_sync peer=" + parsed.sender)
                 val sessionStore = McP2PSessionStore(applicationContext)
                 if (!sessionStore.claimRequest(sessionId, "background")) {
                     logger.info("P2P_DUPLICATE_REQUEST_IGNORED session=" + sessionId + " source=background")

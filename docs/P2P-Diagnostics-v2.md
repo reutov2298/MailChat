@@ -290,3 +290,12 @@ This is only the security foundation. It is not yet wired to the P2P session UI 
 - Legacy messages without a stored public key remain unchanged and do not receive a fabricated trust state.
 
 This UI gate protects P2P session startup. The production message dispatcher, durable outbox, cross-transport deduplication, and automatic Gmail fallback are still pending.
+
+
+## MC 1.1.62 / build 95 — сохранение кандидата ключа из фоновой синхронизации
+
+- После успешной криптографической проверки входящего `p2p_report_request` фоновый `McSyncWorker` сохраняет публичный ключ отправителя в отдельное поле candidate key.
+- Candidate key хранится в `EncryptedSharedPreferences` отдельно от закреплённого доверенного ключа. Получение и проверка подписи не закрепляют ключ и не разрешают P2P.
+- `MainActivity.ensureP2PPeerTrusted` использует candidate key из истории чата, а если его там нет — candidate key из фоновой синхронизации. Далее действует прежняя процедура явного подтверждения fingerprint и проверки ротации.
+- Невалидный или не сохранённый ключ блокирует обработку фонового P2P-запроса.
+- Это исправление устраняет потерю ключа в background path. Оно не подключает production data frames и не добавляет шифрование P2P payload.

@@ -526,6 +526,8 @@ class MainActivity : ComponentActivity() {
             ?.filter { it.incoming && it.sender.equals(peer, true) && it.senderPublicKey.isNotBlank() }
             ?.maxByOrNull { it.timestamp }
             ?.senderPublicKey
+            ?.takeIf { it.isNotBlank() }
+            ?: identity.peerKeyCandidate(peer)
         if (candidate.isNullOrBlank()) {
             p2pStatus = "Нет ключа собеседника из проверенного входящего сообщения MC. Сначала получите от него сообщение."
             return false
