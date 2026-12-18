@@ -1,6 +1,7 @@
 package ru.mailchat.app
 
 import android.content.Context
+import ru.mailchat.ut.api.AdapterEndpoint
 import ru.mailchat.ut.adapters.gmail.GmailAdapter
 import ru.mailchat.ut.adapters.gmail.McAuthGmailAccessTokenProvider
 import ru.mailchat.ut.adapters.p2p.IpP2pAdapter
@@ -12,6 +13,27 @@ import ru.mailchat.ut.work.UtTransportAdapterFactory
 
 /** Production composition for the two existing, non-relay transport paths. */
 object McUtRuntimeComposition {
+    /** Called when MC has explicitly pinned a peer key; Gmail address is then bound to that node ID. */
+    fun registerGmailPeer(context: Context, peerEmail: String): String? {
+        val app = context.applicationContext
+        val normalized = peerEmail.trim().lowercase(java.util.Locale.ROOT)
+        val publicKey = McIdentity(app).trustedPeerPublicKey(normalized) ?: return null
+        val nodeId = McUtNodeIdentity.fromPublicKey(publicKey)
+        EncryptedUtEndpointDirectory(app).put(
+            nodeId,
+            AdapterEndpoint(GmailAdapter.ADAPTER_ID, nodeId, normalized)
+        )
+        return nodeId
+    }
+
+    fun removeGmailPeer(context: Context, peerEmail: String): Boolean {
+        val app = context.applicationContext
+        val normalized = peerEmail.trim().lowercase(java.util.Locale.ROOT)
+        val publicKey = McIdentity(app).trustedPeerPublicKey(normalized) ?: return false
+        val nodeId = McUtNodeIdentity.fromPublicKey(publicKey)
+        return EncryptedUtEndpointDirectory(app).remove(nodeId, GmailAdapter.ADAPTER_ID, nodeId)
+    }
+
     fun install(context: Context) {
         val app = context.applicationContext
         val localNodeId = McUtNodeIdentity.local(app)
