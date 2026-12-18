@@ -70,6 +70,11 @@ class IpP2pAdapterTest {
         assertEquals("session-peer-0002", discovered2.endpoints.single().endpointId)
         assertEquals(setOf("session-peer-0001", "session-peer-0002"), bridge.handlers.keys)
 
+        bridge.unregisterHandler("session-peer-0002")
+        delay(150L)
+        assertTrue("Adapter must restore a handler after the same session is reconfigured",
+            bridge.handlers.containsKey("session-peer-0002"))
+
         bridge.sessions.removeAt(0)
         delay(150L)
         assertFalse(bridge.handlers.containsKey("session-peer-0001"))
