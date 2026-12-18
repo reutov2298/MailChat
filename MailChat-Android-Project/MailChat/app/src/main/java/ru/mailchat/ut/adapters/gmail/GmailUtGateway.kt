@@ -20,6 +20,9 @@ interface GmailUtEnvelopeSigner {
 /** Called only after UT has durably persisted the incoming frame in its Inbox. */
 fun interface GmailMessageLifecycle {
     suspend fun onPersisted(accessToken: String, gmailMessageIds: List<String>)
+
+    /** Prevents the existing MC History importer from treating UT control mail as chat content. */
+    suspend fun onSent(accessToken: String, gmailMessageId: String) = Unit
 }
 
 interface GmailUtGateway {
