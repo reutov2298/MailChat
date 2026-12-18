@@ -474,3 +474,17 @@ Runtime core реализован и CI-проверен. Application compositio
 UT Runtime default-off. `McApplication` лениво устанавливает composition factory только после включения `McUtFeatureFlags`. Входящие Gmail UT envelopes при выключенном runtime или неподтверждённом peer откладываются в durable deferred queue; после opt-in/trust они снова попадают в существующий History import. При rollback отменяются UT WorkManager jobs и останавливается runtime, но durable Outbox/Inbox не удаляются.
 
 **Оставшаяся граница:** adapters доставляют opaque payload в UT Inbox. Чтение `UtRuntime.incomingTransfers()`, прикладная проверка/расшифровка и запись сообщения в MC принадлежат разделу 5; текущие MC Gmail/P2P пути ещё не удалены.
+
+
+## Реальные adapters — закрытие раздела 4
+
+- Gmail adapter использует существующий GmailTransport и существующий MainActivity History ingress. Он не создаёт второй History cursor/full-sync worker. UT envelope types ut_frame и ut_receipt проходят проверку внешней MC подписи, pinned peer key и inner node identity.
+- Gmail fragment metadata и Gmail message IDs группируются по senderNodeId + transferId. History cursor может двигаться дальше только после durable Inbox commit и mailbox lifecycle callback. Если Runtime выключен, ID сохраняется в deferred queue и обычная почтовая синхронизация не блокируется.
+- Gmail receipts имеют детерминированный message ID и связывают signed timestamp/sequence с payload createdAtMs. Outgoing transport mail помечается обработанным, чтобы не попасть в MC chat importer.
+- Gmail label archival удаляет INBOX, сохраняя SPAM; deleted/trash events очищают deferred queue.
+- IP/P2P adapter использует существующие authenticated direct sessions через bridge. Discovery multi-session; adapter не создаёт собственный сокет, сервер или relay.
+- P2P link ACK — только подтверждение принятия кадра link handler-ом. UT peer receipt отдельно отправляется после durable Inbox commit.
+- P2P adapter использует stable link message IDs и 24 KiB max UT payload для безопасного вложенного encoding/signature в существующем UDP datagram limit.
+- Runtime opt-in/off by default; legacy Gmail/P2P call paths не удалены. Feature kill switch останавливает Runtime и отменяет WorkManager tasks.
+- MC outbound pipeline и прикладная защита payload ещё не переведены на UtClient; входящие durable payload пока не отображаются в чат. Это раздел 5.
+- CI SHA 81c337b0fd7365f3020cf3588becd2794a267b09: runs 1375/1376 success (unit tests, signed APK build, package/signature verification). Device-level Gmail/P2P tests отсутствуют.
