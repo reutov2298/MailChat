@@ -625,11 +625,24 @@ class MainActivity : ComponentActivity() {
             return
         }
         val peerCandidates = McP2PDiagnostics.Candidates.fromJson(payload.optJSONObject("candidates") ?: JSONObject())
-        require(listOf(peerCandidates.tcp4, peerCandidates.udp4, peerCandidates.tcp6, peerCandidates.udp6).any { it > 0 }) {
-            "В ответном отчёте нет доступных P2P-портов"
-        }
         val remoteReport = payload.optString("report")
         p2pRemoteReport = remoteReport.take(12_000)
+        val peerHasCandidate =
+            (peerCandidates.ipv4.isNotBlank() && (peerCandidates.tcp4 > 0 || peerCandidates.udp4 > 0)) ||
+            (peerCandidates.ipv6.isNotBlank() && (peerCandidates.tcp6 > 0 || peerCandidates.udp6 > 0))
+        if (!peerHasCandidate) {
+            val reason = "В ответном отчёте нет подтверждённых публичных P2P-кандидатов"
+            logger.warn("P2P_PEER_NO_USABLE_CANDIDATES session=" + active.sessionId +
+                " peer=" + parsed.sender + " candidates=" + peerCandidates.toJson() + " reason=no_verified_public_endpoint")
+            p2pResults = reason
+            p2pStatus = "Отчёт второго телефона получен, но прямых кандидатов для проверки нет."
+            p2pDiagnostics.traceLifecycle(active.sessionId, "P2P_SESSION_FAILED", "initiator",
+                diagnostics.installationId, "no_candidates", reason)
+            logger.warn("P2P_TEST_FINISHED session=" + active.sessionId + " success=0/0 reason=no_candidates")
+            responseStore.completeResponse(active.sessionId)
+            activeP2PTest = null
+            return
+        }
         logger.info("P2P_REMOTE_REPORT_BEGIN session=${active.sessionId} source=responder chars=${remoteReport.length}\n${remoteReport}\nP2P_REMOTE_REPORT_END session=${active.sessionId}")
         logger.info("P2P_REPORT_RESPONSE_VALIDATED session=" + active.sessionId + " peer=" + parsed.sender + " responseAgeMs=${System.currentTimeMillis() - createdAt} candidates=" + peerCandidates.toJson())
         p2pStatus = "Отчёт второго телефона получен и проверен. Выполняем прямые TCP/UDP-пробы..."

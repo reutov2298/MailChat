@@ -154,8 +154,9 @@ internal object McStunBinding {
                 val valueStart = buffer.position()
                 val paddedLength = (attributeLength + 3) and 3.inv()
                 if (valueStart + attributeLength > bodyEnd ||
-                    valueStart + paddedLength > bodyEnd || attributeLength < 4) return@runCatching null
+                    valueStart + paddedLength > bodyEnd) return@runCatching null
                 if (attributeType == XOR_MAPPED_ADDRESS || attributeType == MAPPED_ADDRESS) {
+                    if (attributeLength < 4) return@runCatching null
                     val family = packet[offset + valueStart + 1].toInt() and 0xff
                     val rawPort = ((packet[offset + valueStart + 2].toInt() and 0xff) shl 8) or
                         (packet[offset + valueStart + 3].toInt() and 0xff)
