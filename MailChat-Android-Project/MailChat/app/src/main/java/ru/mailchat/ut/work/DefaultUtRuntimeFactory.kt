@@ -1,7 +1,6 @@
 package ru.mailchat.ut.work
 
 import android.content.Context
-import ru.mailchat.ut.api.AdapterContext
 import ru.mailchat.ut.api.UtTransportAdapter
 import ru.mailchat.ut.core.DefaultUtClient
 import ru.mailchat.ut.core.FileDeduplicationStore
@@ -66,7 +65,7 @@ class DefaultUtRuntimeFactory(
             localNodeId = localNodeId,
             reassembler = FrameReassembler(),
             inbox = inbox,
-            deduplicationStore = deduplication
+            dedup = deduplication
         )
         val scheduler: UtDispatchScheduler = WorkManagerUtDispatchScheduler(appContext)
         return UtRuntime(
