@@ -9,7 +9,8 @@ import kotlin.coroutines.resumeWithException
 class GmailAuthenticationException(message: String) : Exception(message)
 
 fun interface GmailAccessTokenProvider {
-    suspend fun accessToken(forceRefresh: Boolean = false): String
+    suspend fun accessToken(forceRefresh: Boolean): String
+    suspend fun accessToken(): String = accessToken(forceRefresh = false)
 }
 
 /** Reuses the app's encrypted AppAuth state; credentials never enter adapter endpoints or logs. */
