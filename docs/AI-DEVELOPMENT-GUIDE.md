@@ -150,3 +150,10 @@ CI run 1004 на коммите `bda846107f5338f1dde3156ae949dcb4094b9825` ус�
 - WorkManager использует уникальную one-time работу по transfer ID, не periodic polling. Startup recovery восстанавливает расписание из durable Outbox. Повторы остаются at-least-once с dedup, не exactly-once.
 - Остаток раздела 3: получить зелёный полный CI на актуальном HEAD; устранить найденные compile/test issues; завершить проверку lifecycle/restart behavior и документировать ограничения. Wire ACK Gmail/P2P относятся к разделу 4.
 - Не сливать PR, не выпускать APK, не менять production version/updater metadata и не удалять legacy transport paths без отдельного согласования.
+
+
+### Дополнение к разделу 12 — concrete composition
+- Concrete factory: DefaultUtRuntimeFactory создаёт durable stores, registry, route planner, coordinator, submission client, inbound processor и WorkManager scheduler.
+- Factory требует явные node identity, authenticator, минимум один реальный adapter factory и явный endpoint-directory factory. Не подменять эти зависимости permissive/empty defaults.
+- WorkManager unique dispatch отменяется после успешного PEER_UT_RECEIVED и при отмене transfer пользователем.
+- Добавлены тесты replay durable Inbox и live incoming flow. Последний code SHA до документации: 2c38dd8ecac8c6d8600d9fc4258d3b23629029c8; CI runs 1115/1116 ещё выполняются.
