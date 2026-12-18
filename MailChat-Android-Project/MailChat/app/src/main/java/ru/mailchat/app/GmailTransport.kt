@@ -453,6 +453,102 @@ class GmailTransport {
         return result
     }
 
+    /** Creates the dedicated UT label. It is intentionally separate from the legacy MC label/query. */
+    fun ensureUtLabel(token: String): String {
+        val root = JSONObject(request(GmailConfig.GMAIL_API + "/labels", token))
+        val labels = root.optJSONArray("labels")
+        if (labels != null) for (i in 0 until labels.length()) {
+            val label = labels.optJSONObject(i) ?: continue
+            if (label.optString("name") == "UT") return label.optString("id")
+        }
+        val created = JSONObject(request(
+            GmailConfig.GMAIL_API + "/labels", token, "POST",
+            JSONObject().put("name", "UT").put("labelListVisibility", "labelShow").put("messageListVisibility", "show").toString()
+        ))
+        return created.optString("id").also { require(it.isNotBlank()) { "Gmail did not return UT label ID" } }
+    }
+
+    /** Sends an opaque UT frame without invoking MC message parsing, signatures, or keys. */
+    fun sendUtFrame(token: String, to: String, frame: ru.mailchat.ut.api.UtFrame): String {
+        require(to.matches(Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\\\.[A-Za-z]{2,}")))
+        val wire = ru.mailchat.ut.adapters.UtFrameWireCodec.encode(frame)
+        val encoded = java.util.Base64.getEncoder().encodeToString(wire)
+        val message = buildString {
+            append("To: ").append(to).append("\\r\\n")
+            append("Subject: [UT] Frame\\r\\n")
+            append("MIME-Version: 1.0\\r\\n")
+            append("Content-Type: text/plain; charset=UTF-8\\r\\n")
+            append("X-UT-Version: 1\\r\\n")
+            append("X-UT-Kind: frame\\r\\n")
+            append("X-UT-Transfer-ID: ").append(frame.transferId.value).append("\\r\\n")
+            append("X-UT-Frame-ID: ").append(frame.frameId).append("\\r\\n")
+            append("X-UT-Sender-Node: ").append(frame.senderNodeId).append("\\r\\n")
+            append("X-UT-Recipient-Node: ").append(frame.recipientNodeId).append("\\r\\n")
+            append("X-UT-Created-At: ").append(frame.createdAtMs).append("\\r\\n")
+            append("X-UT-Expires-At: ").append(frame.expiresAtMs).append("\\r\\n")
+            append("X-UT-Chunk-Index: ").append(frame.chunkIndex).append("\\r\\n")
+            append("X-UT-Chunk-Count: ").append(frame.chunkCount).append("\\r\\n")
+            append("\\r\\n")
+            encoded.chunked(76).forEach { append(it).append("\\r\\n") }
+        }
+        val raw = android.util.Base64.encodeToString(
+            message.toByteArray(StandardCharsets.UTF_8),
+            android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+        )
+        val response = JSONObject(request(
+            GmailConfig.GMAIL_API + "/messages/send", token, "POST",
+            JSONObject().put("raw", raw).toString()
+        ))
+        return response.optString("id").also { require(it.isNotBlank()) { "Gmail did not return sent UT message ID" } }
+    }
+
+    /** Sends a peer receipt as a separate UT control message. */
+    fun sendUtReceipt(
+        token: String,
+        to: String,
+        senderNodeId: String,
+        recipientNodeId: String,
+        frameId: String,
+        level: ru.mailchat.ut.api.AdapterAcknowledgementLevel
+    ): String {
+        require(to.matches(Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\\\.[A-Za-z]{2,}")))
+        require(senderNodeId.isNotBlank() && senderNodeId.length <= 256)
+        require(recipientNodeId.isNotBlank() && recipientNodeId.length <= 256)
+        require(frameId.matches(Regex("[A-Za-z0-9._:-]{1,256}")))
+        val message = buildString {
+            append("To: ").append(to).append("\\r\\n")
+            append("Subject: [UT] Receipt\\r\\n")
+            append("MIME-Version: 1.0\\r\\n")
+            append("Content-Type: text/plain; charset=UTF-8\\r\\n")
+            append("X-UT-Version: 1\\r\\n")
+            append("X-UT-Kind: receipt\\r\\n")
+            append("X-UT-Frame-ID: ").append(frameId).append("\\r\\n")
+            append("X-UT-Sender-Node: ").append(senderNodeId).append("\\r\\n")
+            append("X-UT-Recipient-Node: ").append(recipientNodeId).append("\\r\\n")
+            append("X-UT-Receipt-Level: ").append(level.name).append("\\r\\n")
+            append("\\r\\n")
+            append("UT receipt\\r\\n")
+        }
+        val raw = android.util.Base64.encodeToString(
+            message.toByteArray(StandardCharsets.UTF_8),
+            android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+        )
+        val response = JSONObject(request(
+            GmailConfig.GMAIL_API + "/messages/send", token, "POST",
+            JSONObject().put("raw", raw).toString()
+        ))
+        return response.optString("id").also { require(it.isNotBlank()) { "Gmail did not return UT receipt ID" } }
+    }
+
+    /** Labels a UT frame after the runtime has received it; MC sync never consumes this label. */
+    fun labelUtIncoming(token: String, messageId: String, labelId: String) {
+        val body = JSONObject()
+            .put("addLabelIds", org.json.JSONArray().put(labelId))
+            .put("removeLabelIds", org.json.JSONArray().put("INBOX").put("SPAM"))
+            .toString()
+        request(GmailConfig.GMAIL_API + "/messages/" + messageId + "/modify", token, "POST", body)
+    }
+
     /** Creates the user's MC label once and returns its mailbox-local ID. */
     fun ensureMcLabel(token: String): String {
         val root = JSONObject(request(GmailConfig.GMAIL_API + "/labels", token))
