@@ -103,12 +103,13 @@ class IpP2pAdapter(
                     registered.remove(sessionId)
                 }
                 sessions.forEach { session ->
-                    if (registered.add(session.sessionId)) {
-                        val accepted = bridge.registerHandler(session.sessionId) { kind, messageId, payload ->
-                            receive(session, kind, messageId, payload)
-                        }
-                        if (!accepted) registered.remove(session.sessionId)
+                    // Re-register idempotently: MC may clear/recreate a data channel
+                    // with the same session ID after a peer reconnect or handshake retry.
+                    val accepted = bridge.registerHandler(session.sessionId) { kind, messageId, payload ->
+                        receive(session, kind, messageId, payload)
                     }
+                    if (accepted) registered.add(session.sessionId)
+                    else registered.remove(session.sessionId)
                 }
                 delay(sessionScanIntervalMs)
             }
