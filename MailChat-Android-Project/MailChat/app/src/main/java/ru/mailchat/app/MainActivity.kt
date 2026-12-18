@@ -1617,6 +1617,15 @@ class MainActivity : ComponentActivity() {
                     logger.info("Криптографическая подпись подтверждена. MC messageId: " + parsed.messageId)
 
                     if (parsed.messageType == "ut_frame" || parsed.messageType == "ut_receipt") {
+                        val currentAccount = (accountEmail.ifBlank { repo.myEmail() }).trim()
+                        if (parsed.sender.trim().equals(currentAccount, true)) {
+                            repo.markProcessed(mail.id)
+                            repo.markSelfSentImported(mail.id)
+                            repo.removePendingHistoryIds(listOf(mail.id))
+                            skipped++
+                            logger.info("UT_GMAIL_SELF_SENT_SKIPPED messageId=${parsed.messageId}; gmailId=${mail.id}")
+                            continue
+                        }
                         if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
                             throw IllegalStateException("Получен UT envelope, но UT Runtime выключен; Gmail History cursor сохранён для повтора")
                         }
