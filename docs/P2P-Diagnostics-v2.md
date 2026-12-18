@@ -266,3 +266,15 @@ The existing UDP listener now has an opt-in application-data channel API in `McP
 - Closing or replacing the data channel wakes pending senders with failure rather than leaving them waiting.
 
 **Remaining limitation:** the application callback and outbound retry hook are not yet connected to MainActivity's chat pipeline or a durable outbox. No user message is currently sent over this channel, and Gmail fallback/deduplication across transports remain unimplemented.
+
+
+## MC P2P — peer identity trust foundation (work in progress)
+
+- Added a peer-key trust policy with four explicit outcomes: `TRUST_REQUIRED`, `TRUSTED`, `KEY_CHANGED`, and `INVALID_KEY`.
+- Peer Ed25519 public keys are stored in the existing encrypted identity preferences, keyed by normalized peer email.
+- First-contact pinning is a separate explicit operation; receiving a signed Gmail or UDP frame alone never pins a key.
+- Key replacement is rejected unless the caller supplies the exact currently pinned key as an explicit rotation precondition.
+- A stable SHA-256 fingerprint is available for a future user confirmation screen.
+- Unit tests cover unknown keys, exact matches, key changes, malformed keys, and fingerprints.
+
+This is only the security foundation. It is not yet wired to the P2P session UI or data channel. Until the user-facing trust confirmation is implemented and the peer key is pinned, production P2P must remain disabled for that peer.
