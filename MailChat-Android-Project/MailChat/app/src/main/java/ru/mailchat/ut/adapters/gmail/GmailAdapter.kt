@@ -44,6 +44,9 @@ fun interface GmailPeerIdentityResolver {
 interface GmailAdapterStateStore {
     fun historyCursor(): String?
     fun saveHistoryCursor(cursor: String): Boolean
+    fun pendingMessages(): Map<String, String>
+    fun addPendingMessage(messageId: String, frameId: String): Boolean
+    fun removePendingMessage(messageId: String): Boolean
 }
 
 class SharedPreferencesGmailAdapterStateStore(
@@ -55,6 +58,33 @@ class SharedPreferencesGmailAdapterStateStore(
     override fun historyCursor(): String? = preferences.getString("history_cursor", null)
     override fun saveHistoryCursor(cursor: String): Boolean =
         preferences.edit().putString("history_cursor", cursor).commit()
+
+    override fun pendingMessages(): Map<String, String> = synchronized(preferences) {
+        val json = runCatching { org.json.JSONObject(preferences.getString("pending_messages", "{}") ?: "{}") }
+            .getOrDefault(org.json.JSONObject())
+        buildMap {
+            val keys = json.keys()
+            while (keys.hasNext()) {
+                val id = keys.next()
+                val frameId = json.optString(id)
+                if (id.isNotBlank() && frameId.isNotBlank()) put(id, frameId)
+            }
+        }
+    }
+
+    override fun addPendingMessage(messageId: String, frameId: String): Boolean = synchronized(preferences) {
+        val json = runCatching { org.json.JSONObject(preferences.getString("pending_messages", "{}") ?: "{}") }
+            .getOrDefault(org.json.JSONObject())
+        json.put(messageId, frameId)
+        preferences.edit().putString("pending_messages", json.toString()).commit()
+    }
+
+    override fun removePendingMessage(messageId: String): Boolean = synchronized(preferences) {
+        val json = runCatching { org.json.JSONObject(preferences.getString("pending_messages", "{}") ?: "{}") }
+            .getOrDefault(org.json.JSONObject())
+        json.remove(messageId)
+        preferences.edit().putString("pending_messages", json.toString()).commit()
+    }
 }
 
 class GmailAdapter(
@@ -172,7 +202,8 @@ class GmailAdapter(
         level: AdapterAcknowledgementLevel
     ): Boolean {
         if (endpoint.adapterId != ADAPTER_ID || level != AdapterAcknowledgementLevel.PEER_UT_RECEIVED) return false
-        return try {
+        var sent = false
+        try {
             val id = gmailCall { token ->
                 io {
                     gateway.sendReceipt(
@@ -180,13 +211,28 @@ class GmailAdapter(
                     )
                 }
             }
-            id.isNotBlank()
+            sent = id.isNotBlank()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             events.emit(AdapterEvent.Diagnostic("gmail_receipt_send_failed", mapOf("error" to error.javaClass.simpleName)))
-            false
         }
+
+        // Runtime calls sendReceipt only after durable Inbox persistence. Archive
+        // the original Gmail object at this point, never before that commit.
+        val store = stateStore
+        val pendingIds = store?.pendingMessages()?.filterValues { it == frameId }?.keys.orEmpty()
+        pendingIds.forEach { messageId ->
+            try {
+                gmailCall { token -> io { gateway.labelIncoming(token, messageId, labelId ?: return@io Unit) } }
+                store?.removePendingMessage(messageId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                events.emit(AdapterEvent.Diagnostic("gmail_incoming_archive_failed", mapOf("error" to error.javaClass.simpleName)))
+            }
+        }
+        return sent
     }
 
     override fun observeEvents(): Flow<AdapterEvent> = events
@@ -204,6 +250,11 @@ class GmailAdapter(
         ownEmail = profile.email.trim().lowercase(Locale.ROOT)
         val activeLabel = labelId ?: gmailCall { token -> io { gateway.ensureUtLabel(token) } }.also { labelId = it }
         val store = checkNotNull(stateStore)
+        val pending = store.pendingMessages()
+        if (pending.isNotEmpty()) {
+            val replay = gmailCall { token -> io { gateway.getMessages(token, pending.keys.toList()) } }
+            processMessages(activeLabel, replay)
+        }
         val cursor = store.historyCursor().orEmpty()
         val messageIds: List<String>
         val nextCursor: String
@@ -270,6 +321,7 @@ class GmailAdapter(
                         headers["x-ut-sender-node"] != frame.senderNodeId ||
                         headers["x-ut-recipient-node"] != frame.recipientNodeId
                     ) return@forEach
+                    checkNotNull(stateStore).addPendingMessage(message.id, frame.frameId)
                     events.emit(AdapterEvent.IncomingFrame(
                         AdapterEndpoint(ADAPTER_ID, frame.senderNodeId, from),
                         frame
@@ -288,7 +340,9 @@ class GmailAdapter(
                 }
                 else -> return@forEach
             }
-            gmailCall { fresh -> io { gateway.labelIncoming(fresh, message.id, activeLabel) } }
+            if (headers["x-ut-kind"] == "receipt") {
+                gmailCall { fresh -> io { gateway.labelIncoming(fresh, message.id, activeLabel) } }
+            }
         }
     }
 
