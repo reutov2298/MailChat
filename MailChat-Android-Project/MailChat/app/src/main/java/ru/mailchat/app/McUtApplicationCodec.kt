@@ -14,7 +14,7 @@ import java.util.Locale
  */
 object McUtApplicationCodec {
     private const val SCHEMA = "mc-ut-message-v1"
-    private const val MAX_TEXT_BYTES = 2_000_000
+    private const val MAX_TEXT_BYTES = 1_500_000
     private const val PROTOCOL = "3"
     private const val VERSION = "1.0.0-prototype"
 
@@ -82,7 +82,7 @@ object McUtApplicationCodec {
             .put("sequence", input.sequence)
             .put("keyId", input.keyId)
             .put("publicKey", input.publicKey)
-            .put("text", input.text)
+            .put("textBase64", Base64.getUrlEncoder().withoutPadding().encodeToString(input.text.toByteArray(Charsets.UTF_8)))
             .put("messageVersion", input.messageVersion)
             .put("protocol", input.protocol)
             .put("senderName", input.senderName)
@@ -116,7 +116,13 @@ object McUtApplicationCodec {
         val sequence = json.getString("sequence").toLong()
         val keyId = json.getString("keyId")
         val publicKey = json.getString("publicKey")
-        val text = McProtocol.normalizeText(json.getString("text"))
+        val encodedText = json.getString("textBase64")
+        require(encodedText.length <= 2_100_000) { "MC UT text field is too large" }
+        val textBytes = Base64.getUrlDecoder().decode(encodedText)
+        require(textBytes.size <= MAX_TEXT_BYTES) { "MC UT text field is too large" }
+        val decodedText = String(textBytes, Charsets.UTF_8)
+        require(decodedText.toByteArray(Charsets.UTF_8).contentEquals(textBytes)) { "MC UT text is not valid UTF-8" }
+        val text = McProtocol.normalizeText(decodedText)
         val messageVersion = json.getString("messageVersion").toLong()
         val senderName = json.optString("senderName").take(200)
         val senderAvatar = json.optString("senderAvatarUrl").take(700)
