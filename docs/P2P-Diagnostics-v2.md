@@ -256,3 +256,13 @@ The existing UDP listener now has an opt-in application-data channel API in `McP
 - `sendDirectDataFrame` sends signed frames over the already-bound UDP socket; `clearDirectDataChannel` disables the channel for the matching session.
 
 **Not yet wired into the app:** no production caller configures this channel, no UI chat send/receive path invokes it, and there is no durable outbound retry queue, ACK timeout/retransmission, Gmail fallback, or automatic P2P recovery. This step therefore does not change actual user-message delivery. It is a transport hook, not a released P2P messenger. The callback's durable acceptance contract must be connected to the common MC repository pipeline before any message ACK is trusted.
+
+
+### Signed UDP ACK/retry transport step
+
+- `sendDirectDataFrame` now waits for a matching signed ACK instead of treating a successful local socket write as delivery.
+- It retries the same stable `messageId` up to three attempts, with the existing 2.5-second ACK timeout per attempt. Each retransmission receives a fresh signed frame sequence number; the stable message ID is retained for receiver-side deduplication.
+- ACK frames are verified against the same session, peer endpoint, sender/recipient and pinned Ed25519 key. An ACK is matched only to a pending message in the same session.
+- Closing or replacing the data channel wakes pending senders with failure rather than leaving them waiting.
+
+**Remaining limitation:** the application callback and outbound retry hook are not yet connected to MainActivity's chat pipeline or a durable outbox. No user message is currently sent over this channel, and Gmail fallback/deduplication across transports remain unimplemented.
