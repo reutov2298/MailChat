@@ -8,6 +8,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -106,9 +107,14 @@ class UtRoutingAndDispatchTest {
         val sentEndpoints = mutableListOf<AdapterEndpoint>()
         val events = MutableSharedFlow<AdapterEvent>(extraBufferCapacity = 16)
         var cancelCalls = 0
+        var lastGetStatusThreadName: String? = null
+        var lastSendThreadName: String? = null
 
         override suspend fun initialize(context: AdapterContext) = Unit
-        override suspend fun getStatus(): AdapterStatus = status
+        override suspend fun getStatus(): AdapterStatus {
+            lastGetStatusThreadName = Thread.currentThread().name
+            return status
+        }
         override suspend fun discover(request: DiscoveryRequest): DiscoveryResult = discovery
         override suspend fun startReceiving() = Unit
         override suspend fun stopReceiving() = Unit
@@ -117,6 +123,7 @@ class UtRoutingAndDispatchTest {
             endpoint: AdapterEndpoint,
             frame: UtFrame
         ): AdapterSendResult {
+            lastSendThreadName = Thread.currentThread().name
             sentEndpoints += endpoint
             sentFrames += frame
             return sendHandler(endpoint, frame)
@@ -168,6 +175,7 @@ class UtRoutingAndDispatchTest {
         assertEquals(2, plan.candidates.size)
         assertEquals("test.fast", plan.candidates.first().adapter.descriptor.adapterId)
         assertTrue(plan.candidates.first().score!! > plan.candidates.last().score!!)
+        assertNotEquals(Thread.currentThread().name, fast.lastGetStatusThreadName)
     }
 
     @Test
@@ -254,6 +262,7 @@ class UtRoutingAndDispatchTest {
         assertTrue(outcome is DispatchOutcome.WaitingForAcknowledgement)
         assertEquals(1, first.sentFrames.size)
         assertEquals(1, second.sentFrames.size)
+        assertNotEquals(Thread.currentThread().name, second.lastSendThreadName)
 
         val waiting = store.get(outbound.transferId)!!
         assertEquals(TransferState.WAITING_FOR_ACK, waiting.state)
