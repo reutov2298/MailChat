@@ -166,24 +166,6 @@ CI run 1004 на коммите `bda846107f5338f1dde3156ae949dcb4094b9825` ус�
 - Следующая точка — раздел 4 из 7: Gmail/P2P adapters. Не включать UT в MC pipeline до адаптеров и последующей MC integration.
 
 
-## 11. Актуальная контрольная точка — завершение UT adapters, 18.12.2026
-
-Главный план: ut-first-apk-plan.md. Эта запись новее исторических checkpoint выше и имеет приоритет.
-
-- Разделы 1–3 завершены; runtime CI runs 1126/1127 прошли на SHA a4240a8fa3878571583179361d6029df2cca01e5.
-- Раздел 4 Gmail/P2P adapters реализован на SHA 81c337b0fd7365f3020cf3588becd2794a267b09; push run 1375 (50381419552) и PR run 1376 (50381431660) — success.
-- Gmail использует существующий GmailTransport и MC History ingress; не добавлять второй full-sync worker/cursor. Входящие ut_frame должны попасть в durable Inbox прежде чем Gmail History IDs будут помечены обработанными; receipt — только после durable commit.
-- При UT feature flag OFF сохранять transport message IDs в deferred queue и не импортировать base64/UT envelope как чат. Не блокировать обычную Gmail History синхронизацию.
-- Gmail endpoint может быть создан только из закреплённого peer key. Не принимать senderNodeId на основании одного self-declared ключа из письма.
-- P2P adapter использует существующие authenticated direct sessions и multi-session bridge. Не создавать relay/server или параллельный socket transport. Link ACK не является peer durable receipt.
-- P2P frame limit 24 KiB связан с существующим UDP datagram budget; не увеличивать без пересчёта полного wire envelope.
-- Outbound/receipt message IDs детерминированы. Дубликаты допустимы (at-least-once), повторный payload должен дедуплицироваться core.
-- UT адаптеры переносят opaque bytes и не выполняют прикладное шифрование. Ed25519 signature подтверждает подлинность, но не обеспечивает конфиденциальность. MC обязан передавать уже защищённый payload.
-- Runtime остаётся opt-in/off by default; legacy MC delivery не удалять до раздела 5 и device regression.
-- CI success не равен device success. Двухтелефонные Gmail/P2P проверки остаются для раздела 6.
-- Следующая точка — раздел 5: MC ↔ UtClient integration.
-
-
 ## 13. Закрытие раздела 4 и правила для раздела 5
 
 **Раздел 4 (Gmail/P2P adapters) завершён по коду и CI.** Проверенный code SHA: `81c337b0fd7365f3020cf3588becd2794a267b09`; push run `50381419552` и PR run `50381431660` — success. В обоих прошли unit tests, signed APK build и package/signature verification. Release/update manifest/publish steps были skipped.
