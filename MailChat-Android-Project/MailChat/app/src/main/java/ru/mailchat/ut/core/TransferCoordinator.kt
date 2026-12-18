@@ -59,7 +59,8 @@ class TransferCoordinator(
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val maxAttempts: Int = 6,
     private val retryBaseDelayMs: Long = 1_000L,
-    private val retryMaxDelayMs: Long = 60_000L
+    private val retryMaxDelayMs: Long = 60_000L,
+    private val acknowledgementTimeoutMs: Long = 15_000L
 ) {
     companion object {
     private const val PROTOCOL_VERSION = 1
@@ -75,6 +76,7 @@ class TransferCoordinator(
         require(maxAttempts > 0)
         require(retryBaseDelayMs > 0L)
         require(retryMaxDelayMs >= retryBaseDelayMs)
+        require(acknowledgementTimeoutMs > 0L)
     }
 
     fun events(): Flow<TransferEvent> = eventFlow
@@ -116,8 +118,10 @@ class TransferCoordinator(
         val now = nowMs()
         return outbox.listPending(limit)
             .filter { record ->
-                record.state == TransferState.QUEUED ||
-                    (record.state == TransferState.RETRY_WAIT &&
+                record.request.expiresAtMs <= now ||
+                    record.state == TransferState.QUEUED ||
+                    ((record.state == TransferState.RETRY_WAIT ||
+                        record.state == TransferState.WAITING_FOR_ACK) &&
                         (record.nextAttemptAtMs == null || record.nextAttemptAtMs <= now))
             }
             .map { dispatch(it.request.transferId) }
@@ -131,11 +135,12 @@ class TransferCoordinator(
             if (record.state.isTerminal()) {
                 return@withLock DispatchOutcome.Skipped(transferId, "Transfer is terminal")
             }
-            if (record.state == TransferState.WAITING_FOR_ACK) {
+            val now = nowMs()
+            if (record.state == TransferState.WAITING_FOR_ACK &&
+                (record.nextAttemptAtMs == null || record.nextAttemptAtMs > now)
+            ) {
                 return@withLock DispatchOutcome.Skipped(transferId, "Transfer is waiting for peer acknowledgement")
             }
-
-            val now = nowMs()
             if (record.request.expiresAtMs <= now) {
                 record = persistState(record, TransferState.EXPIRED, now, "Transfer TTL expired")
                 return@withLock DispatchOutcome.Failed(
@@ -189,7 +194,9 @@ class TransferCoordinator(
                 DeliveryPolicy.AUTO,
                 DeliveryPolicy.SINGLE -> routePlan.candidates.take(1)
                 DeliveryPolicy.FAILOVER -> routePlan.candidates
-                DeliveryPolicy.REDUNDANT -> routePlan.candidates.take(MAX_REDUNDANT_ADAPTERS)
+                DeliveryPolicy.REDUNDANT -> routePlan.candidates
+                    .distinctBy { it.adapter.descriptor.adapterId }
+                    .take(MAX_REDUNDANT_ADAPTERS)
             }
 
             var latestError: TransportError? = null
@@ -247,7 +254,10 @@ class TransferCoordinator(
                             selectedAdapterId = acceptedAdapterIds.first(),
                             acceptedAdapterIds = acceptedAdapterIds.toList(),
                             lastError = null,
-                            nextAttemptAtMs = null
+                            nextAttemptAtMs = minOf(
+                                record.request.expiresAtMs,
+                                nowMs() + acknowledgementTimeoutMs
+                            )
                         )
                         outbox.update(record)
                         emitState(record, "Accepted by adapter; waiting for peer UT receipt")
@@ -420,7 +430,7 @@ class TransferCoordinator(
     }
 
     private fun retryDelay(attemptCount: Int, retryAfterMs: Long?): Long {
-        val exponent = (attemptCount.coerceAtLeast(0)).coerceAtMost(20)
+        val exponent = (attemptCount - 1).coerceAtLeast(0).coerceAtMost(20)
         val exponential = (retryBaseDelayMs * (1L shl exponent)).coerceAtMost(retryMaxDelayMs)
         return maxOf(exponential, retryAfterMs ?: 0L).coerceAtMost(retryMaxDelayMs)
     }
