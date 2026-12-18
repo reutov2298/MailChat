@@ -85,7 +85,8 @@ class UtInboundPipelineTest {
         assertTrue(result is InboundResult.Persisted)
         assertEquals(1, FileUtInboxStore(inboxDir).countPending())
         assertTrue(FileDeduplicationStore(dedupDir).contains("node-peer-0001", TransferId("incoming-0001"), now))
-        assertEquals(InboundResult.Duplicate, processor.accept(parts.first(), "adapter.b"))
+        val duplicate = processor.accept(parts.first(), "adapter.b")
+        assertTrue(duplicate is InboundResult.Persisted && duplicate.duplicate)
     }
 
     @Test fun processorRejectsWrongRecipientAndReassemblerRejectsMalformedFrames() {
