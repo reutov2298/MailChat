@@ -77,7 +77,10 @@ class UtRuntime(
      * other registered adapters from starting.
      */
     suspend fun start(context: AdapterContext, schedulePendingWork: Boolean = true) = lifecycleMutex.withLock {
-        if (runtimeScope != null) return@withLock
+        if (runtimeScope != null) {
+            if (schedulePendingWork) schedulePendingTransfers()
+            return@withLock
+        }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         runtimeScope = scope
 
@@ -92,8 +95,10 @@ class UtRuntime(
                             when (event) {
                                 is AdapterEvent.IncomingFrame ->
                                     handleIncomingFrame(adapterId, event.endpoint, event.frame)
-                                is AdapterEvent.ReceiptObserved ->
-                                    coordinator.handleReceipt(adapterId, event.frameId, event.level)
+                                is AdapterEvent.ReceiptObserved -> {
+                                    val accepted = coordinator.handleReceipt(adapterId, event.frameId, event.level)
+                                    if (accepted) transferIdFromReceiptFrame(event.frameId)?.let(dispatchScheduler::cancel)
+                                }
                                 is AdapterEvent.AvailabilityChanged ->
                                     runtimeDiagnostics.emit(
                                         UtRuntimeDiagnostic("adapter_availability_changed", adapterId)
@@ -193,8 +198,11 @@ class UtRuntime(
     override suspend fun submit(transfer: ru.mailchat.ut.api.OutboundTransfer): TransferId {
         val id = submissionClient.submit(transfer)
         if (runtimeScope != null) {
-            coordinator.dispatch(id)
-            scheduleTransfer(id, replaceExisting = true)
+            try {
+                coordinator.dispatch(id)
+            } finally {
+                scheduleTransfer(id, replaceExisting = true)
+            }
         } else {
             dispatchScheduler.enqueue(id, 0L)
         }
@@ -203,8 +211,11 @@ class UtRuntime(
 
     /** Entry point used by the unique WorkManager worker. */
     suspend fun dispatchFromWorker(transferId: TransferId) {
-        coordinator.dispatch(transferId)
-        scheduleTransfer(transferId, replaceExisting = false)
+        try {
+            coordinator.dispatch(transferId)
+        } finally {
+            scheduleTransfer(transferId, replaceExisting = false)
+        }
     }
 
     /** Rebuilds durable one-time work from the Outbox after app/process startup. */
@@ -248,8 +259,11 @@ class UtRuntime(
     override fun transferEvents(): Flow<TransferEvent> =
         merge(submissionClient.transferEvents(), coordinator.events())
 
-    override suspend fun cancel(transferId: TransferId): Boolean =
-        coordinator.cancel(transferId)
+    override suspend fun cancel(transferId: TransferId): Boolean {
+        val cancelled = coordinator.cancel(transferId)
+        if (cancelled) dispatchScheduler.cancel(transferId)
+        return cancelled
+    }
 
     /** Called by MC only after its existing ingestion transaction has committed. */
     suspend fun markIncomingDelivered(senderNodeId: String, transferId: TransferId): Boolean =
@@ -313,6 +327,12 @@ class UtRuntime(
             )
         }
         return result
+    }
+
+    private fun transferIdFromReceiptFrame(frameId: String): TransferId? {
+        val suffix = "-0000"
+        if (!frameId.endsWith(suffix)) return null
+        return runCatching { TransferId(frameId.removeSuffix(suffix)) }.getOrNull()
     }
 
     private suspend fun reject(code: String, adapterId: String, transferId: TransferId): InboundResult {
