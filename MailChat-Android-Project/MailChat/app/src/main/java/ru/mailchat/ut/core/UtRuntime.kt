@@ -216,12 +216,8 @@ class UtRuntime(
     }
 
     private suspend fun scheduleTransfer(transferId: TransferId, replaceExisting: Boolean) {
-        val nextAt = coordinator.nextDispatchAtMs(transferId) ?: return
-        dispatchScheduler.enqueue(
-            transferId,
-            (nextAt - System.currentTimeMillis()).coerceAtLeast(0L),
-            replaceExisting
-        )
+        val delayMs = coordinator.nextDispatchDelayMs(transferId) ?: return
+        dispatchScheduler.enqueue(transferId, delayMs, replaceExisting)
     }
 
     override fun incomingTransfers(): Flow<IncomingTransfer> = channelFlow {
