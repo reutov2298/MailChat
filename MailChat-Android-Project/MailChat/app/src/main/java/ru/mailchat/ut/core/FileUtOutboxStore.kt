@@ -39,7 +39,7 @@ class FileUtOutboxStore(
 
     companion object {
         private const val MAGIC = 0x55544F42 // "UTOB"
-        private const val SCHEMA_VERSION = 1
+        private const val SCHEMA_VERSION = 2
         const val MAX_PAYLOAD_BYTES = UtLimits.MAX_OUTBOUND_PAYLOAD_BYTES
         private const val MAX_STRING_BYTES = 4096
         private val TERMINAL_STATES = setOf(
@@ -127,6 +127,11 @@ class FileUtOutboxStore(
         }
         require(transfer.attemptCount >= 0) { "Invalid UT attempt count" }
         require(transfer.updatedAtMs > 0L) { "Invalid UT update timestamp" }
+        transfer.nextAttemptAtMs?.let { require(it > 0L) { "Invalid UT retry timestamp" } }
+        require(transfer.acceptedAdapterIds.size <= 16) { "Too many accepted UT adapters" }
+        require(transfer.acceptedAdapterIds.distinct().size == transfer.acceptedAdapterIds.size) {
+            "Duplicate accepted UT adapter IDs"
+        }
         if (request.policy == DeliveryPolicy.SINGLE) {
             require(!request.preferredAdapterId.isNullOrBlank()) {
                 "SINGLE delivery policy requires preferredAdapterId"
@@ -169,6 +174,11 @@ class FileUtOutboxStore(
                 output.writeInt(record.attemptCount)
                 output.writeLong(record.updatedAtMs)
                 output.writeNullableString(record.selectedAdapterId)
+                output.writeBoolean(record.nextAttemptAtMs != null)
+                record.nextAttemptAtMs?.let(output::writeLong)
+                require(record.acceptedAdapterIds.size <= 16) { "Too many accepted UT adapters" }
+                output.writeInt(record.acceptedAdapterIds.size)
+                record.acceptedAdapterIds.forEach(output::writeString)
 
                 val error = record.lastError
                 output.writeBoolean(error != null)
@@ -227,6 +237,10 @@ class FileUtOutboxStore(
                 val attemptCount = input.readInt()
                 val updatedAtMs = input.readLong()
                 val selectedAdapterId = input.readNullableString()
+                val nextAttemptAtMs = if (input.readBoolean()) input.readLong() else null
+                val acceptedAdapterCount = input.readInt()
+                if (acceptedAdapterCount !in 0..16) throw IOException("Invalid accepted adapter count")
+                val acceptedAdapterIds = List(acceptedAdapterCount) { input.readString() }
 
                 val lastError = if (input.readBoolean()) {
                     val code = enumValue<TransportErrorCode>(input.readString())
@@ -254,7 +268,9 @@ class FileUtOutboxStore(
                     attemptCount = attemptCount,
                     updatedAtMs = updatedAtMs,
                     selectedAdapterId = selectedAdapterId,
-                    lastError = lastError
+                    lastError = lastError,
+                    nextAttemptAtMs = nextAttemptAtMs,
+                    acceptedAdapterIds = acceptedAdapterIds
                 ).also(::validate)
             }
         } catch (error: Exception) {
