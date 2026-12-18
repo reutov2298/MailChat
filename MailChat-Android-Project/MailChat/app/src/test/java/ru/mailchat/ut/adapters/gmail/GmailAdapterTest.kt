@@ -145,7 +145,7 @@ class GmailAdapterTest {
 
         assertTrue(adapter.acceptIncomingFrame(endpoint, incomingFrame, "gmail-history-race"))
         assertTrue(adapter.sendReceipt(endpoint, incomingFrame.frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
-        assertTrue(adapter.awaitDurablePersistence(incomingFrame.frameId))
+        assertTrue(adapter.awaitDurablePersistence(peerNode, incomingFrame.frameId))
         adapter.shutdown()
     }
 
@@ -180,7 +180,7 @@ class GmailAdapterTest {
         assertTrue(adapter.acceptIncomingFrame(endpoint, first, "gmail-fragment-0"))
         assertTrue(adapter.acceptIncomingFrame(endpoint, second, "gmail-fragment-1"))
         assertTrue(adapter.sendReceipt(endpoint, "gmail-ut-0001-0000", AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
-        assertTrue(adapter.awaitDurablePersistence(second.frameId))
+        assertTrue(adapter.awaitDurablePersistence(peerNode, second.frameId))
         assertEquals(setOf("gmail-fragment-0", "gmail-fragment-1"), lifecycle.finalized.toSet())
         adapter.shutdown()
     }
