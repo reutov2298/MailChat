@@ -1531,7 +1531,7 @@ class MainActivity : ComponentActivity() {
                 var skipped = 0
                 // Submit every Gmail fragment in this History batch before waiting
                 // for a transfer-level durable Inbox receipt.
-                val utPersistenceWaiters = linkedMapOf<String, Pair<GmailAdapter, String>>()
+                val utPersistenceWaiters = linkedMapOf<Pair<String, String>, Triple<GmailAdapter, String, String>>()
 
                 for (mail in incoming) {
                     if (repo.isProcessed(mail.id) && !repo.isSelfSentGmailId(mail.id) && !mail.isDeliveryStatusNotification) {
@@ -1650,7 +1650,8 @@ class MainActivity : ComponentActivity() {
                                     "Gmail UT adapter отклонил входящий кадр"
                                 }
                                 utPersistenceWaiters.putIfAbsent(
-                                    frame.transferId.value, gmailAdapter to frame.frameId
+                                    frame.senderNodeId to frame.transferId.value,
+                                    Triple(gmailAdapter, frame.senderNodeId, frame.frameId)
                                 )
                                 logger.info("UT_GMAIL_FRAME_QUEUED transferId=${frame.transferId}; frameId=${frame.frameId}; gmailId=${mail.id}")
                             }
@@ -1821,12 +1822,12 @@ class MainActivity : ComponentActivity() {
                     logger.info(if (isSelfSend) "SELF_CHAT_IMPORTED: входящая копия сохранена; protocolMessageId=${parsed.messageId}" else "Новое сообщение MC сохранено в локальном чате")
                 }
 
-                utPersistenceWaiters.forEach { (transferId, waiter) ->
-                    val durable = waiter.first.awaitDurablePersistence(waiter.second)
+                utPersistenceWaiters.forEach { (transferKey, waiter) ->
+                    val durable = waiter.first.awaitDurablePersistence(waiter.second, waiter.third)
                     if (durable) {
-                        logger.info("UT_GMAIL_TRANSFER_DURABLE transferId=$transferId")
+                        logger.info("UT_GMAIL_TRANSFER_DURABLE senderNodeId=${transferKey.first}; transferId=${transferKey.second}")
                     } else {
-                        logger.error("UT_GMAIL_TRANSFER_PENDING transferId=$transferId; Gmail History IDs remain pending")
+                        logger.error("UT_GMAIL_TRANSFER_PENDING senderNodeId=${transferKey.first}; transferId=${transferKey.second}; Gmail History IDs remain pending")
                     }
                 }
 
