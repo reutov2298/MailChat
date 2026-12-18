@@ -3,6 +3,7 @@ package ru.mailchat.ut.adapters.p2p
 import android.content.ContextWrapper
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
