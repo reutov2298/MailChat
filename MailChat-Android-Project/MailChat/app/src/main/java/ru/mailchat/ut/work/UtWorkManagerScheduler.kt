@@ -22,6 +22,10 @@ class WorkManagerUtDispatchScheduler(context: Context) : UtDispatchScheduler {
         workManager.enqueueUniqueWork(workName(transferId), policy, request)
     }
 
+    override fun cancel(transferId: TransferId) {
+        workManager.cancelUniqueWork(workName(transferId))
+    }
+
     companion object {
         internal fun workName(transferId: TransferId) = "ut-dispatch-${transferId.value}"
 
