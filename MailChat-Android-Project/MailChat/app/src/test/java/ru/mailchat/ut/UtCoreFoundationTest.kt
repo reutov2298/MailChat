@@ -17,7 +17,7 @@ import ru.mailchat.ut.api.AdapterEndpoint
 import ru.mailchat.ut.api.AdapterEvent
 import ru.mailchat.ut.api.AdapterSendResult
 import ru.mailchat.ut.api.AdapterStatus
-import ru.mailchat.ut.api.AcknowledgementLevel
+import ru.mailchat.ut.api.AdapterAcknowledgementLevel
 import ru.mailchat.ut.api.AdapterAvailability
 import ru.mailchat.ut.api.DeliveryPolicy
 import ru.mailchat.ut.api.DiscoveryRequest
@@ -197,7 +197,7 @@ class UtCoreFoundationTest {
                     requiresInternet = false,
                     requiresAccount = false,
                     maxFrameBytes = 1024,
-                    acknowledgementLevel = AcknowledgementLevel.PEER_UT_RECEIVED
+                    acknowledgementLevel = AdapterAcknowledgementLevel.PEER_UT_RECEIVED
                 )
             )
         )
