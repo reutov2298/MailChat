@@ -179,3 +179,26 @@
 - [ ] Масштабирование UT Intelligence и тестовой инфраструктуры.
 
 Этап считается завершённым не только после написания кода, но и после документирования решений, тестов и критериев приёмки. Изменения рабочей ветки MC выполняются отдельно от проектирования документации.
+
+
+## Контрольная точка: входящий pipeline v1
+
+**Тестовая ветка:** `feature/ut-inbound-pipeline-v1` (поверх `feature/ut-core-v1-foundation`).
+
+### Реализовано в коде (ожидает CI)
+- [x] Durable `UtInboxStore` / `FileUtInboxStore` с атомарной записью полного payload.
+- [x] Идемпотентность Inbox по senderNodeId + transferId; конфликтующий payload отвергается, повтор с другого адаптера не создаёт вторую запись.
+- [x] Durable `DeduplicationStore` / `FileDeduplicationStore` с TTL и очисткой просроченных маркеров.
+- [x] `FrameFragmenter` с лимитом payload/числа фрагментов и резервом на envelope.
+- [x] `FrameReassembler` с проверкой protocol version, идентификаторов, индексов, срока, согласованности метаданных и дубликатов; поддержка out-of-order.
+- [x] `UtInboundProcessor`: проверка recipientNodeId, persist complete Inbox before returning ACK-eligible result.
+- [x] Unit-тесты для Inbox persistence, дедупликации, фрагментации, перестановки, повторов, malformed frames и ACK gating.
+
+### Пока не реализовано
+- [ ] Durable журнал неполных фрагментов; незавершённая сборка теряется при process death и должна быть восстановлена повторной отправкой.
+- [ ] Адаптерный event collector → UtInboundProcessor → wire ACK.
+- [ ] Криптографическая аутентификация sender identity на границе вызова processor.
+- [ ] Единый UtRuntime и WorkManager lifecycle.
+- [ ] Реальные двухустройственные тесты, Gmail/P2P adapters и миграция MC.
+
+Текущая реализация не меняет legacy delivery MC, не выпускает APK и не заявляет exactly-once. Файловые Inbox/dedup записи не зашифрованы; payload обязан быть предварительно защищён MC и храниться в приватном app storage. Не отмечать этап входящего pipeline полностью готовым до CI, runtime integration и испытаний.
