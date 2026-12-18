@@ -1,6 +1,6 @@
 # Контракт транспортного адаптера UT
 
-**Статус:** согласовано как архитектурная основа UT v1. Базовые Kotlin-модели, UtClient API и интерфейс UtTransportAdapter реализованы в тестовой ветке; конкретные Gmail/P2P и экспериментальные адаптеры и интеграция с MC ещё не выполнены.
+**Статус:** контракт v1 реализован. Gmail/P2P adapters и MC-owned ingress bridges реализованы в feature branch и прошли unit/contract tests + CI; экспериментальные адаптеры и полный MC ↔ UtClient migration остаются следующими этапами. Между устройствами не проверено.
 
 ## 1. Цель и термины
 
@@ -367,3 +367,32 @@ UT Core владеет общей политикой повторов, тайм-
 - При выключении runtime отменяются tagged WorkManager dispatch/recovery jobs; durable Outbox остаётся для повторного восстановления после включения.
 - Пока MC не мигрирован в разделе 5, старые Gmail/P2P delivery paths не удаляются.
 - Физические межустройственные тесты Gmail/P2P ещё не выполнены; CI не считается доказательством работы реального радио/сети.
+
+
+## 12. Реализация Gmail и IP/P2P adapters — раздел 4
+
+### Gmail
+- Adapter ID: gmail, family: MAIL. Endpoint ID — nodeId закреплённого peer key; opaque address — email, хранящийся в EncryptedUtEndpointDirectory.
+- GmailTransportUtGateway использует существующий GmailTransport, MC envelope signer и message types ut_frame / ut_receipt. Нет отдельного UT label/query/cursor и нет второго full-sync worker.
+- Incoming envelope передаётся из существующего Gmail History owner после проверки подписи MC envelope и совпадения sender key с закреплённым peer key. Inner frame дополнительно проверяет senderNodeId/recipientNodeId, frameId/messageId и timestamp/sequence.
+- Fragment state для mailbox handoff keyed by senderNodeId + transferId; все Gmail IDs фрагментов финализируются только после durable Inbox commit.
+- При выключенном runtime MainActivity сохраняет Gmail IDs в durable deferred queue и продвигает обычный History cursor. При включении Runtime deferred IDs повторно запрашиваются из Gmail.
+- Outgoing transport mail помечается processed/self-sent-imported, чтобы не попасть в MC chat ingestion.
+- Gmail label operation удаляет INBOX, сохраняя SPAM; deleted/trash IDs удаляются из deferred queue.
+- PEER_UT_RECEIVED receipt содержит createdAtMs и имеет детерминированный MC message ID. Ingress сверяет signed timestamp/sequence с payload.
+
+### IP/P2P
+- Adapter ID: p2p.ip, family: IP_P2P. Он не владеет новым socket: использует authenticated direct data sessions, принадлежащие McP2PDiagnostics.
+- Discovery перечисляет все authenticated sessions; endpointId — session ID, opaque address — peer address/email, привязанный к сессии.
+- Подписанный link frame transport имеет собственный стабильный message ID. Adapter сверяет его с inner frameId/receipt ID.
+- Link-level ACK подтверждает доставку кадра link handler-у, но не заменяет UT peer receipt после durable Inbox.
+- maxFrameBytes = 24 KiB — предел UT payload с запасом под nested wire encoding, base64 и подпись в UDP datagram 60 KiB.
+- Handler registration идемпотентно восстанавливается при пересоздании data channel с тем же session ID.
+
+### Shared guarantees and limitations
+- Оба adapters используют at-least-once + core dedup; exactly-once не обещается.
+- Отправитель может повторить тот же frameId; повтор не должен создавать вторую Inbox запись.
+- Аутентификация peer привязана к pinned Ed25519 public key/nodeId. Подпись не является шифрованием.
+- Adapter не читает MC chat database и не выполняет MC decrypt. Gmail lifecycle callback — ограниченный mailbox handoff, а не message ingestion.
+- Feature flag выключен по умолчанию; legacy paths сохраняются для rollback.
+- Кодовый SHA 81c337b0fd7365f3020cf3588becd2794a267b09, push CI #1375 и PR CI #1376 успешны; device tests не выполнялись.
