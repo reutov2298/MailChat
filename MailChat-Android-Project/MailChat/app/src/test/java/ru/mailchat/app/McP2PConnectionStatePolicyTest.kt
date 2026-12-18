@@ -36,6 +36,10 @@ class McP2PConnectionStatePolicyTest {
 
     @Test
     fun disconnectedAndFailedStatesDoNotRouteAsActiveP2P() {
+        assertTrue(McP2PConnectionStatePolicy.isActive("preparing"))
+        assertTrue(McP2PConnectionStatePolicy.isActive("probing"))
+        assertTrue(McP2PConnectionStatePolicy.isActive("disconnecting"))
+        assertFalse(McP2PConnectionStatePolicy.shouldSendDirect("probing", true))
         assertFalse(McP2PConnectionStatePolicy.isActive("failed"))
         assertFalse(McP2PConnectionStatePolicy.isActive("disconnected"))
         assertFalse(McP2PConnectionStatePolicy.shouldSendDirect("failed", true))

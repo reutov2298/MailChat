@@ -794,7 +794,7 @@ class MainActivity : ComponentActivity() {
         p2pPeerPath = null
         pendingP2PHandshakes.clear()
         val peer = peerEmail.trim().lowercase()
-        if (p2pUiPeer.equals(peer, true) && p2pUiSessionId.isNotBlank() && p2pUiStage in setOf("stability", "handshaking", "connected")) { disconnectP2P(peer); return }
+        if (p2pUiPeer.equals(peer, true) && p2pUiSessionId.isNotBlank() && McP2PConnectionStatePolicy.isActive(p2pUiStage)) { disconnectP2P(peer); return }
         if (p2pUiStage == "disconnecting") return
         if (!peer.contains("@") || peer.length > 254) {
             p2pStatus = "Укажите корректный адрес MC-собеседника"
