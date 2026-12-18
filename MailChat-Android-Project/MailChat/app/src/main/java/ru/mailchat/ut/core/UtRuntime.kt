@@ -271,7 +271,7 @@ class UtRuntime(
         // Subscribe before taking the durable snapshot so an Inbox commit cannot
         // land in the gap between replay and live collection.
         val emittedKeys = ConcurrentHashMap.newKeySet<IncomingTransferKey>()
-        val liveCollector = launch {
+        val liveCollector = launch(start = CoroutineStart.UNDISPATCHED) {
             incoming.collect { transfer ->
                 val key = IncomingTransferKey(transfer.senderNodeId, transfer.transferId)
                 if (emittedKeys.add(key)) {
