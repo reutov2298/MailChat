@@ -681,6 +681,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         }
     }.getOrNull()
 
+    @Synchronized
     private fun closeListeners() {
         directDataChannels.values.forEach { channel ->
             channel.keepAliveJob?.cancel()
