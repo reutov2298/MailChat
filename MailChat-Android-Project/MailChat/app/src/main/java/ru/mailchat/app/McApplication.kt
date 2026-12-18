@@ -33,4 +33,8 @@ class McApplication : Application(), UtRuntimeProvider {
     override fun getOrCreateUtRuntime(): UtRuntime? = synchronized(this) {
         runtime ?: UtRuntimeFactoryRegistry.create(applicationContext)?.also { runtime = it }
     }
+
+    fun gmailUtAdapter(): ru.mailchat.ut.adapters.gmail.GmailAdapter? =
+        getOrCreateUtRuntime()?.adapter(ru.mailchat.ut.adapters.gmail.GmailAdapter.ADAPTER_ID)
+            as? ru.mailchat.ut.adapters.gmail.GmailAdapter
 }
