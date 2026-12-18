@@ -114,6 +114,10 @@ internal object McP2PHandshake {
         require(response.identityPublicKey == expectedResponderIdentityKey) {
             "P2P responder identity key is not pinned"
         }
+        require(Base64.getDecoder().decode(response.nonce).size == NONCE_BYTES) {
+            "Invalid P2P handshake response nonce"
+        }
+        verifyX25519(response.ephemeralPublicKey)
         verifySignature(expectedResponderIdentityKey, canonical(response), response.signature)
         val transcript = transcriptHash(offer, response)
         return McP2PSessionCrypto.deriveSessionKey(

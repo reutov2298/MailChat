@@ -1,4 +1,4 @@
-# MC P2P diagnostics v2 — build 90
+# MC P2P diagnostics v2 — build 99
 
 ## Scope
 
@@ -346,3 +346,35 @@ Unit-тесты проверяют совпадение ключей на обе
 Unit-тесты проверяют отсутствие открытого текста в envelope, успешную расшифровку, отказ при неверном ключе и подмене messageId/sequence, а также разделение AAD между message и ACK.
 
 **Ограничения, которые остаются:** `configureDirectDataChannel` ещё не вызывается из завершённого handshake; Gmail signalling пока не переносит offer/response; входящие сообщения ещё не подключены к durable repository/outbox; полноценная replay window/deduplication не завершена. Поэтому production P2P чат пока не включён, а сборку нельзя считать готовой для пользовательской переписки по P2P.
+
+
+## Signed handshake and encrypted chat data-channel — MC 1.1.66 / build 99
+
+### Signalling and peer authentication
+
+- The initiator starts the handshake only after a direct UDP candidate has completed the existing session-bound probe.
+- `p2p_handshake_offer` and `p2p_handshake_response` are carried as ordinary signed MC signalling events over Gmail. Gmail transports handshake metadata only; it does not carry chat message bodies for an established P2P session.
+- The JSON envelope is versioned and bounded. The decoder checks protocol marker, event kind, session ID consistency, required fields, field lengths, timestamp and total envelope size.
+- Both peers compare the handshake Ed25519 identity key with the independently pinned peer key before accepting an ephemeral key. A key learned from the handshake is never used to establish trust.
+- The offer and response use fresh X25519 ephemeral keys, random 32-byte nonces and Ed25519 signatures. The response is bound to the hash of the signed offer. HKDF-SHA256 derives the same 256-bit session key on both devices from the X25519 secret and full transcript hash.
+- The responder persists a digest of each consumed offer nonce. Replayed offers are rejected across app restarts; entries are retained for seven days with a bounded store of 512 offers.
+- The initiator validates the response nonce and X25519 public key before deriving the session key. Both ephemeral identity bindings and the transcript signature are checked.
+
+### Encrypted direct messages
+
+- After handshake completion, each device configures the encrypted data-channel on the same UDP listener socket that passed the direct reachability test. The channel is restricted to the negotiated session, pinned peer key, canonical chat identifier and tested peer endpoint.
+- Every data frame is Ed25519-signed and its payload is encrypted with AES-256-GCM. Associated data binds kind, session, message ID, canonical chat, sender, recipient and sequence.
+- Only ordinary text messages are switched to the direct data-channel in build 99. The payload retains the stable MC protocol message ID, timestamp, sequence and version.
+- The receiver validates session, peer identity, routing and GCM tag, then commits the incoming message to the local MC repository. Only after that durable save succeeds does the receiver send an encrypted, signed ACK.
+- The sender marks the outgoing message delivered with transport `p2p` only after a matching ACK. A failed direct send is reported as a delivery failure; it is not silently resent through Gmail.
+- A repeated delivery of the same protocol message ID/version is treated as an idempotent duplicate only if the stored text matches. A conflicting reuse of the ID is rejected.
+- When the user disconnects, MC first sends an encrypted P2P disconnect frame and waits for its ACK. Gmail signalling is used only if the direct command is not acknowledged.
+
+### Build 99 limits and verification
+
+- Message edits and deletes continue to use the existing Gmail transport. Their P2P event semantics are not enabled yet.
+- Handshake private ephemeral state is held in memory; if either app process dies during negotiation, that attempt must be restarted.
+- The direct channel is UDP-only in this integration stage. A successful diagnostic TCP probe does not activate encrypted chat messaging.
+- No relay/TURN or third-party message-content forwarding was added.
+- Unit tests cover handshake envelope round-trip, transcript agreement, wrong envelope kind, session mismatch, missing/oversized fields, unpinned identities, tampered signatures/transcript and invalid response nonce.
+- CI success and APK signing do not prove end-to-end delivery on real networks. Build 99 still requires two physical devices, different network paths, message/ACK/retry tests, process restart tests and disconnect tests before the P2P chat can be considered production-verified.

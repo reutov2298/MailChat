@@ -2,6 +2,8 @@ package ru.mailchat.app
 
 import android.content.Context
 import org.json.JSONObject
+import java.security.MessageDigest
+import java.util.Base64
 import java.util.UUID
 
 /**
@@ -17,6 +19,32 @@ class McP2PSessionStore(context: Context) {
     fun completeResponse(sessionId: String) = complete("response", sessionId)
     fun releaseRequest(sessionId: String) = release("request", sessionId)
     fun releaseResponse(sessionId: String) = release("response", sessionId)
+
+    /** Persistently rejects replayed signed offers, including after process restart. */
+    fun claimHandshakeOffer(sessionId: String, peerEmail: String, nonce: String): Boolean = synchronized(LOCK) {
+        if (runCatching { UUID.fromString(sessionId) }.isFailure) return@synchronized false
+        val nonceBytes = runCatching { Base64.getDecoder().decode(nonce) }.getOrNull()
+            ?: return@synchronized false
+        if (nonceBytes.size != 32) return@synchronized false
+        val identity = listOf(sessionId, peerEmail.trim().lowercase(), nonce).joinToString("\n")
+        val key = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        val now = System.currentTimeMillis()
+        val consumed = runCatching { JSONObject(prefs.getString(HANDSHAKE_OFFERS_KEY, "{}") ?: "{}") }
+            .getOrDefault(JSONObject())
+        if (consumed.has(key)) return@synchronized false
+        val cutoff = now - HANDSHAKE_OFFER_RETENTION_MS
+        consumed.keys().asSequence().toList().forEach { oldKey ->
+            if (consumed.optLong(oldKey, 0L) < cutoff) consumed.remove(oldKey)
+        }
+        if (consumed.length() >= MAX_HANDSHAKE_OFFERS) {
+            val oldest = consumed.keys().asSequence().sortedBy { consumed.optLong(it, 0L) }
+                .take(consumed.length() - MAX_HANDSHAKE_OFFERS + 1).toList()
+            oldest.forEach { consumed.remove(it) }
+        }
+        consumed.put(key, now)
+        prefs.edit().putString(HANDSHAKE_OFFERS_KEY, consumed.toString()).commit()
+    }
 
     fun saveMonitorState(
         sessionId: String,
@@ -115,6 +143,9 @@ class McP2PSessionStore(context: Context) {
     companion object {
         private const val STATE_KEY = "session_states_v2"
         private const val MONITOR_STATE_KEY = "monitor_state_v1"
+        private const val HANDSHAKE_OFFERS_KEY = "consumed_handshake_offers_v1"
+        private const val MAX_HANDSHAKE_OFFERS = 512
+        private const val HANDSHAKE_OFFER_RETENTION_MS = 7L * 24L * 60L * 60L * 1000L
         private const val MAX_SESSIONS = 100
         private val LOCK = Any()
     }

@@ -47,6 +47,10 @@ class McP2PHandshakeTest {
         assertThrows(IllegalArgumentException::class.java) {
             McP2PHandshake.finishInitiator(state, tamperedResponse, McCrypto.publicKey(bob))
         }
+        val invalidNonce = response.response.copy(nonce = "not-a-valid-nonce")
+        assertThrows(IllegalArgumentException::class.java) {
+            McP2PHandshake.finishInitiator(state, invalidNonce, McCrypto.publicKey(bob))
+        }
     }
 
     @Test

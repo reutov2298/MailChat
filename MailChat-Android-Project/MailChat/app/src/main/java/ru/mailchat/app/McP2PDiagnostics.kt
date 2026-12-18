@@ -248,6 +248,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         require(sessionId.length in 16..64)
         require(peerEndpoint.port in 1..65535 && !peerEndpoint.isUnresolved && !peerEndpoint.address.isAnyLocalAddress)
         require(peerPublicKey.isNotBlank())
+        require(sessionKey.size == 32) { "P2P session key must be 256 bits" }
+        directDataChannel?.sessionKey?.fill(0)
         directDataChannel = DirectDataChannel(
             sessionId, ownEmail.trim().lowercase(Locale.ROOT),
             peerEmail.trim().lowercase(Locale.ROOT), chatId.trim().lowercase(Locale.ROOT),
@@ -256,6 +258,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         dataSequence.set(0L)
         trace("P2P_DATA_CHANNEL_CONFIGURED session=$sessionId peer=$peerEmail endpoint=$peerEndpoint")
     }
+
+    internal fun hasDirectDataChannel(sessionId: String): Boolean = directDataChannel?.sessionId == sessionId
 
     internal fun clearDirectDataChannel(sessionId: String): Boolean {
         val current = directDataChannel ?: return false
@@ -572,6 +576,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     }.getOrNull()
 
     private fun closeListeners() {
+        directDataChannel?.sessionKey?.fill(0)
         directDataChannel = null
         dataSequence.set(0L)
         pendingDataAcks.values.forEach { it.completion.complete(false) }
