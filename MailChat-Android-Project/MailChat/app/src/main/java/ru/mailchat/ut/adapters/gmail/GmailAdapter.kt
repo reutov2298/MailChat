@@ -197,7 +197,7 @@ class GmailAdapter(
         return try {
             withTimeoutOrNull(timeoutMs) { waiter.await() } ?: false
         } finally {
-            if (waiter.isCompleted) persistenceWaiters.remove(frameId, waiter)
+            persistenceWaiters.remove(frameId, waiter)
         }
     }
 
