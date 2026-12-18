@@ -201,3 +201,30 @@
 - проверка cancellation semantics и устойчивости к сбоям metrics provider.
 
 Все эти изменения остаются вне пользовательского send pipeline MC. Gmail/P2P adapters и switching MC на UtClient по-прежнему не реализованы.
+
+
+## 18. Реализация MC ↔ UT v1 — раздел 5 из 7
+
+**Статус:** интеграционный код добавлен в `feature/ut-inbound-pipeline-v1`; CI ожидает завершения на актуальном HEAD. Между устройствами не проверено.
+
+### Исходящие сообщения
+- При включённом UT feature flag и pinned recipient identity chat send формирует MC-owned signed protocol-v3 application envelope.
+- Envelope передаётся как opaque bytes через `UtRuntime.submit`; UT не разбирает MC payload.
+- Выбор адаптера пока намеренно консервативный: active authenticated P2P session → `p2p.ip`; иначе → `gmail`; policy `SINGLE`.
+- Stable Transfer ID вычисляется из protocol message ID, версии и operation. Retry использует прежнюю transfer identity.
+- После Gmail UT text send сохраняется существующий fast-poll schedule.
+- Если UT отключён, runtime недоступен или нет pinned key, legacy sender остаётся доступен. После попытки submit неоднозначная ошибка не запускает параллельную legacy отправку.
+
+### Входящие сообщения
+- MC подписывается на `incomingTransfers()`, которая объединяет durable Inbox replay и live events.
+- MC проверяет pinned public key, Ed25519 signature, recipient и senderNodeId binding.
+- Text/edit/delete проходят через `McRepository.importUtMessage`; дубликат того же ID/version и тот же payload идемпотентен, конфликтующий payload отклоняется.
+- `markIncomingDelivered` вызывается только после durable repository save. При ошибке Inbox record остаётся pending.
+- Звук воспроизводится только для новой сохранённой текстовой записи.
+
+### Границы
+- `PEER_UT_RECEIVED` подтверждает durable UT Inbox на peer, не MC acceptance. В UI не выставляется fully delivered state. Отдельный `MC_ACCEPTED` wire receipt ещё не реализован.
+- Текущий MC Ed25519 — подпись/целостность, не шифрование. E2E confidentiality не заявляется.
+- P2P signalling/handshake пока остаётся на legacy Gmail пути; UT переносит пользовательские chat payload.
+- Runtime default-off, durable stores остаются при выключении, legacy sender paths не удалены.
+- Раздел 6 сохраняет ответственность за тестовую APK и два физических устройства.
