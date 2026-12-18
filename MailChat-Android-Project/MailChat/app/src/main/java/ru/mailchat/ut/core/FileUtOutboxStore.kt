@@ -6,6 +6,7 @@ import ru.mailchat.ut.api.StoredTransfer
 import ru.mailchat.ut.api.TransferId
 import ru.mailchat.ut.api.TransferPriority
 import ru.mailchat.ut.api.TransferState
+import ru.mailchat.ut.api.UtLimits
 import ru.mailchat.ut.api.TransportError
 import ru.mailchat.ut.api.TransportErrorCode
 import java.io.BufferedInputStream
@@ -39,7 +40,7 @@ class FileUtOutboxStore(
     companion object {
         private const val MAGIC = 0x55544F42 // "UTOB"
         private const val SCHEMA_VERSION = 1
-        const val MAX_PAYLOAD_BYTES = 8 * 1024 * 1024
+        const val MAX_PAYLOAD_BYTES = UtLimits.MAX_OUTBOUND_PAYLOAD_BYTES
         private const val MAX_STRING_BYTES = 4096
         private val TERMINAL_STATES = setOf(
             TransferState.COMPLETED,
