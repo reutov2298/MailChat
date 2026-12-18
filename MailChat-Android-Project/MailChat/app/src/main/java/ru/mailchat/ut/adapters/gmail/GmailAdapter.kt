@@ -5,6 +5,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.withTimeoutOrNull
+import ru.mailchat.app.GmailTransport
 import ru.mailchat.ut.api.AdapterAcknowledgementLevel
 import ru.mailchat.ut.api.AdapterAvailability
 import ru.mailchat.ut.api.AdapterContext
@@ -20,16 +21,13 @@ import ru.mailchat.ut.api.TransportError
 import ru.mailchat.ut.api.TransportErrorCode
 import ru.mailchat.ut.api.TransportFamily
 import ru.mailchat.ut.api.UtFrame
-import ru.mailchat.app.GmailTransport
 import java.io.IOException
-import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Gmail UT adapter over the existing MC Gmail envelope and sync owner.
  * Incoming envelopes are handed in by the existing MC History pipeline after
- * MC signature verification. This adapter does not create a second mailbox
- * cursor, label, full-sync worker or Gmail polling loop.
+ * MC signature verification. It owns no second mailbox cursor or polling worker.
  */
 class GmailAdapter(
     private val localNodeId: String,
@@ -56,7 +54,10 @@ class GmailAdapter(
     )
 
     private val events = MutableSharedFlow<AdapterEvent>(replay = 64, extraBufferCapacity = 128)
+    // Gmail may carry several UT fragments for one transfer. History IDs and
+    // the persistence waiter are therefore grouped by transferId, not frameId.
     private val pendingMessageIds = ConcurrentHashMap<String, MutableSet<String>>()
+    private val pendingCreatedAtMs = ConcurrentHashMap<String, Long>()
     private val persistenceWaiters = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
 
     init {
@@ -99,13 +100,7 @@ class GmailAdapter(
             val token = tokenProvider.accessToken()
             val id = gateway.sendFrame(token, endpoint.opaqueAddress, frame)
             if (id.isBlank()) throw IOException("Gmail returned an empty message ID")
-            try {
-                messageLifecycle.onSent(token, id)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                events.emit(AdapterEvent.Diagnostic("gmail_outgoing_frame_finalize_failed", mapOf("error" to error.javaClass.simpleName)))
-            }
+            finalizeSentMessage(token, id)
             AdapterSendResult.Accepted(id)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -121,58 +116,62 @@ class GmailAdapter(
         frameId: String,
         level: AdapterAcknowledgementLevel
     ): Boolean {
+        val transferKey = transferKeyFromFrameId(frameId) ?: return false
         if (level != AdapterAcknowledgementLevel.PEER_UT_RECEIVED ||
-            !isTrustedEndpoint(endpoint, endpoint.endpointId) ||
-            !frameId.matches(FRAME_ID_PATTERN)
+            !isTrustedEndpoint(endpoint, endpoint.endpointId)
         ) return false
 
         val token = try {
             tokenProvider.accessToken()
         } catch (cancelled: CancellationException) {
-            persistenceWaiters[frameId]?.complete(false)
+            persistenceWaiters[transferKey]?.complete(false)
             throw cancelled
         } catch (error: Exception) {
             events.emit(AdapterEvent.Diagnostic("gmail_receipt_auth_failed", mapOf("error" to error.javaClass.simpleName)))
-            persistenceWaiters[frameId]?.complete(false)
+            persistenceWaiters[transferKey]?.complete(false)
             return false
         }
 
-        // UtRuntime calls this method only after the complete frame is durable in
-        // Inbox. Finalize every matching Gmail History ID before advancing the
-        // sender's receipt, but do not let a mailbox-label failure erase the
-        // durable UT copy or suppress a valid peer receipt.
-        val pendingIds = pendingMessageIds[frameId]
-        val messageIds = pendingIds?.toList().orEmpty()
+        val pendingIds = pendingMessageIds[transferKey]
+        val messageIds = pendingIds?.let { synchronized(it) { it.toList() } }.orEmpty()
+        val createdAtMs = pendingCreatedAtMs[transferKey]
+        if (createdAtMs == null) {
+            persistenceWaiters[transferKey]?.complete(false)
+            events.emit(AdapterEvent.Diagnostic("gmail_receipt_missing_transfer_metadata"))
+            return false
+        }
+
+        // UtRuntime invokes this only after the complete transfer is durable.
+        // MC History IDs are finalized only after its mailbox callback succeeds.
         var finalized = true
         if (messageIds.isNotEmpty()) {
             try {
                 messageLifecycle.onPersisted(token, messageIds)
-                messageIds.forEach { pendingIds?.remove(it) }
-                if (pendingIds?.isEmpty() == true) pendingMessageIds.remove(frameId, pendingIds)
+                pendingIds?.let { ids ->
+                    synchronized(ids) {
+                        messageIds.forEach(ids::remove)
+                        if (ids.isEmpty()) {
+                            pendingMessageIds.remove(transferKey, ids)
+                            pendingCreatedAtMs.remove(transferKey, createdAtMs)
+                        }
+                    }
+                }
             } catch (cancelled: CancellationException) {
-                persistenceWaiters.remove(frameId)?.complete(false)
+                persistenceWaiters[transferKey]?.complete(false)
                 throw cancelled
             } catch (error: Exception) {
                 finalized = false
                 events.emit(AdapterEvent.Diagnostic("gmail_message_finalize_failed", mapOf("error" to error.javaClass.simpleName)))
             }
         }
-        persistenceWaiters[frameId]?.complete(finalized)
+        persistenceWaiters[transferKey]?.complete(finalized)
 
         return try {
             val id = gateway.sendReceipt(
-                token, endpoint.opaqueAddress, localNodeId, endpoint.endpointId, frameId, level
+                token, endpoint.opaqueAddress, localNodeId, endpoint.endpointId, frameId, level, createdAtMs
             )
-            if (id.isBlank()) {
-                false
-            } else {
-                try {
-                    messageLifecycle.onSent(token, id)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    events.emit(AdapterEvent.Diagnostic("gmail_outgoing_receipt_finalize_failed", mapOf("error" to error.javaClass.simpleName)))
-                }
+            if (id.isBlank()) false else {
+                finalizeSentMessage(token, id)
                 true
             }
         } catch (cancelled: CancellationException) {
@@ -183,10 +182,7 @@ class GmailAdapter(
         }
     }
 
-    /**
-     * Called by the existing MC Gmail History pipeline only after the signed MC
-     * envelope has been verified and its UT frame decoded.
-     */
+    /** Called by MC History only after the signed MC envelope has been verified and decoded. */
     suspend fun acceptIncomingFrame(
         endpoint: AdapterEndpoint,
         frame: UtFrame,
@@ -195,31 +191,35 @@ class GmailAdapter(
         if (gmailMessageId.isBlank() || endpoint.adapterId != ADAPTER_ID ||
             endpoint.endpointId != frame.senderNodeId ||
             frame.recipientNodeId != localNodeId ||
-            peerIdentityResolver.nodeIdForAddress(endpoint.opaqueAddress) != frame.senderNodeId
+            trustedNodeForAddress(endpoint.opaqueAddress) != frame.senderNodeId
         ) return false
-        pendingMessageIds.computeIfAbsent(frame.frameId) { ConcurrentHashMap.newKeySet() }
-            .add(gmailMessageId)
-        persistenceWaiters.computeIfAbsent(frame.frameId) { CompletableDeferred() }
+
+        val transferKey = frame.transferId.value
+        val existingCreatedAt = pendingCreatedAtMs.putIfAbsent(transferKey, frame.createdAtMs)
+        if (existingCreatedAt != null && existingCreatedAt != frame.createdAtMs) return false
+        val pending = pendingMessageIds.computeIfAbsent(transferKey) { ConcurrentHashMap.newKeySet() }
+        synchronized(pending) { pending.add(gmailMessageId) }
+        persistenceWaiters.computeIfAbsent(transferKey) { CompletableDeferred() }
         events.emit(AdapterEvent.IncomingFrame(endpoint, frame))
         return true
     }
 
     /**
-     * Waits until UtRuntime has committed the complete transfer and invoked the
-     * post-persist mailbox callback. History must not advance its cursor before
-     * this handoff completes.
+     * Waits for the complete transfer's Inbox commit and MC mailbox handoff.
+     * Call once per transfer after all UT fragments in the current History batch
+     * have been submitted to the adapter.
      */
-    suspend fun awaitDurablePersistence(frameId: String, timeoutMs: Long = 45_000L): Boolean {
-        require(frameId.matches(FRAME_ID_PATTERN))
-        val waiter = persistenceWaiters[frameId] ?: return false
+    suspend fun awaitDurablePersistence(frameId: String, timeoutMs: Long = 10_000L): Boolean {
+        val transferKey = transferKeyFromFrameId(frameId) ?: return false
+        val waiter = persistenceWaiters[transferKey] ?: return false
         return try {
             withTimeoutOrNull(timeoutMs) { waiter.await() } ?: false
         } finally {
-            persistenceWaiters.remove(frameId, waiter)
+            if (waiter.isCompleted) persistenceWaiters.remove(transferKey, waiter)
         }
     }
 
-    /** Called by the same MC History pipeline after its signed receipt envelope is verified. */
+    /** Called by MC History after the signed receipt envelope has been verified. */
     suspend fun acceptReceipt(
         endpoint: AdapterEndpoint,
         senderNodeId: String,
@@ -230,7 +230,7 @@ class GmailAdapter(
         if (endpoint.adapterId != ADAPTER_ID || endpoint.endpointId != senderNodeId ||
             recipientNodeId != localNodeId || !frameId.matches(FRAME_ID_PATTERN) ||
             level != AdapterAcknowledgementLevel.PEER_UT_RECEIVED ||
-            peerIdentityResolver.nodeIdForAddress(endpoint.opaqueAddress) != senderNodeId
+            trustedNodeForAddress(endpoint.opaqueAddress) != senderNodeId
         ) return false
         events.emit(AdapterEvent.ReceiptObserved(frameId, level))
         return true
@@ -240,16 +240,35 @@ class GmailAdapter(
 
     override suspend fun shutdown() {
         pendingMessageIds.clear()
+        pendingCreatedAtMs.clear()
         persistenceWaiters.values.forEach { it.complete(false) }
         persistenceWaiters.clear()
         tokenProvider.closeIfPossible()
+    }
+
+    private suspend fun finalizeSentMessage(token: String, gmailMessageId: String) {
+        try {
+            messageLifecycle.onSent(token, gmailMessageId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            events.emit(AdapterEvent.Diagnostic("gmail_sent_message_finalize_failed", mapOf("error" to error.javaClass.simpleName)))
+        }
     }
 
     private fun isTrustedEndpoint(endpoint: AdapterEndpoint, expectedNodeId: String): Boolean =
         endpoint.adapterId == ADAPTER_ID &&
             endpoint.endpointId == expectedNodeId &&
             endpoint.opaqueAddress.isNotBlank() &&
-            peerIdentityResolver.nodeIdForAddress(endpoint.opaqueAddress) == expectedNodeId
+            trustedNodeForAddress(endpoint.opaqueAddress) == expectedNodeId
+
+    private fun trustedNodeForAddress(address: String): String? =
+        runCatching { peerIdentityResolver.nodeIdForAddress(address) }.getOrNull()
+
+    private fun transferKeyFromFrameId(frameId: String): String? {
+        val match = TRANSFER_FRAME_PATTERN.matchEntire(frameId) ?: return null
+        return match.groupValues[1].takeIf { it.isNotBlank() }
+    }
 
     private fun mapError(error: Exception): TransportError = when (error) {
         is GmailAuthenticationException ->
@@ -280,5 +299,6 @@ class GmailAdapter(
         fun expectedMcMessageId(frameId: String): String =
             java.util.UUID.nameUUIDFromBytes(frameId.toByteArray(Charsets.UTF_8)).toString()
         private val FRAME_ID_PATTERN = Regex("[A-Za-z0-9._:-]{1,256}")
+        private val TRANSFER_FRAME_PATTERN = Regex("^(.+)-[0-9]{4}$")
     }
 }
