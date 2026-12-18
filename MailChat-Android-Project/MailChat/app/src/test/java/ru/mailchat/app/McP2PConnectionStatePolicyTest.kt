@@ -40,5 +40,8 @@ class McP2PConnectionStatePolicyTest {
         assertFalse(McP2PConnectionStatePolicy.isActive("disconnected"))
         assertFalse(McP2PConnectionStatePolicy.shouldSendDirect("failed", true))
         assertEquals("disconnecting", McP2PConnectionStatePolicy.stageAfterStability("disconnecting", false))
+        assertEquals("disconnecting", McP2PConnectionStatePolicy.stageAfterStability("disconnecting", true))
+        assertEquals("disconnected", McP2PConnectionStatePolicy.stageAfterStability("disconnected", true))
+        assertEquals("failed", McP2PConnectionStatePolicy.stageAfterStability("failed", true))
     }
 }

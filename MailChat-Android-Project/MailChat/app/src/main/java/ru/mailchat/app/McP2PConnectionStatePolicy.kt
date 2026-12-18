@@ -9,6 +9,7 @@ internal object McP2PConnectionStatePolicy {
         isActive(stage) && dataChannelReady
 
     fun stageAfterStability(currentStage: String, dataChannelReady: Boolean): String = when {
+        currentStage in setOf("disconnecting", "disconnected", "failed") -> currentStage
         dataChannelReady -> "connected"
         currentStage == "stability" -> "handshaking"
         currentStage == "connected" -> "failed"
