@@ -635,7 +635,7 @@ class McRepository(context: Context) {
      * The caller marks the durable UT Inbox item delivered only after this commit succeeds.
      */
     fun importUtMessage(parsed: McProtocol.Parsed, transport: String): Boolean = synchronized(syncLock) {
-        require(transport in setOf("gmail", "ip_p2p")) { "Unknown UT ingress transport" }
+        require(transport in setOf("gmail", "p2p")) { "Unknown UT ingress transport" }
         require(parsed.sender.isNotBlank() && parsed.messageId.isNotBlank())
         require(parsed.messageType in setOf("text", "edit", "delete"))
         val current = chats().toMutableList()
