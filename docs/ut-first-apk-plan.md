@@ -14,7 +14,7 @@
 |---|---|---|
 | 1 | Основа UT Core: API, Outbox, реестр адаптеров, маршрутизация, coordinator, retry/ACK/recovery | Реализовано в отдельной foundation-ветке; CI ранее проходил на зафиксированном commit. Не слито в main |
 | 2 | Входящий pipeline: Inbox, durable dedup, фрагментация/сборка, проверка адресата, сохранение до ACK | Реализовано и проверено CI: runs 1026 и 1027 прошли unit tests, assembleDebug и APK identity/signature. Не проверено на двух телефонах |
-| 3 | Единый UT Runtime: связать Outbox, Inbox, coordinator, inbound processor, реестр адаптеров, события, ACK и фоновые повторы | В работе: lifecycle/event ownership, auth boundary, durable Inbox replay, outbound fragmentation, per-transfer WorkManager scheduling и Application factory host реализованы в коде; полный CI для текущего HEAD ожидается |
+| 3 | Единый UT Runtime: связать Outbox, Inbox, coordinator, inbound processor, реестр адаптеров, события, ACK и фоновые повторы | В работе: lifecycle/event ownership, auth boundary, durable Inbox replay, outbound fragmentation, per-transfer WorkManager scheduling и concrete DefaultUtRuntimeFactory/Application host реализованы в коде; полный CI для текущего HEAD ожидается |
 | 4 | Адаптеры Gmail и P2P поверх существующих транспортов | Не начат |
 | 5 | Интеграция MC ↔ UT: MC передаёт защищённый opaque payload; входящие данные возвращаются в MC ingestion pipeline | Не начат |
 | 6 | Первая интеграционная тестовая APK и двухтелефонная проверка | Не начат |
@@ -172,3 +172,11 @@
 - Commit d2ab813004882239009949c085869274ebe877d2, push run 1052 и PR run 1053 (run IDs 50369484636 и 50369491995) прошли success: unit tests, assembleDebug и APK identity/signature. Это подтверждает single-collector regression test на том SHA.
 - Все изменения increment 3 внесены после этого SHA. Их нельзя считать проверенными CI до полного success workflow на актуальном HEAD.
 - PR #39 остаётся Draft, не слит; main, production version metadata, updater manifest и release assets не менялись.
+
+
+### Дополнение к runtime increment 3
+- Добавлена concrete DefaultUtRuntimeFactory: создаёт file-backed Outbox/Inbox/dedup в private app storage, registry, RoutePlanner, TransferCoordinator, DefaultUtClient, inbound processor и WorkManager scheduler.
+- Factory требует явные localNodeId, UtInboundAuthenticator, непустой список реальных adapter factories и явный endpoint directory factory. Нет permissive authenticator, синтетического node ID или неявного пустого registry.
+- Уникальная WorkManager задача отменяется при пользовательской отмене transfer и после принятого peer receipt. Ошибка постановки/отмены фоновой работы фиксируется диагностикой, durable Outbox остаётся источником восстановления.
+- Добавлены тесты durable Inbox replay без активного подписчика и live incoming delivery без replay gap.
+- Последний кодовый commit перед этим дополнением: 2c38dd8ecac8c6d8600d9fc4258d3b23629029c8. CI runs 1115/1116 (IDs 50371758360 / 50371765377) запущены; итог пока не подтверждён.
