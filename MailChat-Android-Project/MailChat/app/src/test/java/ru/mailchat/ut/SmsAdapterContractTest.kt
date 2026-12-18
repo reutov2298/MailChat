@@ -5,6 +5,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -108,6 +109,21 @@ class SmsAdapterContractTest {
         override suspend fun shutdown() = Unit
     }
 
+    private class UnprofiledSmsFamilyAdapter : ru.mailchat.ut.api.UtTransportAdapter {
+        override val descriptor = FakeSmsAdapter().descriptor
+
+        override suspend fun initialize(context: AdapterContext) = Unit
+        override suspend fun getStatus() = AdapterStatus(AdapterAvailability.AVAILABLE, 1_800_000_000_000L)
+        override suspend fun discover(request: DiscoveryRequest): DiscoveryResult = DiscoveryResult.Unsupported
+        override suspend fun startReceiving() = Unit
+        override suspend fun stopReceiving() = Unit
+        override suspend fun send(endpoint: AdapterEndpoint, frame: UtFrame): AdapterSendResult =
+            AdapterSendResult.Accepted()
+        override suspend fun cancel(frameId: String): Boolean = false
+        override fun observeEvents(): Flow<AdapterEvent> = emptyFlow()
+        override suspend fun shutdown() = Unit
+    }
+
     private fun sampleFrame() = UtFrame(
         protocolVersion = 1,
         transferId = TransferId("sms-test-transfer-01"),
@@ -145,6 +161,18 @@ class SmsAdapterContractTest {
         )
         assertEquals(AdapterAvailability.AVAILABLE, registered.getStatus().availability)
         assertEquals(0, adapter.sendCalls)
+    }
+
+    @Test
+    fun registryRejectsSmsFamilyAdapterWithoutSmsSpecialization() {
+        val registry = UtAdapterRegistry()
+        var rejected = false
+        try {
+            registry.register(UnprofiledSmsFamilyAdapter())
+        } catch (_: IllegalArgumentException) {
+            rejected = true
+        }
+        assertTrue(rejected)
     }
 
     @Test
