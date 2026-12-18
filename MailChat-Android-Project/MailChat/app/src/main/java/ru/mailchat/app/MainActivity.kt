@@ -47,6 +47,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Send
@@ -2922,6 +2924,7 @@ class MainActivity : ComponentActivity() {
         lostPackets: Int, bytesSent: Long, bytesReceived: Long,
         sendBytesPerSecond: Long, receiveBytesPerSecond: Long, modifier: Modifier = Modifier
     ) {
+        var collapsed by remember(sessionId) { mutableStateOf(false) }
         val active = stage in setOf("preparing", "waiting_peer", "request_received", "responding", "probing", "stability")
         val connected = stage == "connected"
         val failed = stage == "failed"
@@ -2959,7 +2962,17 @@ class MainActivity : ComponentActivity() {
                     Surface(color = accent.copy(alpha = 0.16f), shape = RoundedCornerShape(20.dp)) {
                         Text(if (connected) "ПРОВЕРЕНО" else if (failed) "ОШИБКА" else "В ПРОЦЕССЕ", Modifier.padding(horizontal = 9.dp, vertical = 5.dp), color = accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     }
+                    IconButton(onClick = { collapsed = !collapsed }, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            if (collapsed) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                            contentDescription = if (collapsed) "Развернуть монитор P2P" else "Свернуть монитор P2P",
+                            tint = Color(0xFFD4E0E9)
+                        )
+                    }
                 }
+                if (collapsed) {
+                    Text("Монитор свёрнут · нажмите стрелку, чтобы раскрыть показатели", color = Color(0xFF91A9BA), fontSize = 10.sp)
+                } else {
                 if (active) LinearProgressIndicator(Modifier.fillMaxWidth(), color = accent, trackColor = Color(0xFF294253))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -2986,6 +2999,7 @@ class MainActivity : ComponentActivity() {
                 }
                 Text("Скорость и объём — диагностические UDP-пакеты, не пользовательские сообщения.", color = Color(0xFF91A9BA), fontSize = 9.sp)
                 Text("ID " + sessionId.take(8), color = Color(0xFF8299AA), fontSize = 9.sp)
+                }
             }
         }
     }

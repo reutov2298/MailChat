@@ -378,3 +378,10 @@ Unit-тесты проверяют отсутствие открытого те�
 - No relay/TURN or third-party message-content forwarding was added.
 - Unit tests cover handshake envelope round-trip, transcript agreement, wrong envelope kind, session mismatch, missing/oversized fields, unpinned identities, tampered signatures/transcript and invalid response nonce.
 - CI success and APK signing do not prove end-to-end delivery on real networks. Build 99 still requires two physical devices, different network paths, message/ACK/retry tests, process restart tests and disconnect tests before the P2P chat can be considered production-verified.
+
+
+## P2P monitor collapse control — MC 1.1.67 / build 100
+
+- Added a collapse/expand control to the P2P monitor header.
+- Collapsing hides detailed diagnostics while retaining a compact status row and does not stop the P2P session or its metric updates.
+- The monitor can be expanded again with the same arrow control.
