@@ -11,6 +11,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ru.mailchat.ut.adapters.UtFrameWireCodec
 import ru.mailchat.ut.api.AdapterAcknowledgementLevel
@@ -81,8 +82,7 @@ class GmailAdapter(
     }
 
     override suspend fun getStatus(): AdapterStatus = try {
-        val token = tokenProvider.accessToken()
-        val profile = io { gateway.profile(token) }
+        val profile = gmailCall { token -> io { gateway.profile(token) } }
         ownEmail = profile.email.trim().lowercase(Locale.ROOT)
         AdapterStatus(AdapterAvailability.AVAILABLE, System.currentTimeMillis())
     } catch (cancelled: CancellationException) {
@@ -132,8 +132,7 @@ class GmailAdapter(
             return AdapterSendResult.Rejected(TransportError(TransportErrorCode.TOO_LARGE, "Gmail frame exceeds adapter limit"))
         }
         return try {
-            val token = tokenProvider.accessToken()
-            val id = io { gateway.sendFrame(token, endpoint.opaqueAddress, frame) }
+            val id = gmailCall { token -> io { gateway.sendFrame(token, endpoint.opaqueAddress, frame) } }
             events.emit(AdapterEvent.ReceiptObserved(frame.frameId, AdapterAcknowledgementLevel.SERVICE_ACCEPTED))
             AdapterSendResult.Accepted(id)
         } catch (cancelled: CancellationException) {
@@ -152,11 +151,12 @@ class GmailAdapter(
     ): Boolean {
         if (endpoint.adapterId != ADAPTER_ID || level != AdapterAcknowledgementLevel.PEER_UT_RECEIVED) return false
         return try {
-            val token = tokenProvider.accessToken()
-            val id = io {
-                gateway.sendReceipt(
-                    token, endpoint.opaqueAddress, localNodeId, endpoint.endpointId, frameId, level
-                )
+            val id = gmailCall { token ->
+                io {
+                    gateway.sendReceipt(
+                        token, endpoint.opaqueAddress, localNodeId, endpoint.endpointId, frameId, level
+                    )
+                }
             }
             id.isNotBlank()
         } catch (cancelled: CancellationException) {
@@ -178,32 +178,36 @@ class GmailAdapter(
     }
 
     private suspend fun pollOnce() {
-        val token = tokenProvider.accessToken()
-        val profile = io { gateway.profile(token) }
+        val profile = gmailCall { token -> io { gateway.profile(token) } }
         ownEmail = profile.email.trim().lowercase(Locale.ROOT)
-        val activeLabel = labelId ?: io { gateway.ensureUtLabel(token) }.also { labelId = it }
+        val activeLabel = labelId ?: gmailCall { token -> io { gateway.ensureUtLabel(token) } }.also { labelId = it }
         val prefs = checkNotNull(preferences)
         val cursor = prefs.getString(CURSOR_KEY, null).orEmpty()
         val messageIds: List<String>
         val nextCursor: String
         if (cursor.isBlank()) {
-            messageIds = io {
-                gateway.list(token, "in:inbox {subject:\"[UT] Frame\" subject:\"[UT] Receipt\"}", 100)
-                    .map { it.id }.distinct()
+            messageIds = gmailCall { token ->
+                io {
+                    gateway.list(token, "in:inbox {subject:\"[UT] Frame\" subject:\"[UT] Receipt\"}", 100)
+                        .map { it.id }.distinct()
+                }
             }
             nextCursor = profile.historyId
         } else {
             val changes = try {
-                io { gateway.history(token, cursor) }
+                gmailCall { fresh -> io { gateway.history(fresh, cursor) } }
             } catch (error: GmailTransport.GmailApiException) {
                 if (error.statusCode != 404) throw error
-                val reset = io { gateway.profile(token) }
+                val reset = gmailCall { fresh -> io { gateway.profile(fresh) } }
                 events.emit(AdapterEvent.Diagnostic("gmail_history_cursor_reset"))
-                val fallback = io {
-                    gateway.list(token, "in:inbox {subject:\"[UT] Frame\" subject:\"[UT] Receipt\"}", 100)
-                        .map { it.id }.distinct()
+                val fallback = gmailCall { fresh ->
+                    io {
+                        gateway.list(fresh, "in:inbox {subject:\"[UT] Frame\" subject:\"[UT] Receipt\"}", 100)
+                            .map { it.id }.distinct()
+                    }
                 }
-                processMessages(token, activeLabel, io { gateway.getMessages(token, fallback) })
+                val fallbackMessages = gmailCall { fresh -> io { gateway.getMessages(fresh, fallback) } }
+                processMessages(activeLabel, fallbackMessages)
                 prefs.edit().putString(CURSOR_KEY, reset.historyId).commit()
                 return
             }
@@ -211,8 +215,8 @@ class GmailAdapter(
             nextCursor = changes.historyId
         }
         if (messageIds.isNotEmpty()) {
-            val messages = io { gateway.getMessages(token, messageIds) }
-            processMessages(token, activeLabel, messages)
+            val messages = gmailCall { fresh -> io { gateway.getMessages(fresh, messageIds) } }
+            processMessages(activeLabel, messages)
         }
         check(prefs.edit().putString(CURSOR_KEY, nextCursor).commit()) {
             "Unable to persist Gmail UT history cursor"
@@ -220,7 +224,6 @@ class GmailAdapter(
     }
 
     private suspend fun processMessages(
-        token: String,
         activeLabel: String,
         messages: List<GmailTransport.RemoteMessage>
     ) {
@@ -260,7 +263,18 @@ class GmailAdapter(
                 }
                 else -> return@forEach
             }
-            io { gateway.labelIncoming(token, message.id, activeLabel) }
+            gmailCall { fresh -> io { gateway.labelIncoming(fresh, message.id, activeLabel) } }
+        }
+    }
+
+    private suspend fun <T> gmailCall(block: suspend (String) -> T): T {
+        val token = tokenProvider.accessToken()
+        return try {
+            block(token)
+        } catch (error: GmailTransport.GmailApiException) {
+            if (error.statusCode != 401) throw error
+            val refreshed = tokenProvider.accessToken(forceRefresh = true)
+            block(refreshed)
         }
     }
 
