@@ -50,9 +50,10 @@ sealed interface DispatchOutcome {
 /**
  * Owns the durable outbound transfer lifecycle and performs adapter dispatch.
  *
- * v1 currently sends one UT frame per transfer. Payloads larger than an adapter's
- * maxFrameBytes are rejected by RoutePlanner until the Fragmenter/Reassembler
- * stage is implemented. No Gmail/P2P adapter is registered by this class itself.
+ * Outbound payloads are fragmented to each selected adapter's frame limit.
+ * A transfer is considered adapter-accepted only after every fragment is accepted;
+ * the peer receipt is transfer-level and is emitted after complete Inbox commit.
+ * No Gmail/P2P adapter is registered by this class itself.
  */
 class TransferCoordinator(
     private val outbox: UtOutboxStore,
