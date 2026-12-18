@@ -369,6 +369,63 @@ class UtRoutingAndDispatchTest {
     }
 
     @Test
+    fun dispatchingRecoveryPreservesPreviouslyAcceptedAdapters() = runBlocking {
+        var clock = now
+        val store = FileUtOutboxStore(temporaryFolder.newFolder("dispatching-preserve-routes-outbox"))
+        val registry = UtAdapterRegistry()
+        val first = adapter("test.a")
+        val second = adapter("test.b")
+        registry.register(first)
+        registry.register(second)
+        val endpoints = InMemoryUtEndpointDirectory { clock }
+        endpoints.put("node-recipient-01", endpoint("test.a"))
+        endpoints.put("node-recipient-01", endpoint("test.b"))
+        val coordinator = TransferCoordinator(
+            store,
+            registry,
+            RoutePlanner(registry, endpoints, nowMs = { clock }),
+            localNodeId = "node-local-01",
+            nowMs = { clock },
+            acknowledgementTimeoutMs = 1_000L
+        )
+        val outbound = request(id = "transfer-crash-retry-01")
+        store.enqueue(StoredTransfer(request = outbound, updatedAtMs = clock))
+
+        coordinator.dispatch(outbound.transferId)
+        val accepted = store.get(outbound.transferId)!!
+        assertEquals(listOf("test.a"), accepted.acceptedAdapterIds)
+
+        // Simulate process death after the retry state was written but before
+        // the alternate adapter finished. The accepted path must remain known.
+        store.update(
+            accepted.copy(
+                state = TransferState.DISPATCHING,
+                updatedAtMs = clock + 1_001L,
+                nextAttemptAtMs = null
+            )
+        )
+        clock += 1_001L
+
+        val recovered = coordinator.dispatchPending()
+        assertTrue(recovered.single() is DispatchOutcome.WaitingForAcknowledgement)
+        assertEquals(1, first.sentFrames.size)
+        assertEquals(1, second.sentFrames.size)
+        assertEquals(
+            setOf("test.a", "test.b"),
+            store.get(outbound.transferId)!!.acceptedAdapterIds.toSet()
+        )
+
+        assertTrue(
+            coordinator.handleReceipt(
+                "test.a",
+                outbound.transferId.value + "-0000",
+                AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+            )
+        )
+        assertEquals(TransferState.COMPLETED, store.get(outbound.transferId)!!.state)
+    }
+
+    @Test
     fun retryableFailurePersistsRetryTimeAndDoesNotDispatchEarly() = runBlocking {
         val store = FileUtOutboxStore(temporaryFolder.newFolder("retry-outbox"))
         val registry = UtAdapterRegistry()
