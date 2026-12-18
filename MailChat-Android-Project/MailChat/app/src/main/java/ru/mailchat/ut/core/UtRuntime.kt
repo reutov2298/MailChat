@@ -61,7 +61,8 @@ class UtRuntime(
     private val registry: UtAdapterRegistry,
     private val inbox: UtInboxStore,
     private val inboundProcessor: UtInboundProcessor,
-    private val authenticator: UtInboundAuthenticator
+    private val authenticator: UtInboundAuthenticator,
+    private val dispatchScheduler: UtDispatchScheduler = NoOpUtDispatchScheduler
 ) : UtClient {
     private val lifecycleMutex = Mutex()
     private val incoming = MutableSharedFlow<IncomingTransfer>(extraBufferCapacity = 64)
@@ -150,6 +151,7 @@ class UtRuntime(
             }
         }
         coordinator.dispatchPending()
+        schedulePendingTransfers()
     }
 
     suspend fun stop() = lifecycleMutex.withLock {
@@ -180,8 +182,31 @@ class UtRuntime(
 
     override suspend fun submit(transfer: ru.mailchat.ut.api.OutboundTransfer): TransferId {
         val id = submissionClient.submit(transfer)
-        if (runtimeScope != null) coordinator.dispatch(id)
+        if (runtimeScope != null) {
+            coordinator.dispatch(id)
+            scheduleTransfer(id)
+        } else {
+            dispatchScheduler.enqueue(id, 0L)
+        }
         return id
+    }
+
+    /** Entry point used by the unique WorkManager worker. */
+    suspend fun dispatchFromWorker(transferId: TransferId) {
+        coordinator.dispatch(transferId)
+        scheduleTransfer(transferId)
+    }
+
+    /** Rebuilds durable one-time work from the Outbox after app/process startup. */
+    suspend fun schedulePendingTransfers() {
+        coordinator.pendingTransfers().forEach { record ->
+            scheduleTransfer(record.request.transferId)
+        }
+    }
+
+    private suspend fun scheduleTransfer(transferId: TransferId) {
+        val nextAt = coordinator.nextDispatchAtMs(transferId) ?: return
+        dispatchScheduler.enqueue(transferId, (nextAt - System.currentTimeMillis()).coerceAtLeast(0L))
     }
 
     override fun incomingTransfers(): Flow<IncomingTransfer> = channelFlow {
