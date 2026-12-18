@@ -54,6 +54,7 @@
 - [x] Переключение на ещё не подтверждавший адаптер после ACK timeout; fallback на старый маршрут с тем же frameId, если альтернатив нет.
 - [x] Восстановление DISPATCHING после аварийного завершения с сохранением acceptedAdapterIds.
 - [x] Outbox/client/route discovery/adapter I/O переведены на Dispatchers.IO.
+- [x] Coroutine cancellation пробрасывается, ошибки metrics provider не отключают пригодный маршрут.
 - [x] Unit-тесты foundation, routing/dispatch, failover после ACK timeout и crash recovery.
 
 ### Следующие незавершённые работы
@@ -66,8 +67,8 @@
 - [ ] Перевод MC на UtClient, регрессия и тесты двух реальных устройств.
 
 ### Проверка
-- Базовый CI run 962 на коммите с исправлением event subscription прошёл `testDebugUnitTest`, `assembleDebug` и APK identity/signature.
-- Более поздние изменения ACK failover, DISPATCHING recovery и Dispatchers.IO требуют нового CI-прогона; до его завершения не помечать их как «проверено CI».
+- Базовый CI run 962 на коммите `14acc8d641458e312ab4af767e0f1053ac2fbd65` прошёл `testDebugUnitTest`, `assembleDebug` и APK identity/signature.
+- Более поздние изменения ACK failover, DISPATCHING recovery, Dispatchers.IO и соответствующие тесты добавлены после этого коммита и требуют нового CI-прогона; до его завершения не помечать их как «проверено CI».
 - Физические устройства в текущем этапе не тестировались.
 
 Подробные алгоритмы и ограничения: [маршрутизация и диспетчеризация UT](architecture/ut-core-routing-and-dispatch.md). Нельзя ставить [x] у этапа миграции, пока реальные Gmail/P2P пути не прошли регрессию через новые адаптеры.
