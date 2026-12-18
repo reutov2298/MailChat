@@ -1,0 +1,31 @@
+package ru.mailchat.ut.adapters.gmail
+
+import android.content.Context
+import kotlinx.coroutines.suspendCancellableCoroutine
+import ru.mailchat.app.McAuth
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+fun interface GmailAccessTokenProvider {
+    suspend fun accessToken(forceRefresh: Boolean = false): String
+}
+
+/** Reuses the app's encrypted AppAuth state; credentials never enter adapter endpoints or logs. */
+class McAuthGmailAccessTokenProvider(context: Context) : GmailAccessTokenProvider, AutoCloseable {
+    private val auth = McAuth(context.applicationContext)
+
+    override suspend fun accessToken(forceRefresh: Boolean): String =
+        suspendCancellableCoroutine { continuation ->
+            auth.accessToken(forceRefresh) { access, error ->
+                if (!continuation.isActive) return@accessToken
+                if (!access.isNullOrBlank()) continuation.resume(access)
+                else continuation.resumeWithException(
+                    IllegalStateException(error ?: "Google account is not connected")
+                )
+            }
+        }
+
+    override fun close() {
+        auth.close()
+    }
+}
