@@ -10,6 +10,10 @@ import java.nio.charset.StandardCharsets
 import java.util.Base64
 import java.util.UUID
 
+fun interface GmailPeerIdentityResolver {
+    fun nodeIdForAddress(emailAddress: String): String?
+}
+
 /** MC-owned signing boundary. The transport receives signatures, never private-key material. */
 interface GmailUtEnvelopeSigner {
     fun senderEmail(): String
@@ -33,7 +37,8 @@ interface GmailUtGateway {
         senderNodeId: String,
         recipientNodeId: String,
         frameId: String,
-        level: AdapterAcknowledgementLevel
+        level: AdapterAcknowledgementLevel,
+        createdAtMs: Long
     ): String
 }
 
@@ -66,23 +71,23 @@ class GmailTransportUtGateway(
         senderNodeId: String,
         recipientNodeId: String,
         frameId: String,
-        level: AdapterAcknowledgementLevel
+        level: AdapterAcknowledgementLevel,
+        createdAtMs: Long
     ): String {
-        require(level == AdapterAcknowledgementLevel.PEER_UT_RECEIVED)
+        require(level == AdapterAcknowledgementLevel.PEER_UT_RECEIVED && createdAtMs > 0L)
         val payload = JsonObject().apply {
             addProperty("senderNodeId", senderNodeId)
             addProperty("recipientNodeId", recipientNodeId)
             addProperty("frameId", frameId)
             addProperty("level", level.name)
         }
-        val now = System.currentTimeMillis()
         return sendEnvelope(
             token = token,
             to = to,
             text = Gson().toJson(payload),
             messageId = expectedReceiptMessageId(senderNodeId, recipientNodeId, frameId, level),
-            sequence = now,
-            timestampSeconds = now / 1000L,
+            sequence = createdAtMs,
+            timestampSeconds = createdAtMs / 1000L,
             messageType = MESSAGE_TYPE_RECEIPT
         )
     }
