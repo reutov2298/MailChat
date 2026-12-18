@@ -41,7 +41,6 @@ class UtRecoveryWorker(
         val runtime = provider.getOrCreateUtRuntime() ?: return Result.retry()
         return try {
             runtime.start(AdapterContext(applicationContext))
-            runtime.schedulePendingTransfers()
             Result.success()
         } catch (cancelled: CancellationException) {
             throw cancelled
