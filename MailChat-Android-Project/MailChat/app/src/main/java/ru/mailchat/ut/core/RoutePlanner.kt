@@ -1,5 +1,6 @@
 package ru.mailchat.ut.core
 
+import kotlinx.coroutines.CancellationException
 import ru.mailchat.ut.api.AdapterAvailability
 import ru.mailchat.ut.api.AdapterEndpoint
 import ru.mailchat.ut.api.AdapterStatus
@@ -149,6 +150,8 @@ class RoutePlanner(
 
             val status = try {
                 adapter.getStatus()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
                 rejections += rejection(
                     adapterId,
@@ -218,6 +221,8 @@ class RoutePlanner(
                         }
                     }
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
                 rejections += rejection(
                     adapterId,
@@ -238,8 +243,16 @@ class RoutePlanner(
                 continue
             }
 
-            val metrics = metricsProvider.getMetrics(adapterId, transfer.recipientNodeId)
-                ?.takeIf { isFresh(it) }
+            val metrics = try {
+                metricsProvider.getMetrics(adapterId, transfer.recipientNodeId)
+                    ?.takeIf { isFresh(it) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Metrics are advisory. A metrics-provider failure must not
+                // make an otherwise healthy transport unusable.
+                null
+            }
 
             endpoints.forEach { endpoint ->
                 candidates += RouteCandidate(
