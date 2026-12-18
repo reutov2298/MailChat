@@ -336,3 +336,34 @@ UT Core владеет общей политикой повторов, тайм-
 - Перед выпуском UT как конфиденциального канала требуется отдельный аудит и утверждение сквозного шифрования MC. UT не должен самостоятельно изобретать или подменять криптографию MC.
 
 Это ограничение не блокирует проектирование транспортной абстракции, но блокирует заявления о конфиденциальности тех потоков, для которых шифрование фактически не реализовано и не проверено.
+
+
+## 15. Реализация Gmail и прямого P2P адаптеров v1
+
+**Статус:** оба адаптера реализованы и прошли CI unit tests/build/signature checks на SHA `81c337b0fd7365f3020cf3588becd2794a267b09`. Детали и ограничения: [Gmail/P2P adapters v1](../transports/gmail-p2p-adapters-v1.md).
+
+### Gmail
+
+- `GmailAdapter` использует существующий `GmailTransport`, MC signed envelope, OAuth provider и MC label.
+- Типы сообщений: `ut_frame`, `ut_receipt`, MC message version 2.
+- Gmail History cursor и входящий mailbox query остаются у существующего MC History importer. Адаптер не запускает собственный polling/cursor/worker; `startReceiving()` не создаёт второй источник синхронизации.
+- MC History importer после проверки MC signature и pinned peer key передаёт декодированный UT frame в `acceptIncomingFrame`.
+- Входящие Gmail message IDs группируются по `(senderNodeId, transferId)`; ожидание durable Inbox handoff выполняется после отправки всех фрагментов текущего History batch.
+- `GmailMessageLifecycle.onPersisted` вызывается после UT Inbox commit и использует MC repository/label semantics для обработки History IDs. `onSent` помечает собственные транспортные конверты как self-sent.
+- Размер кадра до 1 MiB; transfer до 8 MiB.
+
+### Direct P2P
+
+- `IpP2pAdapter` использует уже аутентифицированные direct data sessions из `McP2PDiagnostics`.
+- `discover()` возвращает все активные session endpoints; endpoint ID — session ID.
+- UT kinds `ut_frame` и `ut_receipt` проходят через существующий подписанный P2P frame codec.
+- Link-level ACK после приёма адаптером не заменяет `PEER_UT_RECEIVED`, который отправляет UT Runtime после durable Inbox commit.
+- Direct channels, sequence counters, pending ACKs, keepalive jobs и runtime monitor jobs разделены по session ID. Очистка одного канала не закрывает другие; общие listeners закрываются после удаления последнего канала.
+- Безопасный payload кадра до 32 KiB; transfer до 8 MiB.
+
+### Совместимость и rollback
+
+- UT Runtime default-off. Factory устанавливается лениво после opt-in.
+- При выключении runtime отменяются tagged WorkManager dispatch/recovery jobs; durable Outbox остаётся для повторного восстановления после включения.
+- Пока MC не мигрирован в разделе 5, старые Gmail/P2P delivery paths не удаляются.
+- Физические межустройственные тесты Gmail/P2P ещё не выполнены; CI не считается доказательством работы реального радио/сети.
