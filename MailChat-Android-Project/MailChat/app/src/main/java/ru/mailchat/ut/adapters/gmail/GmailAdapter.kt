@@ -163,15 +163,18 @@ class GmailAdapter(
             val id = gateway.sendReceipt(
                 token, endpoint.opaqueAddress, localNodeId, endpoint.endpointId, frameId, level
             )
-            if (id.isBlank()) return@try false
-            try {
-                messageLifecycle.onSent(token, id)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                events.emit(AdapterEvent.Diagnostic("gmail_outgoing_receipt_finalize_failed", mapOf("error" to error.javaClass.simpleName)))
+            if (id.isBlank()) {
+                false
+            } else {
+                try {
+                    messageLifecycle.onSent(token, id)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    events.emit(AdapterEvent.Diagnostic("gmail_outgoing_receipt_finalize_failed", mapOf("error" to error.javaClass.simpleName)))
+                }
+                true
             }
-            true
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
