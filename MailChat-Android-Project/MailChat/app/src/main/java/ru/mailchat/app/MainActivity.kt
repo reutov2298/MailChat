@@ -776,7 +776,7 @@ class MainActivity : ComponentActivity() {
             configureP2PDataChannel(sessionId, parsed.sender, path.endpoint, pinned)
             pendingP2PHandshakes.remove(sessionId, state)
             p2pUiStage = "connected"
-            p2pUiStatus = "Зашифрованный прямой P2P-канал установлен."
+            p2pUiStatus = "Прямой P2P-канал с проверкой Ed25519 установлен. Текст передаётся открыто."
             persistP2PUiState()
             logger.info("P2P_HANDSHAKE_SUCCEEDED role=initiator session=" + sessionId + " peer=" + parsed.sender)
         } catch (e: Exception) {
