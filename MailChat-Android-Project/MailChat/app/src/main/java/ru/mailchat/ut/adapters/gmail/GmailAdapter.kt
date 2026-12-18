@@ -37,6 +37,10 @@ import java.util.Locale
  * client, but a dedicated UT label and cursor so MC's legacy full-sync owner is
  * not duplicated or allowed to consume UT envelopes.
  */
+fun interface GmailPeerIdentityResolver {
+    fun nodeIdForAddress(emailAddress: String): String?
+}
+
 interface GmailAdapterStateStore {
     fun historyCursor(): String?
     fun saveHistoryCursor(cursor: String): Boolean
@@ -58,7 +62,8 @@ class GmailAdapter(
     private val tokenProvider: GmailAccessTokenProvider,
     private val gateway: GmailUtGateway = GmailTransportUtGateway(),
     private val pollIntervalMs: Long = DEFAULT_POLL_INTERVAL_MS,
-    private val injectedStateStore: GmailAdapterStateStore? = null
+    private val injectedStateStore: GmailAdapterStateStore? = null,
+    private val peerIdentityResolver: GmailPeerIdentityResolver = GmailPeerIdentityResolver { null }
 ) : ru.mailchat.ut.api.UtTransportAdapter {
     override val descriptor = AdapterDescriptor(
         adapterId = ADAPTER_ID,
@@ -275,7 +280,10 @@ class GmailAdapter(
                     val level = runCatching {
                         AdapterAcknowledgementLevel.valueOf(headers["x-ut-receipt-level"].orEmpty())
                     }.getOrNull() ?: return@forEach
-                    if (headers["x-ut-recipient-node"] != localNodeId || frameId.isBlank()) return@forEach
+                    val senderNodeId = headers["x-ut-sender-node"].orEmpty()
+                    if (headers["x-ut-recipient-node"] != localNodeId || frameId.isBlank() ||
+                        senderNodeId.isBlank() || peerIdentityResolver.nodeIdForAddress(from) != senderNodeId
+                    ) return@forEach
                     events.emit(AdapterEvent.ReceiptObserved(frameId, level))
                 }
                 else -> return@forEach
