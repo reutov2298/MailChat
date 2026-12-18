@@ -202,3 +202,13 @@
 - [ ] Реальные двухустройственные тесты, Gmail/P2P adapters и миграция MC.
 
 Текущая реализация не меняет legacy delivery MC, не выпускает APK и не заявляет exactly-once. Файловые Inbox/dedup записи не зашифрованы; payload обязан быть предварительно защищён MC и храниться в приватном app storage. Не отмечать этап входящего pipeline полностью готовым до CI, runtime integration и испытаний.
+
+
+## Актуальная контрольная точка UT — 18.12.2026 (новее исторических заметок выше)
+
+- Раздел 1 UT Core foundation: реализован; ранее подтверждён CI на foundation commit.
+- Раздел 2 inbound pipeline: реализован и CI-проверен. Runs 1026 (push) и 1027 (PR) на commit `36e1a6e726beaf144749d98a6b2fa9a8028563e5` завершились success: unit tests, assembleDebug и APK identity/signature. Межустройственного теста нет.
+- Раздел 3 runtime: начат, но текущий runtime increment ожидает CI. Добавлены `UtRuntime`, injected `UtInboundAuthenticator`, event collection, durable Inbox replay, `sendReceipt` contract и тесты ACK-after-persist/auth rejection.
+- В `sendReceipt` default result — false: пока конкретный адаптер не реализует wire ACK, нельзя считать подтверждение отправленным.
+- WorkManager, Application wiring, Gmail/P2P adapters, outbound fragment dispatch и MC integration ещё не завершены.
+- Ветка: `feature/ut-inbound-pipeline-v1`, PR #39 Draft, не слит. `main` не изменён. APK/release не публиковались.
