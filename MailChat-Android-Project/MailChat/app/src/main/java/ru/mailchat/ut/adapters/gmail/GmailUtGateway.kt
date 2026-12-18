@@ -11,7 +11,7 @@ interface GmailUtGateway {
     fun list(token: String, query: String, max: Int): List<GmailTransport.RemoteMessage>
     fun getMessages(token: String, ids: List<String>): List<GmailTransport.RemoteMessage>
     fun ensureUtLabel(token: String): String
-    fun labelIncoming(token: String, messageId: String, labelId: String)
+    fun labelIncoming(token: String, messageId: String, labelId: String): String
     fun sendFrame(token: String, to: String, frame: UtFrame): String
     fun sendReceipt(
         token: String,
@@ -31,9 +31,8 @@ class GmailTransportUtGateway(
     override fun list(token: String, query: String, max: Int) = transport.list(token, query, max)
     override fun getMessages(token: String, ids: List<String>) = transport.getMessages(token, ids)
     override fun ensureUtLabel(token: String) = transport.ensureUtLabel(token)
-    override fun labelIncoming(token: String, messageId: String, labelId: String) {
+    override fun labelIncoming(token: String, messageId: String, labelId: String): String =
         transport.labelUtIncoming(token, messageId, labelId)
-    }
     override fun sendFrame(token: String, to: String, frame: UtFrame) =
         transport.sendUtFrame(token, to, frame)
     override fun sendReceipt(
