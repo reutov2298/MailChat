@@ -1,0 +1,299 @@
+package ru.mailchat.ut.adapters.gmail
+
+import android.content.Context
+import android.content.SharedPreferences
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.withContext
+import ru.mailchat.ut.adapters.UtFrameWireCodec
+import ru.mailchat.ut.api.AdapterAcknowledgementLevel
+import ru.mailchat.ut.api.AdapterAvailability
+import ru.mailchat.ut.api.AdapterContext
+import ru.mailchat.ut.api.AdapterDescriptor
+import ru.mailchat.ut.api.AdapterEndpoint
+import ru.mailchat.ut.api.AdapterEvent
+import ru.mailchat.ut.api.AdapterSendResult
+import ru.mailchat.ut.api.AdapterStatus
+import ru.mailchat.ut.api.DiscoveryRequest
+import ru.mailchat.ut.api.DiscoveryResult
+import ru.mailchat.ut.api.TransportCapabilities
+import ru.mailchat.ut.api.TransportError
+import ru.mailchat.ut.api.TransportErrorCode
+import ru.mailchat.ut.api.TransportFamily
+import ru.mailchat.ut.api.TransferId
+import ru.mailchat.ut.api.UtFrame
+import ru.mailchat.app.GmailTransport
+import java.io.IOException
+import java.util.Locale
+
+/**
+ * Gmail frame transport. It uses the existing Google OAuth state and Gmail API
+ * client, but a dedicated UT label and cursor so MC's legacy full-sync owner is
+ * not duplicated or allowed to consume UT envelopes.
+ */
+class GmailAdapter(
+    private val localNodeId: String,
+    private val tokenProvider: GmailAccessTokenProvider,
+    private val gateway: GmailUtGateway = GmailTransportUtGateway(),
+    private val pollIntervalMs: Long = DEFAULT_POLL_INTERVAL_MS
+) : ru.mailchat.ut.api.UtTransportAdapter {
+    override val descriptor = AdapterDescriptor(
+        adapterId = ADAPTER_ID,
+        adapterVersion = 1,
+        family = TransportFamily.MAIL,
+        capabilities = TransportCapabilities(
+            canSend = true,
+            canReceive = true,
+            supportsDiscovery = false,
+            supportsPersistentSession = false,
+            requiresInternet = true,
+            requiresAccount = true,
+            maxFrameBytes = MAX_FRAME_BYTES,
+            maxTransferBytes = MAX_FRAME_BYTES.toLong(),
+            acknowledgementLevel = AdapterAcknowledgementLevel.SERVICE_ACCEPTED
+        )
+    )
+
+    private val events = MutableSharedFlow<AdapterEvent>(extraBufferCapacity = 128)
+    private var scope: CoroutineScope? = null
+    private var pollJob: Job? = null
+    private var preferences: SharedPreferences? = null
+    @Volatile private var labelId: String? = null
+    @Volatile private var ownEmail: String = ""
+
+    init {
+        require(localNodeId.isNotBlank() && localNodeId.length <= 256)
+        require(pollIntervalMs in 10_000L..15 * 60_000L)
+    }
+
+    override suspend fun initialize(context: AdapterContext) {
+        if (scope != null) return
+        val app = context.applicationContext.applicationContext
+        preferences = app.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    }
+
+    override suspend fun getStatus(): AdapterStatus = try {
+        val token = tokenProvider.accessToken()
+        val profile = io { gateway.profile(token) }
+        ownEmail = profile.email.trim().lowercase(Locale.ROOT)
+        AdapterStatus(AdapterAvailability.AVAILABLE, System.currentTimeMillis())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        AdapterStatus(
+            if (error is GmailTransport.GmailApiException && error.statusCode in setOf(401, 403))
+                AdapterAvailability.AUTH_REQUIRED else AdapterAvailability.DEGRADED,
+            System.currentTimeMillis(),
+            mapError(error)
+        )
+    }
+
+    override suspend fun discover(request: DiscoveryRequest): DiscoveryResult = DiscoveryResult.Unsupported
+
+    override suspend fun startReceiving() {
+        checkNotNull(scope) { "GmailAdapter is not initialized" }
+        if (pollJob?.isActive == true) return
+        pollJob = scope!!.launch {
+            while (true) {
+                try {
+                    pollOnce()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    events.emit(AdapterEvent.Diagnostic("gmail_poll_failed", mapOf("error" to error.javaClass.simpleName)))
+                    events.emit(AdapterEvent.AvailabilityChanged(
+                        AdapterStatus(AdapterAvailability.DEGRADED, System.currentTimeMillis(), mapError(error))
+                    ))
+                }
+                delay(pollIntervalMs)
+            }
+        }
+    }
+
+    override suspend fun stopReceiving() {
+        pollJob?.cancel()
+        pollJob = null
+    }
+
+    override suspend fun send(endpoint: AdapterEndpoint, frame: UtFrame): AdapterSendResult {
+        if (endpoint.adapterId != ADAPTER_ID ||
+            endpoint.endpointId != frame.recipientNodeId ||
+            frame.senderNodeId != localNodeId
+        ) return AdapterSendResult.Rejected(TransportError(TransportErrorCode.SECURITY_REJECTED, "Gmail endpoint/frame mismatch"))
+        if (frame.payload.size > MAX_FRAME_BYTES) {
+            return AdapterSendResult.Rejected(TransportError(TransportErrorCode.TOO_LARGE, "Gmail frame exceeds adapter limit"))
+        }
+        return try {
+            val token = tokenProvider.accessToken()
+            val id = io { gateway.sendFrame(token, endpoint.opaqueAddress, frame) }
+            events.emit(AdapterEvent.ReceiptObserved(frame.frameId, AdapterAcknowledgementLevel.SERVICE_ACCEPTED))
+            AdapterSendResult.Accepted(id)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            AdapterSendResult.Rejected(mapError(error))
+        }
+    }
+
+    override suspend fun cancel(frameId: String): Boolean = false
+
+    override suspend fun sendReceipt(
+        endpoint: AdapterEndpoint,
+        frameId: String,
+        level: AdapterAcknowledgementLevel
+    ): Boolean {
+        if (endpoint.adapterId != ADAPTER_ID || level != AdapterAcknowledgementLevel.PEER_UT_RECEIVED) return false
+        return try {
+            val token = tokenProvider.accessToken()
+            val id = io {
+                gateway.sendReceipt(
+                    token, endpoint.opaqueAddress, localNodeId, endpoint.endpointId, frameId, level
+                )
+            }
+            id.isNotBlank()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            events.emit(AdapterEvent.Diagnostic("gmail_receipt_send_failed", mapOf("error" to error.javaClass.simpleName)))
+            false
+        }
+    }
+
+    override fun observeEvents(): Flow<AdapterEvent> = events
+
+    override suspend fun shutdown() {
+        stopReceiving()
+        scope?.cancel()
+        scope = null
+        preferences = null
+        tokenProvider.closeIfPossible()
+    }
+
+    private suspend fun pollOnce() {
+        val token = tokenProvider.accessToken()
+        val profile = io { gateway.profile(token) }
+        ownEmail = profile.email.trim().lowercase(Locale.ROOT)
+        val activeLabel = labelId ?: io { gateway.ensureUtLabel(token) }.also { labelId = it }
+        val prefs = checkNotNull(preferences)
+        val cursor = prefs.getString(CURSOR_KEY, null).orEmpty()
+        val messageIds: List<String>
+        val nextCursor: String
+        if (cursor.isBlank()) {
+            messageIds = io {
+                gateway.list(token, "in:inbox {subject:\"[UT] Frame\" subject:\"[UT] Receipt\"}", 100)
+                    .map { it.id }.distinct()
+            }
+            nextCursor = profile.historyId
+        } else {
+            val changes = try {
+                io { gateway.history(token, cursor) }
+            } catch (error: GmailTransport.GmailApiException) {
+                if (error.statusCode != 404) throw error
+                val reset = io { gateway.profile(token) }
+                events.emit(AdapterEvent.Diagnostic("gmail_history_cursor_reset"))
+                val fallback = io {
+                    gateway.list(token, "in:inbox {subject:\"[UT] Frame\" subject:\"[UT] Receipt\"}", 100)
+                        .map { it.id }.distinct()
+                }
+                processMessages(token, activeLabel, io { gateway.getMessages(token, fallback) })
+                prefs.edit().putString(CURSOR_KEY, reset.historyId).commit()
+                return
+            }
+            messageIds = changes.messageIds
+            nextCursor = changes.historyId
+        }
+        if (messageIds.isNotEmpty()) {
+            val messages = io { gateway.getMessages(token, messageIds) }
+            processMessages(token, activeLabel, messages)
+        }
+        check(prefs.edit().putString(CURSOR_KEY, nextCursor).commit()) {
+            "Unable to persist Gmail UT history cursor"
+        }
+    }
+
+    private suspend fun processMessages(
+        token: String,
+        activeLabel: String,
+        messages: List<GmailTransport.RemoteMessage>
+    ) {
+        messages.forEach { message ->
+            val headers = message.headers
+            if (!message.subject.equals("[UT] Frame", true) &&
+                !message.subject.equals("[UT] Receipt", true)
+            ) return@forEach
+            if (headers["x-ut-version"] != "1") return@forEach
+            val from = extractEmail(message.from) ?: return@forEach
+            when (headers["x-ut-kind"]) {
+                "frame" -> {
+                    val wire = runCatching {
+                        val encoded = message.body.filterNot(Char::isWhitespace)
+                        require(encoded.length <= MAX_WIRE_BASE64_CHARS)
+                        java.util.Base64.getDecoder().decode(encoded)
+                    }.getOrNull() ?: return@forEach
+                    val frame = runCatching { UtFrameWireCodec.decode(wire) }.getOrNull() ?: return@forEach
+                    if (frame.recipientNodeId != localNodeId ||
+                        headers["x-ut-frame-id"] != frame.frameId ||
+                        headers["x-ut-transfer-id"] != frame.transferId.value ||
+                        headers["x-ut-sender-node"] != frame.senderNodeId ||
+                        headers["x-ut-recipient-node"] != frame.recipientNodeId
+                    ) return@forEach
+                    events.emit(AdapterEvent.IncomingFrame(
+                        AdapterEndpoint(ADAPTER_ID, frame.senderNodeId, from),
+                        frame
+                    ))
+                }
+                "receipt" -> {
+                    val frameId = headers["x-ut-frame-id"].orEmpty()
+                    val level = runCatching {
+                        AdapterAcknowledgementLevel.valueOf(headers["x-ut-receipt-level"].orEmpty())
+                    }.getOrNull() ?: return@forEach
+                    if (headers["x-ut-recipient-node"] != localNodeId || frameId.isBlank()) return@forEach
+                    events.emit(AdapterEvent.ReceiptObserved(frameId, level))
+                }
+                else -> return@forEach
+            }
+            io { gateway.labelIncoming(token, message.id, activeLabel) }
+        }
+    }
+
+    private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
+
+    private fun mapError(error: Exception): TransportError = when (error) {
+        is GmailTransport.GmailApiException -> when {
+            error.statusCode == 401 || (error.statusCode == 403 && error.responseBody.contains("insufficient", true)) ->
+                TransportError(TransportErrorCode.AUTH_REQUIRED, "Gmail authorization required")
+            error.statusCode == 429 || error.retryAfterSeconds != null ->
+                TransportError(TransportErrorCode.RATE_LIMITED, "Gmail rate limit", error.retryAfterSeconds?.times(1000L))
+            error.statusCode >= 500 -> TransportError(TransportErrorCode.TEMPORARY, "Gmail service temporarily unavailable")
+            error.statusCode == 404 -> TransportError(TransportErrorCode.TARGET_UNREACHABLE, "Gmail message or endpoint not found")
+            else -> TransportError(TransportErrorCode.INTERNAL, "Gmail API request failed")
+        }
+        is IOException -> TransportError(TransportErrorCode.TEMPORARY, "Gmail network request failed")
+        else -> TransportError(TransportErrorCode.INTERNAL, "Gmail adapter operation failed")
+    }
+
+    private fun extractEmail(value: String): String? =
+        Regex("[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}", RegexOption.IGNORE_CASE)
+            .find(value)?.value?.lowercase(Locale.ROOT)
+
+    private fun GmailAccessTokenProvider.closeIfPossible() {
+        (this as? AutoCloseable)?.close()
+    }
+
+    companion object {
+        const val ADAPTER_ID = "gmail"
+        const val DEFAULT_POLL_INTERVAL_MS = 30_000L
+        const val MAX_FRAME_BYTES = 8 * 1024 * 1024
+        private const val PREFERENCES = "ut_gmail_adapter_state"
+        private const val CURSOR_KEY = "history_cursor"
+        private const val MAX_WIRE_BASE64_CHARS = 12 * 1024 * 1024
+    }
+}
