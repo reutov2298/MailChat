@@ -1281,7 +1281,8 @@ class MainActivity : ComponentActivity() {
                         version = parsed.messageVersion,
                         deleted = parsed.messageType == "delete",
                         gmailId = mail.id,
-                        protocolMessageId = parsed.messageId
+                        protocolMessageId = parsed.messageId,
+                        transport = "gmail"
                     )
                     var addIncomingCopy = index < 0
                     if (index >= 0) {
@@ -1976,7 +1977,7 @@ class MainActivity : ComponentActivity() {
                                         if (currentChat.email.equals(email, true)) currentChat.copy(
                                             messages = currentChat.messages.map { item ->
                                                 if (item.id == outgoing.id && item.version == outgoing.version)
-                                                    persistedFailure ?: item.copy(state = if (error == null) DeliveryState.SENT_TO_GMAIL else DeliveryState.FAILED)
+                                                    persistedFailure ?: item.copy(state = if (error == null) DeliveryState.SENT_TO_GMAIL else DeliveryState.FAILED, transport = if (error == null) "gmail" else item.transport)
                                                 else item
                                             }
                                         ) else currentChat
@@ -2011,7 +2012,7 @@ class MainActivity : ComponentActivity() {
                                         if (currentChat.email.equals(email, true)) currentChat.copy(
                                             messages = currentChat.messages.map { item ->
                                                 if (item.id == deleted.id && item.version == deleted.version)
-                                                    persistedFailure ?: item.copy(state = if (error == null) DeliveryState.SENT_TO_GMAIL else DeliveryState.FAILED)
+                                                    persistedFailure ?: item.copy(state = if (error == null) DeliveryState.SENT_TO_GMAIL else DeliveryState.FAILED, transport = if (error == null) "gmail" else item.transport)
                                                 else item
                                             }
                                         ) else currentChat
@@ -2855,6 +2856,13 @@ class MainActivity : ComponentActivity() {
                                         val dateTimeColor = Color.LightGray.copy(alpha = chatMetadataAlphaPercent / 100f)
                                         if (message.version > 1L) {
                                             Text("изменено   ", fontSize = chatMetadataFontSizeSp.sp, color = dateTimeColor, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
+                                        }
+                                        if (message.transport == "p2p" || message.transport == "gmail") {
+                                            Text(
+                                                message.transport.uppercase(Locale.ROOT) + "  ",
+                                                fontSize = chatMetadataFontSizeSp.sp,
+                                                color = dateTimeColor
+                                            )
                                         }
                                         Text(
                                             ChatAppearanceSettingsPolicy.formatTimestamp(
