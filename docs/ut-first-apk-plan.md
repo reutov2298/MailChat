@@ -256,3 +256,36 @@ CI на code SHA `81c337b0fd7365f3020cf3588becd2794a267b09`:
 - PR #39 остаётся Draft, не слит. `main`, production version/update metadata и release assets не менялись.
 
 **Следующий шаг по плану: раздел 5 из 7 — интеграция MC ↔ UT.**
+
+
+## 10. Раздел 5 из 7 — интеграция MC ↔ UT (реализация)
+
+**Текущая точка:** код интеграции добавлен в тестовую ветку; CI для актуального HEAD ожидает результата. Не считать раздел CI-завершённым до зелёных unit tests, signed APK build и package/signature verification.
+
+### Реализовано в коде
+- Добавлен `McUtApplicationCodec`: MC формирует отдельный application envelope на основе существующих canonical MC protocol-v3 fields и Ed25519 signature. UT получает только opaque bytes.
+- Envelope включает message ID, chat ID, sender/recipient, type, timestamp, sequence, version, sender public key, профильные поля и подпись.
+- Добавлена проверка pinned public key, recipient, sender node ID binding, protocol/schema, timestamp/limits и Ed25519 signature при входе.
+- Добавлены стабильные Transfer IDs из protocolMessageId + messageVersion + operation; разные версии одного сообщения получают разные transfer IDs.
+- `sendMessage()` использует `UtRuntime.submit(OutboundTransfer)` при включённом feature flag и закреплённой identity собеседника. При активной аутентифицированной P2P-сессии выбирается только `p2p.ip`; иначе — только `gmail`. Включение AUTO/REDUNDANT не производится.
+- При выключенном UT, отсутствии pinned key или недоступной factory остаётся прежний legacy sender. Ошибка после попытки durable UT submit не приводит к скрытой параллельной отправке через legacy канал.
+- Добавлен MC consumer `incomingTransfers()`: durable Inbox replay + live delivery; MC проверяет pinned identity и подпись, сохраняет через `McRepository.importUtMessage`, затем вызывает `markIncomingDelivered`.
+- `importUtMessage` сохраняет idempotency по protocolMessageId/version и обрабатывает text/edit/delete.
+- Входящий звук вызывается только для новой сохранённой текстовой записи.
+- Добавлен UI feature switch «Включить экспериментальный UT», default-off. Выключение останавливает runtime и отменяет collector jobs; durable Outbox/Inbox сохраняются.
+- Состояние завершённого UT transfer не маркирует сообщение как MC-delivered: `PEER_UT_RECEIVED` означает только durable transport Inbox на стороне peer. Отдельный MC_ACCEPTED ACK пока не реализован.
+
+### Безопасность и ограничения
+- Ed25519 даёт подлинность/целостность, но не конфиденциальность. Новая оболочка подписана, не зашифрована; текущая версия MC передаёт текст открыто. Не заявлять E2E encryption.
+- Gmail History importer остаётся единственным владельцем Gmail cursor/full-sync. После UT Inbox commit его Gmail IDs могут быть завершены; если MC application import временно не проходит, durable UT Inbox остаётся для replay.
+- Старые Gmail/P2P send paths не удалены и остаются rollback путём.
+- P2P signaling/handshake events пока остаются на прежнем Gmail пути; через UT направляется пользовательский chat payload.
+- Не выполнены live Gmail tests и двухфизическое устройство. CI не доказывает реальную доставку.
+
+### Новые тесты
+- Signed application envelope round-trip.
+- Payload tampering rejection.
+- Rejection of a key that differs from the pinned key.
+- Stable transfer ID across retry/local copies and distinct ID across message versions.
+
+**Следующий критерий:** дождаться зелёного CI на актуальном HEAD; затем аудит diff/логики и обновить PR #39. Раздел 6 — отдельная первая интеграционная APK и двухтелефонные испытания; APK не публиковать без отдельного согласования.
