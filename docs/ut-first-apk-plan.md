@@ -199,52 +199,6 @@ CI:
 Следующий этап по плану — **раздел 4 из 7: реальные Gmail и P2P adapters**. PR #39 остаётся Draft и не слит; main, production version/update metadata и release assets не менялись.
 
 
-## 9. Завершение раздела 4 — реальные Gmail и P2P adapters
-
-**Статус:** код адаптеров, application composition и мосты к существующим MC transport ingress готовы; unit/contract tests и CI успешны. Это не подтверждение реальной доставки между двумя телефонами.
-
-### Gmail adapter
-- GmailAdapter использует GmailTransportUtGateway и существующий GmailTransport.send, без отдельного Gmail API клиента, второго History cursor или второго full-sync worker.
-- Исходящий UT frame сериализуется UtFrameWireCodec и помещается в подписанный MC envelope типа ut_frame; message ID детерминирован от frameId.
-- Peer receipt передаётся подписанным MC envelope типа ut_receipt; ID детерминирован от sender/recipient/frameId/level, payload содержит createdAtMs, ingress проверяет timestamp и sequence envelope.
-- Входящие UT envelope перехватываются существующим MainActivity Gmail History pipeline после проверки MC подписи и сверки ключа с закреплённым peer key. Дополнительно проверяются senderNodeId, recipientNodeId, frameId/messageId и timestamp.
-- Фрагменты группируются по паре senderNodeId + transferId. Gmail History cursor не продвигается до полной durable Inbox commit и callback маркировки соответствующих Gmail IDs.
-- При feature flag OFF UT сообщения помещаются в отдельную durable deferred-ID очередь, а обычная Gmail History синхронизация может продолжаться. При включении Runtime очередь повторно читается.
-- Исходящие UT frames/receipts отмечаются обработанными, чтобы legacy MC History importer не показывал транспортные конверты как чат-сообщения.
-- MC label сохраняется, архивирование удаляет INBOX, но сохраняет SPAM. Удалённые/trashed IDs очищаются из deferred queue.
-
-### P2P adapter
-- IpP2pAdapter оборачивает существующие authenticated direct UDP sessions через McP2PDiagnosticsBridge; новый сокет, сервер или relay не добавляется.
-- Обнаружение перечисляет все активные authenticated sessions, поэтому один процесс может одновременно обслуживать несколько peer sessions.
-- UT frames и receipts идут через подписанный direct-data channel. Link-level ACK подтверждает приём кадра адаптером; отдельный PEER_UT_RECEIVED receipt отправляется только после durable Inbox commit.
-- Link message IDs детерминированы от frameId/receipt; ingress проверяет их соответствие внутреннему UT ID.
-- Безопасный payload limit — 24 KiB на UT frame, чтобы вложенные wire/base64/signature envelopes оставались в пределах существующего UDP datagram budget.
-- Handler регистрируется повторно идемпотентно при сканировании сессий; закрытие/повторное создание data channel с тем же session ID не оставляет адаптер без ingress handler.
-
-### Composition, identity и rollback
-- Gmail routes строятся только из закреплённых Ed25519 peer keys и хранятся в EncryptedUtEndpointDirectory; существующие контакты восстанавливаются при включении Runtime, новые маршруты регистрируются при pin/rotation ключа.
-- P2P endpoints динамически обнаруживаются из активных authenticated sessions.
-- UT Runtime остаётся opt-in и выключен по умолчанию. Kill switch останавливает runtime и отменяет уникальные WorkManager jobs; durable Outbox и deferred Gmail IDs сохраняются.
-- Legacy MC Gmail/P2P пути не удалены и остаются путём отката. Пользовательский outbound MC pipeline ещё не переключён на UtClient — это раздел 5.
-
-### Проверка
-- Кодовый SHA: 81c337b0fd7365f3020cf3588becd2794a267b09.
-- Push CI #1375: run ID 50381419552 — success.
-- PR CI #1376: run ID 50381431660 — success.
-- В обоих workflow прошли unit tests, signed APK build и package/signature verification. Шаги updater manifest/release publishing пропущены; APK не публиковалась.
-- Покрыты Gmail adapter: send/receive, receipts, duplicate/reordered fragments, durable history handoff, mailbox callback failures, sender/transfer collision isolation.
-- Покрыты P2P adapter: multi-session discovery, send/receive, receipts, link ID binding, UDP payload budget, handler recovery и lifecycle.
-
-### Ограничения, передаваемые в раздел 5/6
-- Реальные Gmail API аккаунты и два физических устройства не использовались в этом CI; сетевой P2P между разными сетями не подтверждён.
-- Gmail receive bridge работает в существующем foreground History ingestion path. Background notification worker не создаёт второй full-sync path и не ACK-ает UT mail сам по себе; доставка Gmail ingress ожидает существующий MC History цикл.
-- UT переносит opaque bytes и не добавляет шифрование. Подпись MC envelope/подпись P2P frame не равна шифрованию. MC обязан сформировать защищённый payload до UtClient в разделе 5.
-- Входящий payload пока сохраняется в UT Inbox; его прикладная расшифровка/проверка и показ в чате появятся после MC integration.
-- Неполная сборка фрагментов остаётся in-memory согласно ограничению раздела 2; sender повторяет transfer после process death.
-
-**Следующий этап:** раздел 5 — подключить MC к UtClient, передавать только защищённый opaque payload и возвращать принятые передачи в существующий MC ingestion pipeline. Не удалять legacy пути до регрессии.
-
-
 ## 9. Раздел 4 из 7 — Gmail и прямой P2P adapters завершён
 
 **Статус:** реализовано и проверено CI. Кодовый SHA: `81c337b0fd7365f3020cf3588becd2794a267b09`.
