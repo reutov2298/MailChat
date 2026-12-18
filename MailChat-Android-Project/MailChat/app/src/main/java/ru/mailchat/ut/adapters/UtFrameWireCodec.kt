@@ -1,6 +1,6 @@
 package ru.mailchat.ut.adapters
 
-import org.json.JSONObject
+import com.google.gson.Gson
 import ru.mailchat.ut.api.TransferId
 import ru.mailchat.ut.api.UtFrame
 import java.util.Base64
@@ -10,43 +10,60 @@ object UtFrameWireCodec {
     private const val VERSION = 1
     private const val MAX_ENCODED_BYTES = 12 * 1024 * 1024
     private const val MAX_NODE_ID = 256
+    private val gson = Gson()
+
+    private data class WireFrame(
+        val version: Int? = null,
+        val protocolVersion: Int? = null,
+        val transferId: String? = null,
+        val frameId: String? = null,
+        val senderNodeId: String? = null,
+        val recipientNodeId: String? = null,
+        val createdAtMs: Long? = null,
+        val expiresAtMs: Long? = null,
+        val chunkIndex: Int? = null,
+        val chunkCount: Int? = null,
+        val payload: String? = null
+    )
 
     fun encode(frame: UtFrame): ByteArray {
         validate(frame)
-        val json = JSONObject()
-            .put("version", VERSION)
-            .put("protocolVersion", frame.protocolVersion)
-            .put("transferId", frame.transferId.value)
-            .put("frameId", frame.frameId)
-            .put("senderNodeId", frame.senderNodeId)
-            .put("recipientNodeId", frame.recipientNodeId)
-            .put("createdAtMs", frame.createdAtMs)
-            .put("expiresAtMs", frame.expiresAtMs)
-            .put("chunkIndex", frame.chunkIndex)
-            .put("chunkCount", frame.chunkCount)
-            .put("payload", Base64.getEncoder().encodeToString(frame.payload))
-        return json.toString().toByteArray(Charsets.UTF_8).also {
+        val wire = WireFrame(
+            version = VERSION,
+            protocolVersion = frame.protocolVersion,
+            transferId = frame.transferId.value,
+            frameId = frame.frameId,
+            senderNodeId = frame.senderNodeId,
+            recipientNodeId = frame.recipientNodeId,
+            createdAtMs = frame.createdAtMs,
+            expiresAtMs = frame.expiresAtMs,
+            chunkIndex = frame.chunkIndex,
+            chunkCount = frame.chunkCount,
+            payload = Base64.getEncoder().encodeToString(frame.payload)
+        )
+        return gson.toJson(wire).toByteArray(Charsets.UTF_8).also {
             require(it.size <= MAX_ENCODED_BYTES) { "UT frame wire envelope exceeds maximum size" }
         }
     }
 
     fun decode(bytes: ByteArray): UtFrame {
         require(bytes.isNotEmpty() && bytes.size <= MAX_ENCODED_BYTES) { "Invalid UT frame envelope size" }
-        val json = JSONObject(String(bytes, Charsets.UTF_8))
-        require(json.optInt("version", -1) == VERSION) { "Unsupported UT frame envelope version" }
-        val payloadEncoded = json.getString("payload")
-        require(payloadEncoded.length <= MAX_ENCODED_BYTES * 2) { "UT payload encoding exceeds limit" }
+        val wire = gson.fromJson(String(bytes, Charsets.UTF_8), WireFrame::class.java)
+            ?: throw IllegalArgumentException("UT frame envelope is empty")
+        require(wire.version == VERSION) { "Unsupported UT frame envelope version" }
+        val payloadEncoded = requireNotNull(wire.payload)
+        require(payloadEncoded.length <= MAX_ENCODED_BYTES) { "UT payload encoding exceeds limit" }
         val payload = Base64.getDecoder().decode(payloadEncoded)
         val frame = UtFrame(
-            protocolVersion = json.getInt("protocolVersion"),
-            transferId = TransferId(json.getString("transferId")),
-            frameId = json.getString("frameId"),
-            senderNodeId = json.getString("senderNodeId"),
-            recipientNodeId = json.getString("recipientNodeId"),
-            createdAtMs = json.getLong("createdAtMs"),
-            expiresAtMs = json.getLong("expiresAtMs"),
-            chunkIndex = json.getInt("chunkIndex"),
-            chunkCount = json.getInt("chunkCount"),
+            protocolVersion = requireNotNull(wire.protocolVersion),
+            transferId = TransferId(requireNotNull(wire.transferId)),
+            frameId = requireNotNull(wire.frameId),
+            senderNodeId = requireNotNull(wire.senderNodeId),
+            recipientNodeId = requireNotNull(wire.recipientNodeId),
+            createdAtMs = requireNotNull(wire.createdAtMs),
+            expiresAtMs = requireNotNull(wire.expiresAtMs),
+            chunkIndex = requireNotNull(wire.chunkIndex),
+            chunkCount = requireNotNull(wire.chunkCount),
             payload = payload
         )
         validate(frame)
