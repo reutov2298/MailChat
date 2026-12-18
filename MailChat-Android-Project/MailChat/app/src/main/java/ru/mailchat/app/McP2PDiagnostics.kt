@@ -840,7 +840,11 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         val lastRttMs: Long?,
         val averageRttMs: Long?,
         val packetLossPercent: Int,
-        val connected: Boolean
+        val connected: Boolean,
+        val bytesSent: Long,
+        val bytesReceived: Long,
+        val sendBytesPerSecond: Long,
+        val receiveBytesPerSecond: Long
     )
 
     private suspend fun udpExchangeOnce(
@@ -887,12 +891,19 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         var received = 0
         var lost = 0
         var wasConnected = true
+        var bytesSent = 0L
+        var bytesReceived = 0L
+        var lastSampleBytesSent = 0L
+        var lastSampleBytesReceived = 0L
+        var lastSampleAt = startedAt
         emit(sessionId, "P2P_STABILITY_TEST_STARTED", role, installationId, method,
             socket.localSocketAddress?.toString(), target.toString(), result = "started",
             extras = JSONObject().put("durationMs", durationMs).put("intervalMs", 5_000))
         while (scope.isActive && (System.nanoTime() - startedAt) / 1_000_000L < durationMs) {
             val payload = challenge(sessionId)
+            val payloadBytes = payload.toByteArray(Charsets.UTF_8).size.toLong()
             sent++
+            bytesSent += payloadBytes
             val reply = try {
                 udpExchangeOnce(socket, target, payload, 2_500L)
             } catch (e: CancellationException) {
@@ -902,6 +913,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             }
             if (reply != null) {
                 received++
+                bytesReceived += payloadBytes
                 rtts += reply.second
                 if (!wasConnected) {
                     emit(sessionId, "P2P_CONNECTION_RECOVERED", role, installationId, method,
@@ -917,11 +929,17 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 wasConnected = false
             }
             val elapsed = (System.nanoTime() - startedAt) / 1_000_000L
+            val sampleWindowNs = (System.nanoTime() - lastSampleAt).coerceAtLeast(1L)
+            val sendRate = ((bytesSent - lastSampleBytesSent) * 1_000_000_000L / sampleWindowNs).coerceAtLeast(0L)
+            val receiveRate = ((bytesReceived - lastSampleBytesReceived) * 1_000_000_000L / sampleWindowNs).coerceAtLeast(0L)
+            lastSampleAt = System.nanoTime()
+            lastSampleBytesSent = bytesSent
+            lastSampleBytesReceived = bytesReceived
             val sample = StabilitySnapshot(
                 elapsed, sent, received, lost, rtts.lastOrNull(),
                 if (rtts.isEmpty()) null else rtts.average().toLong(),
                 if (sent == 0) 0 else (lost * 100.0 / sent).toInt(),
-                wasConnected
+                wasConnected, bytesSent, bytesReceived, sendRate, receiveRate
             )
             onSample(sample)
             delay(5_000L)
@@ -929,14 +947,16 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         val final = StabilitySnapshot(
             (System.nanoTime() - startedAt) / 1_000_000L, sent, received, lost, rtts.lastOrNull(),
             if (rtts.isEmpty()) null else rtts.average().toLong(),
-            if (sent == 0) 0 else (lost * 100.0 / sent).toInt(), wasConnected
+            if (sent == 0) 0 else (lost * 100.0 / sent).toInt(), wasConnected,
+            bytesSent, bytesReceived, 0L, 0L
         )
         emit(sessionId, "P2P_STABILITY_TEST_RESULT", role, installationId, method,
             socket.localSocketAddress?.toString(), target.toString(), final.averageRttMs,
             if (final.packetLossPercent == 0) "stable" else "completed_with_loss",
             extras = JSONObject().put("durationMs", final.elapsedMs).put("packetsSent", sent)
                 .put("packetsReceived", received).put("lostPackets", lost)
-                .put("packetLossPercent", final.packetLossPercent))
+                .put("packetLossPercent", final.packetLossPercent)
+                .put("diagnosticBytesSent", bytesSent).put("diagnosticBytesReceived", bytesReceived))
         final
     }
 

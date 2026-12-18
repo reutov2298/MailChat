@@ -150,3 +150,14 @@ After a verified UDP path is selected, both foreground peers send direct echo ch
 The composer P2P action opens a live monitor panel in the conversation. Both sides see session phase, elapsed session timer, selected transport, RTT, packet counters, loss count, and a concise stage description. The receiver panel is bound to the same sessionId and peer. Monitor state is stored in McP2PSessionStore so it can be restored after the Activity is recreated. The adjacent network-report action remains separate and does not trigger a P2P test.
 
 The monitor is driven by actual protocol transitions and measured samples; it does not display fabricated percentages or simulated progress. A direct diagnostic echo test is still not the production encrypted chat-data channel. No TURN, relay, or server-side message-content forwarding is introduced.
+
+
+## MC 1.1.60 / build 93 — управление диагностической P2P-сессией
+
+- P2P listener и монитор переведены на процессный runtime, не привязанный к экземпляру Activity. Это защищает от отмены при пересоздании экрана; завершение Android-процесса завершает сессию. Foreground service не добавлялся.
+- Повторное нажатие активной P2P-иконки отправляет подписанное событие `p2p_disconnect`, закрывает локальные listener-сокеты и останавливает монитор. Получатель проверяет отправителя и sessionId, затем завершает свою локальную сессию.
+- Иконка `LinkOff` означает отсутствие активного диагностического пути; `Link` и зелёный цвет — путь подтверждён, локальный UDP listener оставлен открытым; во время установки используется синий индикатор.
+- Удалена кнопка вставки сетевого отчёта из composer.
+- Монитор считает байты фактического содержимого диагностических UDP challenge/echo-пакетов и рассчитывает скорость по окну между измерениями. Эти значения не являются объёмом пользовательских сообщений или производительностью production chat-data канала.
+- Отмена мониторинга логируется как `P2P_STABILITY_MONITOR_CANCELLED`, отдельно от `P2P_STABILITY_MONITOR_FAILED`.
+- Ограничение: runtime переживает Activity recreation и уход Activity в фон, пока Android сохраняет процесс. После уничтожения процесса активный сокет автоматически не восстанавливается.

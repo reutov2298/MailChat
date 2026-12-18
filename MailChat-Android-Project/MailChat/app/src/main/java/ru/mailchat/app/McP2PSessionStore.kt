@@ -29,7 +29,11 @@ class McP2PSessionStore(context: Context) {
         rttMs: Long? = null,
         packetsSent: Int = 0,
         packetsReceived: Int = 0,
-        lostPackets: Int = 0
+        lostPackets: Int = 0,
+        bytesSent: Long = 0L,
+        bytesReceived: Long = 0L,
+        sendBytesPerSecond: Long = 0L,
+        receiveBytesPerSecond: Long = 0L
     ) = synchronized(LOCK) {
         val state = JSONObject()
             .put("sessionId", sessionId)
@@ -43,6 +47,10 @@ class McP2PSessionStore(context: Context) {
             .put("packetsSent", packetsSent)
             .put("packetsReceived", packetsReceived)
             .put("lostPackets", lostPackets)
+            .put("bytesSent", bytesSent.coerceAtLeast(0L))
+            .put("bytesReceived", bytesReceived.coerceAtLeast(0L))
+            .put("sendBytesPerSecond", sendBytesPerSecond.coerceAtLeast(0L))
+            .put("receiveBytesPerSecond", receiveBytesPerSecond.coerceAtLeast(0L))
             .put("updatedAt", System.currentTimeMillis())
         check(prefs.edit().putString(MONITOR_STATE_KEY, state.toString()).commit()) {
             "Не удалось сохранить состояние P2P-монитора"
