@@ -221,10 +221,12 @@ class GmailAdapter(
         // Runtime calls sendReceipt only after durable Inbox persistence. Archive
         // the original Gmail object at this point, never before that commit.
         val store = stateStore
+        val activeLabel = labelId ?: gmailCall { token -> io { gateway.ensureUtLabel(token) } }
+            .also { labelId = it }
         val pendingIds = store?.pendingMessages()?.filterValues { it == frameId }?.keys.orEmpty()
         pendingIds.forEach { messageId ->
             try {
-                gmailCall { token -> io { gateway.labelIncoming(token, messageId, labelId ?: return@io Unit) } }
+                gmailCall { token -> io { gateway.labelIncoming(token, messageId, activeLabel) } }
                 store?.removePendingMessage(messageId)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -370,6 +372,10 @@ class GmailAdapter(
             else -> TransportError(TransportErrorCode.INTERNAL, "Gmail API request failed")
         }
         is IOException -> TransportError(TransportErrorCode.TEMPORARY, "Gmail network request failed")
+        is IllegalStateException -> if (error.message?.contains("account", true) == true ||
+            error.message?.contains("authorization", true) == true
+        ) TransportError(TransportErrorCode.AUTH_REQUIRED, "Google account authorization required")
+        else TransportError(TransportErrorCode.INTERNAL, "Gmail adapter operation failed")
         else -> TransportError(TransportErrorCode.INTERNAL, "Gmail adapter operation failed")
     }
 
