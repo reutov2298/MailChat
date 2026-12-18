@@ -58,7 +58,10 @@ class UtRuntimeTest {
         val endpoint: AdapterEndpoint
     )
 
-    private fun fixture(authenticated: Boolean = true): Fixture {
+    private fun fixture(
+        authenticated: Boolean = true,
+        dispatchScheduler: UtDispatchScheduler = NoOpUtDispatchScheduler
+    ): Fixture {
         val root = temporaryFolder.newFolder()
         val outbox = FileUtOutboxStore(java.io.File(root, "outbox"))
         val inbox = FileUtInboxStore(java.io.File(root, "inbox"))
@@ -74,7 +77,8 @@ class UtRuntimeTest {
         val processor = UtInboundProcessor("node-local-0001", FrameReassembler(), inbox, dedup, clock = { now })
         val runtime = UtRuntime(
             client, coordinator, registry, inbox, processor,
-            UtInboundAuthenticator { _, _, _ -> authenticated }
+            UtInboundAuthenticator { _, _, _ -> authenticated },
+            dispatchScheduler
         )
         return Fixture(
             runtime, adapter, inbox,
@@ -139,4 +143,48 @@ class UtRuntimeTest {
         assertEquals(0, f.inbox.countPending())
         assertTrue(f.adapter.receipts.isEmpty())
     }
+
+    private class RecordingDispatchScheduler : UtDispatchScheduler {
+        val scheduled = mutableListOf<Pair<TransferId, Long>>()
+        override fun enqueue(transferId: TransferId, delayMs: Long, replaceExisting: Boolean) {
+            scheduled += transferId to delayMs
+        }
+    }
+
+    @Test fun submitSchedulesDurableBackgroundDispatch() = runBlocking {
+        val scheduler = RecordingDispatchScheduler()
+        val f = fixture(dispatchScheduler = scheduler)
+        val transfer = OutboundTransfer(
+            transferId = TransferId("runtime-schedule-01"),
+            recipientNodeId = "node-peer-0001",
+            payload = byteArrayOf(1, 2, 3),
+            createdAtMs = now,
+            expiresAtMs = now + 60_000L
+        )
+
+        assertEquals(transfer.transferId, f.runtime.submit(transfer))
+        assertEquals(listOf(transfer.transferId to 0L), scheduler.scheduled)
+    }
+
+    @Test fun startupRecoverySchedulesRetryDeadlineFromDurableOutbox() = runBlocking {
+        val scheduler = RecordingDispatchScheduler()
+        val f = fixture(dispatchScheduler = scheduler)
+        val transfer = OutboundTransfer(
+            transferId = TransferId("runtime-recovery-01"),
+            recipientNodeId = "node-peer-0001",
+            payload = byteArrayOf(4, 5, 6),
+            createdAtMs = now,
+            expiresAtMs = now + 60_000L
+        )
+        f.runtime.submit(transfer)
+        f.runtime.start(AdapterContext(android.content.ContextWrapper(null)))
+        try {
+            assertEquals(2, scheduler.scheduled.size)
+            assertEquals(transfer.transferId, scheduler.scheduled.last().first)
+            assertTrue(scheduler.scheduled.last().second > 0L)
+        } finally {
+            f.runtime.stop()
+        }
+    }
+
 }
