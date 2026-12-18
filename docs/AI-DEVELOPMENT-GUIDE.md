@@ -82,7 +82,7 @@
 - файловые операции и adapter I/O на `Dispatchers.IO`;
 - тесты foundation, route selection, ACK timeout, late receipt и crash recovery.
 
-Базовый CI run 962 на коммите `14acc8d641458e312ab4af767e0f1053ac2fbd65` прошёл тесты, APK build и проверку постоянной подписи. Более поздние изменения ACK failover / DISPATCHING recovery / IO ещё требуют отдельного нового CI-прогона.
+CI run 1004 на коммите `bda846107f5338f1dde3156ae949dcb4094b9825` успешно прошёл `testDebugUnitTest`, `assembleDebug` и проверку постоянной подписи. Эти результаты относятся к коду данной контрольной точки; межустройственные испытания ещё не выполнялись.
 
 На текущем этапе Gmail/P2P адаптеры ещё не подключены, MC не переключён на UtClient, payload fragmentation и incoming Inbox/dedup не готовы, EndpointDirectory пока in-memory, сборщик route metrics не подключён, автоматическое расписание WorkManager не настроено. Текущие пользовательские отправки по-прежнему используют legacy пути.
 
