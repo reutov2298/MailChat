@@ -178,6 +178,7 @@ class GmailAdapter(
     override suspend fun send(endpoint: AdapterEndpoint, frame: UtFrame): AdapterSendResult {
         if (endpoint.adapterId != ADAPTER_ID ||
             endpoint.endpointId != frame.recipientNodeId ||
+            peerIdentityResolver.nodeIdForAddress(endpoint.opaqueAddress) != frame.recipientNodeId ||
             frame.senderNodeId != localNodeId
         ) return AdapterSendResult.Rejected(TransportError(TransportErrorCode.SECURITY_REJECTED, "Gmail endpoint/frame mismatch"))
         if (frame.payload.size > MAX_FRAME_BYTES) {
@@ -201,7 +202,9 @@ class GmailAdapter(
         frameId: String,
         level: AdapterAcknowledgementLevel
     ): Boolean {
-        if (endpoint.adapterId != ADAPTER_ID || level != AdapterAcknowledgementLevel.PEER_UT_RECEIVED) return false
+        if (endpoint.adapterId != ADAPTER_ID || level != AdapterAcknowledgementLevel.PEER_UT_RECEIVED ||
+            peerIdentityResolver.nodeIdForAddress(endpoint.opaqueAddress) != endpoint.endpointId
+        ) return false
         var sent = false
         try {
             val id = gmailCall { token ->
