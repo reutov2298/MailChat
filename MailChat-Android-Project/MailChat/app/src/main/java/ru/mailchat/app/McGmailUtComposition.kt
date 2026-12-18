@@ -29,9 +29,11 @@ class McGmailUtMessageLifecycle(
     override suspend fun onPersisted(accessToken: String, gmailMessageIds: List<String>) {
         val ids = gmailMessageIds.distinct().filter(String::isNotBlank)
         if (ids.isEmpty()) return
-        val labelId = transport.ensureMcLabel(accessToken)
+        var labelId = transport.ensureMcLabel(accessToken)
+        repository.setMcLabelId(labelId)
         ids.forEach { id ->
-            transport.labelIncoming(accessToken, id, labelId)
+            labelId = transport.labelIncoming(accessToken, id, labelId)
+            repository.setMcLabelId(labelId)
             repository.markProcessed(id)
             repository.removePendingHistoryIds(listOf(id))
         }
