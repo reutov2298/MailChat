@@ -877,7 +877,7 @@ class MainActivity : ComponentActivity() {
                 if (p2pUiSessionId == sessionId) {
                     p2pUiStage = "connected"
                     p2pUiStatus = "Пятиминутная проверка завершена. Потери: " +
-                        stability.packetLossPercent + "%. Диагностический UDP listener оставлен активным; пользовательские сообщения через него пока не передаются."
+                        stability.packetLossPercent + "%. UDP listener оставлен активным."
                     persistP2PUiState()
                 }
             } catch (e: CancellationException) {
@@ -1935,10 +1935,6 @@ class MainActivity : ComponentActivity() {
                             p2pPacketsSent = p2pUiPacketsSent,
                             p2pPacketsReceived = p2pUiPacketsReceived,
                             p2pLostPackets = p2pUiLostPackets,
-                            p2pBytesSent = p2pUiBytesSent,
-                            p2pBytesReceived = p2pUiBytesReceived,
-                            p2pSendBytesPerSecond = p2pUiSendBytesPerSecond,
-                            p2pReceiveBytesPerSecond = p2pUiReceiveBytesPerSecond,
                             onStartP2P = { startP2PTest(it) },
                             onSend = { body, editing ->
                                 val outgoing = if (editing == null) {
@@ -2576,11 +2572,11 @@ class MainActivity : ComponentActivity() {
         sendBytesPerSecond: Long, receiveBytesPerSecond: Long, modifier: Modifier = Modifier
     ) {
         val active = stage in setOf("preparing", "waiting_peer", "request_received", "responding", "probing", "stability")
-        val connected = stage in setOf("stability", "connected")
+        val connected = stage == "connected"
         val failed = stage == "failed"
         val accent = if (connected) Color(0xFF35C98A) else if (failed) Color(0xFFFF7272) else Color(0xFF65A9F5)
         val now by produceState(System.currentTimeMillis(), sessionId, stage) {
-            while (stage !in setOf("failed", "disconnected")) { value = System.currentTimeMillis(); delay(1_000L) }
+            while (stage != "failed") { value = System.currentTimeMillis(); delay(1_000L) }
         }
         val seconds = ((now - startedAt).coerceAtLeast(0L) / 1000L)
         val timer = "%02d:%02d:%02d".format(Locale.US, seconds / 3600, (seconds / 60) % 60, seconds % 60)
@@ -2606,7 +2602,7 @@ class MainActivity : ComponentActivity() {
                     }
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("P2P · ДИАГНОСТИЧЕСКИЙ КАНАЛ", color = Color(0xFFB9CDDE), fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                        Text("P2P · ПРЯМОЕ СОЕДИНЕНИЕ", color = Color(0xFFB9CDDE), fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
                         Text(label, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     }
                     Surface(color = accent.copy(alpha = 0.16f), shape = RoundedCornerShape(20.dp)) {
@@ -2683,10 +2679,6 @@ class MainActivity : ComponentActivity() {
         p2pPacketsSent: Int,
         p2pPacketsReceived: Int,
         p2pLostPackets: Int,
-        p2pBytesSent: Long,
-        p2pBytesReceived: Long,
-        p2pSendBytesPerSecond: Long,
-        p2pReceiveBytesPerSecond: Long,
         onStartP2P: (String) -> Unit,
         onSend: (String, McMessage?) -> Unit,
         onDeleteMessage: (McMessage) -> Unit
