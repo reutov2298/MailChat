@@ -45,4 +45,20 @@ class McApplication : Application(), UtRuntimeProvider {
         activeRuntime.start(AdapterContext(applicationContext))
         return activeRuntime
     }
+
+    /** Runtime kill switch. Outbox files remain durable and are recovered on re-enable. */
+    suspend fun setUtRuntimeEnabled(enabled: Boolean): Boolean {
+        if (!McUtFeatureFlags.setRuntimeEnabled(applicationContext, enabled)) return false
+        if (enabled) {
+            val activeRuntime = ensureUtRuntimeStarted() ?: return false
+            WorkManagerUtDispatchScheduler.enqueueRecovery(applicationContext)
+            return activeRuntime.isRunning()
+        }
+        WorkManagerUtDispatchScheduler.cancelPending(applicationContext)
+        val previous = synchronized(this) {
+            runtime.also { runtime = null }
+        }
+        previous?.stop()
+        return true
+    }
 }
