@@ -150,7 +150,7 @@ class GmailAdapter(
                 events.emit(AdapterEvent.Diagnostic("gmail_message_finalize_failed", mapOf("error" to error.javaClass.simpleName)))
             }
         }
-        persistenceWaiters.remove(frameId)?.complete(finalized)
+        persistenceWaiters[frameId]?.complete(finalized)
 
         return try {
             val id = gateway.sendReceipt(
