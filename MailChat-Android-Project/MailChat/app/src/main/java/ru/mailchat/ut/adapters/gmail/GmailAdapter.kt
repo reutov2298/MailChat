@@ -229,7 +229,7 @@ class GmailAdapter(
     ): Boolean {
         if (endpoint.adapterId != ADAPTER_ID || endpoint.endpointId != senderNodeId ||
             recipientNodeId != localNodeId || !frameId.matches(FRAME_ID_PATTERN) ||
-            level == AdapterAcknowledgementLevel.NONE ||
+            level != AdapterAcknowledgementLevel.PEER_UT_RECEIVED ||
             peerIdentityResolver.nodeIdForAddress(endpoint.opaqueAddress) != senderNodeId
         ) return false
         events.emit(AdapterEvent.ReceiptObserved(frameId, level))
