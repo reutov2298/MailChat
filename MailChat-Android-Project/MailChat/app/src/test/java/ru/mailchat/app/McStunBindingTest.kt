@@ -49,7 +49,7 @@ class McStunBindingTest {
         assertNull(McStunBinding.parseBindingSuccess(good, 0, good.size - 1, tx))
         val badType = good.copyOf().also { it[1] = 0x02 }
         assertNull(McStunBinding.parseBindingSuccess(badType, 0, badType.size, tx))
-        val badLength = good.copyOf().also { it[3] = 12 }
+        val badLength = good.copyOf().also { it[3] = 16 }
         assertNull(McStunBinding.parseBindingSuccess(badLength, 0, badLength.size, tx))
     }
 
@@ -62,8 +62,8 @@ class McStunBindingTest {
         val encoded = expected.copyOf()
         for (i in encoded.indices) encoded[i] = (encoded[i].toInt() xor (mask[i].toInt() and 0xff)).toByte()
         val port = 62000
-        val packet = ByteBuffer.allocate(40).order(ByteOrder.BIG_ENDIAN)
-            .putShort(0x0101.toShort()).putShort(20).putInt(0x2112A442).put(tx)
+        val packet = ByteBuffer.allocate(44).order(ByteOrder.BIG_ENDIAN)
+            .putShort(0x0101.toShort()).putShort(24).putInt(0x2112A442).put(tx)
             .putShort(0x0020).putShort(20).put(0).put(2)
             .putShort((port xor 0x2112).toShort()).put(encoded).array()
         val mapping = McStunBinding.parseBindingSuccess(packet, 0, packet.size, tx)
@@ -80,8 +80,8 @@ class McStunBindingTest {
             for (i in encoded.indices) encoded[i] =
                 (encoded[i].toInt() xor (mask[i].toInt() and 0xff)).toByte()
         }
-        return ByteBuffer.allocate(28).order(ByteOrder.BIG_ENDIAN)
-            .putShort(0x0101.toShort()).putShort(8).putInt(0x2112A442).put(tx)
+        return ByteBuffer.allocate(32).order(ByteOrder.BIG_ENDIAN)
+            .putShort(0x0101.toShort()).putShort(12).putInt(0x2112A442).put(tx)
             .putShort((if (xor) 0x0020 else 0x0001).toShort()).putShort(8)
             .put(0).put(1).putShort(encodedPort.toShort()).put(encoded).array()
     }
