@@ -43,6 +43,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Conservative filtering for addresses advertised to a remote peer.
@@ -201,12 +202,134 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     private val listenerMutex = Mutex()
     private val udpWaiters = ConcurrentHashMap<String, CompletableDeferred<SocketAddress>>()
     private val stunWaiters = ConcurrentHashMap<String, StunWaiter>()
+    private data class DirectDataChannel(
+        val sessionId: String,
+        val ownEmail: String,
+        val peerEmail: String,
+        val chatId: String,
+        val peerPublicKey: String,
+        val peerEndpoint: InetSocketAddress,
+        val identity: java.security.KeyPair,
+        val onVerifiedFrame: suspend (McP2PFrameCodec.VerifiedFrame) -> Boolean
+    )
+    @Volatile private var directDataChannel: DirectDataChannel? = null
+    private val dataSequence = AtomicLong(0L)
+    private val dataFrameMagic = byteArrayOf(0x4d, 0x43, 0x46, 0x31) // MCF1
+
     @Volatile private var candidates: Candidates? = null
     @Volatile private var candidateFingerprint: String? = null
     @Volatile private var activeNetwork: Network? = null
     @Volatile private var lastLocalSocketReport: String = "P2P listener не запущен"
 
     fun localSocketReport(): String = lastLocalSocketReport
+
+    /**
+     * Enables signed application frames on the already-bound diagnostic UDP listener.
+     * The peer key must come from the authenticated MC identity/signalling path;
+     * this method intentionally does not learn or trust keys from UDP packets.
+     */
+    fun configureDirectDataChannel(
+        sessionId: String,
+        ownEmail: String,
+        peerEmail: String,
+        chatId: String,
+        peerPublicKey: String,
+        peerEndpoint: InetSocketAddress,
+        identity: java.security.KeyPair,
+        onVerifiedFrame: suspend (McP2PFrameCodec.VerifiedFrame) -> Boolean
+    ) {
+        require(sessionId.length in 16..64)
+        require(peerEndpoint.port in 1..65535 && !peerEndpoint.address.isAnyLocalAddress)
+        require(peerPublicKey.isNotBlank())
+        directDataChannel = DirectDataChannel(
+            sessionId, ownEmail.trim().lowercase(Locale.ROOT),
+            peerEmail.trim().lowercase(Locale.ROOT), chatId.trim().lowercase(Locale.ROOT),
+            peerPublicKey, peerEndpoint, identity, onVerifiedFrame
+        )
+        dataSequence.set(0L)
+        trace("P2P_DATA_CHANNEL_CONFIGURED session=$sessionId peer=$peerEmail endpoint=$peerEndpoint")
+    }
+
+    fun clearDirectDataChannel(sessionId: String): Boolean {
+        val current = directDataChannel ?: return false
+        if (current.sessionId != sessionId) return false
+        directDataChannel = null
+        trace("P2P_DATA_CHANNEL_CLOSED session=$sessionId")
+        return true
+    }
+
+    /** Sends one signed frame over the same bound UDP socket used for direct reachability. */
+    suspend fun sendDirectDataFrame(
+        kind: String,
+        messageId: String,
+        payload: ByteArray
+    ): Boolean = withContext(Dispatchers.IO) {
+        val channel = directDataChannel ?: return@withContext false
+        val socket = udpSocketFor(channel.peerEndpoint.address) ?: return@withContext false
+        val frame = McP2PFrameCodec.Frame(
+            kind = kind,
+            sessionId = channel.sessionId,
+            messageId = messageId,
+            chatId = channel.chatId,
+            sender = channel.ownEmail,
+            recipient = channel.peerEmail,
+            sequence = dataSequence.incrementAndGet(),
+            timestampMs = System.currentTimeMillis(),
+            payload = payload
+        )
+        val encoded = McP2PFrameCodec.encode(frame, channel.identity)
+        val packetBytes = dataFrameMagic + encoded
+        socket.send(DatagramPacket(packetBytes, packetBytes.size, channel.peerEndpoint))
+        trace("P2P_DATA_FRAME_SENT kind=$kind messageId=$messageId bytes=${packetBytes.size} endpoint=${channel.peerEndpoint}")
+        true
+    }
+
+    private fun handleDirectDataPacket(server: DatagramSocket, packet: DatagramPacket) {
+        val channel = directDataChannel ?: return
+        if (packet.length <= dataFrameMagic.size ||
+            !packet.data.copyOfRange(packet.offset, packet.offset + dataFrameMagic.size).contentEquals(dataFrameMagic)
+        ) return
+        val source = packet.socketAddress as? InetSocketAddress ?: return
+        if (source.address != channel.peerEndpoint.address || source.port != channel.peerEndpoint.port) {
+            trace("P2P_DATA_FRAME_REJECTED reason=unexpected_endpoint source=$source")
+            return
+        }
+        val payload = packet.data.copyOfRange(packet.offset + dataFrameMagic.size, packet.offset + packet.length)
+        scope.launch {
+            try {
+                val verified = McP2PFrameCodec.verify(
+                    payload, channel.sessionId, channel.peerEmail, channel.ownEmail, channel.peerPublicKey
+                )
+                val frame = verified.frame
+                if (frame.chatId != channel.chatId) {
+                    trace("P2P_DATA_FRAME_REJECTED reason=chat_mismatch messageId=${frame.messageId}")
+                    return@launch
+                }
+                val accepted = channel.onVerifiedFrame(verified)
+                trace("P2P_DATA_FRAME_RECEIVED kind=${frame.kind} messageId=${frame.messageId} accepted=$accepted bytes=${packet.length}")
+                // ACK only after the common application callback confirms durable acceptance.
+                if (accepted && frame.kind != "ack") {
+                    val ack = McP2PFrameCodec.Frame(
+                        kind = "ack", sessionId = channel.sessionId,
+                        messageId = frame.messageId, chatId = channel.chatId,
+                        sender = channel.ownEmail, recipient = channel.peerEmail,
+                        sequence = dataSequence.incrementAndGet(),
+                        timestampMs = System.currentTimeMillis(),
+                        payload = frame.messageId.toByteArray(Charsets.UTF_8)
+                    )
+                    val encoded = McP2PFrameCodec.encode(ack, channel.identity)
+                    val bytes = dataFrameMagic + encoded
+                    if (!server.isClosed) {
+                        server.send(DatagramPacket(bytes, bytes.size, channel.peerEndpoint))
+                        trace("P2P_DATA_ACK_SENT messageId=${frame.messageId}")
+                    }
+                }
+            } catch (e: Exception) {
+                trace("P2P_DATA_FRAME_REJECTED reason=${e.javaClass.simpleName}")
+            }
+        }
+    }
+
 
     /**
      * Opens listeners on the active Android network and gathers STUN mappings
@@ -462,6 +585,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     }
                     continue
                 }
+
+                handleDirectDataPacket(server, packet)
 
                 val value = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
                 if (value.startsWith("MC-P2P|") || value.startsWith("MC-P2P-DATA|")) {
