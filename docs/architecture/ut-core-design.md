@@ -303,3 +303,33 @@ UT и адаптеры считаются недоверенными к соде
 - Все адаптеры могут отключаться отдельно.
 - Нет регрессий в существующих Gmail sync, P2P reachability/session и обработке входящих сообщений.
 - Конфиденциальность payload заявляется только после отдельного криптографического аудита.
+
+
+## 17. Фактический статус реализации в feature/ut-core-v1-foundation
+
+Код этой итерации находится в Android application module по пакетам `ru.mailchat.ut.api` и `ru.mailchat.ut.core`.
+
+### Уже добавлено в код
+- `UtModels.kt`: TransferId, OutboundTransfer, IncomingTransfer, StoredTransfer, TransferState, TransferEvent, TransportError и лимиты.
+- `UtClient.kt`: публичная граница MC–UT.
+- `UtTransportAdapter.kt`: descriptor, capabilities, endpoint, frame, discovery, результаты отправки и события.
+- `UtAdapterRegistry.kt`: статический реестр доверенных адаптеров с проверкой descriptor.
+- `UtOutboxStore.kt` и `FileUtOutboxStore.kt`: интерфейс и file-backed Outbox schema v2 с идемпотентной постановкой, атомарной записью, retry deadline и принявшими адаптерами.
+- `DefaultUtClient.kt`: постановка задания в очередь, проверка входных параметров, события и отмена локального задания.
+- `UtEndpointDirectory.kt`: endpoint directory abstraction и in-memory реализация.
+- `RoutePlanner.kt`: проверка возможностей, статуса, endpoint/discovery и базовое ранжирование по свежим метрикам.
+- `TransferCoordinator.kt`: dispatch, FAILOVER/REDUNDANT, receipt collection, retry, ACK timeout, cancellation и expiration.
+
+### Что пока не подключено
+- DefaultUtClient ещё не вызывает TransferCoordinator автоматически.
+- Нет зарегистрированных Gmail/P2P адаптеров в runtime.
+- MainActivity и McSyncWorker по-прежнему используют legacy пути.
+- Нет универсальной фрагментации/сборки; один transfer пока должен помещаться в maxFrameBytes.
+- Нет durable Inbox/DeduplicationStore.
+- Endpoint directory и provider metrics пока не имеют постоянного хранилища/сборщика.
+- dispatchPending реализован как точка входа; запуск из WorkManager/foreground runtime ещё не настроен.
+
+### Границы и безопасность
+File Outbox хранит opaque payload в приватном каталоге приложения, но отдельное шифрование файлового хранилища в этой итерации отсутствует. Незашифрованные конфиденциальные данные в Outbox передавать нельзя. Текущая P2P-подпись Ed25519 не означает шифрование payload.
+
+Подробные алгоритмы, параметры, тесты и ограничения описаны в [UT Core: маршрутизация и диспетчеризация](ut-core-routing-and-dispatch.md).
