@@ -21,6 +21,7 @@ class McApplication : Application(), UtRuntimeProvider {
 
     override fun onCreate() {
         super.onCreate()
+        McUtRuntimeComposition.install(applicationContext)
         val activeRuntime = getOrCreateUtRuntime() ?: return
         applicationScope.launch {
             activeRuntime.start(AdapterContext(applicationContext))
