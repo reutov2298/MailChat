@@ -330,3 +330,19 @@ Unit-тесты проверяют совпадение ключей на обе
 Добавлены unit-тесты успешного совпадения ключей, отказа при неизвестном identity key, подмене offer/response и разделении ключей между сессиями.
 
 **Текущий статус:** handshake реализован как проверяемый протокольный модуль, но пока не сериализован в Gmail signalling events и не вызван из MainActivity/transport. Session key пока не передаётся в McP2PDiagnostics, поэтому текущие UDP data frames всё ещё подписаны, но не зашифрованы. Следующий этап — подключить offer/response к сигнализации и затем включить AES-GCM для каждого кадра, включая ACK, с уникальным nonce и AAD, привязанным к заголовкам кадра.
+
+
+## Шифрование UDP data frames и ACK (реализация транспортного слоя)
+
+Добавлен `McP2PFrameCrypto`:
+
+- Payload шифруется AES-256-GCM до помещения в Ed25519-подписанный frame envelope.
+- Nonce и ciphertext находятся в payload; размер проверяется относительно лимита кадра.
+- AAD канонически включает protocol label, kind, sessionId, messageId, chatId, sender, recipient и sequence.
+- Получатель сначала проверяет подпись и ожидаемые identity/session/endpoint, затем расшифровывает GCM и только после этого передаёт plaintext callback.
+- ACK проходят тот же путь шифрования и подписи; подтверждение не принимается до успешной аутентификации и расшифровки.
+- Session key копируется в runtime-контекст канала и очищается при закрытии.
+
+Unit-тесты проверяют отсутствие открытого текста в envelope, успешную расшифровку, отказ при неверном ключе и подмене messageId/sequence, а также разделение AAD между message и ACK.
+
+**Ограничения, которые остаются:** `configureDirectDataChannel` ещё не вызывается из завершённого handshake; Gmail signalling пока не переносит offer/response; входящие сообщения ещё не подключены к durable repository/outbox; полноценная replay window/deduplication не завершена. Поэтому production P2P чат пока не включён, а сборку нельзя считать готовой для пользовательской переписки по P2P.
