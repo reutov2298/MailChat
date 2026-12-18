@@ -29,6 +29,7 @@ class GmailAdapterTest {
             frameId: String, level: AdapterAcknowledgementLevel, createdAtMs: Long
         ): String {
             assertEquals(1_800_000_000_000L, createdAtMs)
+            receiptTimestamps += createdAtMs
             assertEquals("test-token", token)
             sentReceipts += Triple(to, frameId, level)
             if (failReceipt) throw java.io.IOException("offline")
@@ -166,7 +167,7 @@ class GmailAdapterTest {
 
         assertTrue(adapter.acceptIncomingFrame(endpoint, incomingFrame, "gmail-history-fail"))
         assertTrue(adapter.sendReceipt(endpoint, incomingFrame.frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
-        assertFalse(adapter.awaitDurablePersistence(incomingFrame.frameId))
+        assertFalse(adapter.awaitDurablePersistence(peerNode, incomingFrame.frameId))
         adapter.shutdown()
     }
 
