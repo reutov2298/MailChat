@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -96,7 +97,15 @@ class IpP2pAdapter(
         if (scanJob?.isActive == true) return
         scanJob = activeScope.launch {
             while (true) {
-                val sessions = bridge.authenticatedSessions()
+                val sessions = try {
+                    bridge.authenticatedSessions()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    events.emit(AdapterEvent.Diagnostic("p2p_session_scan_failed", mapOf("error" to error.javaClass.simpleName)))
+                    delay(sessionScanIntervalMs)
+                    continue
+                }
                 val liveIds = sessions.mapTo(HashSet()) { it.sessionId }
                 registered.toList().filterNot(liveIds::contains).forEach { sessionId ->
                     bridge.unregisterHandler(sessionId)
@@ -105,8 +114,15 @@ class IpP2pAdapter(
                 sessions.forEach { session ->
                     // Re-register idempotently: MC may clear/recreate a data channel
                     // with the same session ID after a peer reconnect or handshake retry.
-                    val accepted = bridge.registerHandler(session.sessionId) { kind, messageId, payload ->
-                        receive(session, kind, messageId, payload)
+                    val accepted = try {
+                        bridge.registerHandler(session.sessionId) { kind, messageId, payload ->
+                            receive(session, kind, messageId, payload)
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        events.emit(AdapterEvent.Diagnostic("p2p_handler_register_failed", mapOf("error" to error.javaClass.simpleName)))
+                        false
                     }
                     if (accepted) registered.add(session.sessionId)
                     else registered.remove(session.sessionId)
@@ -117,9 +133,11 @@ class IpP2pAdapter(
     }
 
     override suspend fun stopReceiving() {
-        scanJob?.cancel()
+        scanJob?.cancelAndJoin()
         scanJob = null
-        registered.toList().forEach(bridge::unregisterHandler)
+        registered.toList().forEach { sessionId ->
+            runCatching { bridge.unregisterHandler(sessionId) }
+        }
         registered.clear()
     }
 
