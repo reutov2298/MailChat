@@ -116,7 +116,8 @@ class GmailAdapter(
         frameId: String,
         level: AdapterAcknowledgementLevel
     ): Boolean {
-        val transferKey = transferKeyFromFrameId(frameId) ?: return false
+        val transferId = transferIdFromFrameId(frameId) ?: return false
+        val transferKey = transferKey(endpoint.endpointId, transferId)
         if (level != AdapterAcknowledgementLevel.PEER_UT_RECEIVED ||
             !isTrustedEndpoint(endpoint, endpoint.endpointId)
         ) return false
@@ -194,7 +195,7 @@ class GmailAdapter(
             trustedNodeForAddress(endpoint.opaqueAddress) != frame.senderNodeId
         ) return false
 
-        val transferKey = frame.transferId.value
+        val transferKey = transferKey(frame.senderNodeId, frame.transferId.value)
         val existingCreatedAt = pendingCreatedAtMs.putIfAbsent(transferKey, frame.createdAtMs)
         if (existingCreatedAt != null && existingCreatedAt != frame.createdAtMs) return false
         val pending = pendingMessageIds.computeIfAbsent(transferKey) { ConcurrentHashMap.newKeySet() }
@@ -209,8 +210,13 @@ class GmailAdapter(
      * Call once per transfer after all UT fragments in the current History batch
      * have been submitted to the adapter.
      */
-    suspend fun awaitDurablePersistence(frameId: String, timeoutMs: Long = 10_000L): Boolean {
-        val transferKey = transferKeyFromFrameId(frameId) ?: return false
+    suspend fun awaitDurablePersistence(
+        senderNodeId: String,
+        frameId: String,
+        timeoutMs: Long = 10_000L
+    ): Boolean {
+        val transferId = transferIdFromFrameId(frameId) ?: return false
+        val transferKey = transferKey(senderNodeId, transferId)
         val waiter = persistenceWaiters[transferKey] ?: return false
         return try {
             withTimeoutOrNull(timeoutMs) { waiter.await() } ?: false
@@ -265,10 +271,13 @@ class GmailAdapter(
     private fun trustedNodeForAddress(address: String): String? =
         runCatching { peerIdentityResolver.nodeIdForAddress(address) }.getOrNull()
 
-    private fun transferKeyFromFrameId(frameId: String): String? {
+    private fun transferIdFromFrameId(frameId: String): String? {
         val match = TRANSFER_FRAME_PATTERN.matchEntire(frameId) ?: return null
         return match.groupValues[1].takeIf { it.isNotBlank() }
     }
+
+    private fun transferKey(senderNodeId: String, transferId: String): String =
+        "$senderNodeId\\u0000$transferId"
 
     private fun mapError(error: Exception): TransportError = when (error) {
         is GmailAuthenticationException ->
