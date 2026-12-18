@@ -189,3 +189,12 @@ AI-агенты могут искать, анализировать, разра�
 - регрессионные тесты и процедура отключения/замены транспорта.
 
 **Важно:** все перечисленные платформы и способы — кандидаты для исследования. Ни один не считается реализованным или надёжным транспортом до успешного прототипа и испытаний.
+
+
+## 8. Реализация discovery для Gmail/P2P v1
+
+- GmailAdapter не выполняет динамический поиск адресатов через Gmail. Для него endpoint появляется после pin доверенного MC public key и binding нормализованного Gmail email к стабильному UT node ID. Endpoint хранится в encrypted endpoint directory. При выключенном UT Runtime регистрация откладывается; после opt-in composition восстанавливает bindings из доверенных MC контактов.
+- IpP2pAdapter выполняет discovery по всем уже authenticated direct sessions, предоставленным `McP2PDiagnostics`. `endpointId` равен session ID, поэтому несколько сессий с разными peers не схлопываются в один глобальный endpoint.
+- Discovery не инициирует relay/NAT server. Оно только перечисляет действующие прямые каналы; handshake/signaling остаётся в существующем MC P2P flow.
+- Disconnect одного session ID удаляет только его direct channel, pending ACKs и monitor job. Общие UDP listeners закрываются только после удаления последнего канала.
+- Реализация и CI status описаны в [Gmail/P2P adapters v1](gmail-p2p-adapters-v1.md).
