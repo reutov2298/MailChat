@@ -59,7 +59,7 @@ Implementation:
 - Runtime monitor jobs are tracked per session, not in one global job slot.
 
 Limits:
-- Maximum UT frame payload: 32 KiB.
+- Maximum UT frame payload: 24 KiB.
 - Maximum transfer: 8 MiB.
 - Discovery only returns already authenticated direct sessions. Existing MC signaling/handshake establishes those sessions.
 
