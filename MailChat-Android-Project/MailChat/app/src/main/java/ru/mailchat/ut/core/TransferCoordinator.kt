@@ -117,6 +117,22 @@ class TransferCoordinator(
         adapterCollectors.clear()
     }
 
+    /** Durable queue snapshot used by WorkManager to restore per-transfer dispatch work. */
+    suspend fun pendingTransfers(limit: Int = 10_000): List<StoredTransfer> =
+        withContext(Dispatchers.IO) { outbox.listPending(limit) }
+
+    /** Returns null for missing/terminal records, otherwise the next eligible dispatch time. */
+    suspend fun nextDispatchAtMs(transferId: TransferId): Long? = withContext(Dispatchers.IO) {
+        val record = outbox.get(transferId) ?: return@withContext null
+        if (record.state.isTerminal()) return@withContext null
+        when (record.state) {
+            TransferState.QUEUED, TransferState.DISPATCHING -> nowMs()
+            TransferState.RETRY_WAIT, TransferState.WAITING_FOR_ACK ->
+                record.nextAttemptAtMs ?: nowMs()
+            else -> null
+        }
+    }
+
     suspend fun dispatchPending(limit: Int = 100): List<DispatchOutcome> =
         withContext(Dispatchers.IO) {
             require(limit >= 0)
