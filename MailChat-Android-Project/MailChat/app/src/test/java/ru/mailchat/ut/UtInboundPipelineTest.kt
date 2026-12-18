@@ -66,7 +66,7 @@ class UtInboundPipelineTest {
     @Test fun inboundProcessorDoesNotExposeOrAckPartialTransfer() {
         val inbox = FileUtInboxStore(temporaryFolder.newFolder("inbox-partial"))
         val dedup = FileDeduplicationStore(temporaryFolder.newFolder("dedup-partial"))
-        val processor = UtInboundProcessor("node-local-0001", FrameReassembler(), inbox, dedup) { now }
+        val processor = UtInboundProcessor("node-local-0001", FrameReassembler(), inbox, dedup, clock = { now })
         val parts = frames()
         assertEquals(InboundResult.Incomplete, processor.accept(parts.first(), "adapter.a"))
         assertEquals(0, inbox.countPending())
@@ -78,7 +78,7 @@ class UtInboundPipelineTest {
         val dedupDir = temporaryFolder.newFolder("dedup-complete")
         val inbox = FileUtInboxStore(inboxDir)
         val dedup = FileDeduplicationStore(dedupDir)
-        val processor = UtInboundProcessor("node-local-0001", FrameReassembler(), inbox, dedup) { now }
+        val processor = UtInboundProcessor("node-local-0001", FrameReassembler(), inbox, dedup, clock = { now })
         val parts = frames()
         var result: InboundResult = InboundResult.Incomplete
         parts.reversed().forEach { result = processor.accept(it, "adapter.a") }
@@ -94,7 +94,7 @@ class UtInboundPipelineTest {
             "node-local-0001", FrameReassembler(),
             FileUtInboxStore(temporaryFolder.newFolder("inbox-invalid")),
             FileDeduplicationStore(temporaryFolder.newFolder("dedup-invalid"))
-        ) { now }
+        , clock = { now })
         var wrongRecipient = false
         try { processor.accept(frames().first().copy(recipientNodeId = "other-node-0001"), "adapter.a") }
         catch (_: IllegalArgumentException) { wrongRecipient = true }
