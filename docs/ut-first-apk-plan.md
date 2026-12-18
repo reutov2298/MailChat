@@ -264,7 +264,7 @@ CI:
 
 - `IpP2pAdapter` использует существующие authenticated direct data sessions и `McP2PFrameCodec`; relay не добавлялся.
 - Реализованы UT frame/receipt wire kinds и dynamic discovery по всем активным session IDs.
-- Максимум кадра 32 KiB, transfer 8 MiB.
+- Максимум кадра 24 KiB, transfer 8 MiB.
 - `McP2PDiagnostics` хранит direct channels, sequence counters, pending link ACKs и keepalive по session ID; отключение одного peer не закрывает остальные.
 - `McP2PRuntime` ведёт отдельный monitor job на каждую сессию.
 - Link-level ACK отделён от `PEER_UT_RECEIVED`; peer receipt отправляется после durable UT Inbox commit.
