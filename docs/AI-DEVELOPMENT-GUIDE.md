@@ -110,3 +110,15 @@ CI run 1004 на коммите `bda846107f5338f1dde3156ae949dcb4094b9825` ус�
 ## 9. Главный пошаговый план до первой интеграционной APK
 
 Перед продолжением реализации обязательно сверяться с [пошаговым планом UT до первой APK](ut-first-apk-plan.md). Это основной источник текущего номера раздела, критериев выхода и последовательности работ. После каждого существенного изменения обновлять его статус. Пользователю в каждом отчёте явно показывать номер раздела и оставшийся путь. На 18.12.2026 текущая рабочая точка — раздел 2: исправление ошибок компиляции тестов inbound pipeline в Draft PR #39. Раздел 3 (единый UT Runtime) ещё не начат.
+
+
+## 10. Актуальная контрольная точка UT — 18.12.2026
+
+Эта запись новее исторических контрольных точек разделов 6 и 8 выше и имеет приоритет при продолжении работы. Главный план: [ut-first-apk-plan.md](ut-first-apk-plan.md).
+
+- Раздел 2 (inbound pipeline) закрыт по CI: runs 1026/1027 успешно прошли unit tests, assembleDebug и package/signature checks. На устройствах не проверено.
+- Текущий раздел 3 (UT Runtime) начат; PR #39 остаётся Draft и не слит в main.
+- Добавлены `UtRuntime`, `UtInboundAuthenticator`, durable Inbox replay, adapter event collection и контракт `sendReceipt`. Runtime increment ожидает CI.
+- Не считать ACK отправленным, если adapter `sendReceipt` вернул false. Не допускать sender без успешной проверки authenticator.
+- Следующие обязательные задачи: зелёный CI runtime increment; WorkManager/уникальный dispatch scheduling и application wiring; adapter-level wire receipts; outbound fragmentation; затем Gmail/P2P wrappers.
+- Не выпускать APK, не менять production updater/version и не сливать PR без отдельного явного согласования.
