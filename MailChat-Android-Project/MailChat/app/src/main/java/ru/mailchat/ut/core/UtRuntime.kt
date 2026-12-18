@@ -68,6 +68,7 @@ class UtRuntime(
     private val incoming = MutableSharedFlow<IncomingTransfer>(extraBufferCapacity = 64)
     private val runtimeDiagnostics = MutableSharedFlow<UtRuntimeDiagnostic>(extraBufferCapacity = 128)
     private val adapterJobs = LinkedHashMap<String, Job>()
+    private val activeAdapters = LinkedHashMap<String, ru.mailchat.ut.api.UtTransportAdapter>()
     @Volatile private var runtimeScope: CoroutineScope? = null
 
     fun diagnostics(): Flow<UtRuntimeDiagnostic> = runtimeDiagnostics
@@ -114,6 +115,7 @@ class UtRuntime(
                     }
                 }
                 adapterJobs[adapterId] = collector
+                activeAdapters[adapterId] = adapter
                 initialized += adapter
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -141,6 +143,9 @@ class UtRuntime(
                 throw cancelled
             } catch (error: Exception) {
                 adapterJobs.remove(adapterId)?.cancel()
+                activeAdapters.remove(adapterId)
+                runCatching { adapter.stopReceiving() }
+                runCatching { adapter.shutdown() }
                 runtimeDiagnostics.emit(
                     UtRuntimeDiagnostic(
                         "adapter_start_failed",
@@ -161,19 +166,26 @@ class UtRuntime(
         scope.cancel()
         runtimeScope = null
 
-        registry.all().forEach { adapter ->
+        val adaptersToStop = activeAdapters.values.toList()
+        activeAdapters.clear()
+        adaptersToStop.forEach { adapter ->
+            val adapterId = adapter.descriptor.adapterId
             try {
                 adapter.stopReceiving()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                runtimeDiagnostics.emit(
+                    UtRuntimeDiagnostic("adapter_stop_receiving_failed", adapterId, detail = error.javaClass.simpleName)
+                )
+            }
+            try {
                 adapter.shutdown()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 runtimeDiagnostics.emit(
-                    UtRuntimeDiagnostic(
-                        "adapter_stop_failed",
-                        adapter.descriptor.adapterId,
-                        detail = error.javaClass.simpleName
-                    )
+                    UtRuntimeDiagnostic("adapter_shutdown_failed", adapterId, detail = error.javaClass.simpleName)
                 )
             }
         }
