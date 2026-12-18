@@ -16,8 +16,8 @@ class McAuthGmailAccessTokenProvider(context: Context) : GmailAccessTokenProvide
 
     override suspend fun accessToken(forceRefresh: Boolean): String =
         suspendCancellableCoroutine { continuation ->
-            auth.accessToken(forceRefresh) { access, error ->
-                if (!continuation.isActive) return@accessToken
+            auth.accessToken(forceRefresh) callback@{ access, error ->
+                if (!continuation.isActive) return@callback
                 if (!access.isNullOrBlank()) continuation.resume(access)
                 else continuation.resumeWithException(
                     IllegalStateException(error ?: "Google account is not connected")
