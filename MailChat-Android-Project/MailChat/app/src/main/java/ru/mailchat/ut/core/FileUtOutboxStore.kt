@@ -178,7 +178,7 @@ class FileUtOutboxStore(
                 record.nextAttemptAtMs?.let(output::writeLong)
                 require(record.acceptedAdapterIds.size <= 16) { "Too many accepted UT adapters" }
                 output.writeInt(record.acceptedAdapterIds.size)
-                record.acceptedAdapterIds.forEach(output::writeString)
+                record.acceptedAdapterIds.forEach { adapterId -> output.writeString(adapterId) }
 
                 val error = record.lastError
                 output.writeBoolean(error != null)
