@@ -248,6 +248,6 @@ class IpP2pAdapter(
         const val ADAPTER_ID = "p2p.ip"
         const val KIND_FRAME = "ut_frame"
         const val KIND_RECEIPT = "ut_receipt"
-        const val MAX_UT_FRAME_PAYLOAD_BYTES = 32 * 1024
+        const val MAX_UT_FRAME_PAYLOAD_BYTES = 24 * 1024
     }
 }
