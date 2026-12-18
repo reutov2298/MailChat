@@ -1,7 +1,9 @@
 package ru.mailchat.ut.core
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.withContext
 import ru.mailchat.ut.api.DeliveryPolicy
 import ru.mailchat.ut.api.IncomingTransfer
 import ru.mailchat.ut.api.OutboundTransfer
@@ -42,7 +44,7 @@ class DefaultUtClient(
             updatedAtMs = now
         )
 
-        when (outbox.enqueue(record)) {
+        when (withContext(Dispatchers.IO) { outbox.enqueue(record) }) {
             EnqueueResult.INSERTED -> {
                 events.emit(
                     TransferEvent.StateChanged(
@@ -53,8 +55,9 @@ class DefaultUtClient(
                 )
             }
             EnqueueResult.ALREADY_EXISTS -> {
-                val existing = outbox.get(transfer.transferId)
-                    ?: error("UT Outbox reported an existing record but it was not found")
+                val existing = withContext(Dispatchers.IO) {
+                    outbox.get(transfer.transferId)
+                } ?: error("UT Outbox reported an existing record but it was not found")
                 check(sameRequest(existing.request, transfer)) {
                     "UT transfer ID is already used by another request"
                 }
@@ -68,7 +71,9 @@ class DefaultUtClient(
     override fun transferEvents(): Flow<TransferEvent> = events
 
     override suspend fun cancel(transferId: TransferId): Boolean {
-        val current = outbox.get(transferId) ?: return false
+        val current = withContext(Dispatchers.IO) {
+            outbox.get(transferId)
+        } ?: return false
         if (current.state.isTerminal()) return false
 
         val now = nowMs()
@@ -76,7 +81,7 @@ class DefaultUtClient(
             state = TransferState.CANCELLED,
             updatedAtMs = now
         )
-        if (!outbox.update(cancelled)) return false
+        if (!withContext(Dispatchers.IO) { outbox.update(cancelled) }) return false
 
         events.emit(
             TransferEvent.StateChanged(
@@ -99,8 +104,8 @@ class DefaultUtClient(
         incoming.emit(transfer.copy(payload = transfer.payload.copyOf()))
     }
 
-    fun pendingTransfers(limit: Int = 100): List<StoredTransfer> =
-        outbox.listPending(limit)
+    suspend fun pendingTransfers(limit: Int = 100): List<StoredTransfer> =
+        withContext(Dispatchers.IO) { outbox.listPending(limit) }
 
     private fun validate(transfer: OutboundTransfer) {
         require(transfer.recipientNodeId.isNotBlank()) { "UT recipientNodeId is required" }
