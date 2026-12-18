@@ -646,3 +646,8 @@ GitHub Actions workflow: `.github/workflows/android-build.yml`.
 6. Confirm the monitor is fixed beneath the chat header, not attached to the composer; test expand/collapse, status changes, message-list scrolling and keyboard visibility.
 7. Verify the green collapsed strip says “P2P: прямое соединение установлено” only when the authenticated data channel is ready.
 8. Verify all unit tests, APK package/version and permanent signing certificate before publishing the private test release.
+
+
+### UT-OCC — оптический транспорт
+
+Отдельное исследовательское направление: передача данных штатной LED-вспышкой одного Android-телефона и приём штатной камерой другого (Optical Camera Communication, OCC). Документ [UT-OCC — оптический транспорт «вспышка → камера»](../../docs/UT-Optical-Transport-OCC.md) фиксирует архитектуру, научные результаты, аппаратные ограничения, измерительную методику и поэтапный план экспериментов. Главный приоритет — измерить реальную скорость штатной связки flash-to-camera; результаты внешних LED-передатчиков не считаются результатами этого эксперимента.
