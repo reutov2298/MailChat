@@ -5,6 +5,7 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -155,41 +156,60 @@ class McDiagnostics(context: Context) {
         if (safeLog.isBlank()) throw IllegalArgumentException("Журнал пуст")
 
         val filePath = DiagnosticsUploadPolicy.remotePath(installationId, queueFileName)
-        val encoded = Base64.getEncoder().encodeToString(safeLog.toByteArray(StandardCharsets.UTF_8))
-        val payload = JSONObject()
-            .put("message", "MC diagnostics: installation $installationId")
-            .put("content", encoded)
-            .put("branch", "main")
-            .toString()
+        var uploadText = safeLog
+        var expectedSha: String? = null
+        var lastConflict: String? = null
+        repeat(3) { attempt ->
+            val encoded = Base64.getEncoder().encodeToString(uploadText.toByteArray(StandardCharsets.UTF_8))
+            val payloadJson = JSONObject()
+                .put("message", "MC diagnostics: installation $installationId")
+                .put("content", encoded)
+                .put("branch", "main")
+            if (!expectedSha.isNullOrBlank()) payloadJson.put("sha", expectedSha)
+            val payload = payloadJson.toString()
+            val request = Request.Builder()
+                .url("https://api.github.com/repos/$REPOSITORY/contents/$filePath")
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .put(payload.toRequestBody("application/vnd.github+json; charset=utf-8".toMediaType()))
+                .build()
 
-        val request = Request.Builder()
-            .url("https://api.github.com/repos/$REPOSITORY/contents/$filePath")
-            .header("Authorization", "Bearer $token")
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
-            .put(payload.toRequestBody("application/vnd.github+json; charset=utf-8".toMediaType()))
-            .build()
-
-        client.newCall(request).execute().use { response ->
-            val responseText = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                if (response.code == 422) {
-                    val existing = readExistingFile(token, filePath)
-                    if (existing != null && sameUploadPayload(existing, safeLog)) {
+            client.newCall(request).execute().use { response ->
+                val responseText = response.body?.string().orEmpty()
+                if (response.isSuccessful) {
+                    val htmlUrl = runCatching {
+                        JSONObject(responseText).optJSONObject("content")?.optString("html_url")
+                    }.getOrNull()
+                    return@withContext if (htmlUrl.isNullOrBlank()) "HTTP ${response.code}: журнал загружен: $filePath"
+                    else "HTTP ${response.code}: журнал загружен: $htmlUrl"
+                }
+                if (response.code == 409 || response.code == 422) {
+                    // Re-read the exact path and its current blob SHA after a concurrent ref update.
+                    val remote = readExistingFile(token, filePath)
+                    if (remote != null && (sameUploadPayload(remote.content, uploadText) || remote.content.endsWith(safeLog))) {
                         return@withContext "HTTP 200: already stored $filePath"
                     }
-                    if (existing != null) {
-                        throw IOException("GitHub HTTP 422: remote path exists with different content")
+                    if (remote != null) {
+                        // Preserve both payloads rather than overwrite a concurrent writer.
+                        uploadText = remote.content.trimEnd() + "\n\n" + safeLog
+                        expectedSha = remote.sha
+                        lastConflict = "HTTP ${response.code}: refreshed blob SHA ${remote.sha.take(12)}; retrying merged content"
+                        traceUploadConflict(attempt + 1, filePath, remote.sha)
+                    } else {
+                        expectedSha = null
+                        lastConflict = "HTTP ${response.code}: target path absent after refetch"
+                        if (attempt < 2) {
+                            traceUploadConflict(attempt + 1, filePath, null)
+                            delay(350L * (attempt + 1))
+                        }
                     }
+                } else {
+                    throw IOException("GitHub HTTP ${response.code}: ${responseText.take(300)}")
                 }
-                throw IOException("GitHub HTTP ${response.code}: ${responseText.take(300)}")
             }
-            val htmlUrl = runCatching {
-                JSONObject(responseText).optJSONObject("content")?.optString("html_url")
-            }.getOrNull()
-            if (htmlUrl.isNullOrBlank()) "HTTP ${response.code}: журнал загружен: $filePath"
-            else "HTTP ${response.code}: журнал загружен: $htmlUrl"
         }
+        throw IOException("GitHub upload conflict after 3 attempts: ${lastConflict ?: "unknown conflict"}")
     }
 
     private fun sameUploadPayload(existing: String, expected: String): Boolean {
@@ -199,7 +219,13 @@ class McDiagnostics(context: Context) {
         return existingHeader.contains("device=$installationId]") && existingBody == expectedBody
     }
 
-    private fun readExistingFile(token: String, filePath: String): String? {
+    private data class ExistingRemoteFile(val sha: String, val content: String)
+
+    private fun traceUploadConflict(attempt: Int, path: String, sha: String?) {
+        android.util.Log.w("MCDiagnostics", "DIAGNOSTICS_UPLOAD_CONFLICT_RETRY attempt=$attempt path=$path currentSha=${sha ?: "absent"}")
+    }
+
+    private fun readExistingFile(token: String, filePath: String): ExistingRemoteFile? {
         val request = Request.Builder()
             .url("https://api.github.com/repos/$REPOSITORY/contents/$filePath")
             .header("Authorization", "Bearer $token")
@@ -215,7 +241,9 @@ class McDiagnostics(context: Context) {
             }
             val encoded = JSONObject(body).optString("content").replace("\n", "")
             if (encoded.isBlank()) return null
-            return String(Base64.getDecoder().decode(encoded), StandardCharsets.UTF_8)
+            val sha = JSONObject(body).optString("sha")
+            if (sha.isBlank()) return null
+            return ExistingRemoteFile(sha, String(Base64.getDecoder().decode(encoded), StandardCharsets.UTF_8))
         }
     }
 

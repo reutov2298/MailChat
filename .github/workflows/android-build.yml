@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
   pull_request:
   push:
-    branches: [main, test/email-body-template, test/gmail-sync-v2, test/sync-lock-recovery, test/diagnostics-notifications-reliability, feature/automatic-diagnostics, fix/mc-diag-02-upload-reliability, feature/mc-auto-update, feature/mc-auto-update-settings, fix/mc-upd-03, test/chat-list-auto-scroll-build79, test/self-send-build80, test/adaptive-gmail-polling]
+    branches: [main, test/email-body-template, test/gmail-sync-v2, test/sync-lock-recovery, test/diagnostics-notifications-reliability, feature/automatic-diagnostics, fix/mc-diag-02-upload-reliability, feature/mc-auto-update, feature/mc-auto-update-settings, fix/mc-upd-03, test/chat-list-auto-scroll-build79, test/self-send-build80, test/network-diagnostics-live, recovery/mc-build86-adaptive-polling, test/p2p-diagnostics-v2]
 
 jobs:
   build:
@@ -106,7 +106,7 @@ jobs:
           gh release upload "$TAG" "$COMPAT" --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: Prepare update manifest
-        if: (github.ref == 'refs/heads/fix/mc-upd-03' || (github.ref == 'refs/heads/test/chat-list-auto-scroll-build79' || github.ref == 'refs/heads/test/self-send-build80' || github.ref == 'refs/heads/test/adaptive-gmail-polling')) && github.event_name == 'push'
+        if: github.ref == 'refs/heads/test/p2p-diagnostics-v2' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         run: |
           set -euo pipefail
           APK="app/build/outputs/apk/debug/app-debug.apk"
@@ -123,7 +123,7 @@ jobs:
              app/build/outputs/apk/debug/mc-update.json
 
       - name: Publish APK and update manifest to private test release
-        if: (github.ref == 'refs/heads/fix/mc-upd-03' || (github.ref == 'refs/heads/test/chat-list-auto-scroll-build79' || github.ref == 'refs/heads/test/self-send-build80' || github.ref == 'refs/heads/test/adaptive-gmail-polling')) && github.event_name == 'push'
+        if: github.ref == 'refs/heads/test/p2p-diagnostics-v2' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -140,6 +140,11 @@ jobs:
           Branch: $GITHUB_REF_NAME
           Commit: $GITHUB_SHA
           SHA-256: $(jq -r .sha256 "$MANIFEST")"
+
+          # Keep the release tag pinned to the exact commit used for this APK.
+          git tag -f "$TAG" "$GITHUB_SHA"
+          git push origin "refs/tags/$TAG" --force
+
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK" "$MANIFEST#mc-update.json" --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "MC ${VERSION_NAME} build${VERSION_CODE} (TEST)" --notes "$NOTES"
@@ -147,11 +152,3 @@ jobs:
             gh release create "$TAG" "$APK" "$MANIFEST#mc-update.json" --repo "$GITHUB_REPOSITORY" \
               --title "MC ${VERSION_NAME} build${VERSION_CODE} (TEST)" --notes "$NOTES" --prerelease
           fi
-
-      - name: Upload APK artifact (optional fallback)
-        uses: actions/upload-artifact@v4
-        continue-on-error: true
-        with:
-          name: MC-APK-${{ github.ref_name }}
-          path: MailChat-Android-Project/MailChat/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error

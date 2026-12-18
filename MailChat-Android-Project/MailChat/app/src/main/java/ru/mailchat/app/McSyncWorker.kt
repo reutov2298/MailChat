@@ -21,6 +21,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.UUID
+import org.json.JSONObject
 import kotlin.coroutines.resume
 
 /**
@@ -36,6 +37,7 @@ class McSyncWorker(
         val auth = McAuth(applicationContext)
         val repo = McRepository(applicationContext)
         val logger = McLogger(applicationContext)
+        val diagnostics = McDiagnostics(applicationContext)
         logger.onErrorLogged = { McDiagnosticsScheduler.scheduleImmediate(applicationContext) }
         val workStartedAt = System.currentTimeMillis()
         logger.info("WORK_STARTED worker=McSyncWorker attempt=$runAttemptCount id=$id")
@@ -93,6 +95,131 @@ class McSyncWorker(
                 }
             }
 
+            val ownEmail = repo.myEmail().trim().lowercase()
+
+            suspend fun respondToP2PRequest(gmailId: String): Boolean {
+                val full = gmailCall { fresh ->
+                    withContext(Dispatchers.IO) { gmail.getMessages(fresh, listOf(gmailId)).firstOrNull() }
+                } ?: throw IllegalStateException("Не удалось загрузить P2P-запрос Gmail ID=" + gmailId)
+                val verification = McProtocol.verifyDetailed(full, ownEmail)
+                val parsed = verification.parsed
+                if (parsed == null || parsed.messageType != "p2p_report_request") {
+                    logger.warn("BACKGROUND_P2P_REJECTED gmailId=" + gmailId + " reason=" + (verification.reason ?: "неверный тип события"))
+                    repo.markProcessed(gmailId)
+                    repo.markNotificationSeen(gmailId)
+                    return true
+                }
+                val payload = runCatching { JSONObject(parsed.text) }.getOrNull()
+                val sessionId = payload?.optString("sessionId").orEmpty()
+                val createdAt = payload?.optLong("createdAt", 0L) ?: 0L
+                val validRequest = payload?.optString("kind") == "request" &&
+                    runCatching { UUID.fromString(sessionId) }.isSuccess &&
+                    createdAt > 0L && System.currentTimeMillis() - createdAt in 0L..300_000L &&
+                    parsed.recipient.equals(ownEmail, true) &&
+                    !parsed.sender.equals(parsed.recipient, true)
+                if (!validRequest) {
+                    logger.warn("BACKGROUND_P2P_REJECTED gmailId=" + gmailId + " reason=invalid_session_or_stale_request")
+                    repo.markProcessed(gmailId)
+                    repo.markNotificationSeen(gmailId)
+                    return true
+                }
+                val identity = McIdentity(applicationContext)
+                if (parsed.senderPublicKey.isBlank() || !identity.rememberPeerKeyCandidate(parsed.sender, parsed.senderPublicKey)) {
+                    logger.warn("BACKGROUND_P2P_REJECTED gmailId=" + gmailId + " reason=invalid_or_unpersisted_peer_key")
+                    repo.markProcessed(gmailId)
+                    repo.markNotificationSeen(gmailId)
+                    return true
+                }
+                logger.info("P2P_PEER_KEY_CANDIDATE_SAVED source=background_sync peer=" + parsed.sender)
+                val sessionStore = McP2PSessionStore(applicationContext)
+                if (!sessionStore.claimRequest(sessionId, "background")) {
+                    logger.info("P2P_DUPLICATE_REQUEST_IGNORED session=" + sessionId + " source=background")
+                    repo.markProcessed(gmailId)
+                    repo.markNotificationSeen(gmailId)
+                    return true
+                }
+
+                val requestReport = payload?.optString("report").orEmpty()
+                val requestCandidates = McP2PDiagnostics.Candidates.fromJson(payload?.optJSONObject("candidates") ?: JSONObject())
+                logger.info("P2P_REMOTE_CANDIDATES session=$sessionId source=initiator candidates=$requestCandidates")
+                sessionStore.saveMonitorState(
+                    sessionId, parsed.sender, "responder", "request_received",
+                    "Получен входящий P2P-запрос. Фоновый обработчик подготавливает ответ и P2P-сокеты.",
+                    System.currentTimeMillis()
+                )
+                logger.info("P2P_SESSION_BEGIN role=background_responder session=${sessionId} peer=${parsed.sender} installation=${diagnostics.installationId} requestAgeMs=${System.currentTimeMillis() - createdAt} requestReportChars=${requestReport.length}")
+                logger.info("P2P_REMOTE_REPORT_BEGIN session=${sessionId} source=initiator chars=${requestReport.length}\n${requestReport}\nP2P_REMOTE_REPORT_END session=${sessionId}")
+                val network = McNetworkDiagnostics(applicationContext)
+                val p2p = McP2PRuntime.diagnostics { logger.info(it) }
+                p2p.traceLifecycle(sessionId, "P2P_SESSION_BEGIN", "background_responder", diagnostics.installationId, "request_accepted", "requestAgeMs=" + (System.currentTimeMillis() - createdAt))
+                try {
+                    val snapshot = network.refreshNow()
+                    val localReport = snapshot.toReport()
+                    val candidates = p2p.startListeners(snapshot, sessionId, "background_responder", diagnostics.installationId)
+                    logger.info("P2P_LOCAL_REPORT_BEGIN session=${sessionId} source=background_responder chars=${localReport.length}\n${localReport}\nP2P_LOCAL_REPORT_END session=${sessionId}")
+                    logger.info("P2P_LOCAL_CANDIDATES session=${sessionId} candidates=${candidates.toJson()}")
+                    val response = JSONObject()
+                        .put("kind", "response")
+                        .put("sessionId", sessionId)
+                        .put("createdAt", System.currentTimeMillis())
+                        .put("report", localReport)
+                        .put("candidates", candidates.toJson())
+                    logger.info("P2P_REPORT_RESPONSE_PREPARED session=${sessionId} peer=${parsed.sender} reportChars=${localReport.length} candidates=${candidates.toJson()}")
+                    val identity = McIdentity(applicationContext)
+                    val sent = gmailCall { fresh ->
+                        withContext(Dispatchers.IO) {
+                            val pair = identity.keyPair()
+                            gmail.send(
+                                fresh, ownEmail, parsed.sender, response.toString(),
+                                parsed.sender.trim().lowercase(), identity.publicKey(),
+                                messageId = UUID.randomUUID().toString(),
+                                sequence = repo.nextSequence(parsed.sender.trim().lowercase(), ownEmail),
+                                messageVersion = 2L,
+                                messageType = "p2p_report_response",
+                                messageTimestamp = System.currentTimeMillis() / 1000L,
+                                senderName = repo.ownProfileName(),
+                                senderAvatarUrl = repo.ownProfileAvatar(),
+                                showTechnicalInfo = false
+                            ) { bytes -> McCrypto.sign(pair, bytes) }
+                        }
+                    }
+                    repo.saveGmailThread(ownEmail, parsed.sender, sent.threadId, sent.rfcMessageId)
+                    repo.markProcessed(sent.id)
+                    runCatching {
+                        gmailCall { fresh ->
+                            withContext(Dispatchers.IO) {
+                                val labelId = repo.mcLabelId().ifBlank { gmail.ensureMcLabel(fresh).also(repo::setMcLabelId) }
+                                gmail.labelSent(fresh, sent.id, labelId)
+                            }
+                        }.also(repo::setMcLabelId)
+                    }.onFailure { logger.warn("BACKGROUND_P2P_RESPONSE_LABEL_FAILED: " + it.javaClass.simpleName) }
+                    sessionStore.completeRequest(sessionId)
+                    sessionStore.saveMonitorState(
+                        sessionId, parsed.sender, "responder", "probing",
+                        "Ответ отправлен. Прямой P2P listener открыт и ожидает входящие пробы инициатора.",
+                        createdAt
+                    )
+                    p2p.traceLifecycle(sessionId, "P2P_SESSION_COMPLETED", "background_responder", diagnostics.installationId, "response_sent")
+                    logger.info("P2P_SESSION_COMPLETED session=" + sessionId + " role=background_responder result=response_sent")
+                    // Keep the advertised ephemeral sockets alive long enough for the initiator
+                    // to receive the response and run its direct probes, without a permanent service.
+                    p2p.keepAliveFor(300_000L)
+                    repo.markProcessed(gmailId)
+                    repo.markNotificationSeen(gmailId)
+                    logger.info("BACKGROUND_P2P_RESPONSE_SENT session=" + sessionId + " peer=" + parsed.sender + " gmailId=" + sent.id + " socketsKeepAliveMs=300000 candidates=" + candidates.toJson())
+                    logger.info("P2P_UI_STATE_SAVED session=" + sessionId + " peer=" + parsed.sender + " stage=probing source=background_responder")
+                    return true
+                } catch (e: Exception) {
+                    sessionStore.releaseRequest(sessionId)
+                    p2p.traceLifecycle(sessionId, "P2P_SESSION_FAILED", "background_responder", diagnostics.installationId, "response_failed", e.message)
+                    logger.error("P2P_SESSION_FAILED session=" + sessionId + " role=background_responder class=" + e.javaClass.simpleName + " reason=" + e.message.orEmpty().take(200))
+                    p2p.close()
+                    throw e
+                } finally {
+                    network.close()
+                }
+            }
+
             var cursor = repo.notificationHistoryId()
             if (cursor.isBlank()) {
                 cursor = repo.historyId()
@@ -127,7 +254,6 @@ class McSyncWorker(
             var skippedNotMc = 0
             var missingBeforeMetadata = 0
             val distinctIds = changes.messageIds.distinct()
-            val ownEmail = repo.myEmail().trim().lowercase()
             val knownContacts = repo.chats().map { it.email.trim().lowercase() }.toSet()
 
             for (gmailId in distinctIds) {
@@ -169,6 +295,7 @@ class McSyncWorker(
                 // Headers are only a preliminary signal. Require sender/header agreement,
                 // the current mailbox as recipient, a known contact, and signature fields.
                 // Full cryptographic verification still happens in the normal sync path.
+                val messageType = headers["x-mc-message-type"].orEmpty()
                 val isMcCandidate = !metadata.trashed &&
                     protocol in setOf("2", "3") &&
                     messageId.isNotBlank() &&
@@ -178,6 +305,13 @@ class McSyncWorker(
                     actualRecipient == ownEmail &&
                     (senderFromHeader in knownContacts || senderFromHeader == ownEmail) &&
                     hasSignature && hasPublicKey
+
+                if (isMcCandidate && messageType == "p2p_report_request") {
+                    // P2P signaling is the only background event for which the worker
+                    // downloads the full body; ordinary chat content remains metadata-only.
+                    respondToP2PRequest(gmailId)
+                    continue
+                }
 
                 // Remember every inspected ID, not only MC candidates, so repeated history
                 // windows do not trigger duplicate metadata requests.
@@ -209,7 +343,7 @@ class McSyncWorker(
                 }
             }
             if (replyCandidateCount > 0 && repo.fastPollIntervalSeconds() != null) {
-                logger.info("FAST_POLL_REPLY_RECEIVED source=BACKGROUND count=$replyCandidateCount")
+                logger.info("FAST_POLL_REPLY_RECEIVED source=BACKGROUND count=${replyCandidateCount}")
             }
             if (changes.historyId.isNotBlank()) repo.setNotificationHistoryId(changes.historyId)
             logger.info(
