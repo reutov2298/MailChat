@@ -643,8 +643,21 @@ class McRepository(context: Context) {
         val index = current.indexOfFirst { it.email.equals(sender, true) }
         val existingChat = if (index >= 0) current[index] else McChat(sender)
         val linked = existingChat.messages.filter { it.protocolMessageId == parsed.messageId }
-        if (linked.isNotEmpty() && parsed.messageVersion <= linked.maxOf { it.version }) {
-            return@synchronized false
+        if (linked.isNotEmpty()) {
+            val currentMaxVersion = linked.maxOf { it.version }
+            if (parsed.messageVersion < currentMaxVersion) return@synchronized false
+            if (parsed.messageVersion == currentMaxVersion) {
+                val expectedText = if (parsed.messageType == "delete") "" else parsed.text
+                val matchingVersion = linked.filter { it.version == parsed.messageVersion }
+                val identical = matchingVersion.isNotEmpty() && matchingVersion.all { existing ->
+                    existing.text == expectedText &&
+                        existing.deleted == (parsed.messageType == "delete") &&
+                        existing.sequence == parsed.sequence &&
+                        existing.senderPublicKey == parsed.senderPublicKey
+                }
+                if (!identical) throw SecurityException("MC protocol message ID/version collision")
+                return@synchronized false
+            }
         }
 
         val updatedMessages = if (linked.isNotEmpty()) {
