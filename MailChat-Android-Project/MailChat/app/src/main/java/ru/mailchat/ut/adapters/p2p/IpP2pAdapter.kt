@@ -224,7 +224,7 @@ class IpP2pAdapter(
                     AdapterAcknowledgementLevel.valueOf(json.get("level")?.asString.orEmpty())
                 }.getOrNull() ?: return false
                 if (!frameId.matches(Regex("[A-Za-z0-9._:-]{1,256}")) ||
-                    level == AdapterAcknowledgementLevel.NONE
+                    level != AdapterAcknowledgementLevel.PEER_UT_RECEIVED
                 ) return false
                 events.emit(AdapterEvent.ReceiptObserved(frameId, level))
                 true
