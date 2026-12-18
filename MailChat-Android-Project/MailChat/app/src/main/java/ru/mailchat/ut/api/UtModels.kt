@@ -113,6 +113,10 @@ sealed interface TransferEvent {
     ) : TransferEvent
 }
 
+object UtLimits {
+    const val MAX_OUTBOUND_PAYLOAD_BYTES: Int = 8 * 1024 * 1024
+}
+
 internal fun TransferState.isTerminal(): Boolean = when (this) {
     TransferState.COMPLETED,
     TransferState.FAILED,
