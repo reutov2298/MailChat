@@ -1,0 +1,85 @@
+package ru.mailchat.app
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Test
+import java.security.KeyPairGenerator
+import java.util.Base64
+import java.util.UUID
+
+class McUtApplicationCodecTest {
+    private val sender = "sender@example.com"
+    private val recipient = "receiver@example.com"
+    private val pair = KeyPairGenerator.getInstance("Ed25519", McCrypto.provider).generateKeyPair()
+    private val publicKey = Base64.getEncoder().encodeToString(pair.public.encoded)
+
+    private fun message(text: String = "hello") = McMessage(
+        id = "local-${UUID.randomUUID()}",
+        chatId = recipient,
+        sender = sender,
+        recipient = recipient,
+        text = text,
+        timestamp = System.currentTimeMillis() / 1000L,
+        incoming = false,
+        sequence = 1L,
+        version = 1L,
+        protocolMessageId = UUID.randomUUID().toString()
+    )
+
+    private fun encode(message: McMessage): ByteArray = McUtApplicationCodec.encode(
+        message = message,
+        sender = sender,
+        recipient = recipient,
+        senderPublicKey = publicKey,
+        senderId = "android-test",
+        senderName = "Sender",
+        senderAvatarUrl = "https://example.com/avatar.png"
+    ) { bytes -> McCrypto.sign(pair, bytes) }
+
+    @Test
+    fun signedEnvelopeRoundTripsWithoutChangingApplicationFields() {
+        val source = message("hello UT")
+        val decoded = McUtApplicationCodec.decode(encode(source), recipient, publicKey)
+        assertEquals(source.protocolMessageId, decoded.messageId)
+        assertEquals(source.chatId, decoded.chatId)
+        assertEquals(sender, decoded.sender)
+        assertEquals(recipient, decoded.recipient)
+        assertEquals(source.text, decoded.text)
+        assertEquals(source.sequence, decoded.sequence)
+        assertEquals(source.version, decoded.messageVersion)
+        assertEquals("text", decoded.messageType)
+        assertEquals(publicKey, decoded.senderPublicKey)
+    }
+
+    @Test
+    fun modifiedPayloadIsRejectedBySignatureVerification() {
+        val json = org.json.JSONObject(String(encode(message()), Charsets.UTF_8))
+        json.put("text", "tampered")
+        assertThrows(IllegalArgumentException::class.java) {
+            McUtApplicationCodec.decode(json.toString().toByteArray(Charsets.UTF_8), recipient, publicKey)
+        }
+    }
+
+    @Test
+    fun envelopeFromUnpinnedKeyIsRejected() {
+        val other = KeyPairGenerator.getInstance("Ed25519", McCrypto.provider).generateKeyPair()
+        val otherPublicKey = Base64.getEncoder().encodeToString(other.public.encoded)
+        assertThrows(IllegalArgumentException::class.java) {
+            McUtApplicationCodec.decode(encode(message()), recipient, otherPublicKey)
+        }
+    }
+
+    @Test
+    fun stableTransferIdentityChangesForMessageVersionButNotRetry() {
+        val source = message()
+        assertEquals(
+            McUtApplicationCodec.transferIdFor(source),
+            McUtApplicationCodec.transferIdFor(source.copy(id = "another-local-copy"))
+        )
+        assertEquals(McUtApplicationCodec.transferIdFor(source), McUtApplicationCodec.transferIdFor(source))
+        org.junit.Assert.assertNotEquals(
+            McUtApplicationCodec.transferIdFor(source),
+            McUtApplicationCodec.transferIdFor(source.copy(version = 2L))
+        )
+    }
+}
