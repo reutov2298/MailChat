@@ -122,3 +122,16 @@ CI run 1004 на коммите `bda846107f5338f1dde3156ae949dcb4094b9825` ус�
 - Не считать ACK отправленным, если adapter `sendReceipt` вернул false. Не допускать sender без успешной проверки authenticator.
 - Следующие обязательные задачи: зелёный CI runtime increment; WorkManager/уникальный dispatch scheduling и application wiring; adapter-level wire receipts; outbound fragmentation; затем Gmail/P2P wrappers.
 - Не выпускать APK, не менять production updater/version и не сливать PR без отдельного явного согласования.
+
+
+## 11. Самая актуальная контрольная точка — раздел 3
+
+При расхождении с историческими разделами 6, 8, 9 и 10 ориентироваться на главный пошаговый план ut-first-apk-plan.md и этот раздел.
+
+- Текущая ветка: feature/ut-inbound-pipeline-v1; PR #39 Draft, base main; не слит.
+- Раздел 2 закрыт по CI runs 1026/1027; реальных двухтелефонных тестов нет.
+- Раздел 3 начат. Runtime increment 1 прошёл push CI run 1037 на commit dceee6d552808950f3f940c7fb8721d2dee63cba.
+- Следующий runtime fix убирает двойную подписку на adapter.observeEvents(): внутри runtime один collector обрабатывает incoming, receipt и diagnostic events; coordinator collector отключается только в runtime composition, но остаётся включённым по умолчанию для standalone use.
+- Этот fix ожидает CI на новом HEAD. Не считать его проверенным до фактического workflow success.
+- Следующие подзадачи: CI для single-collector fix; затем WorkManager unique dispatch/recovery scheduling и application-level runtime factory; outbound fragmentation; далее раздел 4 Gmail/P2P adapters.
+- Не менять production version/update metadata, не публиковать APK и не сливать PR без отдельного разрешения.
