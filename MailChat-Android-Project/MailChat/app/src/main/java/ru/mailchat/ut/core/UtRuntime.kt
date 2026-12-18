@@ -1,0 +1,229 @@
+package ru.mailchat.ut.core
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import ru.mailchat.ut.api.AdapterAcknowledgementLevel
+import ru.mailchat.ut.api.AdapterContext
+import ru.mailchat.ut.api.AdapterEvent
+import ru.mailchat.ut.api.AdapterEndpoint
+import ru.mailchat.ut.api.IncomingTransfer
+import ru.mailchat.ut.api.TransferEvent
+import ru.mailchat.ut.api.TransferId
+import ru.mailchat.ut.api.UtClient
+import ru.mailchat.ut.api.UtFrame
+
+/**
+ * Authentication must bind the transport peer to frame.senderNodeId before the
+ * inbound processor is allowed to persist or acknowledge the transfer.
+ */
+fun interface UtInboundAuthenticator {
+    suspend fun authenticate(
+        adapterId: String,
+        endpoint: AdapterEndpoint,
+        frame: UtFrame
+    ): Boolean
+}
+
+data class UtRuntimeDiagnostic(
+    val code: String,
+    val adapterId: String? = null,
+    val transferId: TransferId? = null,
+    val detail: String? = null
+)
+
+/**
+ * Lifecycle owner for the first integrated UT core.
+ *
+ * It composes the existing durable submission client and transfer coordinator,
+ * starts registered adapters, persists authenticated inbound frames and emits
+ * PEER_UT_RECEIVED only after a complete transfer has been committed to Inbox.
+ * No provider-specific transport or MC payload parsing belongs here.
+ */
+class UtRuntime(
+    private val submissionClient: UtClient,
+    private val coordinator: TransferCoordinator,
+    private val registry: UtAdapterRegistry,
+    private val inbox: UtInboxStore,
+    private val inboundProcessor: UtInboundProcessor,
+    private val authenticator: UtInboundAuthenticator
+) : UtClient {
+    private val lifecycleMutex = Mutex()
+    private val incoming = MutableSharedFlow<IncomingTransfer>(extraBufferCapacity = 64)
+    private val runtimeDiagnostics = MutableSharedFlow<UtRuntimeDiagnostic>(extraBufferCapacity = 128)
+    private val adapterJobs = LinkedHashMap<String, Job>()
+    private var runtimeScope: CoroutineScope? = null
+
+    fun diagnostics(): Flow<UtRuntimeDiagnostic> = runtimeDiagnostics
+
+    /**
+     * Starts each adapter independently. A broken provider does not prevent
+     * other registered adapters from starting.
+     */
+    suspend fun start(context: AdapterContext) = lifecycleMutex.withLock {
+        if (runtimeScope != null) return@withLock
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        runtimeScope = scope
+
+        registry.all().forEach { adapter ->
+            val adapterId = adapter.descriptor.adapterId
+            try {
+                adapter.initialize(context)
+                val collector = scope.launch {
+                    adapter.observeEvents().collect { event ->
+                        if (event is AdapterEvent.IncomingFrame) {
+                            handleIncomingFrame(adapterId, event.endpoint, event.frame)
+                        }
+                    }
+                }
+                adapterJobs[adapterId] = collector
+                adapter.startReceiving()
+                runtimeDiagnostics.emit(UtRuntimeDiagnostic("adapter_started", adapterId))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                adapterJobs.remove(adapterId)?.cancel()
+                runtimeDiagnostics.emit(
+                    UtRuntimeDiagnostic(
+                        "adapter_start_failed",
+                        adapterId,
+                        detail = error.javaClass.simpleName
+                    )
+                )
+            }
+        }
+
+        coordinator.start(scope)
+        replayPendingInbox()
+    }
+
+    suspend fun stop() = lifecycleMutex.withLock {
+        val scope = runtimeScope ?: return@withLock
+        coordinator.stop()
+        adapterJobs.values.forEach(Job::cancel)
+        adapterJobs.clear()
+        scope.cancel()
+        runtimeScope = null
+
+        registry.all().forEach { adapter ->
+            try {
+                adapter.stopReceiving()
+                adapter.shutdown()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                runtimeDiagnostics.emit(
+                    UtRuntimeDiagnostic(
+                        "adapter_stop_failed",
+                        adapter.descriptor.adapterId,
+                        detail = error.javaClass.simpleName
+                    )
+                )
+            }
+        }
+    }
+
+    override suspend fun submit(transfer: ru.mailchat.ut.api.OutboundTransfer): TransferId {
+        val id = submissionClient.submit(transfer)
+        coordinator.dispatch(id)
+        return id
+    }
+
+    override fun incomingTransfers(): Flow<IncomingTransfer> = flow {
+        replayPendingInbox().forEach { emit(it) }
+        incoming.collect { emit(it.copy(payload = it.payload.copyOf())) }
+    }
+
+    override fun transferEvents(): Flow<TransferEvent> =
+        merge(submissionClient.transferEvents(), coordinator.events())
+
+    override suspend fun cancel(transferId: TransferId): Boolean =
+        coordinator.cancel(transferId)
+
+    /** Called by MC only after its existing ingestion transaction has committed. */
+    suspend fun markIncomingDelivered(senderNodeId: String, transferId: TransferId): Boolean =
+        withContext(Dispatchers.IO) { inbox.markDelivered(senderNodeId, transferId) }
+
+    internal suspend fun handleIncomingFrame(
+        adapterId: String,
+        endpoint: AdapterEndpoint,
+        frame: UtFrame
+    ): InboundResult {
+        val adapter = registry.get(adapterId)
+            ?: return reject("unknown_adapter", adapterId, frame.transferId)
+        if (endpoint.adapterId != adapterId || !adapter.descriptor.capabilities.canReceive) {
+            return reject("adapter_endpoint_mismatch", adapterId, frame.transferId)
+        }
+
+        val authenticated = try {
+            authenticator.authenticate(adapterId, endpoint, frame)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            runtimeDiagnostics.emit(
+                UtRuntimeDiagnostic("sender_authentication_error", adapterId, frame.transferId, error.javaClass.simpleName)
+            )
+            false
+        }
+        if (!authenticated) return reject("sender_authentication_rejected", adapterId, frame.transferId)
+
+        val result = try {
+            withContext(Dispatchers.IO) { inboundProcessor.accept(frame, adapterId) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            runtimeDiagnostics.emit(
+                UtRuntimeDiagnostic("inbound_frame_rejected", adapterId, frame.transferId, error.javaClass.simpleName)
+            )
+            return InboundResult.Incomplete
+        }
+
+        if (result is InboundResult.Persisted) {
+            // Re-emission is intentional: MC ingestion must be idempotent and can
+            // recover after a process death between Inbox commit and MC commit.
+            incoming.emit(result.transfer.copy(payload = result.transfer.payload.copyOf()))
+            val canonicalFrameId = "${frame.transferId.value}-0000"
+            val receiptSent = try {
+                adapter.sendReceipt(endpoint, canonicalFrameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                runtimeDiagnostics.emit(
+                    UtRuntimeDiagnostic("peer_receipt_send_failed", adapterId, frame.transferId, error.javaClass.simpleName)
+                )
+                false
+            }
+            runtimeDiagnostics.emit(
+                UtRuntimeDiagnostic(
+                    if (receiptSent) "peer_receipt_sent" else "peer_receipt_unsupported_or_failed",
+                    adapterId,
+                    frame.transferId
+                )
+            )
+        }
+        return result
+    }
+
+    private suspend fun reject(code: String, adapterId: String, transferId: TransferId): InboundResult {
+        runtimeDiagnostics.emit(UtRuntimeDiagnostic(code, adapterId, transferId))
+        return InboundResult.Incomplete
+    }
+
+    private suspend fun replayPendingInbox(): List<IncomingTransfer> {
+        val pending = withContext(Dispatchers.IO) { inbox.listPending(10_000) }
+        pending.forEach { incoming.emit(it.copy(payload = it.payload.copyOf())) }
+        return pending
+    }
+}
