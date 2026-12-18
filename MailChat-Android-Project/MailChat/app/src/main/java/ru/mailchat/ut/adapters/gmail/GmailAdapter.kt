@@ -1,7 +1,6 @@
 package ru.mailchat.ut.adapters.gmail
 
 import android.content.Context
-import android.content.SharedPreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,7 +27,6 @@ import ru.mailchat.ut.api.TransportCapabilities
 import ru.mailchat.ut.api.TransportError
 import ru.mailchat.ut.api.TransportErrorCode
 import ru.mailchat.ut.api.TransportFamily
-import ru.mailchat.ut.api.TransferId
 import ru.mailchat.ut.api.UtFrame
 import ru.mailchat.app.GmailTransport
 import java.io.IOException
@@ -39,11 +37,28 @@ import java.util.Locale
  * client, but a dedicated UT label and cursor so MC's legacy full-sync owner is
  * not duplicated or allowed to consume UT envelopes.
  */
+interface GmailAdapterStateStore {
+    fun historyCursor(): String?
+    fun saveHistoryCursor(cursor: String): Boolean
+}
+
+class SharedPreferencesGmailAdapterStateStore(
+    context: Context
+) : GmailAdapterStateStore {
+    private val preferences = context.applicationContext.getSharedPreferences(
+        "ut_gmail_adapter_state", Context.MODE_PRIVATE
+    )
+    override fun historyCursor(): String? = preferences.getString("history_cursor", null)
+    override fun saveHistoryCursor(cursor: String): Boolean =
+        preferences.edit().putString("history_cursor", cursor).commit()
+}
+
 class GmailAdapter(
     private val localNodeId: String,
     private val tokenProvider: GmailAccessTokenProvider,
     private val gateway: GmailUtGateway = GmailTransportUtGateway(),
-    private val pollIntervalMs: Long = DEFAULT_POLL_INTERVAL_MS
+    private val pollIntervalMs: Long = DEFAULT_POLL_INTERVAL_MS,
+    private val injectedStateStore: GmailAdapterStateStore? = null
 ) : ru.mailchat.ut.api.UtTransportAdapter {
     override val descriptor = AdapterDescriptor(
         adapterId = ADAPTER_ID,
@@ -65,7 +80,7 @@ class GmailAdapter(
     private val events = MutableSharedFlow<AdapterEvent>(extraBufferCapacity = 128)
     private var scope: CoroutineScope? = null
     private var pollJob: Job? = null
-    private var preferences: SharedPreferences? = null
+    private var stateStore: GmailAdapterStateStore? = injectedStateStore
     @Volatile private var labelId: String? = null
     @Volatile private var ownEmail: String = ""
 
@@ -76,8 +91,10 @@ class GmailAdapter(
 
     override suspend fun initialize(context: AdapterContext) {
         if (scope != null) return
-        val app = context.applicationContext.applicationContext
-        preferences = app.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+        if (stateStore == null) {
+            val app = context.applicationContext.applicationContext
+            stateStore = SharedPreferencesGmailAdapterStateStore(app)
+        }
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 
@@ -173,16 +190,16 @@ class GmailAdapter(
         stopReceiving()
         scope?.cancel()
         scope = null
-        preferences = null
+        if (injectedStateStore == null) stateStore = null
         tokenProvider.closeIfPossible()
     }
 
-    private suspend fun pollOnce() {
+    internal suspend fun pollOnce() {
         val profile = gmailCall { token -> io { gateway.profile(token) } }
         ownEmail = profile.email.trim().lowercase(Locale.ROOT)
         val activeLabel = labelId ?: gmailCall { token -> io { gateway.ensureUtLabel(token) } }.also { labelId = it }
-        val prefs = checkNotNull(preferences)
-        val cursor = prefs.getString(CURSOR_KEY, null).orEmpty()
+        val store = checkNotNull(stateStore)
+        val cursor = store.historyCursor().orEmpty()
         val messageIds: List<String>
         val nextCursor: String
         if (cursor.isBlank()) {
@@ -208,7 +225,7 @@ class GmailAdapter(
                 }
                 val fallbackMessages = gmailCall { fresh -> io { gateway.getMessages(fresh, fallback) } }
                 processMessages(activeLabel, fallbackMessages)
-                prefs.edit().putString(CURSOR_KEY, reset.historyId).commit()
+                check(store.saveHistoryCursor(reset.historyId))
                 return
             }
             messageIds = changes.messageIds
@@ -218,7 +235,7 @@ class GmailAdapter(
             val messages = gmailCall { fresh -> io { gateway.getMessages(fresh, messageIds) } }
             processMessages(activeLabel, messages)
         }
-        check(prefs.edit().putString(CURSOR_KEY, nextCursor).commit()) {
+        check(store.saveHistoryCursor(nextCursor)) {
             "Unable to persist Gmail UT history cursor"
         }
     }
@@ -306,8 +323,6 @@ class GmailAdapter(
         const val ADAPTER_ID = "gmail"
         const val DEFAULT_POLL_INTERVAL_MS = 30_000L
         const val MAX_FRAME_BYTES = 8 * 1024 * 1024
-        private const val PREFERENCES = "ut_gmail_adapter_state"
-        private const val CURSOR_KEY = "history_cursor"
         private const val MAX_WIRE_BASE64_CHARS = 12 * 1024 * 1024
     }
 }
