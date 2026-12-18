@@ -859,14 +859,14 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     (System.nanoTime() - started) / 1_000_000L, "connected")
                 handshakeStarted = true
                 val challenge = challenge(sessionId)
-                emit(sessionId, "P2P_HANDSHAKE_BEGIN", role, installationId, method, localEndpoint, endpoint, result = "started")
+                emit(sessionId, "P2P_TCP_ECHO_CHECK_BEGIN", role, installationId, method, localEndpoint, endpoint, result = "started")
                 val handshakeStartedAt = System.nanoTime()
                 val reader = socket.getInputStream().bufferedReader(Charsets.UTF_8)
                 val writer = socket.getOutputStream().bufferedWriter(Charsets.UTF_8)
                 writer.write(challenge); writer.newLine(); writer.flush()
                 if (reader.readLine() != challenge) throw IllegalStateException("TCP handshake challenge mismatch")
                 val rtt = (System.nanoTime() - handshakeStartedAt) / 1_000_000L
-                emit(sessionId, "P2P_HANDSHAKE_SUCCESS", role, installationId, method, localEndpoint, endpoint, rtt, "echo_verified")
+                emit(sessionId, "P2P_TCP_ECHO_VERIFIED", role, installationId, method, localEndpoint, endpoint, rtt, "echo_verified")
                 emit(sessionId, "P2P_RTT_MEASURED", role, installationId, method, localEndpoint, endpoint, rtt, "measured")
                 transferStarted = System.nanoTime()
                 repeat(PACKET_COUNT) { index ->
@@ -927,7 +927,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             val target = InetSocketAddress(address, port)
             localEndpoint = socket.localSocketAddress?.toString()
             handshakeStarted = true
-            emit(sessionId, "P2P_HANDSHAKE_BEGIN", role, installationId, method, localEndpoint, endpoint, result = "started")
+            emit(sessionId, "P2P_UDP_ECHO_CHECK_BEGIN", role, installationId, method, localEndpoint, endpoint, result = "started")
             emit(sessionId, "P2P_UDP_HOLE_PUNCH_STARTED", role, installationId, method, localEndpoint, endpoint,
                 result = "retry_burst",
                 extras = JSONObject().put("retryIntervalMs", UDP_PUNCH_RETRY_INTERVAL_MS)
@@ -958,7 +958,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             val rttProbe = udpExchangeWithPunchBurst(socket, target, challenge(sessionId), 2_500L)
             val dataRttMs = if (rttProbe?.peerSource != null)
                 (System.nanoTime() - rttStartedAt) / 1_000_000L else null
-            emit(sessionId, "P2P_HANDSHAKE_SUCCESS", role, installationId, method, localEndpoint, endpoint,
+            emit(sessionId, "P2P_UDP_ECHO_VERIFIED", role, installationId, method, localEndpoint, endpoint,
                 dataRttMs, "echo_verified",
                 extras = JSONObject().put("holePunchDurationMs", holePunchDurationMs))
             emit(sessionId, "P2P_RTT_MEASURED", role, installationId, method, localEndpoint, endpoint,
