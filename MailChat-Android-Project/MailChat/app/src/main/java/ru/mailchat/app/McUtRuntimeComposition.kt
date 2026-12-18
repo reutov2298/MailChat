@@ -26,16 +26,25 @@ object McUtRuntimeComposition {
         return nodeId
     }
 
-    fun removeGmailPeer(context: Context, peerEmail: String): Boolean {
+    fun removeGmailPeer(
+        context: Context,
+        peerEmail: String,
+        previouslyPinnedPublicKey: String? = null
+    ): Boolean {
         val app = context.applicationContext
         val normalized = peerEmail.trim().lowercase(java.util.Locale.ROOT)
-        val publicKey = McIdentity(app).trustedPeerPublicKey(normalized) ?: return false
+        val publicKey = previouslyPinnedPublicKey
+            ?: McIdentity(app).trustedPeerPublicKey(normalized)
+            ?: return false
         val nodeId = McUtNodeIdentity.fromPublicKey(publicKey)
         return EncryptedUtEndpointDirectory(app).remove(nodeId, GmailAdapter.ADAPTER_ID, nodeId)
     }
 
     fun install(context: Context) {
         val app = context.applicationContext
+        // Restore explicit Gmail routes for contacts whose Ed25519 keys were
+        // pinned before UT was introduced. Unpinned addresses never become routes.
+        McRepository(app).chats().forEach { chat -> registerGmailPeer(app, chat.email) }
         val localNodeId = McUtNodeIdentity.local(app)
         val authenticator = McUtInboundAuthenticator(app)
         val gmailTransport = GmailTransport()
