@@ -1650,21 +1650,25 @@ class MainActivity : ComponentActivity() {
                         }
                         val peerEmail = parsed.sender.trim().lowercase(Locale.ROOT)
                         val pinnedPublicKey = identity.trustedPeerPublicKey(peerEmail)
-                            ?: throw SecurityException("UT Gmail envelope отклонён: ключ отправителя не закреплён")
-                        if (pinnedPublicKey != parsed.senderPublicKey) {
-                            throw SecurityException("UT Gmail envelope отклонён: ключ подписи не совпадает с закреплённым ключом")
+                        if (pinnedPublicKey == null || pinnedPublicKey != parsed.senderPublicKey) {
+                            repo.deferUtTransportMessage(mail.id)
+                            logger.warn("UT envelope отложен до подтверждения ключа отправителя; gmailId=${mail.id}")
+                            skipped++
+                            continue
                         }
                         val peerNodeId = McUtNodeIdentity.fromPublicKey(pinnedPublicKey)
                         val localNodeId = McUtNodeIdentity.local(applicationContext)
                         val activeRuntime = (application as? McApplication)?.ensureUtRuntimeStarted()
                         if (activeRuntime == null) {
-                            logger.error("UT envelope отложен: UT Runtime не удалось запустить; Gmail History ID останется в очереди")
+                            repo.deferUtTransportMessage(mail.id)
+                            logger.error("UT envelope отложен: UT Runtime не удалось запустить; gmailId=${mail.id}")
                             skipped++
                             continue
                         }
                         val gmailAdapter = activeRuntime.adapter(GmailAdapter.ADAPTER_ID) as? GmailAdapter
                         if (gmailAdapter == null) {
-                            logger.error("UT envelope отложен: Gmail UT adapter не зарегистрирован; Gmail History ID останется в очереди")
+                            repo.deferUtTransportMessage(mail.id)
+                            logger.error("UT envelope отложен: Gmail UT adapter не зарегистрирован; gmailId=${mail.id}")
                             skipped++
                             continue
                         }
