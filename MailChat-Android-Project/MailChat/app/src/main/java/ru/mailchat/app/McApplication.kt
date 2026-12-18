@@ -23,18 +23,22 @@ class McApplication : Application(), UtRuntimeProvider {
         super.onCreate()
         McUtRuntimeComposition.install(applicationContext)
         if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) return
-        val activeRuntime = getOrCreateUtRuntime() ?: return
+        if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) return
         applicationScope.launch {
-            activeRuntime.start(AdapterContext(applicationContext))
+            if (ensureUtRuntimeStarted() != null) {
+                WorkManagerUtDispatchScheduler.enqueueRecovery(applicationContext)
+            }
         }
-        WorkManagerUtDispatchScheduler.enqueueRecovery(applicationContext)
     }
 
     override fun getOrCreateUtRuntime(): UtRuntime? = synchronized(this) {
         runtime ?: UtRuntimeFactoryRegistry.create(applicationContext)?.also { runtime = it }
     }
 
-    fun gmailUtAdapter(): ru.mailchat.ut.adapters.gmail.GmailAdapter? =
-        getOrCreateUtRuntime()?.adapter(ru.mailchat.ut.adapters.gmail.GmailAdapter.ADAPTER_ID)
-            as? ru.mailchat.ut.adapters.gmail.GmailAdapter
+    suspend fun ensureUtRuntimeStarted(): UtRuntime? {
+        if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) return null
+        val activeRuntime = getOrCreateUtRuntime() ?: return null
+        activeRuntime.start(AdapterContext(applicationContext))
+        return activeRuntime
+    }
 }
