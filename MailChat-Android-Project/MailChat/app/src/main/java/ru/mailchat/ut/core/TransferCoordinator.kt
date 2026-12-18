@@ -290,6 +290,22 @@ class TransferCoordinator(
             }
 
             if (acceptedAdapterIds.isNotEmpty()) {
+                if (record.state != TransferState.WAITING_FOR_ACK || record.nextAttemptAtMs == null) {
+                    record = record.copy(
+                        state = TransferState.WAITING_FOR_ACK,
+                        updatedAtMs = nowMs(),
+                        selectedAdapterId = acceptedAdapterIds.first(),
+                        acceptedAdapterIds = acceptedAdapterIds.toList(),
+                        nextAttemptAtMs = minOf(
+                            record.request.expiresAtMs,
+                            nowMs() + acknowledgementTimeoutMs
+                        )
+                    )
+                    check(outbox.update(record)) {
+                        "UT Outbox transfer disappeared while preserving an accepted route"
+                    }
+                    emitState(record, "A previously accepted path may still deliver; waiting for its peer receipt")
+                }
                 DispatchOutcome.WaitingForAcknowledgement(
                     transferId,
                     acceptedAdapterIds.toList()
