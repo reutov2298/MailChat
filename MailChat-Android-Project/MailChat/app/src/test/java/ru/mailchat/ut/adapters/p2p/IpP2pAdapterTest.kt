@@ -98,12 +98,16 @@ class IpP2pAdapterTest {
         assertEquals(IpP2pAdapter.KIND_RECEIPT, bridge.sent.last().second)
 
         val incoming = frame(sender = peer1, recipient = local)
+        val incomingWire = UtFrameWireCodec.encode(incoming)
+        assertFalse(bridge.deliver(
+            "session-peer-0001", IpP2pAdapter.KIND_FRAME, "wrong-link-id", incomingWire
+        ))
         val received = async(start = CoroutineStart.UNDISPATCHED) {
             withTimeout(2_000L) { adapter.observeEvents().first() }
         }
         assertTrue(bridge.deliver(
             "session-peer-0001", IpP2pAdapter.KIND_FRAME,
-            stableMessageId(incoming.frameId), UtFrameWireCodec.encode(incoming)
+            stableMessageId(incoming.frameId), incomingWire
         ))
         val event = received.await() as AdapterEvent.IncomingFrame
         assertEquals(incoming.transferId, event.frame.transferId)
@@ -115,6 +119,9 @@ class IpP2pAdapterTest {
             addProperty("senderNodeId", peer1)
             addProperty("recipientNodeId", local)
         }).toByteArray()
+        assertFalse(bridge.deliver(
+            "session-peer-0001", IpP2pAdapter.KIND_RECEIPT, "wrong-receipt-id", receiptPayload
+        ))
         val receipt = async(start = CoroutineStart.UNDISPATCHED) {
             withTimeout(2_000L) { adapter.observeEvents().first { it is AdapterEvent.ReceiptObserved } }
         }
