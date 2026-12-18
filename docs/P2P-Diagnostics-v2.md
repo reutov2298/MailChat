@@ -229,3 +229,16 @@ The monitor is driven by actual protocol transitions and measured samples; it do
 - Нужны интеграционные тесты на двух устройствах и проверка асимметричной потери канала.
 
 Публикация APK для этой промежуточной версии заблокирована: в workflow тестовой ветки публикация разрешается только при явном `workflow_dispatch`. Обычный push запускает тесты и сборку, но не обновляет тестовый релиз. Это предотвращает установку неполной реализации через автообновление.
+
+
+## P2P data-plane foundation — signed frame envelope
+
+The test branch now contains `McP2PFrameCodec`, a versioned JSON envelope for future direct-channel frames:
+
+- Frame kinds are explicitly allowlisted: `message`, `ack`, `event`, and `disconnect`.
+- The signed canonical representation binds protocol version, kind, session ID, message ID, chat ID, sender, recipient, sequence, timestamp, payload, key ID, and public key.
+- Ed25519 signatures use the existing `McCrypto` implementation. The verifier requires the caller to provide the expected session, sender, recipient, and already-pinned peer public key.
+- Frame and payload sizes are bounded (1 MiB and 512 KiB respectively).
+- Unit tests cover round-trip verification, session mismatch, pinned-key mismatch, and tampering.
+
+**Important boundary:** this is a codec foundation only. It is not yet connected to UDP/TCP listeners, message persistence, ACK/retry queues, Gmail failover, or the UI. The caller must obtain and pin the peer key through the existing MC identity/signalling trust path before accepting a frame. Ed25519 authenticates and integrity-protects the frame; it does not encrypt its payload. No chat content is being sent over P2P by this change.
