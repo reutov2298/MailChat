@@ -195,8 +195,9 @@ class IpP2pAdapter(
         session: IpP2pSession,
         kind: String,
         payload: ByteArray
-    ): Boolean = try {
-        when (kind) {
+    ): Boolean {
+        return try {
+            when (kind) {
             KIND_FRAME -> {
                 val frame = UtFrameWireCodec.decode(payload)
                 if (frame.senderNodeId != session.peerNodeId || frame.recipientNodeId != localNodeId) {
@@ -224,12 +225,13 @@ class IpP2pAdapter(
                 true
             }
             else -> false
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            events.emit(AdapterEvent.Diagnostic("p2p_ut_frame_rejected", mapOf("error" to error.javaClass.simpleName)))
+            false
         }
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (error: Exception) {
-        events.emit(AdapterEvent.Diagnostic("p2p_ut_frame_rejected", mapOf("error" to error.javaClass.simpleName)))
-        false
     }
 
     private fun stableMessageId(value: String): String {
