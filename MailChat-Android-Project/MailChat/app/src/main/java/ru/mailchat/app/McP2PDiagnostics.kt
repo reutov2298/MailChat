@@ -239,7 +239,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         onVerifiedFrame: suspend (McP2PFrameCodec.VerifiedFrame) -> Boolean
     ) {
         require(sessionId.length in 16..64)
-        require(peerEndpoint.port in 1..65535 && !peerEndpoint.address.isAnyLocalAddress)
+        require(peerEndpoint.port in 1..65535 && !peerEndpoint.isUnresolved && !peerEndpoint.address.isAnyLocalAddress)
         require(peerPublicKey.isNotBlank())
         directDataChannel = DirectDataChannel(
             sessionId, ownEmail.trim().lowercase(Locale.ROOT),
@@ -310,7 +310,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 val accepted = channel.onVerifiedFrame(verified)
                 trace("P2P_DATA_FRAME_RECEIVED kind=${frame.kind} messageId=${frame.messageId} accepted=$accepted bytes=$receivedBytes")
                 // ACK only after the common application callback confirms durable acceptance.
-                if (accepted && frame.kind != "ack") {
+                if (accepted && frame.kind != "ack" && directDataChannel?.sessionId == channel.sessionId) {
                     val ack = McP2PFrameCodec.Frame(
                         kind = "ack", sessionId = channel.sessionId,
                         messageId = frame.messageId, chatId = channel.chatId,
