@@ -1657,6 +1657,9 @@ class MainActivity : ComponentActivity() {
                                 val recipientNodeId = receipt.getString("recipientNodeId")
                                 val frameId = receipt.getString("frameId")
                                 val level = AdapterAcknowledgementLevel.valueOf(receipt.getString("level"))
+                                require(level == AdapterAcknowledgementLevel.PEER_UT_RECEIVED) {
+                                    "UT receipt имеет неподдерживаемый уровень подтверждения"
+                                }
                                 require(parsed.messageId == GmailTransportUtGateway.expectedReceiptMessageId(
                                     senderNodeId, recipientNodeId, frameId, level
                                 )) { "UT receipt Gmail message ID не соответствует receipt payload" }
