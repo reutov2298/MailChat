@@ -2718,7 +2718,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                         ) else currentChat
                                     }
-                                    repo.save(chats); status = error ?: if (outgoing.transport == "p2p") "Доставлено P2P" else "Принято Gmail"; authChanged++
+                                    repo.save(chats); val actualTransport = repo.chats().firstOrNull { it.email.equals(email, true) }?.messages?.firstOrNull { it.protocolMessageId == outgoing.protocolMessageId && it.version == outgoing.version }?.transport; status = error ?: when (actualTransport) { "ut" -> "Передано в UT; ожидается подтверждение транспорта"; "p2p" -> "Доставлено P2P"; else -> "Принято Gmail" }; authChanged++
                                 }
                             },
                             onDeleteMessage = { target ->
