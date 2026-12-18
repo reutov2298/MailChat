@@ -1,6 +1,7 @@
 package ru.mailchat.ut.core
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
@@ -89,7 +90,7 @@ class TransferCoordinator(
         registry.all().forEach { adapter ->
             val adapterId = adapter.descriptor.adapterId
             adapterCollectors.computeIfAbsent(adapterId) {
-                scope.launch {
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     try {
                         adapter.observeEvents().collect { event ->
                             if (event is AdapterEvent.ReceiptObserved) {
