@@ -184,7 +184,7 @@ class UtRuntime(
         val id = submissionClient.submit(transfer)
         if (runtimeScope != null) {
             coordinator.dispatch(id)
-            scheduleTransfer(id)
+            scheduleTransfer(id, replaceExisting = false)
         } else {
             dispatchScheduler.enqueue(id, 0L)
         }
@@ -194,19 +194,23 @@ class UtRuntime(
     /** Entry point used by the unique WorkManager worker. */
     suspend fun dispatchFromWorker(transferId: TransferId) {
         coordinator.dispatch(transferId)
-        scheduleTransfer(transferId)
+        scheduleTransfer(transferId, replaceExisting = false)
     }
 
     /** Rebuilds durable one-time work from the Outbox after app/process startup. */
     suspend fun schedulePendingTransfers() {
         coordinator.pendingTransfers().forEach { record ->
-            scheduleTransfer(record.request.transferId)
+            scheduleTransfer(record.request.transferId, replaceExisting = true)
         }
     }
 
-    private suspend fun scheduleTransfer(transferId: TransferId) {
+    private suspend fun scheduleTransfer(transferId: TransferId, replaceExisting: Boolean) {
         val nextAt = coordinator.nextDispatchAtMs(transferId) ?: return
-        dispatchScheduler.enqueue(transferId, (nextAt - System.currentTimeMillis()).coerceAtLeast(0L))
+        dispatchScheduler.enqueue(
+            transferId,
+            (nextAt - System.currentTimeMillis()).coerceAtLeast(0L),
+            replaceExisting
+        )
     }
 
     override fun incomingTransfers(): Flow<IncomingTransfer> = channelFlow {
