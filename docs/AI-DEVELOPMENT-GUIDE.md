@@ -96,3 +96,12 @@ CI run 1004 на коммите `bda846107f5338f1dde3156ae949dcb4094b9825` ус�
 - После ACK timeout сначала пытаться использовать новый, ранее не принимавший адаптер. При отсутствии альтернатив разрешён повтор исходного пути с тем же frameId.
 - При восстановлении DISPATCHING обязательно сохранять acceptedAdapterIds; иначе потеряется возможность принять поздний ACK.
 - Проверять не только happy path, но и late ACK, процессное завершение между попытками, отсутствие альтернатив и повторное получение того же frameId.
+
+
+## 8. Контрольная точка входящего UT pipeline
+
+Текущая следующая ветка: `feature/ut-inbound-pipeline-v1`, создана поверх `feature/ut-core-v1-foundation`; изменения остаются в Draft PR и не меняют `main`.
+
+Добавлены `UtInboxStore`, `FileUtInboxStore`, `DeduplicationStore`, `FileDeduplicationStore`, `FrameFragmenter`, `FrameReassembler` и `UtInboundProcessor`. Processor принимает только кадры, адресованные localNodeId; sender identity обязан быть проверен вызывающей security boundary. Он сохраняет полную передачу в Inbox до результата `Persisted`, на основании которого будущий runtime сможет отправить PEER_UT_RECEIVED.
+
+Важно: фрагментная сборка пока in-memory. После рестарта incomplete assembly теряется и восстанавливается повторной передачей; ACK для неё не отправляется. Wire ACK, event collector, runtime/WorkManager и adapter wrappers ещё не подключены. Файловые записи не зашифрованы. Не утверждать, что входящий конвейер полностью завершён или проверен устройством до соответствующих CI и интеграционных испытаний.
