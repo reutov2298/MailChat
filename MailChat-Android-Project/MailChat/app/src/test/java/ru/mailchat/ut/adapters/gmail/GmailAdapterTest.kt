@@ -127,4 +127,36 @@ class GmailAdapterTest {
         ))
         adapter.shutdown()
     }
+
+    @Test fun historyCanObserveDurableCommitEvenWhenReceiptFinishesBeforeAwaitStarts() = runBlocking {
+        val gateway = Gateway()
+        val adapter = adapter(gateway)
+        val incomingFrame = frame()
+        val endpoint = AdapterEndpoint(GmailAdapter.ADAPTER_ID, peerNode, "peer@example.com")
+
+        assertTrue(adapter.acceptIncomingFrame(endpoint, incomingFrame, "gmail-history-race"))
+        assertTrue(adapter.sendReceipt(endpoint, incomingFrame.frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
+        assertTrue(adapter.awaitDurablePersistence(incomingFrame.frameId))
+        adapter.shutdown()
+    }
+
+    @Test fun historyWaiterFailsWhenMailboxCommitCallbackFails() = runBlocking {
+        val gateway = Gateway()
+        val failingLifecycle = object : GmailMessageLifecycle {
+            override suspend fun onPersisted(accessToken: String, gmailMessageIds: List<String>) {
+                throw java.io.IOException("local mailbox update failed")
+            }
+        }
+        val adapter = GmailAdapter(localNode, Tokens(), gateway,
+            GmailPeerIdentityResolver { if (it == "peer@example.com") peerNode else null },
+            failingLifecycle)
+        val incomingFrame = frame()
+        val endpoint = AdapterEndpoint(GmailAdapter.ADAPTER_ID, peerNode, "peer@example.com")
+
+        assertTrue(adapter.acceptIncomingFrame(endpoint, incomingFrame, "gmail-history-fail"))
+        assertTrue(adapter.sendReceipt(endpoint, incomingFrame.frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
+        assertFalse(adapter.awaitDurablePersistence(incomingFrame.frameId))
+        adapter.shutdown()
+    }
+
 }
