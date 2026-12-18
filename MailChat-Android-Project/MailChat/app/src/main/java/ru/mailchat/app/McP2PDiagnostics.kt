@@ -16,8 +16,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.coroutines.selects.select
-import kotlinx.coroutines.selects.onAwait
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
 import org.json.JSONObject
 import org.json.JSONArray
@@ -612,27 +611,31 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
 
         // Start UDP candidate pairs concurrently, but stop every losing probe as soon
         // as one candidate completes an authenticated direct echo/data exchange.
+        val completedUdp = Channel<ProbeResult>(Channel.UNLIMITED)
         val pendingUdp = udpEndpoints.map { (method, host, port) ->
-            async { probeUdp(sessionId, role, installationId, method, host, port) }
-        }.toMutableList()
-        while (pendingUdp.isNotEmpty()) {
-            val completed = select<Pair<kotlinx.coroutines.Deferred<ProbeResult>, ProbeResult>> {
-                pendingUdp.forEach { job -> job.onAwait { result -> job to result } }
+            async {
+                val result = probeUdp(sessionId, role, installationId, method, host, port)
+                completedUdp.send(result)
+                result
             }
-            pendingUdp.remove(completed.first)
-            results += completed.second
-            if (McP2PTransportSelectionPolicy.shouldCancelRemaining(completed.second.success)) {
+        }
+        var remainingUdp = pendingUdp.size
+        while (remainingUdp > 0) {
+            val completed = completedUdp.receive()
+            remainingUdp--
+            results += completed
+            if (McP2PTransportSelectionPolicy.shouldCancelRemaining(completed.success)) {
                 emit(sessionId, "P2P_TRANSPORT_SELECTED", role, installationId,
-                    completed.second.method, completed.second.endpoint, result = "verified_direct")
-                pendingUdp.forEach { loser ->
+                    completed.method, completed.endpoint, result = "verified_direct")
+                pendingUdp.filter { !it.isCompleted }.forEach { loser ->
                     loser.cancel()
                     emit(sessionId, "P2P_TRANSPORT_CANCELLED", role, installationId,
                         result = "cancelled", errorReason = "A verified direct candidate was selected")
                 }
-                pendingUdp.clear()
                 break
             }
         }
+        completedUdp.close()
         if (results.none { it.success }) {
             for ((method, host, port) in tcpEndpoints) {
                 val tcpResult = probeTcp(sessionId, role, installationId, method, host, port)
