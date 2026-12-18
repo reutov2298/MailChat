@@ -80,6 +80,7 @@ class GmailTransportUtGateway(
             addProperty("recipientNodeId", recipientNodeId)
             addProperty("frameId", frameId)
             addProperty("level", level.name)
+            addProperty("createdAtMs", createdAtMs)
         }
         return sendEnvelope(
             token = token,
