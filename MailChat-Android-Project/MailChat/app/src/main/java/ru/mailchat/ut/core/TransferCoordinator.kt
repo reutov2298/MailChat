@@ -169,7 +169,7 @@ class TransferCoordinator(
 
             record = persistState(record, TransferState.DISPATCHING, now, "Planning transport route")
                 .copy(nextAttemptAtMs = null, acceptedAdapterIds = emptyList())
-                .also(outbox::update)
+                .also { check(outbox.update(it)) { "UT Outbox transfer disappeared during dispatch" } }
 
             val routePlan = try {
                 routePlanner.plan(record.request)
@@ -217,7 +217,7 @@ class TransferCoordinator(
                     updatedAtMs = nowMs(),
                     selectedAdapterId = adapterId
                 )
-                outbox.update(record)
+                check(outbox.update(record)) { "UT Outbox transfer disappeared before adapter send" }
 
                 val frame = UtFrame(
                     protocolVersion = PROTOCOL_VERSION,
@@ -259,7 +259,7 @@ class TransferCoordinator(
                                 nowMs() + acknowledgementTimeoutMs
                             )
                         )
-                        outbox.update(record)
+                        check(outbox.update(record)) { "UT Outbox transfer disappeared after adapter acceptance" }
                         emitState(record, "Accepted by adapter; waiting for peer UT receipt")
 
                         when (record.request.policy) {
@@ -274,7 +274,7 @@ class TransferCoordinator(
                             updatedAtMs = nowMs(),
                             lastError = result.error
                         )
-                        outbox.update(record)
+                        check(outbox.update(record)) { "UT Outbox transfer disappeared after adapter rejection" }
 
                         when (record.request.policy) {
                             DeliveryPolicy.FAILOVER,
@@ -432,7 +432,7 @@ class TransferCoordinator(
     private fun retryDelay(attemptCount: Int, retryAfterMs: Long?): Long {
         val exponent = (attemptCount - 1).coerceAtLeast(0).coerceAtMost(20)
         val exponential = (retryBaseDelayMs * (1L shl exponent)).coerceAtMost(retryMaxDelayMs)
-        return maxOf(exponential, retryAfterMs ?: 0L).coerceAtMost(retryMaxDelayMs)
+        return maxOf(exponential, retryAfterMs ?: 0L)
     }
 
     private fun isRetryable(code: TransportErrorCode): Boolean = when (code) {
