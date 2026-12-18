@@ -87,3 +87,12 @@
 На текущем этапе Gmail/P2P адаптеры ещё не подключены, MC не переключён на UtClient, payload fragmentation и incoming Inbox/dedup не готовы, EndpointDirectory пока in-memory, сборщик route metrics не подключён, автоматическое расписание WorkManager не настроено. Текущие пользовательские отправки по-прежнему используют legacy пути.
 
 Перед следующей работой проверить точный HEAD ветки и актуальные статусы CI/PR: этот раздел является контрольной точкой, а не заменой GitHub-аудита.
+
+## 7. Дополнительные правила для UT runtime
+
+- Не выполняйте file-backed Outbox или потенциально блокирующие network/hardware adapter calls на Android main thread. В suspend API использовать `Dispatchers.IO` либо выделенный dispatcher адаптера.
+- `CancellationException` должен пробрасываться. Не превращать отмену coroutine в TEMPORARY/INTERNAL retry.
+- Метрики маршрута — подсказка, а не обязательный service dependency. Сбой metrics provider даёт unknown score, но не удаляет иначе пригодный транспорт.
+- После ACK timeout сначала пытаться использовать новый, ранее не принимавший адаптер. При отсутствии альтернатив разрешён повтор исходного пути с тем же frameId.
+- При восстановлении DISPATCHING обязательно сохранять acceptedAdapterIds; иначе потеряется возможность принять поздний ACK.
+- Проверять не только happy path, но и late ACK, процессное завершение между попытками, отсутствие альтернатив и повторное получение того же frameId.
