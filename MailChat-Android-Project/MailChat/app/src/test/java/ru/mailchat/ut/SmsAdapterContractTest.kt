@@ -54,8 +54,11 @@ class SmsAdapterContractTest {
                 requiresAccount = false,
                 maxFrameBytes = 1024,
                 maxTransferBytes = 1024,
-                requiredPermissions = listOf("android.permission.SEND_SMS"),
-                acknowledgementLevel = AdapterAcknowledgementLevel.ADAPTER_ACCEPTED
+                requiredPermissions = listOf(
+                    "android.permission.SEND_SMS",
+                    "android.permission.RECEIVE_SMS"
+                ),
+                acknowledgementLevel = AdapterAcknowledgementLevel.SERVICE_ACCEPTED
             )
         )
 
@@ -136,6 +139,10 @@ class SmsAdapterContractTest {
         assertTrue(registered.smsCapabilities.supportsMultipartText)
         assertTrue(registered.smsCapabilities.supportsDeliveryReports)
         assertTrue(registered.smsCapabilities.requiresExplicitUserConsent)
+        assertEquals(
+            AdapterAcknowledgementLevel.SERVICE_ACCEPTED,
+            registered.descriptor.capabilities.acknowledgementLevel
+        )
         assertEquals(AdapterAvailability.AVAILABLE, registered.getStatus().availability)
         assertEquals(0, adapter.sendCalls)
     }
