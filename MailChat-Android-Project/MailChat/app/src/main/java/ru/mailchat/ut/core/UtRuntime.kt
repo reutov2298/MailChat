@@ -76,7 +76,7 @@ class UtRuntime(
      * Starts each adapter independently. A broken provider does not prevent
      * other registered adapters from starting.
      */
-    suspend fun start(context: AdapterContext) = lifecycleMutex.withLock {
+    suspend fun start(context: AdapterContext, schedulePendingWork: Boolean = true) = lifecycleMutex.withLock {
         if (runtimeScope != null) return@withLock
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         runtimeScope = scope
@@ -150,8 +150,7 @@ class UtRuntime(
                 )
             }
         }
-        coordinator.dispatchPending()
-        schedulePendingTransfers()
+        if (schedulePendingWork) schedulePendingTransfers()
     }
 
     suspend fun stop() = lifecycleMutex.withLock {
