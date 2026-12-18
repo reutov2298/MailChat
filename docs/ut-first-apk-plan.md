@@ -146,7 +146,7 @@
 
 ## 7. Журнал реализации — runtime increment 3
 
-**Текущая точка:** раздел 3 из 7 — UT Runtime. Кодовые части lifecycle, фонового восстановления и исходящей фрагментации добавлены; полный CI на актуальном HEAD ещё должен подтвердить компиляцию и тесты.
+**Текущая точка:** раздел 3 из 7 — UT Runtime. Кодовые части lifecycle, фонового восстановления и исходящей фрагментации добавлены; полный CI на актуальном HEAD прошёл успешно.
 
 ### Реализовано в коде
 - UtRuntime владеет одной подпиской на observeEvents() каждого адаптера; TransferCoordinator сохраняет standalone collector по умолчанию, но отключает его внутри runtime composition.
@@ -170,7 +170,7 @@
 
 ### CI
 - Commit d2ab813004882239009949c085869274ebe877d2, push run 1052 и PR run 1053 (run IDs 50369484636 и 50369491995) прошли success: unit tests, assembleDebug и APK identity/signature. Это подтверждает single-collector regression test на том SHA.
-- Все изменения increment 3 внесены после этого SHA. Их нельзя считать проверенными CI до полного success workflow на актуальном HEAD.
+- Текущий runtime increment 3 подтверждён push run 1126 и PR run 1127 (IDs 50372148535 и 50372163388) на SHA a4240a8fa3878571583179361d6029df2cca01e5: unit tests, signed APK build и package/signature verification — success. Release/update manifest steps — skipped.
 - PR #39 остаётся Draft, не слит; main, production version metadata, updater manifest и release assets не менялись.
 
 
@@ -180,3 +180,20 @@
 - Уникальная WorkManager задача отменяется при пользовательской отмене transfer и после принятого peer receipt. Ошибка постановки/отмены фоновой работы фиксируется диагностикой, durable Outbox остаётся источником восстановления.
 - Добавлены тесты durable Inbox replay без активного подписчика и live incoming delivery без replay gap.
 - Последний кодовый commit перед этим дополнением: 2c38dd8ecac8c6d8600d9fc4258d3b23629029c8. CI runs 1115/1116 (IDs 50371758360 / 50371765377) запущены; итог пока не подтверждён.
+
+
+## 8. Завершение раздела 3 — UT Runtime
+
+**Статус:** runtime core increment завершён и CI-проверен. Текущий HEAD на момент закрытия: `a4240a8fa3878571583179361d6029df2cca01e5`.
+
+CI:
+- Push run 1126: `50372148535` — success.
+- Pull request run 1127: `50372163388` — success.
+- Оба workflow подтвердили `testDebugUnitTest`, signed APK build и package/signature verification.
+- Шаги legacy updater asset restore, update manifest preparation и private test release publishing были skipped; APK не выпускалась и release не публиковался.
+
+Критерии runtime core закрыты: single adapter event collector; sender authentication boundary; durable Inbox replay + live subscription without gap; ACK-after-persist; lifecycle cleanup; outbound fragment dispatch; durable per-transfer WorkManager scheduling/recovery; cancellation after user cancel/peer receipt; concrete DefaultUtRuntimeFactory с обязательными identity/auth/adapter/endpoint dependencies.
+
+Границы: Application host активирует UT только после установки factory из adapter composition. Gmail/P2P adapters и их wire receipts ещё не подключены; MC пока не переведён на UtClient; partial fragment assembly in-memory; endpoint directory implementation/persistence выбирается явно factory; device tests не выполнялись.
+
+Следующий этап по плану — **раздел 4 из 7: реальные Gmail и P2P adapters**. PR #39 остаётся Draft и не слит; main, production version/update metadata и release assets не менялись.
