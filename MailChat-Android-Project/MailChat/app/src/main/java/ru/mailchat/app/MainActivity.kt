@@ -1935,6 +1935,10 @@ class MainActivity : ComponentActivity() {
                             p2pPacketsSent = p2pUiPacketsSent,
                             p2pPacketsReceived = p2pUiPacketsReceived,
                             p2pLostPackets = p2pUiLostPackets,
+                            p2pBytesSent = p2pUiBytesSent,
+                            p2pBytesReceived = p2pUiBytesReceived,
+                            p2pSendBytesPerSecond = p2pUiSendBytesPerSecond,
+                            p2pReceiveBytesPerSecond = p2pUiReceiveBytesPerSecond,
                             onStartP2P = { startP2PTest(it) },
                             onSend = { body, editing ->
                                 val outgoing = if (editing == null) {
@@ -2679,6 +2683,10 @@ class MainActivity : ComponentActivity() {
         p2pPacketsSent: Int,
         p2pPacketsReceived: Int,
         p2pLostPackets: Int,
+        p2pBytesSent: Long,
+        p2pBytesReceived: Long,
+        p2pSendBytesPerSecond: Long,
+        p2pReceiveBytesPerSecond: Long,
         onStartP2P: (String) -> Unit,
         onSend: (String, McMessage?) -> Unit,
         onDeleteMessage: (McMessage) -> Unit
