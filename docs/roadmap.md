@@ -67,9 +67,9 @@
 - [ ] Перевод MC на UtClient, регрессия и тесты двух реальных устройств.
 
 ### Проверка
-- Базовый CI run 962 на коммите `14acc8d641458e312ab4af767e0f1053ac2fbd65` прошёл `testDebugUnitTest`, `assembleDebug` и APK identity/signature.
-- Более поздние изменения ACK failover, DISPATCHING recovery, Dispatchers.IO и соответствующие тесты добавлены после этого коммита и требуют нового CI-прогона; до его завершения не помечать их как «проверено CI».
-- Физические устройства в текущем этапе не тестировались.
+- CI run **1004** на коммите `bda846107f5338f1dde3156ae949dcb4094b9825` завершился `success`: `testDebugUnitTest`, `assembleDebug` и APK identity/signature прошли.
+- Изменения проверены CI, но не проверены на двух физических устройствах.
+- Выпуск APK и изменение versionName/versionCode не выполнялись.
 
 Подробные алгоритмы и ограничения: [маршрутизация и диспетчеризация UT](architecture/ut-core-routing-and-dispatch.md). Нельзя ставить [x] у этапа миграции, пока реальные Gmail/P2P пути не прошли регрессию через новые адаптеры.
 
