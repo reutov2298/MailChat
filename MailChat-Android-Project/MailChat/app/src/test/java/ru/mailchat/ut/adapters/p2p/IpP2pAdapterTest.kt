@@ -120,4 +120,21 @@ class IpP2pAdapterTest {
         assertTrue(adapter.send(endpoint.copy(endpointId = "missing-session"), frame()) is AdapterSendResult.Rejected)
         adapter.shutdown()
     }
+
+    @Test fun rejectsPayloadAboveSafeUdpBudgetBeforeWritingToBridge() = runBlocking {
+        val bridge = Bridge().apply {
+            sessions += IpP2pSession("session-peer-0001", peer1, "peer1@example.com")
+        }
+        val adapter = IpP2pAdapter(local, bridge)
+        adapter.initialize(AdapterContext(ContextWrapper(null)))
+        val endpoint = AdapterEndpoint(IpP2pAdapter.ADAPTER_ID, "session-peer-0001", "peer1@example.com")
+        val oversized = frame().copy(payload = ByteArray(IpP2pAdapter.MAX_UT_FRAME_PAYLOAD_BYTES + 1))
+
+        val result = adapter.send(endpoint, oversized)
+        assertTrue(result is AdapterSendResult.Rejected)
+        assertEquals(TransportErrorCode.TOO_LARGE, (result as AdapterSendResult.Rejected).error.code)
+        assertTrue(bridge.sent.isEmpty())
+        adapter.shutdown()
+    }
+
 }
