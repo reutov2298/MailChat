@@ -182,3 +182,30 @@ CI run 1004 на коммите `bda846107f5338f1dde3156ae949dcb4094b9825` ус�
 - Runtime остаётся opt-in/off by default; legacy MC delivery не удалять до раздела 5 и device regression.
 - CI success не равен device success. Двухтелефонные Gmail/P2P проверки остаются для раздела 6.
 - Следующая точка — раздел 5: MC ↔ UtClient integration.
+
+
+## 13. Закрытие раздела 4 и правила для раздела 5
+
+**Раздел 4 (Gmail/P2P adapters) завершён по коду и CI.** Проверенный code SHA: `81c337b0fd7365f3020cf3588becd2794a267b09`; push run `50381419552` и PR run `50381431660` — success. В обоих прошли unit tests, signed APK build и package/signature verification. Release/update manifest/publish steps были skipped.
+
+Основная спецификация: `docs/transports/gmail-p2p-adapters-v1.md`.
+
+Обязательные правила дальнейшей работы:
+- Не добавлять второй Gmail History cursor, polling loop или full-sync worker. GmailAdapter получает incoming UT frames через существующий MC History importer после проверки MC signature и pinned peer key.
+- Все Gmail fragments одного `(senderNodeId, transferId)` должны быть переданы адаптеру до ожидания transfer-level durable Inbox handoff. Не ждать после каждого фрагмента внутри History loop.
+- Не помечать Gmail History IDs обработанными до durable UT Inbox commit. MC-owned lifecycle callback сохраняет текущую MC label/History семантику и SPAM classification.
+- Не импортировать UT transport envelopes как обычные MC chat messages; `ut_frame` и `ut_receipt` — transport control.
+- P2P endpoints идентифицируются session ID. Не возвращать глобальный единственный direct channel/monitor job и не закрывать все сессии при disconnect одного peer.
+- P2P frame payload limit v1 — 24 KiB; Gmail frame payload limit — 1 MiB; общий transfer limit — 8 MiB.
+- UT Runtime остаётся default-off до завершения MC integration. Rollback должен остановить runtime и отменить его WorkManager jobs, но не удалять durable Outbox/Inbox.
+- Старые MC Gmail/P2P пути не удалять до успешной проверки нового MC↔UT пути.
+
+### Следующий этап — раздел 5
+
+1. Подписать MC application layer на `UtRuntime.incomingTransfers()` и корректно replay-ить durable Inbox.
+2. Сначала сохранить/проверить MC application payload, затем вызвать `markIncomingDelivered`; не подтверждать прикладную доставку до успешной persistence.
+3. Перевести outbound MC сообщения на `UtClient` как opaque protected bytes, используя уже существующие MC keys/payload protection.
+4. Сохранить прежние Gmail/P2P transport paths для rollback до сравнения и интеграционных тестов.
+5. Не включать default-on и не выпускать интеграционную APK до завершения разделов 5 и 6.
+
+Ограничения, которые нельзя выдавать за проверенные: real Gmail account delivery, two-physical-device P2P, NAT/network interoperability. CI проверяет код/тесты/build/signature, но не заменяет реальные устройства.
