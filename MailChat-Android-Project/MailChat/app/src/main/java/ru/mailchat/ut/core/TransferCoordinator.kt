@@ -1,0 +1,454 @@
+package ru.mailchat.ut.core
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import ru.mailchat.ut.api.AdapterAcknowledgementLevel
+import ru.mailchat.ut.api.AdapterEvent
+import ru.mailchat.ut.api.AdapterSendResult
+import ru.mailchat.ut.api.DeliveryPolicy
+import ru.mailchat.ut.api.StoredTransfer
+import ru.mailchat.ut.api.TransferEvent
+import ru.mailchat.ut.api.TransferId
+import ru.mailchat.ut.api.TransferState
+import ru.mailchat.ut.api.TransportError
+import ru.mailchat.ut.api.TransportErrorCode
+import ru.mailchat.ut.api.UtFrame
+import ru.mailchat.ut.api.isTerminal
+import java.util.concurrent.ConcurrentHashMap
+
+sealed interface DispatchOutcome {
+    data class WaitingForAcknowledgement(
+        val transferId: TransferId,
+        val acceptedAdapterIds: List<String>
+    ) : DispatchOutcome
+
+    data class RetryScheduled(
+        val transferId: TransferId,
+        val retryAtMs: Long,
+        val error: TransportError
+    ) : DispatchOutcome
+
+    data class Failed(
+        val transferId: TransferId,
+        val error: TransportError
+    ) : DispatchOutcome
+
+    data class Completed(val transferId: TransferId) : DispatchOutcome
+    data class Skipped(val transferId: TransferId, val reason: String) : DispatchOutcome
+}
+
+/**
+ * Owns the durable outbound transfer lifecycle and performs adapter dispatch.
+ *
+ * v1 currently sends one UT frame per transfer. Payloads larger than an adapter's
+ * maxFrameBytes are rejected by RoutePlanner until the Fragmenter/Reassembler
+ * stage is implemented. No Gmail/P2P adapter is registered by this class itself.
+ */
+class TransferCoordinator(
+    private val outbox: UtOutboxStore,
+    private val registry: UtAdapterRegistry,
+    private val routePlanner: RoutePlanner,
+    private val localNodeId: String,
+    private val nowMs: () -> Long = System::currentTimeMillis,
+    private val maxAttempts: Int = 6,
+    private val retryBaseDelayMs: Long = 1_000L,
+    private val retryMaxDelayMs: Long = 60_000L
+) {
+    companion object {
+    private const val PROTOCOL_VERSION = 1
+        private const val MAX_REDUNDANT_ADAPTERS = 16
+    }
+
+    private val transferLocks = ConcurrentHashMap<TransferId, Mutex>()
+    private val eventFlow = MutableSharedFlow<TransferEvent>(replay = 32, extraBufferCapacity = 64)
+    private val adapterCollectors = ConcurrentHashMap<String, Job>()
+
+    init {
+        require(localNodeId.isNotBlank() && localNodeId.length <= 256)
+        require(maxAttempts > 0)
+        require(retryBaseDelayMs > 0L)
+        require(retryMaxDelayMs >= retryBaseDelayMs)
+    }
+
+    fun events(): Flow<TransferEvent> = eventFlow
+
+    /**
+     * Starts adapter receipt observers. Call once from the UT application scope
+     * after the static adapter registry has been populated.
+     */
+    fun start(scope: CoroutineScope) {
+        registry.all().forEach { adapter ->
+            val adapterId = adapter.descriptor.adapterId
+            adapterCollectors.computeIfAbsent(adapterId) {
+                scope.launch {
+                    try {
+                        adapter.observeEvents().collect { event ->
+                            if (event is AdapterEvent.ReceiptObserved) {
+                                handleReceipt(adapterId, event.frameId, event.level)
+                            }
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Adapter event-stream failure is isolated. The transfer
+                        // remains durable and may be resumed by dispatchPending().
+                    }
+                }
+            }
+        }
+    }
+
+    fun stop() {
+        adapterCollectors.values.forEach(Job::cancel)
+        adapterCollectors.clear()
+    }
+
+    suspend fun dispatchPending(limit: Int = 100): List<DispatchOutcome> {
+        require(limit >= 0)
+        if (limit == 0) return emptyList()
+        val now = nowMs()
+        return outbox.listPending(limit)
+            .filter { record ->
+                record.state == TransferState.QUEUED ||
+                    (record.state == TransferState.RETRY_WAIT &&
+                        (record.nextAttemptAtMs == null || record.nextAttemptAtMs <= now))
+            }
+            .map { dispatch(it.request.transferId) }
+    }
+
+    suspend fun dispatch(transferId: TransferId): DispatchOutcome =
+        lockFor(transferId).withLock {
+            var record = outbox.get(transferId)
+                ?: return@withLock DispatchOutcome.Skipped(transferId, "Transfer not found")
+
+            if (record.state.isTerminal()) {
+                return@withLock DispatchOutcome.Skipped(transferId, "Transfer is terminal")
+            }
+            if (record.state == TransferState.WAITING_FOR_ACK) {
+                return@withLock DispatchOutcome.Skipped(transferId, "Transfer is waiting for peer acknowledgement")
+            }
+
+            val now = nowMs()
+            if (record.request.expiresAtMs <= now) {
+                record = persistState(record, TransferState.EXPIRED, now, "Transfer TTL expired")
+                return@withLock DispatchOutcome.Failed(
+                    transferId,
+                    TransportError(TransportErrorCode.EXPIRED, "Transfer TTL expired")
+                )
+            }
+            if (record.nextAttemptAtMs != null && record.nextAttemptAtMs > now) {
+                return@withLock DispatchOutcome.RetryScheduled(
+                    transferId,
+                    record.nextAttemptAtMs,
+                    record.lastError ?: TransportError(
+                        TransportErrorCode.TEMPORARY,
+                        "Retry is not due yet"
+                    )
+                )
+            }
+            if (record.attemptCount >= maxAttempts) {
+                val error = record.lastError ?: TransportError(
+                    TransportErrorCode.TEMPORARY,
+                    "Maximum UT attempts reached"
+                )
+                record = persistState(record, TransferState.FAILED, now, error.message, error)
+                return@withLock DispatchOutcome.Failed(transferId, error)
+            }
+
+            record = persistState(record, TransferState.DISPATCHING, now, "Planning transport route")
+                .copy(nextAttemptAtMs = null, acceptedAdapterIds = emptyList())
+                .also(outbox::update)
+
+            val routePlan = try {
+                routePlanner.plan(record.request)
+            } catch (error: Exception) {
+                val transportError = TransportError(
+                    TransportErrorCode.INTERNAL,
+                    "Route planning failed: ${error.javaClass.simpleName}"
+                )
+                return@withLock scheduleFailure(record, transportError)
+            }
+
+            if (routePlan.isEmpty) {
+                val selectedError = routePlan.rejections.firstOrNull()?.error
+                    ?: TransportError(
+                        TransportErrorCode.TARGET_UNREACHABLE,
+                        "No route is currently available"
+                    )
+                return@withLock scheduleFailure(record, selectedError)
+            }
+
+            val candidates = when (record.request.policy) {
+                DeliveryPolicy.AUTO,
+                DeliveryPolicy.SINGLE -> routePlan.candidates.take(1)
+                DeliveryPolicy.FAILOVER -> routePlan.candidates
+                DeliveryPolicy.REDUNDANT -> routePlan.candidates.take(MAX_REDUNDANT_ADAPTERS)
+            }
+
+            var latestError: TransportError? = null
+            val acceptedAdapterIds = linkedSetOf<String>()
+
+            for (candidate in candidates) {
+                if (record.request.expiresAtMs <= nowMs()) {
+                    break
+                }
+                if (record.attemptCount >= maxAttempts) {
+                    break
+                }
+
+                val adapter = candidate.adapter
+                val adapterId = adapter.descriptor.adapterId
+                record = record.copy(
+                    attemptCount = record.attemptCount + 1,
+                    updatedAtMs = nowMs(),
+                    selectedAdapterId = adapterId
+                )
+                outbox.update(record)
+
+                val frame = UtFrame(
+                    protocolVersion = PROTOCOL_VERSION,
+                    transferId = transferId,
+                    frameId = frameIdFor(transferId),
+                    senderNodeId = localNodeId,
+                    recipientNodeId = record.request.recipientNodeId,
+                    createdAtMs = record.request.createdAtMs,
+                    expiresAtMs = record.request.expiresAtMs,
+                    chunkIndex = 0,
+                    chunkCount = 1,
+                    payload = record.request.payload.copyOf()
+                )
+
+                val result = try {
+                    adapter.send(candidate.endpoint, frame)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    AdapterSendResult.Rejected(
+                        TransportError(
+                            TransportErrorCode.TEMPORARY,
+                            "Adapter send failed: ${error.javaClass.simpleName}"
+                        )
+                    )
+                }
+
+                when (result) {
+                    is AdapterSendResult.Accepted -> {
+                        acceptedAdapterIds += adapterId
+                        record = record.copy(
+                            state = TransferState.WAITING_FOR_ACK,
+                            updatedAtMs = nowMs(),
+                            selectedAdapterId = acceptedAdapterIds.first(),
+                            acceptedAdapterIds = acceptedAdapterIds.toList(),
+                            lastError = null,
+                            nextAttemptAtMs = null
+                        )
+                        outbox.update(record)
+                        emitState(record, "Accepted by adapter; waiting for peer UT receipt")
+
+                        when (record.request.policy) {
+                            DeliveryPolicy.REDUNDANT -> continue
+                            else -> break
+                        }
+                    }
+
+                    is AdapterSendResult.Rejected -> {
+                        latestError = result.error
+                        record = record.copy(
+                            updatedAtMs = nowMs(),
+                            lastError = result.error
+                        )
+                        outbox.update(record)
+
+                        when (record.request.policy) {
+                            DeliveryPolicy.FAILOVER,
+                            DeliveryPolicy.REDUNDANT -> continue
+                            else -> break
+                        }
+                    }
+                }
+            }
+
+            if (acceptedAdapterIds.isNotEmpty()) {
+                DispatchOutcome.WaitingForAcknowledgement(
+                    transferId,
+                    acceptedAdapterIds.toList()
+                )
+            } else {
+                val error = latestError
+                    ?: routePlan.rejections.firstOrNull()?.error
+                    ?: TransportError(
+                        TransportErrorCode.TARGET_UNREACHABLE,
+                        "No adapter accepted the transfer"
+                    )
+                scheduleFailure(record, error)
+            }
+        }
+
+    suspend fun cancel(transferId: TransferId): Boolean =
+        lockFor(transferId).withLock {
+            val record = outbox.get(transferId) ?: return@withLock false
+            if (record.state.isTerminal()) return@withLock false
+
+            val frameId = frameIdFor(transferId)
+            val adapterIds = (record.acceptedAdapterIds + listOfNotNull(record.selectedAdapterId)).distinct()
+            adapterIds.forEach { adapterId ->
+                try {
+                    registry.get(adapterId)?.cancel(frameId)
+                } catch (_: Exception) {
+                    // Cancellation of a remote/provider operation is best-effort.
+                }
+            }
+
+            val updated = record.copy(
+                state = TransferState.CANCELLED,
+                updatedAtMs = nowMs(),
+                nextAttemptAtMs = null
+            )
+            if (!outbox.update(updated)) return@withLock false
+            emitState(updated, "Cancelled")
+            true
+        }
+
+    /**
+     * Also public for deterministic tests and adapters whose event streams
+     * deliver receipts through a shared UT event bus.
+     */
+    suspend fun handleReceipt(
+        adapterId: String,
+        frameId: String,
+        level: AdapterAcknowledgementLevel
+    ): Boolean {
+        val transferId = transferIdFromFrameId(frameId) ?: return false
+        return lockFor(transferId).withLock {
+            val record = outbox.get(transferId) ?: return@withLock false
+            if (record.state != TransferState.WAITING_FOR_ACK) return@withLock false
+            if (adapterId !in record.acceptedAdapterIds) return@withLock false
+            if (level != AdapterAcknowledgementLevel.PEER_UT_RECEIVED) return@withLock false
+
+            val completed = record.copy(
+                state = TransferState.COMPLETED,
+                updatedAtMs = nowMs(),
+                nextAttemptAtMs = null,
+                lastError = null
+            )
+            if (!outbox.update(completed)) return@withLock false
+            emitState(completed, "Peer UT durably acknowledged the transfer")
+            true
+        }
+    }
+
+    private suspend fun scheduleFailure(
+        record: StoredTransfer,
+        error: TransportError
+    ): DispatchOutcome {
+        val transferId = record.request.transferId
+        if (!isRetryable(error.code) || record.attemptCount >= maxAttempts) {
+            val failed = record.copy(
+                state = TransferState.FAILED,
+                updatedAtMs = nowMs(),
+                nextAttemptAtMs = null,
+                lastError = error
+            )
+            outbox.update(failed)
+            emitState(failed, error.message)
+            return DispatchOutcome.Failed(transferId, error)
+        }
+
+        val delayMs = retryDelay(record.attemptCount, error.retryAfterMs)
+        val retryAt = minOf(record.request.expiresAtMs, nowMs() + delayMs)
+        if (retryAt >= record.request.expiresAtMs) {
+            val expired = record.copy(
+                state = TransferState.EXPIRED,
+                updatedAtMs = nowMs(),
+                nextAttemptAtMs = null,
+                lastError = error
+            )
+            outbox.update(expired)
+            emitState(expired, "Transfer expires before the next retry")
+            return DispatchOutcome.Failed(
+                transferId,
+                TransportError(TransportErrorCode.EXPIRED, "Transfer expires before the next retry")
+            )
+        }
+
+        val retry = record.copy(
+            state = TransferState.RETRY_WAIT,
+            updatedAtMs = nowMs(),
+            nextAttemptAtMs = retryAt,
+            lastError = error,
+            acceptedAdapterIds = emptyList()
+        )
+        outbox.update(retry)
+        emitState(retry, "Retry scheduled for $retryAt")
+        return DispatchOutcome.RetryScheduled(transferId, retryAt, error)
+    }
+
+    private suspend fun persistState(
+        current: StoredTransfer,
+        state: TransferState,
+        timestampMs: Long,
+        detail: String,
+        error: TransportError? = current.lastError
+    ): StoredTransfer {
+        val updated = current.copy(
+            state = state,
+            updatedAtMs = timestampMs,
+            lastError = error,
+            nextAttemptAtMs = if (state == TransferState.RETRY_WAIT) current.nextAttemptAtMs else null
+        )
+        check(outbox.update(updated)) { "UT Outbox transfer disappeared during dispatch" }
+        emitState(updated, detail)
+        return updated
+    }
+
+    private suspend fun emitState(record: StoredTransfer, detail: String) {
+        eventFlow.emit(
+            TransferEvent.StateChanged(
+                transferId = record.request.transferId,
+                state = record.state,
+                timestampMs = record.updatedAtMs,
+                detail = detail
+            )
+        )
+    }
+
+    private fun retryDelay(attemptCount: Int, retryAfterMs: Long?): Long {
+        val exponent = (attemptCount.coerceAtLeast(0)).coerceAtMost(20)
+        val exponential = (retryBaseDelayMs * (1L shl exponent)).coerceAtMost(retryMaxDelayMs)
+        return maxOf(exponential, retryAfterMs ?: 0L).coerceAtMost(retryMaxDelayMs)
+    }
+
+    private fun isRetryable(code: TransportErrorCode): Boolean = when (code) {
+        TransportErrorCode.TOO_LARGE,
+        TransportErrorCode.UNSUPPORTED,
+        TransportErrorCode.EXPIRED,
+        TransportErrorCode.CANCELLED,
+        TransportErrorCode.SECURITY_REJECTED -> false
+
+        TransportErrorCode.TEMPORARY,
+        TransportErrorCode.RATE_LIMITED,
+        TransportErrorCode.AUTH_REQUIRED,
+        TransportErrorCode.PERMISSION_REQUIRED,
+        TransportErrorCode.TARGET_UNREACHABLE,
+        TransportErrorCode.INTERNAL -> true
+    }
+
+    private fun lockFor(transferId: TransferId): Mutex =
+        transferLocks.computeIfAbsent(transferId) { Mutex() }
+
+    private fun frameIdFor(transferId: TransferId): String = "${transferId.value}-0000"
+
+    private fun transferIdFromFrameId(frameId: String): TransferId? {
+        val suffix = "-0000"
+        if (!frameId.endsWith(suffix)) return null
+        val value = frameId.removeSuffix(suffix)
+        return runCatching { TransferId(value) }.getOrNull()
+    }
+}
