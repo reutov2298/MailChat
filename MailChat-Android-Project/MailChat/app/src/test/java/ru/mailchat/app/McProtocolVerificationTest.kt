@@ -125,7 +125,7 @@ class McProtocolVerificationTest {
         val publicKey = McCrypto.publicKey(pair)
         val timestamp = (System.currentTimeMillis() / 1000L).toString()
         val payload = """{"kind":"request","sessionId":"00000000-0000-0000-0000-000000000001","createdAt":1}"""
-        for (type in listOf("p2p_report_request", "p2p_report_response", "p2p_disconnect")) {
+        for (type in listOf("p2p_report_request", "p2p_report_response", "p2p_disconnect", "p2p_handshake_offer", "p2p_handshake_response")) {
             val input = McProtocol.CanonicalInput(
                 messageId = "p2p-" + type,
                 chatId = "chat-1",
