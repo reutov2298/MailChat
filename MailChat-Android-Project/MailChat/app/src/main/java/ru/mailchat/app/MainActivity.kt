@@ -1529,6 +1529,9 @@ class MainActivity : ComponentActivity() {
                 var accepted = 0
                 var acceptedReplies = 0
                 var skipped = 0
+                // Submit every Gmail fragment in this History batch before waiting
+                // for a transfer-level durable Inbox receipt.
+                val utPersistenceWaiters = linkedMapOf<String, Pair<GmailAdapter, String>>()
 
                 for (mail in incoming) {
                     if (repo.isProcessed(mail.id) && !repo.isSelfSentGmailId(mail.id) && !mail.isDeliveryStatusNotification) {
@@ -1646,10 +1649,10 @@ class MainActivity : ComponentActivity() {
                                 require(gmailAdapter.acceptIncomingFrame(endpoint, frame, mail.id)) {
                                     "Gmail UT adapter отклонил входящий кадр"
                                 }
-                                if (!gmailAdapter.awaitDurablePersistence(frame.frameId)) {
-                                    throw IllegalStateException("UT Inbox не подтвердил durable commit; Gmail History cursor не продвигается")
-                                }
-                                logger.info("UT_GMAIL_FRAME_DURABLE frameId=${frame.frameId}; gmailId=${mail.id}")
+                                utPersistenceWaiters.putIfAbsent(
+                                    frame.transferId.value, gmailAdapter to frame.frameId
+                                )
+                                logger.info("UT_GMAIL_FRAME_QUEUED transferId=${frame.transferId}; frameId=${frame.frameId}; gmailId=${mail.id}")
                             }
                             "ut_receipt" -> {
                                 val receipt = JSONObject(parsed.text)
@@ -1816,6 +1819,15 @@ class MainActivity : ComponentActivity() {
                     accepted++
                     if (!isSelfSend) acceptedReplies++
                     logger.info(if (isSelfSend) "SELF_CHAT_IMPORTED: входящая копия сохранена; protocolMessageId=${parsed.messageId}" else "Новое сообщение MC сохранено в локальном чате")
+                }
+
+                utPersistenceWaiters.forEach { (transferId, waiter) ->
+                    val durable = waiter.first.awaitDurablePersistence(waiter.second)
+                    if (durable) {
+                        logger.info("UT_GMAIL_TRANSFER_DURABLE transferId=$transferId")
+                    } else {
+                        logger.error("UT_GMAIL_TRANSFER_PENDING transferId=$transferId; Gmail History IDs remain pending")
+                    }
                 }
 
                 val pendingForResolution = repo.pendingHistoryIds()
