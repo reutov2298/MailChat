@@ -106,7 +106,7 @@ jobs:
           gh release upload "$TAG" "$COMPAT" --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: Prepare update manifest
-        if: ((github.ref == 'refs/heads/fix/mc-upd-03' || github.ref == 'refs/heads/test/chat-list-auto-scroll-build79' || github.ref == 'refs/heads/test/self-send-build80' || github.ref == 'refs/heads/test/network-diagnostics-live' || github.ref == 'refs/heads/recovery/mc-build86-adaptive-polling' || github.ref == 'refs/heads/test/p2p-diagnostics-v2') && github.event_name == 'push') || (github.event_name == 'pull_request' && github.head_ref == 'test/network-diagnostics-live')
+        if: github.ref == 'refs/heads/test/p2p-diagnostics-v2' && github.event_name == 'workflow_dispatch'
         run: |
           set -euo pipefail
           APK="app/build/outputs/apk/debug/app-debug.apk"
@@ -123,7 +123,7 @@ jobs:
              app/build/outputs/apk/debug/mc-update.json
 
       - name: Publish APK and update manifest to private test release
-        if: (github.ref == 'refs/heads/fix/mc-upd-03' || (github.ref == 'refs/heads/test/chat-list-auto-scroll-build79' || github.ref == 'refs/heads/test/self-send-build80' || github.ref == 'refs/heads/test/network-diagnostics-live' || github.ref == 'refs/heads/recovery/mc-build86-adaptive-polling' || github.ref == 'refs/heads/test/p2p-diagnostics-v2')) && github.event_name == 'push'
+        if: github.ref == 'refs/heads/test/p2p-diagnostics-v2' && github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
