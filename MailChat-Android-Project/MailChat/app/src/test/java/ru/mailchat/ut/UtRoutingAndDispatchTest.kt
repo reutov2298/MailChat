@@ -706,4 +706,46 @@ class UtRoutingAndDispatchTest {
         assertEquals(TransferState.COMPLETED, store.get(outbound.transferId)!!.state)
         coordinator.stop()
     }
+
+    @Test
+    fun coordinatorFragmentsLargePayloadAndCountsOneAdapterAttempt() = runBlocking {
+        val store = FileUtOutboxStore(temporaryFolder.newFolder("fragmented-outbox"))
+        val registry = UtAdapterRegistry()
+        val sending = adapter("test.fragmented", maxFrameBytes = 1024)
+        registry.register(sending)
+        val endpoints = InMemoryUtEndpointDirectory { now }
+        endpoints.put("node-recipient-01", endpoint("test.fragmented"))
+        val coordinator = TransferCoordinator(
+            store,
+            registry,
+            RoutePlanner(registry, endpoints, nowMs = { now }),
+            localNodeId = "node-local-01",
+            nowMs = { now }
+        )
+        val payload = ByteArray(1500) { (it % 251).toByte() }
+        val outbound = request(id = "fragmented-transfer-01", payload = payload)
+        store.enqueue(StoredTransfer(request = outbound, updatedAtMs = now))
+
+        val outcome = coordinator.dispatch(outbound.transferId)
+        assertTrue(outcome is DispatchOutcome.WaitingForAcknowledgement)
+        assertEquals(3, sending.sentFrames.size)
+        assertEquals(listOf(0, 1, 2), sending.sentFrames.map { it.chunkIndex })
+        assertTrue(sending.sentFrames.all { it.chunkCount == 3 && it.payload.size <= 512 })
+        assertEquals(
+            payload.toList(),
+            sending.sentFrames.sortedBy { it.chunkIndex }.flatMap { it.payload.toList() }
+        )
+        assertEquals(1, store.get(outbound.transferId)!!.attemptCount)
+        assertEquals(listOf("test.fragmented"), store.get(outbound.transferId)!!.acceptedAdapterIds)
+
+        assertTrue(
+            coordinator.handleReceipt(
+                "test.fragmented",
+                outbound.transferId.value + "-0000",
+                AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+            )
+        )
+        assertEquals(TransferState.COMPLETED, store.get(outbound.transferId)!!.state)
+    }
+
 }
