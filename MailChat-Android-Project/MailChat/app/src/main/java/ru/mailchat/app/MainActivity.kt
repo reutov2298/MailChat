@@ -99,6 +99,11 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
+import ru.mailchat.ut.api.AdapterAcknowledgementLevel
+import ru.mailchat.ut.api.AdapterEndpoint
+import ru.mailchat.ut.adapters.UtFrameWireCodec
+import ru.mailchat.ut.adapters.gmail.GmailAdapter
+import ru.mailchat.ut.adapters.gmail.GmailTransportUtGateway
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import java.security.Security
@@ -106,6 +111,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.Base64
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentHashMap
@@ -1606,6 +1612,69 @@ class MainActivity : ComponentActivity() {
                         continue
                     }
                     logger.info("Криптографическая подпись подтверждена. MC messageId: " + parsed.messageId)
+
+                    if (parsed.messageType == "ut_frame" || parsed.messageType == "ut_receipt") {
+                        if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
+                            throw IllegalStateException("Получен UT envelope, но UT Runtime выключен; Gmail History cursor сохранён для повтора")
+                        }
+                        val peerEmail = parsed.sender.trim().lowercase(Locale.ROOT)
+                        val pinnedPublicKey = identity.trustedPeerPublicKey(peerEmail)
+                            ?: throw SecurityException("UT Gmail envelope отклонён: ключ отправителя не закреплён")
+                        if (pinnedPublicKey != parsed.senderPublicKey) {
+                            throw SecurityException("UT Gmail envelope отклонён: ключ подписи не совпадает с закреплённым ключом")
+                        }
+                        val peerNodeId = McUtNodeIdentity.fromPublicKey(pinnedPublicKey)
+                        val localNodeId = McUtNodeIdentity.local(applicationContext)
+                        val activeRuntime = (application as? McApplication)?.ensureUtRuntimeStarted()
+                            ?: throw IllegalStateException("UT Runtime недоступен")
+                        val gmailAdapter = activeRuntime.adapter(GmailAdapter.ADAPTER_ID) as? GmailAdapter
+                            ?: throw IllegalStateException("Gmail UT adapter не зарегистрирован")
+                        val endpoint = AdapterEndpoint(GmailAdapter.ADAPTER_ID, peerNodeId, peerEmail)
+
+                        when (parsed.messageType) {
+                            "ut_frame" -> {
+                                val frame = UtFrameWireCodec.decode(Base64.getUrlDecoder().decode(parsed.text))
+                                require(parsed.messageId == GmailAdapter.expectedMcMessageId(frame.frameId)) {
+                                    "UT frame Gmail message ID не соответствует frameId"
+                                }
+                                require(parsed.timestamp == frame.createdAtMs / 1000L) {
+                                    "UT frame timestamp не соответствует подписанному MC envelope"
+                                }
+                                require(frame.senderNodeId == peerNodeId && frame.recipientNodeId == localNodeId) {
+                                    "UT frame sender/recipient identity mismatch"
+                                }
+                                require(gmailAdapter.acceptIncomingFrame(endpoint, frame, mail.id)) {
+                                    "Gmail UT adapter отклонил входящий кадр"
+                                }
+                                if (!gmailAdapter.awaitDurablePersistence(frame.frameId)) {
+                                    throw IllegalStateException("UT Inbox не подтвердил durable commit; Gmail History cursor не продвигается")
+                                }
+                                logger.info("UT_GMAIL_FRAME_DURABLE frameId=${frame.frameId}; gmailId=${mail.id}")
+                            }
+                            "ut_receipt" -> {
+                                val receipt = JSONObject(parsed.text)
+                                val senderNodeId = receipt.getString("senderNodeId")
+                                val recipientNodeId = receipt.getString("recipientNodeId")
+                                val frameId = receipt.getString("frameId")
+                                val level = AdapterAcknowledgementLevel.valueOf(receipt.getString("level"))
+                                require(parsed.messageId == GmailTransportUtGateway.expectedReceiptMessageId(
+                                    senderNodeId, recipientNodeId, frameId, level
+                                )) { "UT receipt Gmail message ID не соответствует receipt payload" }
+                                require(senderNodeId == peerNodeId && recipientNodeId == localNodeId) {
+                                    "UT receipt sender/recipient identity mismatch"
+                                }
+                                require(gmailAdapter.acceptReceipt(
+                                    endpoint, senderNodeId, recipientNodeId, frameId, level
+                                )) { "Gmail UT adapter отклонил receipt" }
+                                labelIncomingOrAcceptDeletion(mail.id)?.let(repo::setMcLabelId)
+                                repo.markProcessed(mail.id)
+                                repo.removePendingHistoryIds(listOf(mail.id))
+                                logger.info("UT_GMAIL_RECEIPT_ACCEPTED frameId=$frameId; level=$level")
+                            }
+                        }
+                        skipped++
+                        continue
+                    }
 
                     if (parsed.messageType in setOf("p2p_report_request", "p2p_report_response", "p2p_disconnect", "p2p_handshake_offer", "p2p_handshake_response")) {
                         try {
