@@ -163,6 +163,28 @@ class TransferCoordinator(
                     TransportErrorCode.TEMPORARY,
                     "Maximum UT attempts reached"
                 )
+                if (record.acceptedAdapterIds.isNotEmpty()) {
+                    val retryAt = minOf(record.request.expiresAtMs, now + acknowledgementTimeoutMs)
+                    if (retryAt <= now) {
+                        record = persistState(record, TransferState.EXPIRED, now, "Transfer TTL expired", error)
+                        return@withLock DispatchOutcome.Failed(
+                            transferId,
+                            TransportError(TransportErrorCode.EXPIRED, "Transfer TTL expired")
+                        )
+                    }
+                    val waiting = record.copy(
+                        state = TransferState.WAITING_FOR_ACK,
+                        updatedAtMs = now,
+                        nextAttemptAtMs = retryAt,
+                        lastError = error
+                    )
+                    check(outbox.update(waiting)) { "UT Outbox transfer disappeared while awaiting final receipt" }
+                    emitState(waiting, "Maximum send attempts reached; awaiting delayed peer receipt")
+                    return@withLock DispatchOutcome.WaitingForAcknowledgement(
+                        transferId,
+                        waiting.acceptedAdapterIds
+                    )
+                }
                 record = persistState(record, TransferState.FAILED, now, error.message, error)
                 return@withLock DispatchOutcome.Failed(transferId, error)
             }
