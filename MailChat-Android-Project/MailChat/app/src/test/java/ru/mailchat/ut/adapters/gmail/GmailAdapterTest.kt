@@ -49,7 +49,10 @@ class GmailAdapterTest {
         override fun list(token: String, query: String, max: Int) = messages.filter { it.id in listIds }
         override fun getMessages(token: String, ids: List<String>) = messages.filter { it.id in ids }
         override fun ensureUtLabel(token: String) = "label-ut"
-        override fun labelIncoming(token: String, messageId: String, labelId: String) { labelled += messageId }
+        override fun labelIncoming(token: String, messageId: String, labelId: String): String {
+            labelled += messageId
+            return labelId
+        }
         override fun sendFrame(token: String, to: String, frame: UtFrame): String {
             sentFrames++
             assertEquals("peer@example.com", to)
