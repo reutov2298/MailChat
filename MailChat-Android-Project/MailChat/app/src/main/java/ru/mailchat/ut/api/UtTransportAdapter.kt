@@ -106,7 +106,7 @@ sealed interface AdapterEvent {
 
     data class ReceiptObserved(
         val frameId: String,
-        val level: AcknowledgementLevel
+        val level: AdapterAcknowledgementLevel
     ) : AdapterEvent
 
     data class Diagnostic(
