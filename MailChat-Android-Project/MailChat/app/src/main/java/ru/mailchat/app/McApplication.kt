@@ -21,7 +21,6 @@ class McApplication : Application(), UtRuntimeProvider {
 
     override fun onCreate() {
         super.onCreate()
-        McUtRuntimeComposition.install(applicationContext)
         if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) return
         applicationScope.launch {
             if (ensureUtRuntimeStarted() != null) {
@@ -33,7 +32,10 @@ class McApplication : Application(), UtRuntimeProvider {
     override fun getOrCreateUtRuntime(): UtRuntime? {
         if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) return null
         return synchronized(this) {
-            runtime ?: UtRuntimeFactoryRegistry.create(applicationContext)?.also { runtime = it }
+            runtime ?: run {
+                McUtRuntimeComposition.install(applicationContext)
+                UtRuntimeFactoryRegistry.create(applicationContext)?.also { runtime = it }
+            }
         }
     }
 
