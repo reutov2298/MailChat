@@ -1,0 +1,125 @@
+package ru.mailchat.ut
+
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import ru.mailchat.ut.api.*
+import ru.mailchat.ut.core.*
+
+class UtRuntimeTest {
+    @get:Rule val temporaryFolder = TemporaryFolder()
+    private val now = 1_800_000_000_000L
+
+    private class FakeAdapter(
+        private val afterReceipt: (String, AdapterAcknowledgementLevel) -> Unit = { _, _ -> }
+    ) : UtTransportAdapter {
+        val receipts = mutableListOf<Pair<String, AdapterAcknowledgementLevel>>()
+        override val descriptor = AdapterDescriptor(
+            "adapter.test", 1, TransportFamily.IP_P2P,
+            TransportCapabilities(
+                canSend = true, canReceive = true, supportsDiscovery = false,
+                supportsPersistentSession = true, requiresInternet = false,
+                requiresAccount = false, maxFrameBytes = 1024
+            )
+        )
+        override suspend fun initialize(context: AdapterContext) = Unit
+        override suspend fun getStatus() = AdapterStatus(AdapterAvailability.AVAILABLE, 1L)
+        override suspend fun discover(request: DiscoveryRequest) = DiscoveryResult.NoEndpoints
+        override suspend fun startReceiving() = Unit
+        override suspend fun stopReceiving() = Unit
+        override suspend fun send(endpoint: AdapterEndpoint, frame: UtFrame) = AdapterSendResult.Accepted()
+        override suspend fun cancel(frameId: String) = false
+        override suspend fun sendReceipt(
+            endpoint: AdapterEndpoint,
+            frameId: String,
+            level: AdapterAcknowledgementLevel
+        ): Boolean {
+            afterReceipt(frameId, level)
+            receipts += frameId to level
+            return true
+        }
+        override fun observeEvents() = emptyFlow<AdapterEvent>()
+        override suspend fun shutdown() = Unit
+    }
+
+    private data class Fixture(
+        val runtime: UtRuntime,
+        val adapter: FakeAdapter,
+        val inbox: FileUtInboxStore,
+        val endpoint: AdapterEndpoint
+    )
+
+    private fun fixture(authenticated: Boolean = true): Fixture {
+        val root = temporaryFolder.newFolder()
+        val outbox = FileUtOutboxStore(java.io.File(root, "outbox"))
+        val inbox = FileUtInboxStore(java.io.File(root, "inbox"))
+        val dedup = FileDeduplicationStore(java.io.File(root, "dedup"))
+        val registry = UtAdapterRegistry()
+        lateinit var adapter: FakeAdapter
+        adapter = FakeAdapter { _, _ -> assertEquals(1, inbox.countPending()) }
+        registry.register(adapter)
+        val endpoints = InMemoryUtEndpointDirectory()
+        val planner = RoutePlanner(registry, endpoints)
+        val coordinator = TransferCoordinator(outbox, registry, planner, "node-local-0001")
+        val client = DefaultUtClient(outbox)
+        val processor = UtInboundProcessor("node-local-0001", FrameReassembler(), inbox, dedup, clock = { now })
+        val runtime = UtRuntime(
+            client, coordinator, registry, inbox, processor,
+            UtInboundAuthenticator { _, _, _ -> authenticated }
+        )
+        return Fixture(
+            runtime, adapter, inbox,
+            AdapterEndpoint("adapter.test", "peer-1", "opaque-endpoint")
+        )
+    }
+
+    private fun frames(): List<UtFrame> {
+        val transfer = OutboundTransfer(
+            transferId = TransferId("runtime-test-01"),
+            recipientNodeId = "node-local-0001",
+            payload = ByteArray(1500) { (it % 127).toByte() },
+            createdAtMs = now,
+            expiresAtMs = now + 60_000
+        )
+        return FrameFragmenter().fragment(transfer, "node-peer-0001", 700)
+    }
+
+    @Test fun runtimeSendsPeerReceiptOnlyAfterCompleteInboxCommit() = runBlocking {
+        val f = fixture()
+        val parts = frames()
+        parts.dropLast(1).forEach { frame ->
+            assertEquals(InboundResult.Incomplete, f.runtime.handleIncomingFrame("adapter.test", f.endpoint, frame))
+        }
+        assertTrue(f.adapter.receipts.isEmpty())
+        assertEquals(0, f.inbox.countPending())
+
+        val final = f.runtime.handleIncomingFrame("adapter.test", f.endpoint, parts.last())
+        assertTrue(final is InboundResult.Persisted)
+        assertEquals(1, f.inbox.countPending())
+        assertEquals(
+            listOf("${parts.first().transferId.value}-0000" to AdapterAcknowledgementLevel.PEER_UT_RECEIVED),
+            f.adapter.receipts
+        )
+    }
+
+    @Test fun runtimeRejectsUnauthenticatedSenderWithoutPersistenceOrReceipt() = runBlocking {
+        val f = fixture(authenticated = false)
+        val result = f.runtime.handleIncomingFrame("adapter.test", f.endpoint, frames().last())
+        assertEquals(InboundResult.Incomplete, result)
+        assertEquals(0, f.inbox.countPending())
+        assertTrue(f.adapter.receipts.isEmpty())
+    }
+
+    @Test fun runtimeRejectsEndpointAdapterMismatch() = runBlocking {
+        val f = fixture()
+        val result = f.runtime.handleIncomingFrame(
+            "adapter.test", f.endpoint.copy(adapterId = "adapter.other"), frames().first()
+        )
+        assertEquals(InboundResult.Incomplete, result)
+        assertEquals(0, f.inbox.countPending())
+        assertTrue(f.adapter.receipts.isEmpty())
+    }
+}
