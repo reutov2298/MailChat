@@ -279,6 +279,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         )
         val encoded = McP2PFrameCodec.encode(frame, channel.identity)
         val packetBytes = dataFrameMagic + encoded
+        require(packetBytes.size <= MAX_FRAME_BYTES) { "P2P UDP frame exceeds datagram limit" }
         socket.send(DatagramPacket(packetBytes, packetBytes.size, channel.peerEndpoint))
         trace("P2P_DATA_FRAME_SENT kind=$kind messageId=$messageId bytes=${packetBytes.size} endpoint=${channel.peerEndpoint}")
         true
@@ -295,6 +296,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             return
         }
         val payload = packet.data.copyOfRange(packet.offset + dataFrameMagic.size, packet.offset + packet.length)
+        val receivedBytes = packet.length
         scope.launch {
             try {
                 val verified = McP2PFrameCodec.verify(
@@ -306,7 +308,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     return@launch
                 }
                 val accepted = channel.onVerifiedFrame(verified)
-                trace("P2P_DATA_FRAME_RECEIVED kind=${frame.kind} messageId=${frame.messageId} accepted=$accepted bytes=${packet.length}")
+                trace("P2P_DATA_FRAME_RECEIVED kind=${frame.kind} messageId=${frame.messageId} accepted=$accepted bytes=$receivedBytes")
                 // ACK only after the common application callback confirms durable acceptance.
                 if (accepted && frame.kind != "ack") {
                     val ack = McP2PFrameCodec.Frame(
@@ -1190,7 +1192,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         private const val CONNECT_TIMEOUT_MS = 2500
         private const val READ_TIMEOUT_MS = 5000
         private const val MAX_FRAME_CHARS = 4096
-        private const val MAX_FRAME_BYTES = 2048
+        private const val MAX_FRAME_BYTES = 60 * 1024
     }
 }
 
