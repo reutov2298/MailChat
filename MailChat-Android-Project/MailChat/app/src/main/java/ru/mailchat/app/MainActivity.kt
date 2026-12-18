@@ -602,6 +602,10 @@ class MainActivity : ComponentActivity() {
                 " session=" + p2pUiSessionId + " peer=" + to)
             lifecycleScope.launch {
                 try {
+                    if (submitMessageViaUt(to, message, p2pSessionActive)) {
+                        done(null)
+                        return@launch
+                    }
                     val payload = JSONObject()
                         .put("protocol", "MC-P2P-MESSAGE")
                         .put("version", 1)
@@ -635,9 +639,16 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
-        val t = token ?: run { done("Сначала подключите Gmail"); return }
         lifecycleScope.launch {
             try {
+                if (submitMessageViaUt(to, message, false)) {
+                    done(null)
+                    return@launch
+                }
+                if (token == null) {
+                    done("Сначала подключите Gmail")
+                    return@launch
+                }
                 logger.add("Начата отправка события $messageType получателю: $to")
                 val account = accountEmail.ifBlank { repo.myEmail() }
                 val sent = gmailRequest { fresh ->
@@ -2667,8 +2678,9 @@ class MainActivity : ComponentActivity() {
                                         if (currentChat.email.equals(email, true)) currentChat.copy(
                                             messages = currentChat.messages.map { item ->
                                                 if (item.id == outgoing.id && item.version == outgoing.version)
-                                                    if (error == null && item.transport == "p2p" && item.state == DeliveryState.DELIVERED) item
-                                                    else persistedFailure ?: item.copy(state = if (error == null) DeliveryState.SENT_TO_GMAIL else DeliveryState.FAILED, transport = if (error == null) "gmail" else item.transport)
+                                                    if (error == null && item.transport == "ut" && item.state == DeliveryState.QUEUED) item
+                                                    else if (error == null && item.transport == "p2p" && item.state == DeliveryState.DELIVERED) item
+                                                    else persistedFailure ?: item.copy(state = if (error == null) DeliveryState.SENT_TO_GMAIL else DeliveryState.FAILED, transport = if (error == null && item.transport != "ut") "gmail" else item.transport)
                                                 else item
                                             }
                                         ) else currentChat
@@ -2703,7 +2715,8 @@ class MainActivity : ComponentActivity() {
                                         if (currentChat.email.equals(email, true)) currentChat.copy(
                                             messages = currentChat.messages.map { item ->
                                                 if (item.id == deleted.id && item.version == deleted.version)
-                                                    persistedFailure ?: item.copy(state = if (error == null) DeliveryState.SENT_TO_GMAIL else DeliveryState.FAILED, transport = if (error == null) "gmail" else item.transport)
+                                                    if (error == null && item.transport == "ut" && item.state == DeliveryState.QUEUED) item
+                                                    else persistedFailure ?: item.copy(state = if (error == null) DeliveryState.SENT_TO_GMAIL else DeliveryState.FAILED, transport = if (error == null && item.transport != "ut") "gmail" else item.transport)
                                                 else item
                                             }
                                         ) else currentChat
