@@ -498,6 +498,14 @@ class MainActivity : ComponentActivity() {
         }
         repo.save(updated)
         chats = repo.chats()
+        if (!p2pSessionActive && message.version == 1L && !message.deleted) {
+            val wasFastPolling = repo.startFastPolling()
+            if (wasFastPolling) logger.info("FAST_POLL_RESET reason=UT_OUTGOING_TEXT messageId=${message.protocolMessageId}")
+            else logger.info("FAST_POLL_STARTED reason=UT_OUTGOING_TEXT messageId=${message.protocolMessageId} durationSeconds=180")
+            if (repo.recordFastPollInterval(5)) logger.info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=5 source=UT_SEND")
+            restartAutoSyncLoop()
+            McSyncScheduler.scheduleNext(applicationContext, replace = true)
+        }
         logger.info("MC_UT_OUTBOUND_QUEUED transferId=$transferId messageId=${message.protocolMessageId} version=${message.version} adapter=$adapterId")
         return true
     }
