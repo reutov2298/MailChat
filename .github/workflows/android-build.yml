@@ -106,7 +106,7 @@ jobs:
           gh release upload "$TAG" "$COMPAT" --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: Prepare update manifest
-        if: github.ref == 'refs/heads/test/p2p-diagnostics-v2' && github.event_name == 'workflow_dispatch'
+        if: github.ref == 'refs/heads/test/p2p-diagnostics-v2' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         run: |
           set -euo pipefail
           APK="app/build/outputs/apk/debug/app-debug.apk"
@@ -123,7 +123,7 @@ jobs:
              app/build/outputs/apk/debug/mc-update.json
 
       - name: Publish APK and update manifest to private test release
-        if: github.ref == 'refs/heads/test/p2p-diagnostics-v2' && github.event_name == 'workflow_dispatch'
+        if: github.ref == 'refs/heads/test/p2p-diagnostics-v2' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
