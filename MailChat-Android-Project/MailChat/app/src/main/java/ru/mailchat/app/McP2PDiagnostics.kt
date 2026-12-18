@@ -520,6 +520,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     }.getOrNull()
 
     private fun closeListeners() {
+        directDataChannel = null
+        dataSequence.set(0L)
         tcpServers.forEach { runCatching { it.close() } }
         udpServers.forEach { runCatching { it.close() } }
         listenerJobs.forEach { it.cancel() }
