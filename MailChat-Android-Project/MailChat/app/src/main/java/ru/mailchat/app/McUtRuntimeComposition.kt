@@ -19,10 +19,12 @@ object McUtRuntimeComposition {
         val normalized = peerEmail.trim().lowercase(java.util.Locale.ROOT)
         val publicKey = McIdentity(app).trustedPeerPublicKey(normalized) ?: return null
         val nodeId = McUtNodeIdentity.fromPublicKey(publicKey)
-        EncryptedUtEndpointDirectory(app).put(
-            nodeId,
-            AdapterEndpoint(GmailAdapter.ADAPTER_ID, nodeId, normalized)
-        )
+        if (McUtFeatureFlags.isRuntimeEnabled(app)) {
+            EncryptedUtEndpointDirectory(app).put(
+                nodeId,
+                AdapterEndpoint(GmailAdapter.ADAPTER_ID, nodeId, normalized)
+            )
+        }
         return nodeId
     }
 
