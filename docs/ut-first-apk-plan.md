@@ -289,3 +289,25 @@ CI на code SHA `81c337b0fd7365f3020cf3588becd2794a267b09`:
 - Stable transfer ID across retry/local copies and distinct ID across message versions.
 
 **Кодовый SHA раздела 5:** `78273a51184bb4620ae3fd6b3d6c1d4679167f14`. Push run `50385151535` и PR run `50385160987` завершились успешно: unit tests, signed APK build и APK identity/signature verification — success. Раздел 5 закрыт по программной реализации и CI. E2E-шифрование отложено на отдельный этап; envelope сейчас подписан, но не зашифрован. `MC_ACCEPTED` receipt и реальные двухтелефонные испытания остаются вне этого раздела. Раздел 6 — первая интеграционная APK и двухтелефонная проверка; APK/release не публиковать без отдельного согласования.
+
+
+## 11. Раздел 6 из 7 — подготовка installable test APK
+
+**Статус на 19.12.2026:** начата подготовка отдельного тестового артефакта; CI результата ещё нет; на телефонах не проверено.
+
+### Изменения
+- Для сборки с `MC_UT_TEST_BUILD=true` задан тестовый versionName `1.1.73-ut-test` и versionCode `107`.
+- Обычная сборка без этого флага сохраняет прежние значения build.gradle (`1.1.73`, code `106`).
+- Тестовая APK сохраняет applicationId `ru.mailchat.app` и использует постоянную подпись проекта, чтобы её можно было установить поверх совместимой текущей установки MC.
+- Android Actions собирает UT test APK, проверяет package/version/signature и загружает APK как отдельный workflow artifact с хранением 14 дней.
+- Release notes/current.json, production updater manifest, release tags/assets и main не изменяются; шаги публикации тестового релиза не включаются на этой feature-ветке.
+- UT feature flag остаётся default-off; включение UT выполняется вручную в настройках после установки тестовой APK.
+
+### Приёмка остаётся открытой
+- Дождаться зелёного CI на актуальном HEAD, включая unit tests, signed APK build, package/version/signature verification и успешную загрузку artifact.
+- Скачать artifact и проверить фактическую установку/обновление поверх текущей MC (при условии, что установленная versionCode ниже 107 и подпись совпадает).
+- Проверить на двух физических устройствах сквозной путь MC → UtClient → UT Runtime → Gmail/P2P adapter → UT inbound → MC repository.
+- Отдельно проверить выключение UT и возврат на legacy path.
+- После CI предоставить APK и краткую инструкцию тестирования. Автоматическое обновление через production updater не обещается и не настраивается.
+
+**Важно:** созданный workflow artifact — это скачиваемый тестовый APK, а не публикация в штатном канале обновлений MC. Успешный CI не означает успешную доставку между телефонами.
