@@ -26,7 +26,7 @@ class FileDeduplicationStore(private val directory: File) : DeduplicationStore {
         val expiry = readExpiry(file)
         if (expiry <= nowMs) { file.delete(); false } else true
     }
-    override fun record(senderNodeId: String, transferId: TransferId, expiresAtMs: Long) = synchronized(lock) {
+    override fun record(senderNodeId: String, transferId: TransferId, expiresAtMs: Long): Unit = synchronized(lock) {
         require(senderNodeId.isNotBlank() && senderNodeId.length <= 256)
         require(expiresAtMs > 0)
         val target = fileFor(senderNodeId, transferId)
