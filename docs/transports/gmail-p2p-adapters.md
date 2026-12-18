@@ -8,10 +8,10 @@
 
 Основные файлы:
 
-- \`app/src/main/java/ru/mailchat/ut/adapters/gmail/GmailAdapter.kt\`
-- \`app/src/main/java/ru/mailchat/ut/adapters/gmail/GmailUtGateway.kt\`
-- \`app/src/main/java/ru/mailchat/app/McGmailUtComposition.kt\`
-- \`app/src/main/java/ru/mailchat/app/McUtRuntimeComposition.kt\`
+- `app/src/main/java/ru/mailchat/ut/adapters/gmail/GmailAdapter.kt`
+- `app/src/main/java/ru/mailchat/ut/adapters/gmail/GmailUtGateway.kt`
+- `app/src/main/java/ru/mailchat/app/McGmailUtComposition.kt`
+- `app/src/main/java/ru/mailchat/app/McUtRuntimeComposition.kt`
 
 ### Outbound
 
@@ -47,9 +47,9 @@ Gmail adapter не создаёт второй Gmail History cursor, отдел�
 
 Основные файлы:
 
-- \`app/src/main/java/ru/mailchat/ut/adapters/p2p/IpP2pAdapter.kt\`
-- \`app/src/main/java/ru/mailchat/ut/adapters/p2p/IpP2pSessionBridge.kt\`
-- \`app/src/main/java/ru/mailchat/app/McP2PDiagnostics.kt\`
+- `app/src/main/java/ru/mailchat/ut/adapters/p2p/IpP2pAdapter.kt`
+- `app/src/main/java/ru/mailchat/ut/adapters/p2p/IpP2pSessionBridge.kt`
+- `app/src/main/java/ru/mailchat/app/McP2PDiagnostics.kt`
 
 Adapter оборачивает уже существующий authenticated direct-data channel. Он не создаёт второй UDP socket, сервер, relay или независимый handshake.
 
