@@ -440,7 +440,7 @@ File Outbox хранит opaque payload в приватном каталоге �
 - Периодический polling не применяется; очередь и deadlines восстанавливаются из durable Outbox.
 
 ### Проверка и ограничения
-- Runtime scheduling boundary и fragment dispatch покрыты unit tests в текущей ветке; полный CI на актуальном HEAD ещё ожидается.
+- Runtime scheduling boundary, fragment dispatch, durable Inbox replay и live delivery покрыты unit tests. SHA a4240a8fa3878571583179361d6029df2cca01e5 прошёл push run 1126 и PR run 1127: unit tests, signed APK build и package/signature verification — success.
 - CI run 1052 / 1053 (IDs 50369484636, 50369491995) прошёл на более раннем SHA d2ab813004882239009949c085869274ebe877d2 и не подтверждает последующие изменения.
 - Gmail/P2P adapters и wire receipts, MC integration, persistent partial-fragment journal и device tests остаются за пределами текущего increment.
 
@@ -451,3 +451,7 @@ File Outbox хранит opaque payload в приватном каталоге �
 - EndpointDirectory остаётся отдельной dependency: composition обязана выбрать подходящую реализацию и явно определить её persistence/privacy свойства. Default in-memory directory не подставляется автоматически.
 - WorkManager task отменяется после принятого peer receipt или пользовательской отмены. Ошибка scheduling/cancellation не удаляет durable Outbox запись; она отражается в runtime diagnostics.
 - Тесты дополнены проверками durable Inbox replay и live event delivery. Полный CI на актуальном HEAD ещё ожидается.
+
+
+### Итог раздела 3
+Runtime core реализован и CI-проверен. Application composition factory готова, но должна быть установлена из adapter composition root с реальными Gmail/P2P adapters, identity provider, authenticator и endpoint directory. Без этой конфигурации McApplication не запускает пустой UT runtime. Следующий этап — раздел 4, адаптеры и wire receipts. Двухустройственных тестов пока нет.
