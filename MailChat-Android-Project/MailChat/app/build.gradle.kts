@@ -12,11 +12,8 @@ android {
         manifestPlaceholders["appAuthRedirectScheme"] = "com.googleusercontent.apps.150613527215-b8pfo2q526mpvgihvlj03iq9kmjpdn9i"
         minSdk = 26
         targetSdk = 35
-        // The UT integration APK is installable over the current MC package,
-        // but uses a higher test-only version. Production metadata remains untouched.
-        val utTestBuild = System.getenv("MC_UT_TEST_BUILD") == "true"
-        versionCode = if (utTestBuild) 107 else 106
-        versionName = if (utTestBuild) "1.1.73-ut-test" else "1.1.73"
+        versionCode = 107
+        versionName = "1.1.74"
         val oauthClientId = providers.gradleProperty("googleOAuthClientId").orElse(providers.environmentVariable("GOOGLE_OAUTH_CLIENT_ID")).getOrElse("REPLACE_WITH_GOOGLE_OAUTH_CLIENT_ID")
         buildConfigField("String", "GOOGLE_OAUTH_CLIENT_ID", "\"$oauthClientId\"")
     }
@@ -31,7 +28,6 @@ android {
             }
         }
     }
-
     buildTypes {
         getByName("debug") {
             if (!System.getenv("MC_KEYSTORE_PATH").isNullOrBlank()) {
@@ -39,7 +35,6 @@ android {
             }
         }
     }
-
     buildFeatures { compose = true; buildConfig = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
