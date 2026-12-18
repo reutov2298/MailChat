@@ -1,6 +1,7 @@
 package ru.mailchat.app
 
-import org.json.JSONObject
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.MessageDigest
@@ -54,20 +55,21 @@ internal object McP2PFrameCodec {
         val payload = Base64.getEncoder().encodeToString(frame.payload)
         val canonical = canonical(frame, publicKey, keyId, payload)
         val signature = McCrypto.sign(keyPair, canonical.toByteArray(Charsets.UTF_8))
-        val json = JSONObject()
-            .put("v", VERSION)
-            .put("kind", frame.kind)
-            .put("sessionId", frame.sessionId)
-            .put("messageId", frame.messageId)
-            .put("chatId", frame.chatId)
-            .put("sender", normalizeAddress(frame.sender))
-            .put("recipient", normalizeAddress(frame.recipient))
-            .put("sequence", frame.sequence)
-            .put("timestampMs", frame.timestampMs)
-            .put("payload", payload)
-            .put("publicKey", publicKey)
-            .put("keyId", keyId)
-            .put("signature", signature)
+        val json = JsonObject().apply {
+            addProperty("v", VERSION)
+            addProperty("kind", frame.kind)
+            addProperty("sessionId", frame.sessionId)
+            addProperty("messageId", frame.messageId)
+            addProperty("chatId", frame.chatId)
+            addProperty("sender", normalizeAddress(frame.sender))
+            addProperty("recipient", normalizeAddress(frame.recipient))
+            addProperty("sequence", frame.sequence)
+            addProperty("timestampMs", frame.timestampMs)
+            addProperty("payload", payload)
+            addProperty("publicKey", publicKey)
+            addProperty("keyId", keyId)
+            addProperty("signature", signature)
+        }
         return json.toString().toByteArray(Charsets.UTF_8).also {
             require(it.size <= MAX_FRAME_BYTES) { "P2P frame exceeds maximum size" }
         }
@@ -81,34 +83,34 @@ internal object McP2PFrameCodec {
         expectedPublicKey: String
     ): VerifiedFrame {
         require(bytes.isNotEmpty() && bytes.size <= MAX_FRAME_BYTES) { "Invalid P2P frame size" }
-        val json = JSONObject(String(bytes, Charsets.UTF_8))
-        require(json.optInt("v", -1) == VERSION) { "Unsupported P2P frame version" }
-        val publicKey = json.getString("publicKey")
+        val json = JsonParser.parseString(String(bytes, Charsets.UTF_8)).asJsonObject
+        require(json.get("v").asInt == VERSION) { "Unsupported P2P frame version" }
+        val publicKey = json.get("publicKey").asString
         require(publicKey == expectedPublicKey) { "P2P peer key mismatch" }
         val frame = Frame(
-            kind = json.getString("kind"),
-            sessionId = json.getString("sessionId"),
-            messageId = json.getString("messageId"),
-            chatId = json.getString("chatId"),
-            sender = normalizeAddress(json.getString("sender")),
-            recipient = normalizeAddress(json.getString("recipient")),
-            sequence = json.getLong("sequence"),
-            timestampMs = json.getLong("timestampMs"),
-            payload = Base64.getDecoder().decode(json.getString("payload"))
+            kind = json.get("kind").asString,
+            sessionId = json.get("sessionId").asString,
+            messageId = json.get("messageId").asString,
+            chatId = json.get("chatId").asString,
+            sender = normalizeAddress(json.get("sender").asString),
+            recipient = normalizeAddress(json.get("recipient").asString),
+            sequence = json.get("sequence").asLong,
+            timestampMs = json.get("timestampMs").asLong,
+            payload = Base64.getDecoder().decode(json.get("payload").asString)
         )
         validateFrame(frame)
         require(frame.sessionId == expectedSessionId) { "P2P session mismatch" }
         require(frame.sender == normalizeAddress(expectedSender)) { "P2P sender mismatch" }
         require(frame.recipient == normalizeAddress(expectedRecipient)) { "P2P recipient mismatch" }
-        require(keyId(publicKey) == json.getString("keyId")) { "P2P key id mismatch" }
+        require(keyId(publicKey) == json.get("keyId").asString) { "P2P key id mismatch" }
 
-        val canonical = canonical(frame, publicKey, json.getString("keyId"), json.getString("payload"))
+        val canonical = canonical(frame, publicKey, json.get("keyId").asString, json.get("payload").asString)
         val key = KeyFactory.getInstance("Ed25519", McCrypto.provider)
             .generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(publicKey)))
-        require(McCrypto.verify(key, canonical.toByteArray(Charsets.UTF_8), json.getString("signature"))) {
+        require(McCrypto.verify(key, canonical.toByteArray(Charsets.UTF_8), json.get("signature").asString)) {
             "P2P frame signature invalid"
         }
-        return VerifiedFrame(frame, publicKey, json.getString("keyId"))
+        return VerifiedFrame(frame, publicKey, json.get("keyId").asString)
     }
 
     private fun canonical(frame: Frame, publicKey: String, keyId: String, payload: String): String =
