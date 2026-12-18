@@ -1,0 +1,142 @@
+package ru.mailchat.ut.api
+
+import android.content.Context
+import kotlinx.coroutines.flow.Flow
+
+enum class TransportFamily {
+    MAIL,
+    SMS,
+    IP_P2P,
+    BLUETOOTH_CLASSIC,
+    BLUETOOTH_LE,
+    WIFI_LOCAL,
+    WIFI_DIRECT,
+    WIFI_AWARE,
+    ACOUSTIC,
+    OPTICAL_VLC
+}
+
+data class TransportCapabilities(
+    val canSend: Boolean,
+    val canReceive: Boolean,
+    val supportsDiscovery: Boolean,
+    val supportsPersistentSession: Boolean,
+    val requiresInternet: Boolean,
+    val requiresAccount: Boolean,
+    val maxFrameBytes: Int,
+    val maxTransferBytes: Long? = null,
+    val requiredPermissions: List<String> = emptyList(),
+    val acknowledgementLevel: AcknowledgementLevel = AcknowledgementLevel.ADAPTER_ACCEPTED
+)
+
+data class AdapterDescriptor(
+    val adapterId: String,
+    val adapterVersion: Int,
+    val family: TransportFamily,
+    val capabilities: TransportCapabilities
+)
+
+enum class AdapterAvailability {
+    AVAILABLE,
+    DEGRADED,
+    UNAVAILABLE,
+    AUTH_REQUIRED,
+    PERMISSION_REQUIRED
+}
+
+data class AdapterStatus(
+    val availability: AdapterAvailability,
+    val checkedAtMs: Long,
+    val error: TransportError? = null
+)
+
+data class AdapterEndpoint(
+    val adapterId: String,
+    val endpointId: String,
+    val opaqueAddress: String,
+    val expiresAtMs: Long? = null
+)
+
+data class UtFrame(
+    val protocolVersion: Int,
+    val transferId: TransferId,
+    val frameId: String,
+    val senderNodeId: String,
+    val recipientNodeId: String,
+    val createdAtMs: Long,
+    val expiresAtMs: Long,
+    val chunkIndex: Int,
+    val chunkCount: Int,
+    val payload: ByteArray
+)
+
+data class DiscoveryRequest(
+    val targetNodeId: String? = null,
+    val timeoutMs: Long = 10_000L
+)
+
+sealed interface DiscoveryResult {
+    data class Found(val endpoints: List<AdapterEndpoint>) : DiscoveryResult
+    data object NoEndpoints : DiscoveryResult
+    data object Unsupported : DiscoveryResult
+    data class Failed(val error: TransportError) : DiscoveryResult
+}
+
+sealed interface AdapterSendResult {
+    data class Accepted(val localReceiptId: String? = null) : AdapterSendResult
+    data class Rejected(val error: TransportError) : AdapterSendResult
+}
+
+sealed interface AdapterEvent {
+    data class IncomingFrame(
+        val endpoint: AdapterEndpoint,
+        val frame: UtFrame
+    ) : AdapterEvent
+
+    data class AvailabilityChanged(
+        val status: AdapterStatus
+    ) : AdapterEvent
+
+    data class ReceiptObserved(
+        val frameId: String,
+        val level: AcknowledgementLevel
+    ) : AdapterEvent
+
+    data class Diagnostic(
+        val code: String,
+        val attributes: Map<String, String> = emptyMap()
+    ) : AdapterEvent
+}
+
+data class AdapterContext(
+    val applicationContext: Context
+)
+
+/**
+ * Common adapter contract. The first version is frame-oriented and does not
+ * require a persistent connection; mail and SMS adapters therefore remain simple.
+ */
+interface UtTransportAdapter {
+    val descriptor: AdapterDescriptor
+
+    suspend fun initialize(context: AdapterContext)
+
+    suspend fun getStatus(): AdapterStatus
+
+    suspend fun discover(request: DiscoveryRequest): DiscoveryResult
+
+    suspend fun startReceiving()
+
+    suspend fun stopReceiving()
+
+    suspend fun send(
+        endpoint: AdapterEndpoint,
+        frame: UtFrame
+    ): AdapterSendResult
+
+    suspend fun cancel(frameId: String): Boolean
+
+    fun observeEvents(): Flow<AdapterEvent>
+
+    suspend fun shutdown()
+}
