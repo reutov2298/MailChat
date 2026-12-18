@@ -122,7 +122,7 @@ class GmailAdapter(
         val token = try {
             tokenProvider.accessToken()
         } catch (cancelled: CancellationException) {
-            persistenceWaiters.remove(frameId)?.complete(false)
+            persistenceWaiters[frameId]?.complete(false)
             throw cancelled
         } catch (error: Exception) {
             events.emit(AdapterEvent.Diagnostic("gmail_receipt_auth_failed", mapOf("error" to error.javaClass.simpleName)))
