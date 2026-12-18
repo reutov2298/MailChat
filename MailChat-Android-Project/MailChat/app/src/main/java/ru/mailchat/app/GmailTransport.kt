@@ -541,12 +541,24 @@ class GmailTransport {
     }
 
     /** Labels a UT frame after the runtime has received it; MC sync never consumes this label. */
-    fun labelUtIncoming(token: String, messageId: String, labelId: String) {
-        val body = JSONObject()
-            .put("addLabelIds", org.json.JSONArray().put(labelId))
-            .put("removeLabelIds", org.json.JSONArray().put("INBOX").put("SPAM"))
-            .toString()
-        request(GmailConfig.GMAIL_API + "/messages/" + messageId + "/modify", token, "POST", body)
+    fun labelUtIncoming(token: String, messageId: String, labelId: String): String {
+        fun modify(id: String) {
+            val body = JSONObject()
+                .put("addLabelIds", org.json.JSONArray().put(id))
+                .put("removeLabelIds", org.json.JSONArray().put("INBOX").put("SPAM"))
+                .toString()
+            request(GmailConfig.GMAIL_API + "/messages/" + messageId + "/modify", token, "POST", body)
+        }
+        return try {
+            modify(labelId)
+            labelId
+        } catch (error: GmailApiException) {
+            if (error.statusCode != 400 || !error.responseBody.contains("label", true)) throw error
+            val replacement = ensureUtLabel(token)
+            modify(replacement)
+            onDiagnostic?.invoke("UT Gmail label was deleted and recreated")
+            replacement
+        }
     }
 
     /** Creates the user's MC label once and returns its mailbox-local ID. */
