@@ -1676,8 +1676,10 @@ class MainActivity : ComponentActivity() {
                                 require(parsed.messageId == GmailAdapter.expectedMcMessageId(frame.frameId)) {
                                     "UT frame Gmail message ID не соответствует frameId"
                                 }
-                                require(parsed.timestamp == frame.createdAtMs / 1000L) {
-                                    "UT frame timestamp не соответствует подписанному MC envelope"
+                                require(parsed.timestamp == frame.createdAtMs / 1000L &&
+                                    parsed.sequence == frame.createdAtMs
+                                ) {
+                                    "UT frame timestamp/sequence не соответствует подписанному MC envelope"
                                 }
                                 require(frame.senderNodeId == peerNodeId && frame.recipientNodeId == localNodeId) {
                                     "UT frame sender/recipient identity mismatch"
