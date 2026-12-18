@@ -65,7 +65,10 @@ class RoutePlanner(
         require(maxMetricsAgeMs > 0L)
     }
 
-    suspend fun plan(transfer: OutboundTransfer): RoutePlan {
+    suspend fun plan(
+        transfer: OutboundTransfer,
+        excludedAdapterIds: Set<String> = emptySet()
+    ): RoutePlan {
         val rejections = mutableListOf<RouteRejection>()
         val candidates = mutableListOf<RouteCandidate>()
         val requestedAdapterId = if (transfer.policy == DeliveryPolicy.SINGLE) {
@@ -91,7 +94,8 @@ class RoutePlanner(
         }
 
         val adapters = registry.all().filter { adapter ->
-            requestedAdapterId == null || adapter.descriptor.adapterId == requestedAdapterId
+            (requestedAdapterId == null || adapter.descriptor.adapterId == requestedAdapterId) &&
+                adapter.descriptor.adapterId !in excludedAdapterIds
         }
 
         if (adapters.isEmpty()) {
@@ -103,8 +107,13 @@ class RoutePlanner(
                         requestedAdapterId,
                         TransportError(
                             TransportErrorCode.UNSUPPORTED,
-                            if (requestedAdapterId == null) "No UT adapters are registered"
-                            else "Requested UT adapter is not registered"
+                            if (requestedAdapterId == null && excludedAdapterIds.isNotEmpty()) {
+                                "No unexcluded UT adapters are registered"
+                            } else if (requestedAdapterId == null) {
+                                "No UT adapters are registered"
+                            } else {
+                                "Requested UT adapter is not registered"
+                            }
                         )
                     )
                 )
