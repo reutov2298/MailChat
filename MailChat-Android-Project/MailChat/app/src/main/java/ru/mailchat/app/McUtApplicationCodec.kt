@@ -17,6 +17,20 @@ object McUtApplicationCodec {
     private const val PROTOCOL = "3"
     private const val VERSION = "1.0.0-prototype"
 
+    fun senderIdentity(payload: ByteArray): Pair<String, String> {
+        require(payload.isNotEmpty() && payload.size <= 2_100_000)
+        val json = JSONObject(String(payload, Charsets.UTF_8))
+        require(json.getString("schema") == SCHEMA)
+        return json.getString("sender").trim().lowercase() to json.getString("publicKey")
+    }
+
+    fun transferIdFor(message: McMessage): ru.mailchat.ut.api.TransferId {
+        val type = messageTypeFor(message)
+        val stable = message.protocolMessageId + ":" + message.version + ":" + type
+        val uuid = java.util.UUID.nameUUIDFromBytes(stable.toByteArray(Charsets.UTF_8))
+        return ru.mailchat.ut.api.TransferId(uuid.toString())
+    }
+
     fun encode(
         message: McMessage,
         sender: String,
