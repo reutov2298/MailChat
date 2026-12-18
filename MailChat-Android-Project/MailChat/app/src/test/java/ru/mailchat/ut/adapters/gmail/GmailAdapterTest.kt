@@ -36,9 +36,14 @@ class GmailAdapterTest {
 
     private class Lifecycle : GmailMessageLifecycle {
         val finalized = mutableListOf<String>()
+        val sent = mutableListOf<String>()
         override suspend fun onPersisted(accessToken: String, gmailMessageIds: List<String>) {
             assertEquals("test-token", accessToken)
             finalized += gmailMessageIds
+        }
+        override suspend fun onSent(accessToken: String, gmailMessageId: String) {
+            assertEquals("test-token", accessToken)
+            sent += gmailMessageId
         }
     }
 
@@ -59,7 +64,8 @@ class GmailAdapterTest {
 
     @Test fun sendsOpaqueFrameThroughExistingMcGmailEnvelopeGateway() = runBlocking {
         val gateway = Gateway()
-        val adapter = adapter(gateway)
+        val lifecycle = Lifecycle()
+        val adapter = adapter(gateway, lifecycle)
         val outbound = frame(sender = localNode, recipient = peerNode)
         val endpoint = AdapterEndpoint(GmailAdapter.ADAPTER_ID, peerNode, "peer@example.com")
 
@@ -67,6 +73,7 @@ class GmailAdapterTest {
         assertTrue(result is AdapterSendResult.Accepted)
         assertEquals("peer@example.com", gateway.sentFrames.single().first)
         assertEquals(outbound.frameId, gateway.sentFrames.single().second.frameId)
+        assertEquals(listOf("gmail-out-1"), lifecycle.sent)
         adapter.shutdown()
     }
 
@@ -88,6 +95,7 @@ class GmailAdapterTest {
         assertTrue(adapter.sendReceipt(endpoint, incomingFrame.frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
         assertEquals(listOf("gmail-history-id-1"), lifecycle.finalized)
         assertEquals(incomingFrame.frameId, gateway.sentReceipts.single().second)
+        assertEquals(listOf("gmail-receipt-1"), lifecycle.sent)
         adapter.shutdown()
     }
 
