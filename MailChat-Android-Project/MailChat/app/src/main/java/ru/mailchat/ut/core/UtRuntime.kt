@@ -74,6 +74,9 @@ class UtRuntime(
 
     fun diagnostics(): Flow<UtRuntimeDiagnostic> = runtimeDiagnostics
 
+    /** Adapter lookup for the owning application composition/history bridge only. */
+    fun adapter(adapterId: String): ru.mailchat.ut.api.UtTransportAdapter? = registry.get(adapterId)
+
     /**
      * Starts each adapter independently. A broken provider does not prevent
      * other registered adapters from starting.
