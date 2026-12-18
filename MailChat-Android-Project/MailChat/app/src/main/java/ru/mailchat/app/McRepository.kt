@@ -630,6 +630,67 @@ class McRepository(context: Context) {
             .sortedByDescending { it.messages.maxOfOrNull(McMessage::timestamp) ?: 0L }
     }
 
+    /**
+     * Idempotently applies a verified MC application message received through UT.
+     * The caller marks the durable UT Inbox item delivered only after this commit succeeds.
+     */
+    fun importUtMessage(parsed: McProtocol.Parsed, transport: String): Boolean = synchronized(syncLock) {
+        require(transport in setOf("gmail", "ip_p2p")) { "Unknown UT ingress transport" }
+        require(parsed.sender.isNotBlank() && parsed.messageId.isNotBlank())
+        require(parsed.messageType in setOf("text", "edit", "delete"))
+        val current = chats().toMutableList()
+        val sender = parsed.sender.trim().lowercase(java.util.Locale.ROOT)
+        val index = current.indexOfFirst { it.email.equals(sender, true) }
+        val existingChat = if (index >= 0) current[index] else McChat(sender)
+        val linked = existingChat.messages.filter { it.protocolMessageId == parsed.messageId }
+        if (linked.isNotEmpty() && parsed.messageVersion <= linked.maxOf { it.version }) {
+            return@synchronized false
+        }
+
+        val updatedMessages = if (linked.isNotEmpty()) {
+            existingChat.messages.map { existing ->
+                if (existing.protocolMessageId == parsed.messageId) existing.copy(
+                    text = if (parsed.messageType == "delete") "" else parsed.text,
+                    timestamp = if (parsed.messageType == "edit") System.currentTimeMillis() / 1000L else existing.timestamp,
+                    version = parsed.messageVersion,
+                    sequence = parsed.sequence,
+                    deleted = parsed.messageType == "delete",
+                    state = if (existing.incoming) DeliveryState.DELIVERED else existing.state,
+                    transport = transport,
+                    senderPublicKey = parsed.senderPublicKey
+                ) else existing
+            }
+        } else {
+            existingChat.messages + McMessage(
+                id = parsed.messageId,
+                chatId = sender,
+                sender = parsed.sender,
+                recipient = parsed.recipient,
+                text = if (parsed.messageType == "delete") "" else parsed.text,
+                timestamp = parsed.timestamp,
+                incoming = true,
+                state = DeliveryState.DELIVERED,
+                sequence = parsed.sequence,
+                version = parsed.messageVersion,
+                deleted = parsed.messageType == "delete",
+                protocolMessageId = parsed.messageId,
+                transport = transport,
+                senderPublicKey = parsed.senderPublicKey
+            )
+        }
+        val incomingName = parsed.senderName.trim().takeIf { it.isNotBlank() }
+        val incomingAvatar = parsed.senderAvatarUrl.trim().takeIf { it.startsWith("https://") }
+        val updatedChat = existingChat.copy(
+            title = if (!existingChat.nameManuallySet && incomingName != null) incomingName else existingChat.title,
+            senderName = incomingName ?: existingChat.senderName,
+            avatarUrl = incomingAvatar ?: existingChat.avatarUrl,
+            messages = orderedMessages(updatedMessages)
+        )
+        if (index >= 0) current[index] = updatedChat else current.add(updatedChat)
+        save(current)
+        true
+    }
+
     fun save(chats: List<McChat>) {
         val root = JSONArray()
         chats.forEach { c ->
