@@ -135,3 +135,18 @@ CI run 1004 на коммите `bda846107f5338f1dde3156ae949dcb4094b9825` ус�
 - Этот fix ожидает CI на новом HEAD. Не считать его проверенным до фактического workflow success.
 - Следующие подзадачи: CI для single-collector fix; затем WorkManager unique dispatch/recovery scheduling и application-level runtime factory; outbound fragmentation; далее раздел 4 Gmail/P2P adapters.
 - Не менять production version/update metadata, не публиковать APK и не сливать PR без отдельного разрешения.
+
+
+## 12. Актуальная контрольная точка — UT Runtime increment 3
+
+Эта запись новее разделов 6, 8, 9, 10 и 11; главный порядок работ и критерии выхода остаются в ut-first-apk-plan.md.
+
+- Рабочая ветка: feature/ut-inbound-pipeline-v1; Draft PR #39, base main, не слит.
+- Раздел 2 inbound pipeline закрыт по CI (runs 1026/1027); реальных двухтелефонных испытаний нет.
+- Раздел 3 расширен: single adapter event collector, auth boundary, Inbox replay/live race fix, lifecycle cleanup, outbound fragment dispatch, per-transfer unique WorkManager scheduling, recovery worker, Application runtime host/factory contract.
+- Последний подтверждённый CI — SHA d2ab813004882239009949c085869274ebe877d2, push run 1052 / PR run 1053 (IDs 50369484636, 50369491995), success. Более поздние runtime changes пока требуют полного CI.
+- Concrete UtRuntimeFactory должен быть установлен будущим adapter composition layer; не создавать пустой runtime с фиктивными адаптерами. До установки factory legacy MC transport paths остаются действующими.
+- Outbound fragmentation передаёт все chunks по одному выбранному adapter endpoint; adapter accepted считается только после принятия всех chunks. Peer receipt остаётся transfer-level и допустим только после полной durable Inbox commit на принимающей стороне.
+- WorkManager использует уникальную one-time работу по transfer ID, не periodic polling. Startup recovery восстанавливает расписание из durable Outbox. Повторы остаются at-least-once с dedup, не exactly-once.
+- Остаток раздела 3: получить зелёный полный CI на актуальном HEAD; устранить найденные compile/test issues; завершить проверку lifecycle/restart behavior и документировать ограничения. Wire ACK Gmail/P2P относятся к разделу 4.
+- Не сливать PR, не выпускать APK, не менять production version/updater metadata и не удалять legacy transport paths без отдельного согласования.
