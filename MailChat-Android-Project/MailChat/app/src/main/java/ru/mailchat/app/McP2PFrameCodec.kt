@@ -143,3 +143,42 @@ internal object McP2PFrameCodec {
         require(frame.payload.size <= MAX_PAYLOAD_BYTES) { "P2P payload exceeds maximum size" }
     }
 }
+
+
+/**
+ * Encrypts frame payloads before the signed envelope is created. The AAD binds ciphertext
+ * to every routing/replay field, so moving a valid ciphertext to another frame is rejected.
+ */
+internal object McP2PFrameCrypto {
+    fun seal(frame: McP2PFrameCodec.Frame, sessionKey: ByteArray): McP2PFrameCodec.Frame {
+        require(frame.kind in setOf("message", "event", "ack", "disconnect"))
+        val aad = associatedData(frame)
+        val sealed = McP2PSessionCrypto.encrypt(sessionKey, frame.payload, aad)
+        val encoded = sealed.nonce + sealed.ciphertext
+        require(encoded.size <= McP2PFrameCodec.MAX_PAYLOAD_BYTES) {
+            "Encrypted P2P payload exceeds frame limit"
+        }
+        return frame.copy(payload = encoded)
+    }
+
+    fun open(verified: McP2PFrameCodec.VerifiedFrame, sessionKey: ByteArray): McP2PFrameCodec.VerifiedFrame {
+        val frame = verified.frame
+        require(frame.payload.size >= 12 + 16) { "Encrypted P2P payload is truncated" }
+        val plaintext = McP2PSessionCrypto.decrypt(
+            sessionKey, McP2PSessionCrypto.decode(frame.payload), associatedData(frame)
+        )
+        return verified.copy(frame = frame.copy(payload = plaintext))
+    }
+
+    private fun associatedData(frame: McP2PFrameCodec.Frame): ByteArray =
+        listOf(
+            "MC-P2P-ENCRYPTED-FRAME-v1",
+            frame.kind,
+            frame.sessionId,
+            frame.messageId,
+            frame.chatId.trim().lowercase(java.util.Locale.ROOT),
+            frame.sender.trim().lowercase(java.util.Locale.ROOT),
+            frame.recipient.trim().lowercase(java.util.Locale.ROOT),
+            frame.sequence.toString()
+        ).joinToString("\\n").toByteArray(Charsets.UTF_8)
+}
