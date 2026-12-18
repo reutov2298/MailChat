@@ -104,6 +104,13 @@ import ru.mailchat.ut.api.AdapterEndpoint
 import ru.mailchat.ut.adapters.UtFrameWireCodec
 import ru.mailchat.ut.adapters.gmail.GmailAdapter
 import ru.mailchat.ut.adapters.gmail.GmailTransportUtGateway
+import kotlinx.coroutines.flow.collect
+import ru.mailchat.ut.api.DeliveryPolicy
+import ru.mailchat.ut.api.OutboundTransfer
+import ru.mailchat.ut.api.TransferEvent
+import ru.mailchat.ut.api.TransferPriority
+import ru.mailchat.ut.api.TransferState
+import ru.mailchat.ut.adapters.p2p.IpP2pAdapter
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import java.security.Security
@@ -229,6 +236,8 @@ class MainActivity : ComponentActivity() {
     private var syncInProgress by mutableStateOf(false)
     private var appForeground = true
     private var autoSyncJob: Job? = null
+    private var utInboxJob: Job? = null
+    private var utEventsJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -269,6 +278,7 @@ class MainActivity : ComponentActivity() {
         McDiagnosticsScheduler.scheduleImmediate(this, 60)
         if (!handleAuthIntent(intent) && auth.isConnected()) refreshToken()
         setContent { McApp() }
+        startUtIntegration()
         if (updateManager.automaticEnabled()) checkForMcUpdate(source = "startup")
         restartAutoSyncLoop()
     }
@@ -432,6 +442,147 @@ class MainActivity : ComponentActivity() {
                 logger.error("Ошибка подключения Gmail: ${e.javaClass.simpleName}: ${errorText.take(200)}; OAuth-сессия сохранена")
                 authResolving = false
                 authChanged++
+            }
+        }
+    }
+
+    private suspend fun submitMessageViaUt(
+        to: String,
+        message: McMessage,
+        p2pSessionActive: Boolean
+    ): Boolean {
+        if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) return false
+        val peerEmail = to.trim().lowercase(Locale.ROOT)
+        val pinnedPublicKey = identity.trustedPeerPublicKey(peerEmail) ?: return false
+        val app = application as? McApplication ?: return false
+        val runtime = app.ensureUtRuntimeStarted() ?: return false
+        val recipientNodeId = McUtNodeIdentity.fromPublicKey(pinnedPublicKey)
+        val adapterId = if (p2pSessionActive) {
+            IpP2pAdapter.ADAPTER_ID
+        } else {
+            McUtRuntimeComposition.registerGmailPeer(applicationContext, peerEmail)
+                ?: return false
+            GmailAdapter.ADAPTER_ID
+        }
+        val sender = (accountEmail.ifBlank { repo.myEmail() }).trim().lowercase(Locale.ROOT)
+        require(sender.isNotBlank()) { "Не определён аккаунт MC отправителя" }
+        val payload = McUtApplicationCodec.encode(
+            message = message,
+            sender = sender,
+            recipient = peerEmail,
+            senderPublicKey = identity.publicKey(),
+            senderId = "android-${Build.MODEL}",
+            senderName = repo.ownProfileName(),
+            senderAvatarUrl = repo.ownProfileAvatar()
+        ) { bytes -> McCrypto.sign(identity.keyPair(), bytes) }
+        val transferId = McUtApplicationCodec.transferIdFor(message)
+        runtime.submit(
+            OutboundTransfer(
+                transferId = transferId,
+                recipientNodeId = recipientNodeId,
+                payload = payload,
+                priority = TransferPriority.NORMAL,
+                policy = DeliveryPolicy.SINGLE,
+                preferredAdapterId = adapterId
+            )
+        )
+        val current = repo.chats()
+        val updated = current.map { chat ->
+            if (!chat.email.equals(peerEmail, true)) chat else chat.copy(
+                messages = chat.messages.map { item ->
+                    if (item.protocolMessageId == message.protocolMessageId && item.version == message.version)
+                        item.copy(state = DeliveryState.QUEUED, transport = "ut")
+                    else item
+                }
+            )
+        }
+        repo.save(updated)
+        chats = repo.chats()
+        logger.info("MC_UT_OUTBOUND_QUEUED transferId=$transferId messageId=${message.protocolMessageId} version=${message.version} adapter=$adapterId")
+        return true
+    }
+
+    private fun startUtIntegration() {
+        if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) return
+        if (utInboxJob?.isActive == true && utEventsJob?.isActive == true) return
+        val app = application as? McApplication ?: return
+        lifecycleScope.launch {
+            val runtime = try {
+                app.ensureUtRuntimeStarted()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                logger.error("MC_UT_RUNTIME_START_FAILED type=${error.javaClass.simpleName}")
+                null
+            } ?: return@launch
+
+            if (utInboxJob?.isActive != true) {
+                utInboxJob = launch {
+                    runtime.incomingTransfers().collect { transfer ->
+                        try {
+                            val (senderEmail, envelopePublicKey) =
+                                McUtApplicationCodec.senderIdentity(transfer.payload)
+                            val pinned = identity.trustedPeerPublicKey(senderEmail)
+                                ?: throw SecurityException("UT sender has no pinned MC identity")
+                            require(pinned == envelopePublicKey) { "UT envelope key differs from pinned MC identity" }
+                            require(McUtNodeIdentity.fromPublicKey(pinned) == transfer.senderNodeId) {
+                                "UT sender node ID does not match pinned MC identity"
+                            }
+                            val parsed = McUtApplicationCodec.decode(
+                                transfer.payload,
+                                accountEmail.ifBlank { repo.myEmail() },
+                                pinned
+                            )
+                            val transport = if (transfer.adapterId == GmailAdapter.ADAPTER_ID) "gmail" else "ip_p2p"
+                            val changed = repo.importUtMessage(parsed, transport)
+                            val committed = runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+                            if (!committed) {
+                                logger.warn("MC_UT_INBOX_MARK_DELIVERED_NOT_CHANGED transferId=${transfer.transferId}")
+                            }
+                            runOnUiThread {
+                                chats = repo.chats()
+                                if (changed && parsed.messageType == "text") playIncomingSound()
+                            }
+                            logger.info("MC_UT_INCOMING_ACCEPTED transferId=${transfer.transferId} messageId=${parsed.messageId} adapter=${transfer.adapterId} duplicate=${!changed}")
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            // Keep the durable Inbox item pending. It is replayed on the next
+                            // collector start; MC acceptance is never acknowledged on failure.
+                            logger.error("MC_UT_INCOMING_REJECTED transferId=${transfer.transferId} type=${error.javaClass.simpleName}")
+                        }
+                    }
+                }
+            }
+
+            if (utEventsJob?.isActive != true) {
+                utEventsJob = launch {
+                    runtime.transferEvents().collect { event ->
+                        if (event !is TransferEvent.StateChanged) return@collect
+                        val target = repo.chats().firstNotNullOfOrNull { chat ->
+                            chat.messages.firstOrNull { item ->
+                                !item.incoming && McUtApplicationCodec.transferIdFor(item) == event.transferId
+                            }?.let { chat.email to it }
+                        } ?: return@collect
+                        val nextState = when (event.state) {
+                            TransferState.COMPLETED -> DeliveryState.DELIVERED
+                            TransferState.FAILED, TransferState.EXPIRED -> DeliveryState.FAILED
+                            else -> null
+                        } ?: return@collect
+                        val updated = repo.chats().map { chat ->
+                            if (!chat.email.equals(target.first, true)) chat else chat.copy(
+                                messages = chat.messages.map { item ->
+                                    if (item.protocolMessageId == target.second.protocolMessageId &&
+                                        item.version == target.second.version && item.transport == "ut"
+                                    ) item.copy(state = nextState) else item
+                                }
+                            )
+                        }
+                        repo.save(updated)
+                        runOnUiThread { chats = repo.chats() }
+                        logger.info("MC_UT_TRANSFER_STATE transferId=${event.transferId} state=${event.state}")
+                    }
+                }
             }
         }
     }
