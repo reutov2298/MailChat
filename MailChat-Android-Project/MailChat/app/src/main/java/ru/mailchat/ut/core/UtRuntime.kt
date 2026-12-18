@@ -85,8 +85,19 @@ class UtRuntime(
                 adapter.initialize(context)
                 val collector = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     adapter.observeEvents().collect { event ->
-                        if (event is AdapterEvent.IncomingFrame) {
-                            handleIncomingFrame(adapterId, event.endpoint, event.frame)
+                        when (event) {
+                            is AdapterEvent.IncomingFrame ->
+                                handleIncomingFrame(adapterId, event.endpoint, event.frame)
+                            is AdapterEvent.ReceiptObserved ->
+                                coordinator.handleReceipt(adapterId, event.frameId, event.level)
+                            is AdapterEvent.AvailabilityChanged ->
+                                runtimeDiagnostics.emit(
+                                    UtRuntimeDiagnostic("adapter_availability_changed", adapterId)
+                                )
+                            is AdapterEvent.Diagnostic ->
+                                runtimeDiagnostics.emit(
+                                    UtRuntimeDiagnostic(event.code, adapterId)
+                                )
                         }
                     }
                 }
@@ -107,7 +118,8 @@ class UtRuntime(
         }
 
         // Subscribe to outbound receipts before adapters begin receiving/sending.
-        coordinator.start(scope)
+        // Runtime owns the single adapter event collector; the coordinator receives receipts from it.
+        coordinator.start(scope, collectAdapterEvents = false)
         initialized.forEach { adapter ->
             val adapterId = adapter.descriptor.adapterId
             try {
