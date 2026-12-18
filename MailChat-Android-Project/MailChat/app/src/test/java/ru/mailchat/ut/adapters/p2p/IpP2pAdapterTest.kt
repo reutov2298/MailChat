@@ -11,6 +11,7 @@ import com.google.gson.Gson
 import com.google.gson.JsonObject
 import org.junit.Assert.*
 import org.junit.Test
+import java.security.MessageDigest
 import ru.mailchat.ut.adapters.UtFrameWireCodec
 import ru.mailchat.ut.api.*
 
@@ -34,13 +35,18 @@ class IpP2pAdapterTest {
             sent += Triple(sessionId, kind, payload)
             return true
         }
-        suspend fun deliver(sessionId: String, kind: String, payload: ByteArray): Boolean =
-            handlers[sessionId]?.invoke(kind, "remote-message", payload) ?: false
+        suspend fun deliver(sessionId: String, kind: String, messageId: String, payload: ByteArray): Boolean =
+            handlers[sessionId]?.invoke(kind, messageId, payload) ?: false
     }
 
     private val local = "ed25519:" + "a".repeat(64)
     private val peer1 = "ed25519:" + "b".repeat(64)
     private val peer2 = "ed25519:" + "c".repeat(64)
+
+    private fun stableMessageId(value: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+        return "ut-" + digest.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
 
     private fun frame(sender: String = local, recipient: String = peer1) = UtFrame(
         1, TransferId("p2p-ut-0001"), "p2p-ut-0001-0000",
@@ -90,7 +96,10 @@ class IpP2pAdapterTest {
         val received = async(start = CoroutineStart.UNDISPATCHED) {
             withTimeout(2_000L) { adapter.observeEvents().first() }
         }
-        assertTrue(bridge.deliver("session-peer-0001", IpP2pAdapter.KIND_FRAME, UtFrameWireCodec.encode(incoming)))
+        assertTrue(bridge.deliver(
+            "session-peer-0001", IpP2pAdapter.KIND_FRAME,
+            stableMessageId(incoming.frameId), UtFrameWireCodec.encode(incoming)
+        ))
         val event = received.await() as AdapterEvent.IncomingFrame
         assertEquals(incoming.transferId, event.frame.transferId)
         assertEquals("session-peer-0001", event.endpoint.endpointId)
@@ -104,7 +113,11 @@ class IpP2pAdapterTest {
         val receipt = async(start = CoroutineStart.UNDISPATCHED) {
             withTimeout(2_000L) { adapter.observeEvents().first { it is AdapterEvent.ReceiptObserved } }
         }
-        assertTrue(bridge.deliver("session-peer-0001", IpP2pAdapter.KIND_RECEIPT, receiptPayload))
+        assertTrue(bridge.deliver(
+            "session-peer-0001", IpP2pAdapter.KIND_RECEIPT,
+            stableMessageId("receipt:${outbound.frameId}:${AdapterAcknowledgementLevel.PEER_UT_RECEIVED}"),
+            receiptPayload
+        ))
         assertEquals(outbound.frameId, (receipt.await() as AdapterEvent.ReceiptObserved).frameId)
         adapter.shutdown()
     }
