@@ -63,7 +63,8 @@ class TransferCoordinator(
     private val maxAttempts: Int = 6,
     private val retryBaseDelayMs: Long = 1_000L,
     private val retryMaxDelayMs: Long = 60_000L,
-    private val acknowledgementTimeoutMs: Long = 15_000L
+    private val acknowledgementTimeoutMs: Long = 15_000L,
+    private val fragmenter: FrameFragmenter = FrameFragmenter()
 ) {
     companion object {
     private const val PROTOCOL_VERSION = 1
@@ -258,15 +259,33 @@ class TransferCoordinator(
             }
 
             for (candidate in candidates) {
-                if (record.request.expiresAtMs <= nowMs()) {
-                    break
-                }
-                if (record.attemptCount >= maxAttempts) {
-                    break
-                }
+                if (record.request.expiresAtMs <= nowMs()) break
+                if (record.attemptCount >= maxAttempts) break
 
                 val adapter = candidate.adapter
                 val adapterId = adapter.descriptor.adapterId
+                val frames = try {
+                    fragmenter.fragment(
+                        record.request,
+                        localNodeId,
+                        adapter.descriptor.capabilities.maxFrameBytes
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    latestError = TransportError(
+                        TransportErrorCode.TOO_LARGE,
+                        "UT fragmentation failed: ${error.message ?: error.javaClass.simpleName}"
+                    )
+                    record = record.copy(updatedAtMs = nowMs(), lastError = latestError)
+                    check(outbox.update(record)) { "UT Outbox transfer disappeared after fragmentation rejection" }
+                    when (record.request.policy) {
+                        DeliveryPolicy.FAILOVER, DeliveryPolicy.REDUNDANT -> continue
+                        else -> break
+                    }
+                }
+
+                // One attempt is one complete adapter transfer, not one fragment.
                 record = record.copy(
                     attemptCount = record.attemptCount + 1,
                     updatedAtMs = nowMs(),
@@ -274,68 +293,64 @@ class TransferCoordinator(
                 )
                 check(outbox.update(record)) { "UT Outbox transfer disappeared before adapter send" }
 
-                val frame = UtFrame(
-                    protocolVersion = PROTOCOL_VERSION,
-                    transferId = transferId,
-                    frameId = frameIdFor(transferId),
-                    senderNodeId = localNodeId,
-                    recipientNodeId = record.request.recipientNodeId,
-                    createdAtMs = record.request.createdAtMs,
-                    expiresAtMs = record.request.expiresAtMs,
-                    chunkIndex = 0,
-                    chunkCount = 1,
-                    payload = record.request.payload.copyOf()
-                )
-
-                val result = try {
-                    adapter.send(candidate.endpoint, frame)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    AdapterSendResult.Rejected(
-                        TransportError(
-                            TransportErrorCode.TEMPORARY,
-                            "Adapter send failed: ${error.javaClass.simpleName}"
+                var adapterAcceptedAllFrames = true
+                for (frame in frames) {
+                    if (record.request.expiresAtMs <= nowMs()) {
+                        adapterAcceptedAllFrames = false
+                        latestError = TransportError(
+                            TransportErrorCode.EXPIRED,
+                            "Transfer expired while sending fragments"
                         )
-                    )
-                }
-
-                when (result) {
-                    is AdapterSendResult.Accepted -> {
-                        acceptedAdapterIds += adapterId
-                        record = record.copy(
-                            state = TransferState.WAITING_FOR_ACK,
-                            updatedAtMs = nowMs(),
-                            selectedAdapterId = acceptedAdapterIds.first(),
-                            acceptedAdapterIds = acceptedAdapterIds.toList(),
-                            lastError = null,
-                            nextAttemptAtMs = minOf(
-                                record.request.expiresAtMs,
-                                nowMs() + acknowledgementTimeoutMs
+                        break
+                    }
+                    val result = try {
+                        adapter.send(candidate.endpoint, frame)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        AdapterSendResult.Rejected(
+                            TransportError(
+                                TransportErrorCode.TEMPORARY,
+                                "Adapter send failed: ${error.javaClass.simpleName}"
                             )
                         )
-                        check(outbox.update(record)) { "UT Outbox transfer disappeared after adapter acceptance" }
-                        emitState(record, "Accepted by adapter; waiting for peer UT receipt")
-
-                        when (record.request.policy) {
-                            DeliveryPolicy.REDUNDANT -> continue
-                            else -> break
-                        }
                     }
-
-                    is AdapterSendResult.Rejected -> {
+                    if (result is AdapterSendResult.Rejected) {
                         latestError = result.error
-                        record = record.copy(
-                            updatedAtMs = nowMs(),
-                            lastError = result.error
-                        )
-                        check(outbox.update(record)) { "UT Outbox transfer disappeared after adapter rejection" }
+                        adapterAcceptedAllFrames = false
+                        break
+                    }
+                }
 
-                        when (record.request.policy) {
-                            DeliveryPolicy.FAILOVER,
-                            DeliveryPolicy.REDUNDANT -> continue
-                            else -> break
-                        }
+                if (adapterAcceptedAllFrames) {
+                    acceptedAdapterIds += adapterId
+                    record = record.copy(
+                        state = TransferState.WAITING_FOR_ACK,
+                        updatedAtMs = nowMs(),
+                        selectedAdapterId = acceptedAdapterIds.first(),
+                        acceptedAdapterIds = acceptedAdapterIds.toList(),
+                        lastError = null,
+                        nextAttemptAtMs = minOf(
+                            record.request.expiresAtMs,
+                            nowMs() + acknowledgementTimeoutMs
+                        )
+                    )
+                    check(outbox.update(record)) { "UT Outbox transfer disappeared after adapter acceptance" }
+                    emitState(record, "All ${frames.size} frame(s) accepted by adapter; waiting for peer receipt")
+                    when (record.request.policy) {
+                        DeliveryPolicy.REDUNDANT -> continue
+                        else -> break
+                    }
+                } else {
+                    val error = latestError ?: TransportError(
+                        TransportErrorCode.TEMPORARY,
+                        "Adapter did not accept every UT fragment"
+                    )
+                    record = record.copy(updatedAtMs = nowMs(), lastError = error)
+                    check(outbox.update(record)) { "UT Outbox transfer disappeared after adapter rejection" }
+                    when (record.request.policy) {
+                        DeliveryPolicy.FAILOVER, DeliveryPolicy.REDUNDANT -> continue
+                        else -> break
                     }
                 }
             }
