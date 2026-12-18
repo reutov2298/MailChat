@@ -215,4 +215,34 @@ class GmailAdapterTest {
         adapter.shutdown()
     }
 
+
+    @Test fun sameTransferIdFromDifferentPeersHasIndependentHistoryWaiters() = runBlocking {
+        val secondPeer = "ed25519:" + "c".repeat(64)
+        val gateway = Gateway()
+        val lifecycle = Lifecycle()
+        val adapter = adapter(
+            gateway, lifecycle,
+            GmailPeerIdentityResolver {
+                when (it) {
+                    "peer@example.com" -> peerNode
+                    "second@example.com" -> secondPeer
+                    else -> null
+                }
+            }
+        )
+        val firstFrame = frame()
+        val secondFrame = firstFrame.copy(senderNodeId = secondPeer)
+        val firstEndpoint = AdapterEndpoint(GmailAdapter.ADAPTER_ID, peerNode, "peer@example.com")
+        val secondEndpoint = AdapterEndpoint(GmailAdapter.ADAPTER_ID, secondPeer, "second@example.com")
+
+        assertTrue(adapter.acceptIncomingFrame(firstEndpoint, firstFrame, "gmail-peer-one"))
+        assertTrue(adapter.acceptIncomingFrame(secondEndpoint, secondFrame, "gmail-peer-two"))
+        assertTrue(adapter.sendReceipt(firstEndpoint, firstFrame.frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
+        assertTrue(adapter.sendReceipt(secondEndpoint, secondFrame.frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
+        assertTrue(adapter.awaitDurablePersistence(peerNode, firstFrame.frameId))
+        assertTrue(adapter.awaitDurablePersistence(secondPeer, secondFrame.frameId))
+        assertEquals(setOf("gmail-peer-one", "gmail-peer-two"), lifecycle.finalized.toSet())
+        adapter.shutdown()
+    }
+
 }
