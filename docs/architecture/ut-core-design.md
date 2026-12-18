@@ -443,3 +443,11 @@ File Outbox хранит opaque payload в приватном каталоге �
 - Runtime scheduling boundary и fragment dispatch покрыты unit tests в текущей ветке; полный CI на актуальном HEAD ещё ожидается.
 - CI run 1052 / 1053 (IDs 50369484636, 50369491995) прошёл на более раннем SHA d2ab813004882239009949c085869274ebe877d2 и не подтверждает последующие изменения.
 - Gmail/P2P adapters и wire receipts, MC integration, persistent partial-fragment journal и device tests остаются за пределами текущего increment.
+
+
+### Concrete runtime composition factory
+- DefaultUtRuntimeFactory создаёт file-backed Outbox, Inbox и dedup в private app storage; строит registry, RoutePlanner, TransferCoordinator, DefaultUtClient, UtInboundProcessor и WorkManagerUtDispatchScheduler.
+- Обязательные inputs: localNodeId от identity provider, non-permissive UtInboundAuthenticator, непустой набор реальных UtTransportAdapterFactory и явный endpointDirectoryFactory. Никакой identity generation, permissive authentication или пустой runtime конфигурации внутри factory нет.
+- EndpointDirectory остаётся отдельной dependency: composition обязана выбрать подходящую реализацию и явно определить её persistence/privacy свойства. Default in-memory directory не подставляется автоматически.
+- WorkManager task отменяется после принятого peer receipt или пользовательской отмены. Ошибка scheduling/cancellation не удаляет durable Outbox запись; она отражается в runtime diagnostics.
+- Тесты дополнены проверками durable Inbox replay и live event delivery. Полный CI на актуальном HEAD ещё ожидается.
