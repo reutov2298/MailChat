@@ -212,7 +212,6 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         val peerEmail: String,
         val chatId: String,
         val peerPublicKey: String,
-        val sessionKey: ByteArray,
         val peerEndpoint: InetSocketAddress,
         val identity: java.security.KeyPair,
         val onVerifiedFrame: suspend (McP2PFrameCodec.VerifiedFrame) -> Boolean
@@ -240,7 +239,6 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         peerEmail: String,
         chatId: String,
         peerPublicKey: String,
-        sessionKey: ByteArray,
         peerEndpoint: InetSocketAddress,
         identity: java.security.KeyPair,
         onVerifiedFrame: suspend (McP2PFrameCodec.VerifiedFrame) -> Boolean
@@ -248,12 +246,10 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         require(sessionId.length in 16..64)
         require(peerEndpoint.port in 1..65535 && !peerEndpoint.isUnresolved && !peerEndpoint.address.isAnyLocalAddress)
         require(peerPublicKey.isNotBlank())
-        require(sessionKey.size == 32) { "P2P session key must be 256 bits" }
-        directDataChannel?.sessionKey?.fill(0)
         directDataChannel = DirectDataChannel(
             sessionId, ownEmail.trim().lowercase(Locale.ROOT),
             peerEmail.trim().lowercase(Locale.ROOT), chatId.trim().lowercase(Locale.ROOT),
-            peerPublicKey, sessionKey.copyOf(), peerEndpoint, identity, onVerifiedFrame
+            peerPublicKey, peerEndpoint, identity, onVerifiedFrame
         )
         dataSequence.set(0L)
         trace("P2P_DATA_CHANNEL_CONFIGURED session=$sessionId peer=$peerEmail endpoint=$peerEndpoint")
@@ -265,7 +261,6 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         val current = directDataChannel ?: return false
         if (current.sessionId != sessionId) return false
         directDataChannel = null
-        current.sessionKey.fill(0)
         pendingDataAcks.entries.filter { it.value.sessionId == sessionId }.forEach { (id, pending) ->
             pending.completion.complete(false)
             pendingDataAcks.remove(id, pending)
@@ -303,8 +298,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 timestampMs = System.currentTimeMillis(),
                 payload = payload
             )
-            val encryptedFrame = McP2PFrameCrypto.seal(frame, channel.sessionKey)
-            val encoded = McP2PFrameCodec.encode(encryptedFrame, channel.identity)
+            val encoded = McP2PFrameCodec.encode(frame, channel.identity)
             val packetBytes = dataFrameMagic + encoded
             require(packetBytes.size <= MAX_FRAME_BYTES) { "P2P UDP frame exceeds datagram limit" }
             for (attempt in 1..DIRECT_DATA_RETRY_ATTEMPTS) {
@@ -344,8 +338,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 val verified = McP2PFrameCodec.verify(
                     payload, channel.sessionId, channel.peerEmail, channel.ownEmail, channel.peerPublicKey
                 )
-                val decrypted = McP2PFrameCrypto.open(verified, channel.sessionKey)
-                val frame = decrypted.frame
+                val frame = verified.frame
                 if (frame.chatId != channel.chatId) {
                     trace("P2P_DATA_FRAME_REJECTED reason=chat_mismatch messageId=${frame.messageId}")
                     return@launch
@@ -362,7 +355,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     trace("P2P_DATA_ACK_RECEIVED messageId=${frame.messageId} matched=$completed")
                     return@launch
                 }
-                val accepted = channel.onVerifiedFrame(decrypted)
+                val accepted = channel.onVerifiedFrame(verified)
                 trace("P2P_DATA_FRAME_RECEIVED kind=${frame.kind} messageId=${frame.messageId} accepted=$accepted bytes=$receivedBytes")
                 // ACK only after the common application callback confirms durable acceptance.
                 if (accepted && frame.kind != "ack" && directDataChannel?.sessionId == channel.sessionId) {
@@ -374,8 +367,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                         timestampMs = System.currentTimeMillis(),
                         payload = frame.messageId.toByteArray(Charsets.UTF_8)
                     )
-                    val encryptedAck = McP2PFrameCrypto.seal(ack, channel.sessionKey)
-                    val encoded = McP2PFrameCodec.encode(encryptedAck, channel.identity)
+                    val encoded = McP2PFrameCodec.encode(ack, channel.identity)
                     val bytes = dataFrameMagic + encoded
                     if (!server.isClosed) {
                         server.send(DatagramPacket(bytes, bytes.size, channel.peerEndpoint))
