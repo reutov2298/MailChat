@@ -32,8 +32,12 @@ class McGmailUtMessageLifecycle(
         var labelId = transport.ensureMcLabel(accessToken)
         repository.setMcLabelId(labelId)
         ids.forEach { id ->
-            labelId = transport.labelIncoming(accessToken, id, labelId)
-            repository.setMcLabelId(labelId)
+            try {
+                labelId = transport.labelIncoming(accessToken, id, labelId)
+                repository.setMcLabelId(labelId)
+            } catch (error: GmailTransport.GmailApiException) {
+                if (!GmailHistorySyncPolicy.isConfirmedDeletionStatus(error.statusCode)) throw error
+            }
             repository.markProcessed(id)
             repository.removePendingHistoryIds(listOf(id))
         }
