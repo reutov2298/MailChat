@@ -229,7 +229,7 @@
 - Раздел 1 UT Core foundation — реализован; ранее подтверждён CI на foundation commit.
 - Раздел 2 inbound pipeline — реализован и проверен CI runs 1026/1027; двухтелефонной проверки нет.
 - Раздел 3 UT Runtime — в работе: single event collector, inbound auth boundary, durable Inbox replay/live subscription, outbound fragment dispatch, unique per-transfer WorkManager jobs, startup recovery worker и Application factory host добавлены в код.
-- Последний подтверждённый runtime CI (runs 1052/1053, IDs 50369484636 / 50369491995) относится к более раннему SHA d2ab813004882239009949c085869274ebe877d2; новые runtime изменения требуют полного CI на актуальном HEAD.
+- Последний подтверждённый runtime CI (runs 1052/1053, IDs 50369484636 / 50369491995) относится к более раннему SHA d2ab813004882239009949c085869274ebe877d2; runtime increment 3 завершён; актуальный SHA `a4240a8fa3878571583179361d6029df2cca01e5` прошёл push run 1126 и PR run 1127 (IDs `50372148535` / `50372163388`): unit tests, signed APK build и package/signature verification — success.
 - Реальная factory будет подключена вместе с Gmail/P2P adapter composition; до этого legacy MC transport paths не меняются.
 - Раздел 4 (Gmail/P2P adapters), раздел 5 (MC ↔ UT integration), раздел 6 (первая интеграционная APK) ещё не начаты.
 - PR #39 Draft, не слит; main и production updater/version metadata не изменялись; release assets не публиковались.
@@ -241,3 +241,11 @@
 - Outbound transfer fragmentation подключена к coordinator; добавлены тесты сборки chunk sequence и передачи больших payload.
 - Inbox replay/live delivery race покрыта дополнительными тестами.
 - Текущий HEAD на момент записи: 2c38dd8ecac8c6d8600d9fc4258d3b23629029c8; CI runs 1115/1116 ожидают результата.
+
+
+## Закрытие раздела 3 — UT Runtime
+
+- Runtime core завершён и CI-проверен на SHA `a4240a8fa3878571583179361d6029df2cca01e5` (runs 1126/1127, success).
+- Проверены unit tests, signed APK build и package/signature. Release/update manifest/publish steps skipped.
+- Следующий этап — раздел 4: Gmail/P2P adapters и wire receipts. Factory composition уже определена, но активируется только после регистрации реальных адаптеров и identity/auth/endpoint dependencies.
+- PR #39 остаётся Draft; main не менялся; APK/release не публиковались.
