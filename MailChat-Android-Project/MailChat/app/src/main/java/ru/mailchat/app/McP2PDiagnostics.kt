@@ -215,13 +215,20 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         val peerEndpoint: InetSocketAddress,
         val identity: java.security.KeyPair,
         val onVerifiedFrame: suspend (McP2PFrameCodec.VerifiedFrame) -> Boolean,
-        @Volatile var authenticated: Boolean = false
+        val sequence: AtomicLong = AtomicLong(0L),
+        @Volatile var authenticated: Boolean = false,
+        @Volatile var keepAliveJob: Job? = null,
+        @Volatile var lastKeepAliveAckAtMs: Long = 0L
     )
-    @Volatile private var directDataChannel: DirectDataChannel? = null
-    private val dataSequence = AtomicLong(0L)
+    internal data class DirectSessionInfo(
+        val sessionId: String,
+        val peerNodeId: String,
+        val peerEmail: String,
+        val peerEndpoint: InetSocketAddress
+    )
+    private val directDataChannels = ConcurrentHashMap<String, DirectDataChannel>()
     private val pendingDataAcks = ConcurrentHashMap<String, PendingDataAck>()
-    @Volatile private var peerKeepAliveJob: Job? = null
-    @Volatile private var lastPeerKeepAliveAckAtMs: Long = 0L
+    private val utFrameHandlers = ConcurrentHashMap<String, suspend (String, String, ByteArray) -> Boolean>()
     private val dataFrameMagic = byteArrayOf(0x4d, 0x43, 0x46, 0x31) // MCF1
 
     @Volatile private var candidates: Candidates? = null
@@ -249,48 +256,70 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         require(sessionId.length in 16..64)
         require(peerEndpoint.port in 1..65535 && !peerEndpoint.isUnresolved && !peerEndpoint.address.isAnyLocalAddress)
         require(peerPublicKey.isNotBlank())
-        directDataChannel = DirectDataChannel(
+        directDataChannels[sessionId] = DirectDataChannel(
             sessionId, ownEmail.trim().lowercase(Locale.ROOT),
             peerEmail.trim().lowercase(Locale.ROOT), chatId.trim().lowercase(Locale.ROOT),
             peerPublicKey, peerEndpoint, identity, onVerifiedFrame
         )
-        dataSequence.set(0L)
         trace("P2P_DATA_CHANNEL_CONFIGURED session=$sessionId peer=$peerEmail endpoint=$peerEndpoint")
     }
 
     internal fun hasDirectDataChannel(sessionId: String): Boolean =
-        directDataChannel?.let { it.sessionId == sessionId && it.authenticated } == true
+        directDataChannels[sessionId]?.authenticated == true
+
+    internal fun authenticatedDirectSessions(): List<DirectSessionInfo> =
+        directDataChannels.values.filter { it.authenticated }.map { channel ->
+            DirectSessionInfo(
+                channel.sessionId,
+                McUtNodeIdentity.fromPublicKey(channel.peerPublicKey),
+                channel.peerEmail,
+                channel.peerEndpoint
+            )
+        }
+
+    internal fun registerUtFrameHandler(
+        sessionId: String,
+        handler: suspend (kind: String, messageId: String, payload: ByteArray) -> Boolean
+    ): Boolean {
+        if (directDataChannels[sessionId]?.authenticated != true) return false
+        utFrameHandlers[sessionId] = handler
+        return true
+    }
+
+    internal fun unregisterUtFrameHandler(sessionId: String) {
+        utFrameHandlers.remove(sessionId)
+    }
 
     internal fun markDirectDataChannelAuthenticated(sessionId: String): Boolean {
-        val channel = directDataChannel ?: return false
-        if (channel.sessionId != sessionId) return false
+        val channel = directDataChannels[sessionId] ?: return false
         channel.authenticated = true
-        peerKeepAliveJob?.cancel()
-        lastPeerKeepAliveAckAtMs = System.currentTimeMillis()
-        peerKeepAliveJob = scope.launch(Dispatchers.IO) {
+        channel.lastKeepAliveAckAtMs = System.currentTimeMillis()
+        channel.keepAliveJob?.cancel()
+        channel.keepAliveJob = scope.launch(Dispatchers.IO) {
             var missed = 0
             trace("P2P_PEER_KEEPALIVE_STARTED session=$sessionId peer=${channel.peerEmail} intervalMs=$PEER_KEEPALIVE_INTERVAL_MS")
-            while (isActive && directDataChannel?.sessionId == sessionId && channel.authenticated) {
+            while (isActive && directDataChannels[sessionId] === channel && channel.authenticated) {
                 delay(PEER_KEEPALIVE_INTERVAL_MS)
-                if (!isActive || directDataChannel?.sessionId != sessionId || !channel.authenticated) break
+                if (!isActive || directDataChannels[sessionId] !== channel || !channel.authenticated) break
                 val startedNs = System.nanoTime()
                 val sentAtMs = System.currentTimeMillis()
                 val payload = JSONObject().put("sessionId", sessionId).put("sentAtMs", sentAtMs)
                     .toString().toByteArray(Charsets.UTF_8)
                 val messageId = "hb-" + UUID.randomUUID().toString()
-                val acknowledged = runCatching { sendDirectDataFrame("heartbeat", messageId, payload) }
-                    .getOrElse { error ->
-                        trace("P2P_PEER_KEEPALIVE_ERROR session=$sessionId reason=${error.javaClass.simpleName} detail=${error.message?.take(160) ?: "none"}")
-                        false
-                    }
+                val acknowledged = runCatching {
+                    sendDirectDataFrame(sessionId, "heartbeat", messageId, payload)
+                }.getOrElse { error ->
+                    trace("P2P_PEER_KEEPALIVE_ERROR session=$sessionId reason=${error.javaClass.simpleName} detail=${error.message?.take(160) ?: "none"}")
+                    false
+                }
                 val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
                 if (acknowledged) {
                     missed = 0
-                    lastPeerKeepAliveAckAtMs = System.currentTimeMillis()
-                    trace("P2P_PEER_KEEPALIVE_ACK session=$sessionId rttMs=$elapsedMs lastAckAtMs=$lastPeerKeepAliveAckAtMs")
+                    channel.lastKeepAliveAckAtMs = System.currentTimeMillis()
+                    trace("P2P_PEER_KEEPALIVE_ACK session=$sessionId rttMs=$elapsedMs lastAckAtMs=${channel.lastKeepAliveAckAtMs}")
                 } else {
                     missed++
-                    trace("P2P_PEER_KEEPALIVE_MISSED session=$sessionId consecutiveMisses=$missed elapsedMs=$elapsedMs lastAckAtMs=$lastPeerKeepAliveAckAtMs")
+                    trace("P2P_PEER_KEEPALIVE_MISSED session=$sessionId consecutiveMisses=$missed elapsedMs=$elapsedMs lastAckAtMs=${channel.lastKeepAliveAckAtMs}")
                     if (missed == PEER_KEEPALIVE_MISSES_BEFORE_DEGRADED) {
                         trace("P2P_PEER_KEEPALIVE_DEGRADED session=$sessionId action=continue_direct_recovery_probes")
                     }
@@ -303,11 +332,9 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     }
 
     internal fun clearDirectDataChannel(sessionId: String): Boolean {
-        val current = directDataChannel ?: return false
-        if (current.sessionId != sessionId) return false
-        directDataChannel = null
-        peerKeepAliveJob?.cancel()
-        peerKeepAliveJob = null
+        val current = directDataChannels.remove(sessionId) ?: return false
+        current.keepAliveJob?.cancel()
+        utFrameHandlers.remove(sessionId)
         pendingDataAcks.entries.filter { it.value.sessionId == sessionId }.forEach { (id, pending) ->
             pending.completion.complete(false)
             pendingDataAcks.remove(id, pending)
@@ -325,8 +352,18 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         kind: String,
         messageId: String,
         payload: ByteArray
+    ): Boolean {
+        val sessionId = directDataChannels.values.singleOrNull()?.sessionId ?: return false
+        return sendDirectDataFrame(sessionId, kind, messageId, payload)
+    }
+
+    internal suspend fun sendDirectDataFrame(
+        sessionId: String,
+        kind: String,
+        messageId: String,
+        payload: ByteArray
     ): Boolean = withContext(Dispatchers.IO) {
-        val channel = directDataChannel ?: return@withContext false
+        val channel = directDataChannels[sessionId] ?: return@withContext false
         if (kind == "ack") return@withContext false
         val handshakeKind = kind == "handshake_offer" || kind == "handshake_response"
         if (channel.authenticated == handshakeKind) {
@@ -334,7 +371,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             return@withContext false
         }
         val waiter = PendingDataAck(channel.sessionId, CompletableDeferred())
-        if (pendingDataAcks.putIfAbsent(messageId, waiter) != null) {
+        val pendingKey = channel.sessionId + ":" + messageId
+        if (pendingDataAcks.putIfAbsent(pendingKey, waiter) != null) {
             trace("P2P_DATA_SEND_REJECTED reason=duplicate_pending_ack messageId=$messageId")
             return@withContext false
         }
@@ -346,7 +384,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 chatId = channel.chatId,
                 sender = channel.ownEmail,
                 recipient = channel.peerEmail,
-                sequence = dataSequence.incrementAndGet(),
+                sequence = channel.sequence.incrementAndGet(),
                 timestampMs = System.currentTimeMillis(),
                 payload = payload
             )
@@ -355,7 +393,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             require(packetBytes.size <= MAX_FRAME_BYTES) { "P2P UDP frame exceeds datagram limit" }
             val maxAttempts = if (kind == "heartbeat") 1 else DIRECT_DATA_RETRY_ATTEMPTS
             for (attempt in 1..maxAttempts) {
-                if (directDataChannel?.sessionId != channel.sessionId) return@withContext false
+                if (directDataChannels[channel.sessionId] !== channel) return@withContext false
                 val socket = udpSocketFor(channel.peerEndpoint.address) ?: return@withContext false
                 socket.send(DatagramPacket(packetBytes, packetBytes.size, channel.peerEndpoint))
                 trace("P2P_DATA_FRAME_SENT kind=$kind messageId=$messageId attempt=$attempt bytes=${packetBytes.size} endpoint=${channel.peerEndpoint}")
@@ -370,12 +408,15 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             }
             false
         } finally {
-            pendingDataAcks.remove(messageId, waiter)
+            pendingDataAcks.remove(pendingKey, waiter)
         }
     }
 
     private fun handleDirectDataPacket(server: DatagramSocket, packet: DatagramPacket) {
-        val channel = directDataChannel ?: return
+        val source = packet.socketAddress as? InetSocketAddress ?: return
+        val channel = directDataChannels.values.firstOrNull { candidate ->
+            candidate.peerEndpoint.address == source.address && candidate.peerEndpoint.port == source.port
+        } ?: return
         if (packet.length <= dataFrameMagic.size ||
             !packet.data.copyOfRange(packet.offset, packet.offset + dataFrameMagic.size).contentEquals(dataFrameMagic)
         ) return
@@ -402,7 +443,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                         trace("P2P_DATA_ACK_REJECTED reason=message_id_mismatch messageId=${frame.messageId}")
                         return@launch
                     }
-                    val pending = pendingDataAcks[frame.messageId]
+                    val pending = pendingDataAcks[channel.sessionId + ":" + frame.messageId]
                     val completed = pending?.takeIf { it.sessionId == channel.sessionId }
                         ?.completion?.complete(true) ?: false
                     trace("P2P_DATA_ACK_RECEIVED messageId=${frame.messageId} matched=$completed")
@@ -420,16 +461,20 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     trace("P2P_PEER_KEEPALIVE_RECEIVED session=${channel.sessionId} sentAtMs=${heartbeat.optLong("sentAtMs", 0L)} source=$source")
                     true
                 } else {
-                    channel.onVerifiedFrame(verified)
+                    when (frame.kind) {
+                        "ut_frame", "ut_receipt" -> utFrameHandlers[channel.sessionId]
+                            ?.invoke(frame.kind, frame.messageId, frame.payload) ?: false
+                        else -> channel.onVerifiedFrame(verified)
+                    }
                 }
                 trace("P2P_DATA_FRAME_RECEIVED kind=${frame.kind} messageId=${frame.messageId} accepted=$accepted bytes=$receivedBytes")
                 // ACK only after the common application callback confirms durable acceptance.
-                if (accepted && frame.kind != "ack" && directDataChannel?.sessionId == channel.sessionId) {
+                if (accepted && frame.kind != "ack" && directDataChannels[channel.sessionId] === channel) {
                     val ack = McP2PFrameCodec.Frame(
                         kind = "ack", sessionId = channel.sessionId,
                         messageId = frame.messageId, chatId = channel.chatId,
                         sender = channel.ownEmail, recipient = channel.peerEmail,
-                        sequence = dataSequence.incrementAndGet(),
+                        sequence = channel.sequence.incrementAndGet(),
                         timestampMs = System.currentTimeMillis(),
                         payload = frame.messageId.toByteArray(Charsets.UTF_8)
                     )
@@ -634,11 +679,12 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     }.getOrNull()
 
     private fun closeListeners() {
-        directDataChannel = null
-        peerKeepAliveJob?.cancel()
-        peerKeepAliveJob = null
-        lastPeerKeepAliveAckAtMs = 0L
-        dataSequence.set(0L)
+        directDataChannels.values.forEach { channel ->
+            channel.keepAliveJob?.cancel()
+            channel.authenticated = false
+        }
+        directDataChannels.clear()
+        utFrameHandlers.clear()
         pendingDataAcks.values.forEach { it.completion.complete(false) }
         pendingDataAcks.clear()
         tcpServers.forEach { runCatching { it.close() } }
@@ -1291,7 +1337,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
 
     @Synchronized
     fun close() {
-        directDataChannel?.let { clearDirectDataChannel(it.sessionId) }
+        directDataChannels.keys.toList().forEach(::clearDirectDataChannel)
         closeListeners()
         activeNetwork = null
     }
