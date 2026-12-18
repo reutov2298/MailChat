@@ -11,7 +11,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.channelFlow
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -195,7 +194,7 @@ class UtRuntime(
         val id = submissionClient.submit(transfer)
         if (runtimeScope != null) {
             coordinator.dispatch(id)
-            scheduleTransfer(id, replaceExisting = false)
+            scheduleTransfer(id, replaceExisting = true)
         } else {
             dispatchScheduler.enqueue(id, 0L)
         }
