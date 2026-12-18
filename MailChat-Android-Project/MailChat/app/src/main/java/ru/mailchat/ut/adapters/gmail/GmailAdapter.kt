@@ -264,7 +264,7 @@ class GmailAdapter(
             messageIds = gmailCall { token ->
                 io {
                     gateway.list(token, "in:inbox {subject:\"[UT] Frame\" subject:\"[UT] Receipt\"}", 100)
-                        .map { it.id }.distinct()
+                        .map { it.id }.distinct().filterNot(pending.keys::contains)
                 }
             }
             nextCursor = profile.historyId
@@ -303,6 +303,7 @@ class GmailAdapter(
         messages: List<GmailTransport.RemoteMessage>
     ) {
         messages.forEach { message ->
+            if (message.spam || message.trashed) return@forEach
             val headers = message.headers
             if (!message.subject.equals("[UT] Frame", true) &&
                 !message.subject.equals("[UT] Receipt", true)
@@ -323,7 +324,9 @@ class GmailAdapter(
                         headers["x-ut-sender-node"] != frame.senderNodeId ||
                         headers["x-ut-recipient-node"] != frame.recipientNodeId
                     ) return@forEach
-                    checkNotNull(stateStore).addPendingMessage(message.id, frame.frameId)
+                    check(checkNotNull(stateStore).addPendingMessage(message.id, frame.frameId)) {
+                        "Unable to persist pending Gmail UT message before event delivery"
+                    }
                     events.emit(AdapterEvent.IncomingFrame(
                         AdapterEndpoint(ADAPTER_ID, frame.senderNodeId, from),
                         frame
