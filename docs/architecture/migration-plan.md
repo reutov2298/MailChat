@@ -166,6 +166,7 @@
 - Добавлены UtEndpointDirectory, RoutePlanner и TransferCoordinator.
 - Добавлены unit-тесты foundation, маршрутизации, failover, redundant, receipt, retry, ACK timeout, отмены и expiration.
 - Изменения находятся в отдельной feature-ветке и Draft PR; main не изменён.
+- CI run 1004 на commit `bda846107f5338f1dde3156ae949dcb4094b9825` прошёл unit tests, assembleDebug и проверку подписи APK.
 
 **Не выполнено:**
 - GmailAdapter и P2P Adapter не созданы.
