@@ -1,5 +1,6 @@
 package ru.mailchat.app
 
+import com.google.gson.JsonParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
@@ -53,8 +54,8 @@ class McUtApplicationCodecTest {
 
     @Test
     fun modifiedPayloadIsRejectedBySignatureVerification() {
-        val json = org.json.JSONObject(String(encode(message()), Charsets.UTF_8))
-        json.put("textBase64", Base64.getUrlEncoder().withoutPadding().encodeToString("tampered".toByteArray(Charsets.UTF_8)))
+        val json = JsonParser.parseString(String(encode(message()), Charsets.UTF_8)).asJsonObject
+        json.addProperty("textBase64", Base64.getUrlEncoder().withoutPadding().encodeToString("tampered".toByteArray(Charsets.UTF_8)))
         assertThrows(IllegalArgumentException::class.java) {
             McUtApplicationCodec.decode(json.toString().toByteArray(Charsets.UTF_8), recipient, publicKey)
         }
