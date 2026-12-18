@@ -2,6 +2,7 @@ package ru.mailchat.ut.core
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -64,7 +65,7 @@ class UtRuntime(
     private val incoming = MutableSharedFlow<IncomingTransfer>(extraBufferCapacity = 64)
     private val runtimeDiagnostics = MutableSharedFlow<UtRuntimeDiagnostic>(extraBufferCapacity = 128)
     private val adapterJobs = LinkedHashMap<String, Job>()
-    private var runtimeScope: CoroutineScope? = null
+    @Volatile private var runtimeScope: CoroutineScope? = null
 
     fun diagnostics(): Flow<UtRuntimeDiagnostic> = runtimeDiagnostics
 
@@ -77,11 +78,12 @@ class UtRuntime(
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         runtimeScope = scope
 
+        val initialized = mutableListOf<ru.mailchat.ut.api.UtTransportAdapter>()
         registry.all().forEach { adapter ->
             val adapterId = adapter.descriptor.adapterId
             try {
                 adapter.initialize(context)
-                val collector = scope.launch {
+                val collector = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     adapter.observeEvents().collect { event ->
                         if (event is AdapterEvent.IncomingFrame) {
                             handleIncomingFrame(adapterId, event.endpoint, event.frame)
@@ -89,6 +91,26 @@ class UtRuntime(
                     }
                 }
                 adapterJobs[adapterId] = collector
+                initialized += adapter
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                adapterJobs.remove(adapterId)?.cancel()
+                runtimeDiagnostics.emit(
+                    UtRuntimeDiagnostic(
+                        "adapter_initialize_failed",
+                        adapterId,
+                        detail = error.javaClass.simpleName
+                    )
+                )
+            }
+        }
+
+        // Subscribe to outbound receipts before adapters begin receiving/sending.
+        coordinator.start(scope)
+        initialized.forEach { adapter ->
+            val adapterId = adapter.descriptor.adapterId
+            try {
                 adapter.startReceiving()
                 runtimeDiagnostics.emit(UtRuntimeDiagnostic("adapter_started", adapterId))
             } catch (cancelled: CancellationException) {
@@ -104,9 +126,7 @@ class UtRuntime(
                 )
             }
         }
-
-        coordinator.start(scope)
-        replayPendingInbox()
+        coordinator.dispatchPending()
     }
 
     suspend fun stop() = lifecycleMutex.withLock {
@@ -137,12 +157,13 @@ class UtRuntime(
 
     override suspend fun submit(transfer: ru.mailchat.ut.api.OutboundTransfer): TransferId {
         val id = submissionClient.submit(transfer)
-        coordinator.dispatch(id)
+        if (runtimeScope != null) coordinator.dispatch(id)
         return id
     }
 
     override fun incomingTransfers(): Flow<IncomingTransfer> = flow {
-        replayPendingInbox().forEach { emit(it) }
+        val pending = withContext(Dispatchers.IO) { inbox.listPending(10_000) }
+        pending.forEach { emit(it.copy(payload = it.payload.copyOf())) }
         incoming.collect { emit(it.copy(payload = it.payload.copyOf())) }
     }
 
@@ -221,9 +242,4 @@ class UtRuntime(
         return InboundResult.Incomplete
     }
 
-    private suspend fun replayPendingInbox(): List<IncomingTransfer> {
-        val pending = withContext(Dispatchers.IO) { inbox.listPending(10_000) }
-        pending.forEach { incoming.emit(it.copy(payload = it.payload.copyOf())) }
-        return pending
-    }
 }
