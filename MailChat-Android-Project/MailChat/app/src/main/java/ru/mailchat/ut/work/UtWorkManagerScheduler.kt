@@ -16,6 +16,7 @@ class WorkManagerUtDispatchScheduler(context: Context) : UtDispatchScheduler {
     override fun enqueue(transferId: TransferId, delayMs: Long, replaceExisting: Boolean) {
         val request = OneTimeWorkRequestBuilder<UtDispatchWorker>()
             .setInputData(workDataOf(UtDispatchWorker.KEY_TRANSFER_ID to transferId.value))
+            .addTag(DISPATCH_TAG)
             .setInitialDelay(delayMs.coerceAtLeast(0L), TimeUnit.MILLISECONDS)
             .build()
         val policy = if (replaceExisting) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.APPEND_OR_REPLACE
@@ -27,10 +28,19 @@ class WorkManagerUtDispatchScheduler(context: Context) : UtDispatchScheduler {
     }
 
     companion object {
+        internal const val DISPATCH_TAG = "ut-dispatch"
         internal fun workName(transferId: TransferId) = "ut-dispatch-${transferId.value}"
 
+        fun cancelPending(context: Context) {
+            val workManager = WorkManager.getInstance(context.applicationContext)
+            workManager.cancelAllWorkByTag(DISPATCH_TAG)
+            workManager.cancelUniqueWork("ut-outbox-recovery")
+        }
+
         fun enqueueRecovery(context: Context) {
-            val request = OneTimeWorkRequestBuilder<UtRecoveryWorker>().build()
+            val request = OneTimeWorkRequestBuilder<UtRecoveryWorker>()
+                .addTag("ut-recovery")
+                .build()
             WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
                 "ut-outbox-recovery",
                 ExistingWorkPolicy.KEEP,
