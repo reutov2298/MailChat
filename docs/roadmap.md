@@ -233,3 +233,11 @@
 - Реальная factory будет подключена вместе с Gmail/P2P adapter composition; до этого legacy MC transport paths не меняются.
 - Раздел 4 (Gmail/P2P adapters), раздел 5 (MC ↔ UT integration), раздел 6 (первая интеграционная APK) ещё не начаты.
 - PR #39 Draft, не слит; main и production updater/version metadata не изменялись; release assets не публиковались.
+
+
+### Runtime increment 3 — уточнение
+- Concrete DefaultUtRuntimeFactory реализована; требует явные node identity/authenticator, реальные adapter factories и endpoint-directory implementation.
+- WorkManager per-transfer unique work поддерживает retry deadlines, startup recovery, отмену после peer receipt и user cancellation.
+- Outbound transfer fragmentation подключена к coordinator; добавлены тесты сборки chunk sequence и передачи больших payload.
+- Inbox replay/live delivery race покрыта дополнительными тестами.
+- Текущий HEAD на момент записи: 2c38dd8ecac8c6d8600d9fc4258d3b23629029c8; CI runs 1115/1116 ожидают результата.
