@@ -385,3 +385,14 @@ Unit-тесты проверяют отсутствие открытого те�
 - Added a collapse/expand control to the P2P monitor header.
 - Collapsing hides detailed diagnostics while retaining a compact status row and does not stop the P2P session or its metric updates.
 - The monitor can be expanded again with the same arrow control.
+
+
+## P2P session state and accelerated stability check — MC 1.1.68 / build 101
+
+- P2P text dispatch treats `stability`, `handshaking`, and `connected` as active P2P states. A text message is sent directly only when the encrypted data channel actually exists; otherwise sending is blocked with an explicit status and never silently falls back to Gmail.
+- A successful diagnostic UDP probe or stability monitor no longer marks the session connected by itself. The `connected` state is retained/set only when `hasDirectDataChannel(sessionId)` confirms the authenticated encrypted channel.
+- Monitor completion preserves an in-progress handshake; if a previously connected state has lost its data channel, it becomes failed instead of remaining falsely connected.
+- A TCP connectivity probe is no longer presented as a connected chat session because an authenticated encrypted TCP data channel is not implemented.
+- Stability observation is reduced from five minutes to 20 seconds. UDP peer probes run at a 1-second cadence with a 900 ms response timeout. The loop compensates for probe duration so successful samples remain close to one second apart.
+- Added explicit diagnostics for P2P message-send start, blocked sends, ACK receipt, monitor completion and TCP-only path selection.
+- Handshake signalling remains on Gmail; message contents are not relayed. No TURN/relay transport was added.

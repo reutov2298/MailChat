@@ -1056,14 +1056,14 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         }
     }
 
-    /** Five-minute peer-level liveness test over the already selected advertised UDP listener. */
+    /** Short peer-level liveness test over the already selected advertised UDP listener. */
     suspend fun monitorUdpPeer(
         sessionId: String,
         peer: Candidates,
         method: String,
         role: String,
         installationId: String,
-        durationMs: Long = 300_000L,
+        durationMs: Long = STABILITY_DURATION_MS,
         onSample: (StabilitySnapshot) -> Unit = {}
     ): StabilitySnapshot = withContext(Dispatchers.IO) {
         require(method == "IPv4/UDP" || method == "IPv6/UDP") { "Unsupported UDP monitor transport: $method" }
@@ -1086,14 +1086,15 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         var lastSampleAt = startedAt
         emit(sessionId, "P2P_STABILITY_TEST_STARTED", role, installationId, method,
             socket.localSocketAddress?.toString(), target.toString(), result = "started",
-            extras = JSONObject().put("durationMs", durationMs).put("intervalMs", 5_000))
+            extras = JSONObject().put("durationMs", durationMs).put("intervalMs", STABILITY_INTERVAL_MS).put("probeTimeoutMs", STABILITY_PROBE_TIMEOUT_MS))
         while (scope.isActive && (System.nanoTime() - startedAt) / 1_000_000L < durationMs) {
+            val probeStartedAt = System.nanoTime()
             val payload = challenge(sessionId)
             val payloadBytes = payload.toByteArray(Charsets.UTF_8).size.toLong()
             sent++
             bytesSent += payloadBytes
             val reply = try {
-                udpExchangeOnce(socket, target, payload, 2_500L)
+                udpExchangeOnce(socket, target, payload, STABILITY_PROBE_TIMEOUT_MS)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -1130,7 +1131,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 wasConnected, bytesSent, bytesReceived, sendRate, receiveRate
             )
             onSample(sample)
-            delay(5_000L)
+            val probeElapsedMs = (System.nanoTime() - probeStartedAt) / 1_000_000L
+            delay((STABILITY_INTERVAL_MS - probeElapsedMs).coerceAtLeast(0L))
         }
         val final = StabilitySnapshot(
             (System.nanoTime() - startedAt) / 1_000_000L, sent, received, lost, rtts.lastOrNull(),
@@ -1245,6 +1247,9 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
 
     companion object {
         private const val DIRECT_DATA_RETRY_ATTEMPTS = 3
+        const val STABILITY_DURATION_MS = 20_000L
+        const val STABILITY_INTERVAL_MS = 1_000L
+        const val STABILITY_PROBE_TIMEOUT_MS = 900L
         const val PACKET_COUNT = 10
         const val PACKET_BYTES = 1024
         const val UDP_PUNCH_WINDOW_MS = McP2PUdpPunchPolicy.PUNCH_WINDOW_MS

@@ -431,11 +431,18 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun sendMessage(to: String, message: McMessage, messageType: String, done: (String?) -> Unit) {
-        if (messageType == "text" && p2pUiPeer.equals(to, true) && p2pUiStage == "connected") {
-            if (!p2pDiagnostics.hasDirectDataChannel(p2pUiSessionId)) {
-                done("P2P-сессия отображается подключённой, но зашифрованный канал не готов. Отправка через Gmail не выполнялась.")
+        val p2pSessionActive = messageType == "text" && p2pUiPeer.equals(to, true) &&
+            McP2PConnectionStatePolicy.isActive(p2pUiStage)
+        if (p2pSessionActive) {
+            val channelReady = p2pDiagnostics.hasDirectDataChannel(p2pUiSessionId)
+            if (!McP2PConnectionStatePolicy.shouldSendDirect(p2pUiStage, channelReady)) {
+                logger.warn("P2P_CHAT_MESSAGE_BLOCKED messageId=" + message.protocolMessageId +
+                    " session=" + p2pUiSessionId + " stage=" + p2pUiStage + " dataChannelReady=" + channelReady)
+                done("P2P ещё устанавливает защищённый канал. Сообщение не отправлено; Gmail не использовался.")
                 return
             }
+            logger.info("P2P_CHAT_MESSAGE_SEND_STARTED messageId=" + message.protocolMessageId +
+                " session=" + p2pUiSessionId + " peer=" + to)
             lifecycleScope.launch {
                 try {
                     val payload = JSONObject()
@@ -450,6 +457,8 @@ class MainActivity : ComponentActivity() {
                         "message", message.protocolMessageId, payload.toString().toByteArray(Charsets.UTF_8)
                     )
                     if (!delivered) throw IllegalStateException("Нет подтверждения доставки от второго устройства")
+                    logger.info("P2P_CHAT_MESSAGE_ACK_RECEIVED messageId=" + message.protocolMessageId +
+                        " session=" + p2pUiSessionId + " peer=" + to)
                     val updated = repo.chats().map { chat ->
                         if (!chat.email.equals(to, true)) chat else chat.copy(messages = chat.messages.map { item ->
                             if (item.protocolMessageId == message.protocolMessageId && item.version == message.version)
@@ -785,7 +794,7 @@ class MainActivity : ComponentActivity() {
         p2pPeerPath = null
         pendingP2PHandshakes.clear()
         val peer = peerEmail.trim().lowercase()
-        if (p2pUiPeer.equals(peer, true) && p2pUiSessionId.isNotBlank() && p2pUiStage in setOf("stability", "connected")) { disconnectP2P(peer); return }
+        if (p2pUiPeer.equals(peer, true) && p2pUiSessionId.isNotBlank() && p2pUiStage in setOf("stability", "handshaking", "connected")) { disconnectP2P(peer); return }
         if (p2pUiStage == "disconnecting") return
         if (!peer.contains("@") || peer.length > 254) {
             p2pStatus = "Укажите корректный адрес MC-собеседника"
@@ -1030,8 +1039,9 @@ class MainActivity : ComponentActivity() {
             if (selected.method == "IPv4/UDP" || selected.method == "IPv6/UDP") {
                 launchP2PStabilityMonitor(sessionId, requestCandidates, selected.method, "responder")
             } else {
-                p2pUiStage = "connected"
-                p2pUiStatus = "Прямой TCP-путь проверен; длительный UDP-мониторинг к нему неприменим."
+                p2pUiStage = "failed"
+                p2pUiStatus = "Прямой TCP-путь проверен, но защищённый P2P data-channel по TCP не реализован. Сессия не подключена."
+                logger.warn("P2P_TCP_PATH_NOT_PRODUCTION_CHANNEL session=" + sessionId + " peer=" + parsed.sender)
                 persistP2PUiState()
                 activeP2PTest = null
             }
@@ -1121,8 +1131,9 @@ class MainActivity : ComponentActivity() {
                 launchP2PStabilityMonitor(active.sessionId, peerCandidates, selected.method, "initiator")
                 beginP2PHandshake(active.sessionId, active.peerEmail)
             } else {
-                p2pUiStage = "connected"
-                p2pUiStatus = "Прямой TCP-путь проверен; длительный UDP-мониторинг к нему неприменим."
+                p2pUiStage = "failed"
+                p2pUiStatus = "Прямой TCP-путь проверен, но защищённый P2P data-channel по TCP не реализован. Сессия не подключена."
+                logger.warn("P2P_TCP_PATH_NOT_PRODUCTION_CHANNEL session=" + active.sessionId + " peer=" + active.peerEmail)
                 persistP2PUiState()
                 activeP2PTest = null
             }
@@ -1141,7 +1152,7 @@ class MainActivity : ComponentActivity() {
         role: String
     ) {
         p2pUiStage = "stability"
-        p2pUiStatus = "Прямой канал подтверждён. Идёт пятиминутная проверка устойчивости."
+        p2pUiStatus = "Прямой UDP-путь подтверждён. Проверяем 20 секунд; пакет раз в секунду. Защищённый канал устанавливается отдельно."
         persistP2PUiState()
         McP2PRuntime.launchMonitor(sessionId) {
             try {
@@ -1158,19 +1169,31 @@ class MainActivity : ComponentActivity() {
                             p2pUiBytesReceived = sample.bytesReceived
                             p2pUiSendBytesPerSecond = sample.sendBytesPerSecond
                             p2pUiReceiveBytesPerSecond = sample.receiveBytesPerSecond
-                            p2pUiStatus = if (sample.connected) {
-                                "Прямой канал отвечает. Проверка: " + (sample.elapsedMs / 1000L) + " / 300 секунд."
-                            } else {
-                                "Нет ответа от абонента. Проверяем восстановление…"
+                            if (p2pUiStage == "stability") {
+                                p2pUiStatus = if (sample.connected) {
+                                    "UDP-путь отвечает. Проверка: " + (sample.elapsedMs / 1000L) + " / 20 секунд."
+                                } else {
+                                    "Нет ответа от абонента. Проверяем восстановление…"
+                                }
                             }
                             persistP2PUiState()
                         }
                     }
                 }
                 if (p2pUiSessionId == sessionId) {
-                    p2pUiStage = "connected"
-                    p2pUiStatus = "Пятиминутная проверка завершена. Потери: " +
-                        stability.packetLossPercent + "%. UDP listener оставлен активным."
+                    val channelReady = p2pDiagnostics.hasDirectDataChannel(sessionId)
+                    p2pUiStage = McP2PConnectionStatePolicy.stageAfterStability(p2pUiStage, channelReady)
+                    p2pUiStatus = when {
+                        channelReady -> "Зашифрованный P2P-канал активен. Проверка завершена; потери: " +
+                            stability.packetLossPercent + "%. UDP listener оставлен активным."
+                        p2pUiStage == "handshaking" -> "UDP-путь проверен. Ожидается завершение аутентифицированного handshake; отправка пока заблокирована."
+                        p2pUiStage == "failed" -> "UDP-путь проверен, но зашифрованный data-channel отсутствует. Требуется переподключение."
+                        else -> p2pUiStatus
+                    }
+                    logger.info("P2P_STABILITY_MONITOR_COMPLETED session=" + sessionId +
+                        " packetsSent=" + stability.packetsSent + " packetsReceived=" + stability.packetsReceived +
+                        " lostPackets=" + stability.lostPackets + " dataChannelReady=" + channelReady +
+                        " resultingStage=" + p2pUiStage)
                     persistP2PUiState()
                 }
             } catch (e: CancellationException) {
