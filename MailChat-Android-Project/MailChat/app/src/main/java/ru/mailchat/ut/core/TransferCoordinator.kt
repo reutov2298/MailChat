@@ -122,14 +122,14 @@ class TransferCoordinator(
     suspend fun pendingTransfers(limit: Int = 10_000): List<StoredTransfer> =
         withContext(Dispatchers.IO) { outbox.listPending(limit) }
 
-    /** Returns null for missing/terminal records, otherwise the next eligible dispatch time. */
-    suspend fun nextDispatchAtMs(transferId: TransferId): Long? = withContext(Dispatchers.IO) {
+    /** Returns the delay until a pending transfer should next be dispatched. */
+    suspend fun nextDispatchDelayMs(transferId: TransferId): Long? = withContext(Dispatchers.IO) {
         val record = outbox.get(transferId) ?: return@withContext null
         if (record.state.isTerminal()) return@withContext null
         when (record.state) {
-            TransferState.QUEUED, TransferState.DISPATCHING -> nowMs()
+            TransferState.QUEUED, TransferState.DISPATCHING -> 0L
             TransferState.RETRY_WAIT, TransferState.WAITING_FOR_ACK ->
-                record.nextAttemptAtMs ?: nowMs()
+                ((record.nextAttemptAtMs ?: nowMs()) - nowMs()).coerceAtLeast(0L)
             else -> null
         }
     }
