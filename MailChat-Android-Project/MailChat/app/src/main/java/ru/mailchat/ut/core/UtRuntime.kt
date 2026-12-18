@@ -10,12 +10,14 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import ru.mailchat.ut.api.AdapterAcknowledgementLevel
 import ru.mailchat.ut.api.AdapterContext
 import ru.mailchat.ut.api.AdapterEvent
@@ -84,21 +86,30 @@ class UtRuntime(
             try {
                 adapter.initialize(context)
                 val collector = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    adapter.observeEvents().collect { event ->
-                        when (event) {
-                            is AdapterEvent.IncomingFrame ->
-                                handleIncomingFrame(adapterId, event.endpoint, event.frame)
-                            is AdapterEvent.ReceiptObserved ->
-                                coordinator.handleReceipt(adapterId, event.frameId, event.level)
-                            is AdapterEvent.AvailabilityChanged ->
-                                runtimeDiagnostics.emit(
-                                    UtRuntimeDiagnostic("adapter_availability_changed", adapterId)
-                                )
-                            is AdapterEvent.Diagnostic ->
-                                runtimeDiagnostics.emit(
-                                    UtRuntimeDiagnostic(event.code, adapterId)
-                                )
+                    try {
+                        adapter.observeEvents().collect { event ->
+                            when (event) {
+                                is AdapterEvent.IncomingFrame ->
+                                    handleIncomingFrame(adapterId, event.endpoint, event.frame)
+                                is AdapterEvent.ReceiptObserved ->
+                                    coordinator.handleReceipt(adapterId, event.frameId, event.level)
+                                is AdapterEvent.AvailabilityChanged ->
+                                    runtimeDiagnostics.emit(
+                                        UtRuntimeDiagnostic("adapter_availability_changed", adapterId)
+                                    )
+                                is AdapterEvent.Diagnostic ->
+                                    runtimeDiagnostics.emit(
+                                        UtRuntimeDiagnostic(event.code, adapterId, detail = event.attributes.toString())
+                                    )
+                            }
                         }
+                        runtimeDiagnostics.emit(UtRuntimeDiagnostic("adapter_event_stream_completed", adapterId))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        runtimeDiagnostics.emit(
+                            UtRuntimeDiagnostic("adapter_event_stream_failed", adapterId, detail = error.javaClass.simpleName)
+                        )
                     }
                 }
                 adapterJobs[adapterId] = collector
@@ -173,10 +184,30 @@ class UtRuntime(
         return id
     }
 
-    override fun incomingTransfers(): Flow<IncomingTransfer> = flow {
-        val pending = withContext(Dispatchers.IO) { inbox.listPending(10_000) }
-        pending.forEach { emit(it.copy(payload = it.payload.copyOf())) }
-        incoming.collect { emit(it.copy(payload = it.payload.copyOf())) }
+    override fun incomingTransfers(): Flow<IncomingTransfer> = channelFlow {
+        // Subscribe before taking the durable snapshot so an Inbox commit cannot
+        // land in the gap between replay and live collection.
+        val emittedKeys = ConcurrentHashMap.newKeySet<String>()
+        val liveCollector = launch {
+            incoming.collect { transfer ->
+                val key = "${transfer.senderNodeId}\\u0000${transfer.transferId.value}"
+                if (emittedKeys.add(key)) {
+                    send(transfer.copy(payload = transfer.payload.copyOf()))
+                }
+            }
+        }
+        try {
+            val pending = withContext(Dispatchers.IO) { inbox.listPending(10_000) }
+            pending.forEach { transfer ->
+                val key = "${transfer.senderNodeId}\\u0000${transfer.transferId.value}"
+                if (emittedKeys.add(key)) {
+                    send(transfer.copy(payload = transfer.payload.copyOf()))
+                }
+            }
+            liveCollector.join()
+        } finally {
+            liveCollector.cancel()
+        }
     }
 
     override fun transferEvents(): Flow<TransferEvent> =
