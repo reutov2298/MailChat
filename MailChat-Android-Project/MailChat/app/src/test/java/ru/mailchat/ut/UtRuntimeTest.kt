@@ -181,6 +181,9 @@ class UtRuntimeTest {
         try {
             assertEquals(2, scheduler.scheduled.size)
             assertEquals(transfer.transferId, scheduler.scheduled.last().first)
+            assertEquals(0L, scheduler.scheduled.last().second)
+            f.runtime.dispatchFromWorker(transfer.transferId)
+            assertEquals(3, scheduler.scheduled.size)
             assertTrue(scheduler.scheduled.last().second > 0L)
         } finally {
             f.runtime.stop()
