@@ -416,3 +416,30 @@ File Outbox хранит opaque payload в приватном каталоге �
 - Outbound TransferCoordinator пока отправляет один кадр на transfer; универсальная fragment dispatch ещё не подключена.
 - Межустройственное тестирование не выполнялось; существующие legacy MC transport paths не мигрированы.
 - Не считать раздел 3 завершённым и не включать runtime в пользовательский pipeline MC до закрытия его критериев выхода.
+
+
+## 19. Runtime scheduling и исходящая фрагментация — актуальная реализация
+
+### Event ownership и lifecycle
+- В runtime composition UtRuntime — единственный collector UtTransportAdapter.observeEvents(). Он направляет входящие кадры в UtInboundProcessor, peer receipts в TransferCoordinator.handleReceipt, а availability/diagnostic events — в runtime diagnostics.
+- Standalone TransferCoordinator.start(scope) сохраняет прежнее поведение с собственным collector; runtime вызывает start(scope, collectAdapterEvents = false).
+- Live Inbox subscription начинается до durable pending snapshot. Это закрывает окно, в котором transfer мог быть сохранён после snapshot, но до подписки на события. В рамках одной подписки senderNodeId + transferId дедуплицируется.
+- Ошибки event stream и lifecycle отдельных адаптеров изолируются; остановка затрагивает только инициализированные адаптеры.
+
+### Outbound fragmentation
+- RoutePlanner оценивает пригодность полного transfer и лимит maxTransferBytes, но не требует, чтобы весь payload помещался в один maxFrameBytes.
+- Перед отправкой coordinator делит opaque payload через FrameFragmenter под maxFrameBytes выбранного адаптера.
+- Одна попытка — полная попытка отправки всех chunks одному адаптеру. Если любой chunk отклонён, адаптер не добавляется в acceptedAdapterIds; следующая попытка/адаптер повторяет transfer с теми же frameId. Получатель обязан дедуплицировать одинаковые фрагменты и не ACK-ать неполную сборку.
+- Peer receipt использует canonical frame ID с индексом 0000 и означает приём полного transfer, а не отдельного chunk. Он принимается coordinator только от адаптера, который принял все chunks.
+
+### WorkManager и Application composition
+- UtDispatchScheduler — интерфейсная граница между core и Android scheduling.
+- WorkManagerUtDispatchScheduler создаёт unique one-time work на transfer ID. Новое расписание может заменить старую задержанную задачу; retry, поставленный из выполняющегося worker, добавляется в unique chain через APPEND_OR_REPLACE.
+- UtDispatchWorker обрабатывает один transfer; UtRecoveryWorker инициирует восстановление расписания из durable Outbox при запуске приложения.
+- McApplication является application-scoped host и получает runtime через UtRuntimeFactoryRegistry. Реальная factory будет установлена в adapter composition layer, когда Gmail/P2P adapters будут готовы. Пока factory отсутствует, UT не подменяет старый транспорт и не создаёт пустую фиктивную конфигурацию.
+- Периодический polling не применяется; очередь и deadlines восстанавливаются из durable Outbox.
+
+### Проверка и ограничения
+- Runtime scheduling boundary и fragment dispatch покрыты unit tests в текущей ветке; полный CI на актуальном HEAD ещё ожидается.
+- CI run 1052 / 1053 (IDs 50369484636, 50369491995) прошёл на более раннем SHA d2ab813004882239009949c085869274ebe877d2 и не подтверждает последующие изменения.
+- Gmail/P2P adapters и wire receipts, MC integration, persistent partial-fragment journal и device tests остаются за пределами текущего increment.
