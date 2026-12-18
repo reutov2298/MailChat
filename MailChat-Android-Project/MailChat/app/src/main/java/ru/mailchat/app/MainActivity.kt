@@ -620,12 +620,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun configureP2PDataChannel(
-        sessionId: String, peer: String, endpoint: InetSocketAddress, peerPublicKey: String, sessionKey: ByteArray
+        sessionId: String, peer: String, endpoint: InetSocketAddress, peerPublicKey: String
     ) {
         val own = accountEmail.ifBlank { repo.myEmail() }.trim().lowercase(Locale.ROOT)
         require(identity.trustedPeerPublicKey(peer) == peerPublicKey) { "P2P peer key is no longer pinned" }
         p2pDiagnostics.configureDirectDataChannel(
-            sessionId, own, peer, canonicalP2PChatId(own, peer), peerPublicKey, sessionKey, endpoint, identity.keyPair()
+            sessionId, own, peer, canonicalP2PChatId(own, peer), peerPublicKey, endpoint, identity.keyPair()
         ) { frame -> persistIncomingP2PFrame(frame) }
         logger.info("P2P_DATA_CHANNEL_READY session=" + sessionId + " peer=" + peer + " endpoint=" + endpoint)
     }
@@ -742,23 +742,20 @@ class MainActivity : ComponentActivity() {
             ?: throw IllegalStateException("Ключ инициатора не закреплён")
         val responder = McP2PHandshake.acceptOffer(offer, pinned, identity.keyPair())
         if (!McP2PSessionStore(this).claimHandshakeOffer(sessionId, parsed.sender, offer.nonce)) {
-            responder.sessionKey.fill(0)
             throw IllegalStateException("Повторный P2P handshake offer отклонён")
         }
         try {
-            configureP2PDataChannel(sessionId, parsed.sender, path.endpoint, pinned, responder.sessionKey)
+            configureP2PDataChannel(sessionId, parsed.sender, path.endpoint, pinned)
             val responseEnvelope = JSONObject().put("sessionId", sessionId)
                 .put("response", McP2PHandshakeCodec.encodeResponse(responder.response))
             sendP2PEvent(parsed.sender, responseEnvelope.toString(), "p2p_handshake_response")
             p2pUiStage = "connected"
-            p2pUiStatus = "Зашифрованный прямой P2P-канал установлен."
+            p2pUiStatus = "Прямой P2P-канал с проверкой Ed25519 установлен. Текст передаётся открыто."
             persistP2PUiState()
             logger.info("P2P_HANDSHAKE_SUCCEEDED role=responder session=" + sessionId + " peer=" + parsed.sender)
         } catch (e: Exception) {
             p2pDiagnostics.clearDirectDataChannel(sessionId)
             throw e
-        } finally {
-            responder.sessionKey.fill(0)
         }
     }
 
@@ -774,9 +771,9 @@ class MainActivity : ComponentActivity() {
         val pinned = identity.trustedPeerPublicKey(parsed.sender)
             ?: throw IllegalStateException("Ключ ответчика не закреплён")
         val response = McP2PHandshakeCodec.decodeResponse(envelope.optString("response"))
-        val sessionKey = McP2PHandshake.finishInitiator(state, response, pinned)
+        McP2PHandshake.finishInitiator(state, response, pinned)
         try {
-            configureP2PDataChannel(sessionId, parsed.sender, path.endpoint, pinned, sessionKey)
+            configureP2PDataChannel(sessionId, parsed.sender, path.endpoint, pinned)
             pendingP2PHandshakes.remove(sessionId, state)
             p2pUiStage = "connected"
             p2pUiStatus = "Зашифрованный прямой P2P-канал установлен."
@@ -785,8 +782,6 @@ class MainActivity : ComponentActivity() {
         } catch (e: Exception) {
             p2pDiagnostics.clearDirectDataChannel(sessionId)
             throw e
-        } finally {
-            sessionKey.fill(0)
         }
     }
 
