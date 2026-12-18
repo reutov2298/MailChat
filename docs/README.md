@@ -9,6 +9,7 @@
 - [План развития](roadmap.md)
 - [Требования к поиску и оценке транспортов UT](transports/discovery-requirements.md)
 - [Концепция автономной mesh-сети UT](transports/mesh-network.md)
+- [Транспорт SMS: сигнализация и резервная доставка MC](transports/sms.md)
 - [Кандидат: комментарии YouTube](transports/youtube-comments.md)
 - [Кандидат: почта Mail.ru](transports/mailru-mail.md)
 - [Кандидат: Яндекс Почта](transports/yandex-mail.md)
