@@ -63,3 +63,10 @@ Build 82 adds a live network diagnostics screen and a chat composer action that 
 - Несовпадение STUN mappings между провайдерами отмечается как `destination_dependent`; единичный успешный ответ не трактуется как классификация NAT или гарантия входящей доступности.
 
 Автоматическая проверка: `McStunBindingTest` покрывает создание Binding Request, XOR-MAPPED-ADDRESS IPv4/IPv6, MAPPED-ADDRESS, неправильный Transaction ID, неправильный тип и повреждённую длину. `McP2PCandidateAddressPolicyTest` проверяет запрет TCP-кандидата, когда локальный и наблюдаемый публичный адреса различаются.
+
+
+## Разделение диагностического STUN и P2P listener STUN — build 91
+
+STUN в общем сетевом отчёте выполняется отдельным временным UDP-сокетом и характеризует общую UDP/STUN-доступность выбранной Android Network. Он не является P2P-кандидатом и его mapped port нельзя использовать для подключения к P2P listener. В отчёте соответствующие поля помечены как диагностический STUN.
+
+Для реального IPv4 P2P-кандидата отдельная STUN-проба выполняется на том же UDP listener socket, который остаётся открыт для P2P. Его local port, mapped endpoint, источник STUN-ответа и попытки keepalive записываются отдельно в `P2P_CANDIDATES_COLLECTED`, `P2P_STUN_SOCKET_RESULT` и `P2P_STUN_KEEPALIVE_RESULT`. В P2P-секцию сетевого отчёта включается локальная привязка всех listener-сокетов и рекламируемые кандидаты.

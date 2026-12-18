@@ -525,9 +525,9 @@ class MainActivity : ComponentActivity() {
                 p2pRemoteReport = ""
                 p2pStatus = "Обновляем сетевые параметры и запускаем P2P-порты..."
                 val snapshot = networkDiagnostics.refreshNow()
-                val localReport = snapshot.toReport()
                 val sessionId = UUID.randomUUID().toString()
                 val candidates = p2pDiagnostics.startListeners(snapshot, sessionId, "initiator", diagnostics.installationId)
+                val localReport = snapshot.toReport() + "\n\n" + p2pDiagnostics.localSocketReport()
                 activeP2PTest = ActiveP2PTest(sessionId, peer, System.currentTimeMillis())
                 p2pDiagnostics.traceLifecycle(sessionId, "P2P_SESSION_BEGIN", "initiator", diagnostics.installationId, "started", snapshot.networkType)
                 logger.info("P2P_SESSION_BEGIN role=initiator session=${sessionId} peer=${peer} installation=${diagnostics.installationId} network=${snapshot.networkType}")
@@ -587,8 +587,8 @@ class MainActivity : ComponentActivity() {
         logger.info("P2P_REMOTE_REPORT_BEGIN session=${sessionId} source=initiator chars=${requestReport.length}\n${requestReport}\nP2P_REMOTE_REPORT_END session=${sessionId}")
         p2pStatus = "Получен запрос от " + parsed.sender + ". Формируем ответный сетевой отчёт..."
         val snapshot = networkDiagnostics.refreshNow()
-        val localReport = snapshot.toReport()
         val candidates = p2pDiagnostics.startListeners(snapshot, sessionId, "responder", diagnostics.installationId)
+        val localReport = snapshot.toReport() + "\n\n" + p2pDiagnostics.localSocketReport()
         logger.info("P2P_LOCAL_REPORT_BEGIN session=${sessionId} source=responder chars=${localReport.length}\n${localReport}\nP2P_LOCAL_REPORT_END session=${sessionId}")
         logger.info("P2P_LOCAL_CANDIDATES session=${sessionId} candidates=${candidates.toJson()}")
         val response = JSONObject()
@@ -600,10 +600,31 @@ class MainActivity : ComponentActivity() {
         logger.info("P2P_REPORT_RESPONSE_PREPARED session=${sessionId} peer=${parsed.sender} reportChars=${localReport.length} candidates=${candidates.toJson()}")
         sendP2PEvent(parsed.sender, response.toString(), "p2p_report_response")
         McP2PSessionStore(this).completeRequest(sessionId)
-        p2pDiagnostics.traceLifecycle(sessionId, "P2P_SESSION_COMPLETED", "responder", diagnostics.installationId, "response_sent")
-        logger.info("P2P_SESSION_COMPLETED session=" + sessionId + " role=responder result=response_sent")
-        p2pStatus = "Сетевой отчёт автоматически отправлен устройству " + parsed.sender
         logger.info("P2P_REPORT_RESPONSE_SENT session=" + sessionId + " peer=" + parsed.sender + " candidates=" + candidates.toJson())
+
+        // The responder must punch from its already-advertised listener socket too.
+        // This overlaps the initiator's probes and opens both sides' NAT mappings.
+        val responderProbeStartedAt = System.currentTimeMillis()
+        logger.info("P2P_RESPONDER_PROBES_BEGIN session=" + sessionId + " candidates=" + requestCandidates.toJson())
+        val responderResults = p2pDiagnostics.testPeer(
+            sessionId, requestCandidates, "responder", diagnostics.installationId
+        )
+        responderResults.forEachIndexed { index, result ->
+            logger.info("P2P_RESPONDER_PROBE_RESULT session=" + sessionId + " index=" + (index + 1) +
+                " method=" + result.method + " endpoint=" + result.endpoint + " success=" + result.success +
+                " rttMs=" + (result.rttMs ?: -1) + " reason=" + result.reason)
+        }
+        logger.info("P2P_RESPONDER_PROBES_END session=" + sessionId + " count=" + responderResults.size +
+            " durationMs=" + (System.currentTimeMillis() - responderProbeStartedAt))
+        val responderSuccessful = responderResults.filter { it.success }
+        p2pStatus = if (responderSuccessful.isNotEmpty()) {
+            "Ответчик подтвердил прямой путь: " + responderSuccessful.joinToString { it.method }
+        } else {
+            "Отчёт отправлен. Ответчик не подтвердил входящий прямой путь."
+        }
+        logger.info("P2P_RESPONDER_TEST_FINISHED session=" + sessionId + " success=" +
+            responderSuccessful.size + "/" + responderResults.size + " result=" +
+            responderResults.joinToString("; ") { it.asLine() })
     }
 
     private suspend fun handleP2PReportResponse(parsed: McProtocol.Parsed) {

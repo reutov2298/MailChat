@@ -1,6 +1,7 @@
 package ru.mailchat.app
 
 import android.net.Network
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -10,24 +11,33 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import org.json.JSONObject
 import org.json.JSONArray
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketAddress
 import java.net.SocketTimeoutException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Base64
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Conservative filtering for addresses advertised to a remote peer.
@@ -99,6 +109,24 @@ internal object McP2PCandidateAddressPolicy {
 }
 
 /**
+ * Deterministic timing and mapping checks for the symmetric UDP punch sequence.
+ * The actual socket I/O remains inside McP2PDiagnostics.
+ */
+internal object McP2PUdpPunchPolicy {
+    const val PUNCH_WINDOW_MS = 6_000L
+    const val RETRY_INTERVAL_MS = 200L
+    const val DATA_ACK_TIMEOUT_MS = 2_500L
+    const val STUN_KEEPALIVE_INTERVAL_MS = 15_000L
+    const val STUN_KEEPALIVE_TIMEOUT_MS = 2_500L
+
+    fun shouldRetry(waitingCompleted: Boolean, elapsedMs: Long, windowMs: Long): Boolean =
+        !waitingCompleted && elapsedMs < windowMs
+
+    fun mappingUnchanged(initial: McStunBinding.Mapping?, current: McStunBinding.Mapping?): Boolean =
+        initial != null && current != null && initial == current
+}
+
+/**
  * Direct reachability and synthetic throughput diagnostics.
  * Only synthetic 1 KiB test payloads are sent; MC chat content is never passed here.
  */
@@ -153,11 +181,26 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val tcpServers = CopyOnWriteArrayList<ServerSocket>()
     private val udpServers = CopyOnWriteArrayList<DatagramSocket>()
+    private data class StunWaiter(
+        val transactionId: ByteArray,
+        val target: InetSocketAddress,
+        val completion: CompletableDeferred<McStunBinding.Mapping?>
+    )
+    private data class UdpExchangeResult(
+        val peerSource: SocketAddress,
+        val sendAttempts: Int
+    )
+
     private val listenerJobs = CopyOnWriteArrayList<Job>()
     private val listenerMutex = Mutex()
+    private val udpWaiters = ConcurrentHashMap<String, CompletableDeferred<SocketAddress>>()
+    private val stunWaiters = ConcurrentHashMap<String, StunWaiter>()
     @Volatile private var candidates: Candidates? = null
     @Volatile private var candidateFingerprint: String? = null
     @Volatile private var activeNetwork: Network? = null
+    @Volatile private var lastLocalSocketReport: String = "P2P listener не запущен"
+
+    fun localSocketReport(): String = lastLocalSocketReport
 
     /**
      * Opens listeners on the active Android network and gathers STUN mappings
@@ -233,6 +276,19 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 udp4?.let { it.soTimeout = 1000; udpServers += it; listenerJobs += scope.launch { udpLoop(it) } }
                 tcp6?.let { tcpServers += it; listenerJobs += scope.launch { acceptLoop(it) } }
                 udp6?.let { it.soTimeout = 1000; udpServers += it; listenerJobs += scope.launch { udpLoop(it) } }
+                val keepAliveProbe = stun4.firstOrNull {
+                    it.mapping != null && it.serverAddress.isNotBlank()
+                }
+                if (udp4 != null && keepAliveProbe != null) {
+                    val keepAliveTarget = runCatching {
+                        InetSocketAddress(InetAddress.getByName(keepAliveProbe.serverAddress), keepAliveProbe.endpoint.port)
+                    }.getOrNull()
+                    if (keepAliveTarget != null) {
+                        listenerJobs += scope.launch {
+                            stunKeepAliveLoop(udp4, keepAliveTarget, mapped4, sessionId, role, installationId)
+                        }
+                    }
+                }
 
                 val successfulMappings = stun4.mapNotNull { it.mapping }
                 val mappingConsistency = when {
@@ -252,6 +308,27 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                         .put("elapsedMs", probe.elapsedMs)
                         .put("reason", probe.reason))
                 }
+
+                val p2pStunReport = stun4.joinToString("; ") { probe ->
+                    probe.endpoint.toString() + " [" + probe.status + "]" +
+                        (probe.mapping?.let { " mapped=" + it } ?: "") +
+                        (probe.serverAddress.takeIf { it.isNotBlank() }?.let { " server=" + it } ?: "") +
+                        (probe.reason.takeIf { it.isNotBlank() }?.let { " reason=" + it } ?: "")
+                }.ifBlank { "STUN P2P listener не выполнялся" }
+                lastLocalSocketReport = listOf(
+                    "MC — Локальные P2P listener-сокеты",
+                    "IPv4/UDP: local=" + (udp4?.localSocketAddress?.toString() ?: "недоступен") +
+                        "; advertised=" + (if (udp4Port > 0) candidateIpv4 + ":" + udp4Port else "нет кандидата") +
+                        "; mapped=" + (mapped4?.toString() ?: "нет подтверждённого mapping"),
+                    "IPv6/UDP: local=" + (udp6?.localSocketAddress?.toString() ?: "недоступен") +
+                        "; advertised=" + (if (udp6 != null) "[" + local6 + "]:" + udp6.localPort else "нет кандидата"),
+                    "IPv4/TCP: local=" + (tcp4?.localSocketAddress?.toString() ?: "недоступен") +
+                        "; advertised=" + (if (tcp4Port > 0) candidateIpv4 + ":" + tcp4Port else "нет кандидата"),
+                    "IPv6/TCP: local=" + (tcp6?.localSocketAddress?.toString() ?: "недоступен") +
+                        "; advertised=" + (if (tcp6 != null) "[" + local6 + "]:" + tcp6.localPort else "нет кандидата"),
+                    "STUN P2P UDP listener: " + p2pStunReport,
+                    "STUN P2P socket mapping consistency: " + mappingConsistency
+                ).joinToString("\n")
 
                 candidates = result
                 emit(sessionId, "P2P_CANDIDATES_COLLECTED", role, installationId, result = "ready",
@@ -320,6 +397,9 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         listenerJobs.clear()
         candidates = null
         candidateFingerprint = null
+        udpWaiters.clear()
+        stunWaiters.clear()
+        lastLocalSocketReport = "P2P listener не запущен"
     }
 
     private suspend fun acceptLoop(server: ServerSocket) {
@@ -359,18 +439,143 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             try {
                 val packet = DatagramPacket(buffer, buffer.size)
                 server.receive(packet)
+                if (packet.length > MAX_FRAME_BYTES) continue
+
+                val stunKey = stunTransactionKey(packet.data, packet.offset, packet.length)
+                if (stunKey != null) {
+                    val pending = stunWaiters[stunKey]
+                    if (pending != null &&
+                        packet.address == pending.target.address &&
+                        packet.port == pending.target.port &&
+                        stunWaiters.remove(stunKey, pending)
+                    ) {
+                        val mapping = McStunBinding.parseBindingSuccess(
+                            packet.data, packet.offset, packet.length, pending.transactionId
+                        )
+                        pending.completion.complete(mapping)
+                    }
+                    continue
+                }
+
                 val value = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
-                if (packet.length <= MAX_FRAME_BYTES &&
-                    (value.startsWith("MC-P2P|") || value.startsWith("MC-P2P-DATA|"))
-                ) {
-                    val bytes = value.toByteArray(Charsets.UTF_8)
-                    server.send(DatagramPacket(bytes, bytes.size, packet.socketAddress))
+                if (value.startsWith("MC-P2P|") || value.startsWith("MC-P2P-DATA|")) {
+                    val waiting = udpWaiters.remove(value)
+                    if (waiting != null) {
+                        waiting.complete(packet.socketAddress)
+                    } else {
+                        val bytes = value.toByteArray(Charsets.UTF_8)
+                        server.send(DatagramPacket(bytes, bytes.size, packet.socketAddress))
+                    }
                 }
             } catch (_: SocketTimeoutException) {
                 // Periodically observe cancellation.
             } catch (_: Exception) {
                 if (!server.isClosed) delay(100)
             }
+        }
+    }
+
+    private fun stunTransactionKey(data: ByteArray, offset: Int, length: Int): String? {
+        if (length < 20 || offset < 0 || offset + length > data.size) return null
+        val type = ((data[offset].toInt() and 0xff) shl 8) or (data[offset + 1].toInt() and 0xff)
+        val cookie = ByteBuffer.wrap(data, offset + 4, 4).order(ByteOrder.BIG_ENDIAN).int
+        if (type != 0x0101 || cookie != 0x2112A442) return null
+        return data.copyOfRange(offset + 8, offset + 20)
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
+
+    private suspend fun stunKeepAliveLoop(
+        server: DatagramSocket,
+        target: InetSocketAddress,
+        initialMapping: McStunBinding.Mapping?,
+        sessionId: String,
+        role: String,
+        installationId: String
+    ) {
+        emit(sessionId, "P2P_STUN_KEEPALIVE_STARTED", role, installationId,
+            localEndpoint = server.localSocketAddress?.toString(),
+            remoteEndpoint = target.toString(),
+            result = "started",
+            extras = JSONObject().put("intervalMs", STUN_KEEPALIVE_INTERVAL_MS)
+                .put("sameP2PSocket", true))
+        while (scope.isActive && !server.isClosed) {
+            delay(STUN_KEEPALIVE_INTERVAL_MS)
+            if (server.isClosed) break
+            val transactionId = ByteArray(12).also { SecureRandom().nextBytes(it) }
+            val key = transactionId.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            val completion = CompletableDeferred<McStunBinding.Mapping?>()
+            val pending = StunWaiter(transactionId, target, completion)
+            stunWaiters[key] = pending
+            try {
+                val request = McStunBinding.createBindingRequest(transactionId)
+                server.send(DatagramPacket(request, request.size, target))
+                val mapping = withTimeoutOrNull(STUN_KEEPALIVE_TIMEOUT_MS) { completion.await() }
+                val same = McP2PUdpPunchPolicy.mappingUnchanged(initialMapping, mapping)
+                emit(sessionId, "P2P_STUN_KEEPALIVE_RESULT", role, installationId,
+                    localEndpoint = server.localSocketAddress?.toString(),
+                    remoteEndpoint = target.toString(),
+                    result = if (mapping == null) "timeout_or_invalid" else if (same) "mapping_unchanged" else "mapping_changed",
+                    errorReason = if (mapping == null) "No valid STUN Binding Success on the P2P socket" else null,
+                    extras = JSONObject()
+                        .put("mappedEndpoint", mapping?.toString() ?: JSONObject.NULL)
+                        .put("initialMappedEndpoint", initialMapping?.toString() ?: JSONObject.NULL)
+                        .put("sameMapping", same)
+                        .put("sameP2PSocket", true))
+            } catch (e: Exception) {
+                emit(sessionId, "P2P_STUN_KEEPALIVE_RESULT", role, installationId,
+                    localEndpoint = server.localSocketAddress?.toString(),
+                    remoteEndpoint = target.toString(),
+                    result = "send_failed",
+                    errorClass = e.javaClass.simpleName,
+                    errorReason = e.message)
+            } finally {
+                stunWaiters.remove(key, pending)
+            }
+        }
+    }
+
+    private fun udpSocketFor(address: InetAddress): DatagramSocket? =
+        udpServers.firstOrNull { server ->
+            !server.isClosed && when (address) {
+                is Inet4Address -> server.localAddress is Inet4Address
+                is Inet6Address -> server.localAddress is Inet6Address
+                else -> false
+            }
+        }
+
+    private suspend fun udpExchangeWithPunchBurst(
+        server: DatagramSocket,
+        target: InetSocketAddress,
+        payload: String,
+        timeoutMs: Long
+    ): UdpExchangeResult? {
+        val waiting = CompletableDeferred<SocketAddress>()
+        if (udpWaiters.putIfAbsent(payload, waiting) != null) {
+            throw IllegalStateException("Duplicate UDP P2P probe token")
+        }
+        val bytes = payload.toByteArray(Charsets.UTF_8)
+        val attempts = AtomicInteger(0)
+        val sender = scope.launch {
+            val startedAt = System.nanoTime()
+            while (isActive && McP2PUdpPunchPolicy.shouldRetry(
+                    waiting.isCompleted,
+                    (System.nanoTime() - startedAt) / 1_000_000L,
+                    timeoutMs
+                )
+            ) {
+                runCatching {
+                    server.send(DatagramPacket(bytes, bytes.size, target))
+                    attempts.incrementAndGet()
+                }
+                delay(UDP_PUNCH_RETRY_INTERVAL_MS)
+            }
+        }
+        return try {
+            val source = withTimeoutOrNull(timeoutMs) { waiting.await() }
+            source?.let { UdpExchangeResult(it, attempts.get()) }
+        } finally {
+            sender.cancel()
+            udpWaiters.remove(payload, waiting)
         }
     }
 
@@ -382,15 +587,13 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     ): List<ProbeResult> = withContext(Dispatchers.IO) {
         val startedAt = System.nanoTime()
         val results = mutableListOf<ProbeResult>()
+        // UDP is attempted first so both endpoints punch their NAT mappings while
+        // their bound listener sockets are still active; TCP follows as a separate path.
         val endpoints = buildList {
-            if (peer.ipv6.isNotBlank()) {
-                if (peer.tcp6 > 0) add(Triple("IPv6/TCP", peer.ipv6, peer.tcp6))
-                if (peer.udp6 > 0) add(Triple("IPv6/UDP", peer.ipv6, peer.udp6))
-            }
-            if (peer.ipv4.isNotBlank()) {
-                if (peer.tcp4 > 0) add(Triple("IPv4/TCP", peer.ipv4, peer.tcp4))
-                if (peer.udp4 > 0) add(Triple("IPv4/UDP", peer.ipv4, peer.udp4))
-            }
+            if (peer.ipv4.isNotBlank() && peer.udp4 > 0) add(Triple("IPv4/UDP", peer.ipv4, peer.udp4))
+            if (peer.ipv6.isNotBlank() && peer.udp6 > 0) add(Triple("IPv6/UDP", peer.ipv6, peer.udp6))
+            if (peer.ipv4.isNotBlank() && peer.tcp4 > 0) add(Triple("IPv4/TCP", peer.ipv4, peer.tcp4))
+            if (peer.ipv6.isNotBlank() && peer.tcp6 > 0) add(Triple("IPv6/TCP", peer.ipv6, peer.tcp6))
         }
         if (endpoints.isEmpty()) {
             emit(sessionId, "P2P_SESSION_FAILED", role, installationId,
@@ -449,11 +652,11 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 transferStarted = System.nanoTime()
                 repeat(PACKET_COUNT) { index ->
                     val packetId = index + 1
-                    val frame = dataFrame(sessionId, packetId)
+                    val frame = dataFrame(sessionId, role, packetId)
                     writer.write(frame); writer.newLine(); writer.flush()
                     packetsSent++; bytesSent += PACKET_BYTES
                     emit(sessionId, "P2P_DATA_SENT", role, installationId, method, localEndpoint, endpoint,
-                        result = "sent", extras = JSONObject().put("packetId", packetId).put("bytes", PACKET_BYTES).put("checksum", dataFrame(sessionId, packetId).split("|", limit = 5)[3]))
+                        result = "sent", extras = JSONObject().put("packetId", packetId).put("bytes", PACKET_BYTES).put("checksum", dataFrame(sessionId, role, packetId).split("|", limit = 6)[4]))
                     val ack = reader.readLine()
                     if (ack != frame || !validDataFrame(ack, sessionId, packetId)) {
                         throw IllegalStateException("TCP ACK/checksum mismatch packet=" + packetId)
@@ -480,7 +683,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         }
     }
 
-    private fun probeUdp(
+    private suspend fun probeUdp(
         sessionId: String, role: String, installationId: String,
         method: String, host: String, port: Int
     ): ProbeResult {
@@ -495,46 +698,53 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         var transferStarted = started
         emit(sessionId, "P2P_CONNECT_ATTEMPT", role, installationId, method, remoteEndpoint = endpoint, result = "started")
         return try {
-            DatagramSocket(null).use { socket ->
-                activeNetwork?.bindSocket(socket)
-                socket.soTimeout = READ_TIMEOUT_MS
-                val address = InetAddress.getByName(host)
-                socket.connect(address, port)
-                localEndpoint = socket.localSocketAddress?.toString()
-                handshakeStarted = true
-                emit(sessionId, "P2P_HANDSHAKE_BEGIN", role, installationId, method, localEndpoint, endpoint, result = "started")
-                val handshakeStartedAt = System.nanoTime()
-                val challenge = challenge(sessionId).toByteArray(Charsets.UTF_8)
-                socket.send(DatagramPacket(challenge, challenge.size))
-                val response = ByteArray(512)
-                val packet = DatagramPacket(response, response.size)
-                socket.receive(packet)
-                val echoed = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
-                if (echoed != String(challenge, Charsets.UTF_8)) throw IllegalStateException("UDP handshake challenge mismatch")
-                emit(sessionId, "P2P_CONNECT_SUCCESS", role, installationId, method, localEndpoint, endpoint,
-                    (System.nanoTime() - started) / 1_000_000L, "udp_echo_reached")
-                val rtt = (System.nanoTime() - handshakeStartedAt) / 1_000_000L
-                emit(sessionId, "P2P_HANDSHAKE_SUCCESS", role, installationId, method, localEndpoint, endpoint, rtt, "echo_verified")
-                emit(sessionId, "P2P_RTT_MEASURED", role, installationId, method, localEndpoint, endpoint, rtt, "measured")
-                transferStarted = System.nanoTime()
-                repeat(PACKET_COUNT) { index ->
-                    val packetId = index + 1
-                    val frame = dataFrame(sessionId, packetId).toByteArray(Charsets.UTF_8)
-                    socket.send(DatagramPacket(frame, frame.size))
-                    packetsSent++; bytesSent += PACKET_BYTES
-                    emit(sessionId, "P2P_DATA_SENT", role, installationId, method, localEndpoint, endpoint,
-                        result = "sent", extras = JSONObject().put("packetId", packetId).put("bytes", PACKET_BYTES).put("checksum", dataFrame(sessionId, packetId).split("|", limit = 5)[3]))
-                    val ackBytes = ByteArray(MAX_FRAME_BYTES)
-                    val ack = DatagramPacket(ackBytes, ackBytes.size)
-                    socket.receive(ack)
-                    val ackText = String(ack.data, ack.offset, ack.length, Charsets.UTF_8)
-                    if (ackText != String(frame, Charsets.UTF_8) || !validDataFrame(ackText, sessionId, packetId)) {
-                        throw IllegalStateException("UDP ACK/checksum mismatch packet=" + packetId)
-                    }
-                    packetsAcked++; bytesAcked += PACKET_BYTES
-                    emit(sessionId, "P2P_DATA_RECEIVED", role, installationId, method, localEndpoint, endpoint,
-                        result = "ack_verified", extras = JSONObject().put("packetId", packetId).put("bytes", PACKET_BYTES))
+            val address = InetAddress.getByName(host)
+            // Use the exact socket whose local port was advertised. A fresh ephemeral
+            // socket would create a different NAT mapping and invalidate the candidate.
+            val socket = udpSocketFor(address)
+                ?: throw java.net.SocketException("No bound P2P UDP listener for this address family")
+            val target = InetSocketAddress(address, port)
+            localEndpoint = socket.localSocketAddress?.toString()
+            handshakeStarted = true
+            emit(sessionId, "P2P_HANDSHAKE_BEGIN", role, installationId, method, localEndpoint, endpoint, result = "started")
+            emit(sessionId, "P2P_UDP_HOLE_PUNCH_STARTED", role, installationId, method, localEndpoint, endpoint,
+                result = "retry_burst",
+                extras = JSONObject().put("retryIntervalMs", UDP_PUNCH_RETRY_INTERVAL_MS)
+                    .put("windowMs", UDP_PUNCH_WINDOW_MS)
+                    .put("sameAdvertisedListenerSocket", true))
+            val handshakeStartedAt = System.nanoTime()
+            val challenge = challenge(sessionId)
+            val handshakeResult = udpExchangeWithPunchBurst(socket, target, challenge, UDP_PUNCH_WINDOW_MS)
+                ?: throw SocketTimeoutException("UDP hole-punch timed out after " + UDP_PUNCH_WINDOW_MS + "ms")
+            emit(sessionId, "P2P_UDP_HOLE_PUNCH_SUCCEEDED", role, installationId, method, localEndpoint, endpoint,
+                (System.nanoTime() - handshakeStartedAt) / 1_000_000L, "echo_verified",
+                extras = JSONObject().put("peerObservedSource", handshakeResult.peerSource.toString())
+                    .put("sendAttempts", handshakeResult.sendAttempts)
+                    .put("sameAdvertisedListenerSocket", true))
+            emit(sessionId, "P2P_CONNECT_SUCCESS", role, installationId, method, localEndpoint, endpoint,
+                (System.nanoTime() - started) / 1_000_000L, "udp_echo_reached")
+            val rtt = (System.nanoTime() - handshakeStartedAt) / 1_000_000L
+            emit(sessionId, "P2P_HANDSHAKE_SUCCESS", role, installationId, method, localEndpoint, endpoint, rtt, "echo_verified")
+            emit(sessionId, "P2P_RTT_MEASURED", role, installationId, method, localEndpoint, endpoint, rtt, "measured")
+            transferStarted = System.nanoTime()
+            repeat(PACKET_COUNT) { index ->
+                val packetId = index + 1
+                val frame = dataFrame(sessionId, role, packetId)
+                val ackResult = udpExchangeWithPunchBurst(socket, target, frame, UDP_DATA_ACK_TIMEOUT_MS)
+                    ?: throw SocketTimeoutException("UDP ACK timeout packet=" + packetId + " after " + UDP_DATA_ACK_TIMEOUT_MS + "ms")
+                packetsSent += ackResult.sendAttempts
+                bytesSent += PACKET_BYTES * ackResult.sendAttempts
+                emit(sessionId, "P2P_DATA_SENT", role, installationId, method, localEndpoint, endpoint,
+                    result = "sent", extras = JSONObject().put("packetId", packetId).put("bytes", PACKET_BYTES)
+                        .put("checksum", frame.split("|", limit = 6)[4]))
+                if (!validDataFrame(frame, sessionId, packetId)) {
+                    throw IllegalStateException("UDP frame/checksum validation failed packet=" + packetId)
                 }
+                packetsAcked++; bytesAcked += PACKET_BYTES
+                emit(sessionId, "P2P_DATA_RECEIVED", role, installationId, method, localEndpoint, endpoint,
+                    result = "ack_verified", extras = JSONObject().put("packetId", packetId)
+                        .put("bytes", PACKET_BYTES).put("peerObservedSource", ackResult.peerSource.toString())
+                        .put("sendAttempts", ackResult.sendAttempts))
             }
             val elapsed = ((System.nanoTime() - transferStarted).coerceAtLeast(1L)) / 1_000_000L
             val speed = bytesAcked * 8.0 / elapsed
@@ -555,17 +765,19 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
 
     private fun challenge(sessionId: String): String = "MC-P2P|" + sessionId + "|" + UUID.randomUUID()
 
-    private fun dataFrame(sessionId: String, packetId: Int): String {
+    private fun dataFrame(sessionId: String, role: String, packetId: Int): String {
         val payload = ByteArray(PACKET_BYTES) { index -> ((packetId * 31 + index) and 0xff).toByte() }
         val checksum = sha256(payload)
-        return "MC-P2P-DATA|" + sessionId + "|" + packetId + "|" + checksum + "|" + Base64.getEncoder().encodeToString(payload)
+        return "MC-P2P-DATA|" + sessionId + "|" + role + "|" + packetId + "|" + checksum + "|" +
+            Base64.getEncoder().encodeToString(payload)
     }
 
     private fun validDataFrame(frame: String, sessionId: String, packetId: Int): Boolean = runCatching {
-        val parts = frame.split("|", limit = 5)
-        if (parts.size != 5 || parts[0] != "MC-P2P-DATA" || parts[1] != sessionId || parts[2].toInt() != packetId) return@runCatching false
-        val payload = Base64.getDecoder().decode(parts[4])
-        payload.size == PACKET_BYTES && sha256(payload) == parts[3]
+        val parts = frame.split("|", limit = 6)
+        if (parts.size != 6 || parts[0] != "MC-P2P-DATA" || parts[1] != sessionId ||
+            parts[2] !in setOf("initiator", "responder") || parts[3].toInt() != packetId) return@runCatching false
+        val payload = Base64.getDecoder().decode(parts[5])
+        payload.size == PACKET_BYTES && sha256(payload) == parts[4]
     }.getOrDefault(false)
 
     private fun sha256(bytes: ByteArray): String =
@@ -648,6 +860,11 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     companion object {
         const val PACKET_COUNT = 10
         const val PACKET_BYTES = 1024
+        const val UDP_PUNCH_WINDOW_MS = McP2PUdpPunchPolicy.PUNCH_WINDOW_MS
+        const val UDP_PUNCH_RETRY_INTERVAL_MS = McP2PUdpPunchPolicy.RETRY_INTERVAL_MS
+        const val UDP_DATA_ACK_TIMEOUT_MS = McP2PUdpPunchPolicy.DATA_ACK_TIMEOUT_MS
+        const val STUN_KEEPALIVE_INTERVAL_MS = McP2PUdpPunchPolicy.STUN_KEEPALIVE_INTERVAL_MS
+        const val STUN_KEEPALIVE_TIMEOUT_MS = McP2PUdpPunchPolicy.STUN_KEEPALIVE_TIMEOUT_MS
         private const val CONNECT_TIMEOUT_MS = 2500
         private const val READ_TIMEOUT_MS = 5000
         private const val MAX_FRAME_CHARS = 4096

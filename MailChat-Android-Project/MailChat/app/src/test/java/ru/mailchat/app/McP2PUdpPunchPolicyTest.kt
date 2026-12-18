@@ -1,0 +1,33 @@
+package ru.mailchat.app
+
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class McP2PUdpPunchPolicyTest {
+    @Test
+    fun retriesContinueUntilResponseOrPunchWindowEnds() {
+        assertTrue(McP2PUdpPunchPolicy.shouldRetry(false, 0L, 6_000L))
+        assertTrue(McP2PUdpPunchPolicy.shouldRetry(false, 5_999L, 6_000L))
+        assertFalse(McP2PUdpPunchPolicy.shouldRetry(false, 6_000L, 6_000L))
+        assertFalse(McP2PUdpPunchPolicy.shouldRetry(false, 6_001L, 6_000L))
+        assertFalse(McP2PUdpPunchPolicy.shouldRetry(true, 100L, 6_000L))
+    }
+
+    @Test
+    fun detectsUnchangedAndChangedStunMappings() {
+        val original = McStunBinding.Mapping("198.51.100.10", 42000)
+        assertTrue(McP2PUdpPunchPolicy.mappingUnchanged(original, original))
+        assertFalse(McP2PUdpPunchPolicy.mappingUnchanged(original, McStunBinding.Mapping("198.51.100.10", 42001)))
+        assertFalse(McP2PUdpPunchPolicy.mappingUnchanged(original, McStunBinding.Mapping("198.51.100.11", 42000)))
+        assertFalse(McP2PUdpPunchPolicy.mappingUnchanged(original, null))
+        assertFalse(McP2PUdpPunchPolicy.mappingUnchanged(null, null))
+    }
+
+    @Test
+    fun punchAndKeepaliveIntervalsAreBoundedForMobileNatRefresh() {
+        assertTrue(McP2PUdpPunchPolicy.RETRY_INTERVAL_MS in 100L..500L)
+        assertTrue(McP2PUdpPunchPolicy.PUNCH_WINDOW_MS in 4_000L..10_000L)
+        assertTrue(McP2PUdpPunchPolicy.STUN_KEEPALIVE_INTERVAL_MS in 5_000L..30_000L)
+    }
+}

@@ -157,3 +157,17 @@ Show both peer reports, each attempted method, timestamps, measured values, and 
 
 
 Уточнение build 90: `natPortMappingVerified` означает только STUN mapping фактического P2P UDP-сокета. Прямой глобальный IPv4 активного интерфейса отражается отдельным полем `directPublicIpv4Confirmed` и не выдаётся за NAT mapping.
+
+
+## Build 91 — двусторонняя проверка UDP hole punching
+
+- Установить MC 1.1.58 build 91 на оба устройства из тестового релиза.
+- Запустить P2P-тест с одного устройства и дождаться автоматического отчёта и проб ответчика.
+- В диагностике обеих установок проверить события `P2P_UDP_HOLE_PUNCH_STARTED`, `P2P_UDP_HOLE_PUNCH_SUCCEEDED`, `P2P_STUN_KEEPALIVE_RESULT`, `P2P_RESPONDER_PROBES_BEGIN` и `P2P_TEST_FINISHED`.
+- В успешной UDP-пробе должно быть `sameAdvertisedListenerSocket=true`; локальный порт в событиях пробы должен совпадать с портом UDP listener из `P2P_CANDIDATES_COLLECTED`.
+- Убедиться, что для UDP выполнены 10/10 synthetic data ACK и зафиксированы RTT, потери и количество повторных отправок.
+- Сверить логи обеих сторон по одному `sessionId`: ответчик должен запускать пробы по кандидатам инициатора, инициатор — встречные пробы по кандидатам ответчика.
+- Сравнить начальный P2P STUN mapping с последующими keepalive mapping. Изменение адреса/порта должно быть отмечено, а не скрыто.
+- Отчёт должен отдельно показывать STUN временного диагностического сокета и STUN фактического P2P listener socket.
+
+Ни один успешный STUN ответ без подтверждённых двусторонних UDP probes и data ACK не считается прямым P2P-соединением. Relay/TURN не используются.

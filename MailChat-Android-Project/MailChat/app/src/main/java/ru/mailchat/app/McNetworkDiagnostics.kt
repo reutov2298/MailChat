@@ -78,12 +78,12 @@ data class McNetworkSnapshot(
             "Прокси: " + proxy,
             "Интернет: " + internet,
             "TCP/443: " + tcp443,
-            "UDP/STUN: " + udp,
-            "STUN endpoint: " + stunEndpoint,
-            "STUN попытки: " + stunDetails,
+            "Диагностический UDP/STUN (временный сокет, не P2P listener): " + udp,
+            "Диагностический STUN endpoint: " + stunEndpoint,
+            "Диагностический STUN попытки: " + stunDetails,
             "RTT: " + rttMs,
             "NAT: " + nat,
-            "P2P-кандидаты: " + p2pCandidates,
+            "Предварительные адресные признаки (не P2P candidates): " + p2pCandidates,
             "Ограничения: " + restrictions,
             "Примечание: NAT/CGNAT и входящая доступность требуют дополнительных проверок; неизвестные значения не предполагаются."
         ).joinToString("\n")

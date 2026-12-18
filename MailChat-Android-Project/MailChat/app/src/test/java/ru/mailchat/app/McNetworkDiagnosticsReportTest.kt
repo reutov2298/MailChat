@@ -21,8 +21,9 @@ class McNetworkDiagnosticsReportTest {
         assertTrue(report.contains("Сеть: Wi-Fi"))
         assertTrue(report.contains("Локальный IPv4: 192.168.1.20"))
         assertTrue(report.contains("Публичный IPv4: 203.0.113.10"))
-        assertTrue(report.contains("UDP/STUN: Доступен"))
-        assertTrue(report.contains("STUN попытки:"))
+        assertTrue(report.contains("Диагностический UDP/STUN (временный сокет, не P2P listener): Доступен"))
+        assertTrue(report.contains("Диагностический STUN попытки:"))
+        assertTrue(report.contains("Предварительные адресные признаки (не P2P candidates):"))
         assertTrue(report.contains("NAT: Не определён"))
         assertTrue(report.contains("ID отчёта:"))
     }
