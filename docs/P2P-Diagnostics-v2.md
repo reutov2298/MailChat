@@ -242,3 +242,17 @@ The test branch now contains `McP2PFrameCodec`, a versioned JSON envelope for fu
 - Unit tests cover round-trip verification, session mismatch, pinned-key mismatch, and tampering.
 
 **Important boundary:** this is a codec foundation only. It is not yet connected to UDP/TCP listeners, message persistence, ACK/retry queues, Gmail failover, or the UI. The caller must obtain and pin the peer key through the existing MC identity/signalling trust path before accepting a frame. Ed25519 authenticates and integrity-protects the frame; it does not encrypt its payload. No chat content is being sent over P2P by this change.
+
+
+## Direct UDP frame transport hook — implementation step
+
+The existing UDP listener now has an opt-in application-data channel API in `McP2PDiagnostics`:
+
+- `configureDirectDataChannel(...)` requires the caller to supply the active session ID, remote endpoint, local Ed25519 key pair, and peer public key already trusted by the MC signalling/identity layer. UDP cannot establish trust by itself.
+- Binary datagrams are prefixed with `MCF1` and carry the signed version-1 frame envelope. The UDP receive buffer is now sized for bounded data frames (60 KiB); outgoing datagrams above that limit are rejected before socket send.
+- Incoming frames are accepted only from the configured peer endpoint and are checked against the configured session, sender, recipient, chat, and pinned public key.
+- The application callback receives only a cryptographically verified frame. It must persist/deduplicate the message or service event and return `true` only after durable acceptance.
+- A signed `ack` frame is sent only after that callback returns `true`; duplicate frames can therefore be acknowledged again after the application confirms their idempotent handling.
+- `sendDirectDataFrame` sends signed frames over the already-bound UDP socket; `clearDirectDataChannel` disables the channel for the matching session.
+
+**Not yet wired into the app:** no production caller configures this channel, no UI chat send/receive path invokes it, and there is no durable outbound retry queue, ACK timeout/retransmission, Gmail fallback, or automatic P2P recovery. This step therefore does not change actual user-message delivery. It is a transport hook, not a released P2P messenger. The callback's durable acceptance contract must be connected to the common MC repository pipeline before any message ACK is trusted.
