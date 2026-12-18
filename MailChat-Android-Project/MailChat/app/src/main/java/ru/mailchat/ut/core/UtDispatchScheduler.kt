@@ -8,8 +8,10 @@ import ru.mailchat.ut.api.TransferId
  */
 interface UtDispatchScheduler {
     fun enqueue(transferId: TransferId, delayMs: Long, replaceExisting: Boolean = true)
+    fun cancel(transferId: TransferId)
 }
 
 object NoOpUtDispatchScheduler : UtDispatchScheduler {
     override fun enqueue(transferId: TransferId, delayMs: Long, replaceExisting: Boolean) = Unit
+    override fun cancel(transferId: TransferId) = Unit
 }
