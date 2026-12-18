@@ -467,7 +467,7 @@ Runtime core реализован и CI-проверен. Application compositio
 - Только после durable Inbox commit MC-owned `GmailMessageLifecycle` добавляет MC label, сохраняет существующую spam classification, отмечает History IDs обработанными и удаляет их из pending/deferred очередей. При отправке собственные Gmail IDs помечаются как self-sent.
 - IpP2pAdapter оборачивает существующие authenticated direct sessions. Он не добавляет relay. Все активные session IDs доступны для discovery; per-session sequence/ACK/keepalive/monitor lifecycle не смешиваются.
 - P2P link ACK означает только принятие кадра транспортным handler. `PEER_UT_RECEIVED` передаётся отдельным UT receipt только после durable Inbox commit.
-- Максимумы v1: Gmail frame 1 MiB / transfer 8 MiB; P2P frame 32 KiB / transfer 8 MiB.
+- Максимумы v1: Gmail frame 1 MiB / transfer 8 MiB; P2P frame 24 KiB / transfer 8 MiB.
 
 ### Runtime opt-in
 
