@@ -122,3 +122,23 @@
 - `sendReceipt` пока только контракт: конкретные Gmail/P2P wire ACK реализуются вместе с адаптерами в разделе 4.
 - Outbound coordinator пока отправляет один кадр; сквозная fragment dispatch должна быть отдельно подключена и покрыта тестами до реальных крупных payload.
 - Sender authentication остаётся injected boundary: конкретная привязка к P2P/Gmail identity будет реализована адаптером, а не фиктивным permissive default.
+
+
+## 6. Журнал реализации — runtime increment 2
+
+**Текущая точка: раздел 3 — UT Runtime, исправление event collection; CI ожидается.**
+
+Аудит runtime increment 1 выявил архитектурную проблему: UtRuntime и TransferCoordinator независимо подписывались на adapter.observeEvents(). Контракт адаптера возвращает Flow, но не гарантирует, что он hot/shared. Для cold flow два подписчика могли запустить два отдельных источника событий, привести к двойному приёму или к пропуску/разделению событий между inbound и receipt обработкой.
+
+Исправление:
+- TransferCoordinator.start(scope, collectAdapterEvents = true) сохраняет обратную совместимость для самостоятельного использования.
+- При запуске внутри UtRuntime coordinator event collector отключён.
+- UtRuntime становится единственным подписчиком каждого adapter event stream и маршрутизирует IncomingFrame в inbound processor, ReceiptObserved в TransferCoordinator.handleReceipt, а diagnostic/availability events — в runtime diagnostics.
+- Один экземпляр события обрабатывается единым lifecycle-owned collector.
+
+Проверка:
+- До этого исправления runtime increment 1 на commit dceee6d552808950f3f940c7fb8721d2dee63cba прошёл CI push run 1037: unit tests, assembleDebug и APK identity/signature checks — success; release/publish steps skipped.
+- Исправление event collection отправлено отдельными коммитами в ту же feature-ветку; CI для нового HEAD должен подтвердить компиляцию и регрессию.
+- Новые изменения не трогают main, production version/update metadata и release assets.
+
+Остаток раздела 3: проверить этот фикс CI; затем добавить единый WorkManager dispatch/recovery scheduling и application-level runtime factory, покрыть lifecycle/restart tests. Outbound fragmentation ещё не подключена к coordinator; wire receipts зависят от конкретных адаптеров раздела 4.
