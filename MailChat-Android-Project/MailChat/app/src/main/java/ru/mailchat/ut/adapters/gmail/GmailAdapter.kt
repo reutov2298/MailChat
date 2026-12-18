@@ -1,8 +1,10 @@
 package ru.mailchat.ut.adapters.gmail
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.withTimeoutOrNull
 import ru.mailchat.ut.api.AdapterAcknowledgementLevel
 import ru.mailchat.ut.api.AdapterAvailability
 import ru.mailchat.ut.api.AdapterContext
@@ -55,6 +57,7 @@ class GmailAdapter(
 
     private val events = MutableSharedFlow<AdapterEvent>(replay = 64, extraBufferCapacity = 128)
     private val pendingMessageIds = ConcurrentHashMap<String, MutableSet<String>>()
+    private val persistenceWaiters = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
 
     init {
         require(localNodeId.isNotBlank() && localNodeId.length <= 256)
@@ -119,38 +122,47 @@ class GmailAdapter(
         val token = try {
             tokenProvider.accessToken()
         } catch (cancelled: CancellationException) {
+            persistenceWaiters.remove(frameId)?.complete(false)
             throw cancelled
         } catch (error: Exception) {
             events.emit(AdapterEvent.Diagnostic("gmail_receipt_auth_failed", mapOf("error" to error.javaClass.simpleName)))
+            persistenceWaiters.remove(frameId)?.complete(false)
             return false
         }
 
-        var sent = false
-        try {
+        // UtRuntime calls this method only after the complete frame is durable in
+        // Inbox. Finalize every matching Gmail History ID before advancing the
+        // sender's receipt, but do not let a mailbox-label failure erase the
+        // durable UT copy or suppress a valid peer receipt.
+        val pendingIds = pendingMessageIds[frameId]
+        val messageIds = pendingIds?.toList().orEmpty()
+        var finalized = true
+        if (messageIds.isNotEmpty()) {
+            try {
+                messageLifecycle.onPersisted(token, messageIds)
+                messageIds.forEach { pendingIds?.remove(it) }
+                if (pendingIds?.isEmpty() == true) pendingMessageIds.remove(frameId, pendingIds)
+            } catch (cancelled: CancellationException) {
+                persistenceWaiters.remove(frameId)?.complete(false)
+                throw cancelled
+            } catch (error: Exception) {
+                finalized = false
+                events.emit(AdapterEvent.Diagnostic("gmail_message_finalize_failed", mapOf("error" to error.javaClass.simpleName)))
+            }
+        }
+        persistenceWaiters.remove(frameId)?.complete(finalized)
+
+        return try {
             val id = gateway.sendReceipt(
                 token, endpoint.opaqueAddress, localNodeId, endpoint.endpointId, frameId, level
             )
-            sent = id.isNotBlank()
+            id.isNotBlank()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             events.emit(AdapterEvent.Diagnostic("gmail_receipt_send_failed", mapOf("error" to error.javaClass.simpleName)))
+            false
         }
-
-        // This callback runs after UtRuntime has persisted the complete frame.
-        // The MC-owned callback labels/marks the corresponding Gmail History IDs.
-        val messageIds = pendingMessageIds[frameId]?.toList().orEmpty()
-        if (messageIds.isNotEmpty()) {
-            try {
-                messageLifecycle.onPersisted(token, messageIds)
-                pendingMessageIds.remove(frameId)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                events.emit(AdapterEvent.Diagnostic("gmail_message_finalize_failed", mapOf("error" to error.javaClass.simpleName)))
-            }
-        }
-        return sent
     }
 
     /**
@@ -169,8 +181,24 @@ class GmailAdapter(
         ) return false
         pendingMessageIds.computeIfAbsent(frame.frameId) { ConcurrentHashMap.newKeySet() }
             .add(gmailMessageId)
+        persistenceWaiters.computeIfAbsent(frame.frameId) { CompletableDeferred() }
         events.emit(AdapterEvent.IncomingFrame(endpoint, frame))
         return true
+    }
+
+    /**
+     * Waits until UtRuntime has committed the complete transfer and invoked the
+     * post-persist mailbox callback. History must not advance its cursor before
+     * this handoff completes.
+     */
+    suspend fun awaitDurablePersistence(frameId: String, timeoutMs: Long = 45_000L): Boolean {
+        require(frameId.matches(FRAME_ID_PATTERN))
+        val waiter = persistenceWaiters[frameId] ?: return false
+        return try {
+            withTimeoutOrNull(timeoutMs) { waiter.await() } ?: false
+        } finally {
+            if (waiter.isCompleted) persistenceWaiters.remove(frameId, waiter)
+        }
     }
 
     /** Called by the same MC History pipeline after its signed receipt envelope is verified. */
@@ -194,6 +222,8 @@ class GmailAdapter(
 
     override suspend fun shutdown() {
         pendingMessageIds.clear()
+        persistenceWaiters.values.forEach { it.complete(false) }
+        persistenceWaiters.clear()
         tokenProvider.closeIfPossible()
     }
 
@@ -229,6 +259,8 @@ class GmailAdapter(
         const val ADAPTER_ID = "gmail"
         const val MAX_FRAME_BYTES = 1024 * 1024
         const val MAX_TRANSFER_BYTES = 8L * 1024L * 1024L
+        fun expectedMcMessageId(frameId: String): String =
+            java.util.UUID.nameUUIDFromBytes(frameId.toByteArray(Charsets.UTF_8)).toString()
         private val FRAME_ID_PATTERN = Regex("[A-Za-z0-9._:-]{1,256}")
     }
 }
