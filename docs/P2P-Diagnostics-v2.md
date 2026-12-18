@@ -117,3 +117,6 @@ The test frames are isolated from the MC chat database and message protocol. No 
 
 
 CI для build 91 должен подтвердить unit-тесты, сборку APK, package/version identity, постоянную подпись и проверку update manifest в рамках workflow `android-build.yml` для ветки `test/p2p-diagnostics-v2`.
+
+
+Параметры punch-window уточнены после сопоставления журналов build 90: Gmail-доставка сетевого ответа занимала около 53 секунд. Поэтому build 91 держит двусторонние UDP-пробы до 90 секунд и выполняет IPv4/IPv6 параллельно. Счётчик потерянных payload frames относится к логическим пакетам; число повторных datagram отправок записывается отдельным полем `sendAttempts`.
