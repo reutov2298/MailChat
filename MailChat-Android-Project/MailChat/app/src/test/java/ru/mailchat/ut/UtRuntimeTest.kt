@@ -96,7 +96,7 @@ class UtRuntimeTest {
 
     @Test fun runtimeOwnsExactlyOneAdapterEventSubscription() = runBlocking {
         val f = fixture()
-        f.runtime.start(AdapterContext(org.mockito.Mockito.mock(android.content.Context::class.java)))
+        f.runtime.start(AdapterContext(android.content.ContextWrapper(null)))
         try {
             assertEquals(1, f.adapter.observeSubscriptions)
         } finally {
