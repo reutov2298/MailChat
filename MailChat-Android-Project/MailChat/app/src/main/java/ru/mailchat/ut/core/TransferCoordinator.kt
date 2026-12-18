@@ -88,7 +88,8 @@ class TransferCoordinator(
      * Starts adapter receipt observers. Call once from the UT application scope
      * after the static adapter registry has been populated.
      */
-    fun start(scope: CoroutineScope) {
+    fun start(scope: CoroutineScope, collectAdapterEvents: Boolean = true) {
+        if (!collectAdapterEvents) return
         registry.all().forEach { adapter ->
             val adapterId = adapter.descriptor.adapterId
             adapterCollectors.computeIfAbsent(adapterId) {
