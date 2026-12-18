@@ -265,3 +265,19 @@
 - [ ] MC ↔ UtClient integration и прикладное шифрование — раздел 5.
 
 Кодовый SHA: 81c337b0fd7365f3020cf3588becd2794a267b09. Следующий этап — раздел 5.
+
+
+## Закрытие раздела 4 — Gmail и direct P2P adapters
+
+**Статус:** завершён по реализации и CI. Кодовый SHA `81c337b0fd7365f3020cf3588becd2794a267b09`.
+
+- GmailAdapter использует существующий GmailTransport/MC signed envelope и текущий MC History importer. Второй Gmail cursor, label или polling/full-sync worker не создавался.
+- Добавлены UT message types `ut_frame` и `ut_receipt`, stable receipt identifiers/timestamps, transfer-level fragment handoff и durable deferred queue для отключённого runtime/untrusted peers.
+- Gmail History IDs финализируются MC-owned callback только после durable UT Inbox commit. Spam classification сохраняется.
+- IpP2pAdapter использует существующие authenticated direct sessions; relay не добавлялся. Discovery видит все активные session IDs.
+- P2P direct channels, sequence/ACK/keepalive и monitor jobs изолированы по session ID; закрытие одного peer не закрывает остальные.
+- Runtime default-off; есть kill switch с отменой WorkManager dispatch/recovery и сохранением durable Outbox.
+- CI: push run `50381419552` и PR run `50381431660` — success; unit tests, signed APK build и signature verification пройдены. Release/update manifest/publish шаги skipped.
+- Ограничения: live Gmail и двухустройственные P2P tests ещё не выполнены; partial fragment reassembly in-memory; MC application-message integration ещё не выполнена.
+
+**Следующий этап:** раздел 5 из 7 — интеграция MC ↔ UT. Сначала подключить потребление durable `incomingTransfers()` с отметкой `markIncomingDelivered` только после успешной MC persistence; затем перевести новый outbound путь на `UtClient`, не удаляя старые Gmail/P2P пути до сравнения и интеграционных тестов.
