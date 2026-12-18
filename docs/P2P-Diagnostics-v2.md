@@ -396,3 +396,41 @@ Unit-тесты проверяют отсутствие открытого те�
 - Stability observation is reduced from five minutes to 20 seconds. UDP peer probes run at a 1-second cadence with a 900 ms response timeout. The loop compensates for probe duration so successful samples remain close to one second apart.
 - Added explicit diagnostics for P2P message-send start, blocked sends, ACK receipt, monitor completion and TCP-only path selection.
 - Handshake signalling remains on Gmail; message contents are not relayed. No TURN/relay transport was added.
+
+
+## MC 1.1.69 / build 102 — P2P с постоянными Ed25519 identity keys
+
+### Архитектурное решение
+
+P2P больше не создаёт временные X25519-ключи и не выводит общий секрет сессии. Для аутентификации используются только уже существующие постоянные Ed25519-ключи MC:
+
+- Offer и response handshake v2 содержат sessionId, nonce, адреса участников, время создания и открытый identity key отправителя.
+- Каждый offer/response подписывается существующим закрытым Ed25519-ключом.
+- Получатель сверяет открытый ключ отправителя с ранее закреплённым ключом из существующего обмена MC, проверяет подпись, срок действия, nonce и связь response с offer transcript.
+- Повторное использование offer по-прежнему блокируется постоянным claim в McP2PSessionStore.
+- Никакие ключи, полученные только из UDP-пакета, не принимаются как доверенные.
+
+### Формат передачи данных
+
+- Payload сообщения, ACK и управляющих data-channel пакетов передаётся открытым текстом.
+- Каждый UDP frame включает routing/session/message metadata и подписывается постоянным Ed25519-ключом отправителя.
+- Получатель проверяет подпись по закреплённому ключу, sessionId, sender, recipient и chatId.
+- Сообщение сохраняется в локальном репозитории до отправки ACK. Повторные пакеты с тем же messageId дедуплицируются общим pipeline сохранения.
+- ACK тоже подписывается Ed25519; отправитель засчитывает доставку только после получения корректного ACK для ожидающего messageId.
+
+### Границы безопасности
+
+Ed25519 здесь обеспечивает аутентичность отправителя и целостность подписанного содержимого, но не шифрование. Текст P2P-сообщения виден узлам и наблюдателям на сетевом пути. Это сознательно соответствует текущему уровню конфиденциальности MC-передачи через Gmail, но не является end-to-end encryption.
+
+### Проверка build 102
+
+1. Установить build 102 на обоих устройствах.
+2. Установить P2P-соединение и проверить P2P_HANDSHAKE_SUCCEEDED на обеих сторонах.
+3. Отправить текст в каждом направлении.
+4. На принимающей стороне проверить P2P_DATA_FRAME_RECEIVED, затем P2P_CHAT_MESSAGE_PERSISTED, затем P2P_DATA_ACK_SENT.
+5. На отправляющей стороне проверить P2P_DATA_ACK_RECEIVED и P2P_DATA_FRAME_ACKED.
+6. Убедиться, что в логах нет генерации ephemeral X25519/session key и нет событий шифрования/дешифрования P2P payload.
+7. Проверить повторную отправку/повтор пакета: одно сообщение должно сохраняться один раз, ACK должен подтверждать уже сохранённое сообщение.
+8. Проверить, что при активной P2P-сессии отказ прямой передачи не вызывает незаметный Gmail fallback.
+
+Пока реальный обмен и ACK не подтверждены на двух устройствах, production P2P-доставка считается непроверенной.
