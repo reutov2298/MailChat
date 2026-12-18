@@ -16,6 +16,13 @@ enum class TransportFamily {
     OPTICAL_VLC
 }
 
+enum class AdapterAcknowledgementLevel {
+    NONE,
+    ADAPTER_ACCEPTED,
+    SERVICE_ACCEPTED,
+    PEER_UT_RECEIVED
+}
+
 data class TransportCapabilities(
     val canSend: Boolean,
     val canReceive: Boolean,
@@ -26,7 +33,7 @@ data class TransportCapabilities(
     val maxFrameBytes: Int,
     val maxTransferBytes: Long? = null,
     val requiredPermissions: List<String> = emptyList(),
-    val acknowledgementLevel: AcknowledgementLevel = AcknowledgementLevel.ADAPTER_ACCEPTED
+    val acknowledgementLevel: AdapterAcknowledgementLevel = AdapterAcknowledgementLevel.ADAPTER_ACCEPTED
 )
 
 data class AdapterDescriptor(
