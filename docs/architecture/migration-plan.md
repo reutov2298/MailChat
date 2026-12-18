@@ -155,3 +155,23 @@
 - Новый адаптер подключается без изменения кода MC.
 - Нет регрессий в интерфейсе, уведомлениях, синхронизации и обновлении приложения.
 
+
+
+## 15. Фактический прогресс feature/ut-core-v1-foundation
+
+**Реализовано в тестовой ветке, без переключения работающего MC:**
+- Добавлен пакет `ru.mailchat.ut.api` с базовыми моделями, UtClient и контрактом адаптера.
+- Добавлен статический UtAdapterRegistry.
+- Добавлен FileUtOutboxStore schema v2 и DefaultUtClient.
+- Добавлены UtEndpointDirectory, RoutePlanner и TransferCoordinator.
+- Добавлены unit-тесты foundation, маршрутизации, failover, redundant, receipt, retry, ACK timeout, отмены и expiration.
+- Изменения находятся в отдельной feature-ветке и Draft PR; main не изменён.
+
+**Не выполнено:**
+- GmailAdapter и P2P Adapter не созданы.
+- MC не переключён на UtClient.
+- MainActivity/McSyncWorker не изменены.
+- Incoming Inbox, durable dedup и frame fragmentation/reassembly не реализованы.
+- Нет фонового запуска dispatchPending и end-to-end проверки на двух телефонах.
+
+До начала этапа Gmail/P2P adapter wrappers повторно прочитать [контракт адаптера](transport-adapter-contract.md), [проект UT Core](ut-core-design.md), [маршрутизацию и диспетчеризацию](ut-core-routing-and-dispatch.md), а также [руководство по продолжению разработки](../AI-DEVELOPMENT-GUIDE.md).
