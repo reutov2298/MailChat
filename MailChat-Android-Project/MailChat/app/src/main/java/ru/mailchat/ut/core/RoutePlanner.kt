@@ -139,11 +139,13 @@ class RoutePlanner(
                 rejections += rejection(adapterId, TransportErrorCode.UNSUPPORTED, "Adapter cannot send")
                 continue
             }
-            if (transfer.payload.size > capabilities.maxFrameBytes) {
+            // Large transfers are fragmented by TransferCoordinator. Reject only
+            // adapters whose frame limit cannot hold the conservative UT envelope.
+            if (capabilities.maxFrameBytes <= 512) {
                 rejections += rejection(
                     adapterId,
                     TransportErrorCode.TOO_LARGE,
-                    "Payload exceeds adapter frame limit; UT fragmentation is not enabled in this increment"
+                    "Adapter frame limit is too small for the UT frame envelope"
                 )
                 continue
             }
