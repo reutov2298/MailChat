@@ -1,0 +1,447 @@
+package ru.mailchat.ut
+
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import ru.mailchat.ut.api.AdapterAcknowledgementLevel
+import ru.mailchat.ut.api.AdapterAvailability
+import ru.mailchat.ut.api.AdapterContext
+import ru.mailchat.ut.api.AdapterDescriptor
+import ru.mailchat.ut.api.AdapterEndpoint
+import ru.mailchat.ut.api.AdapterEvent
+import ru.mailchat.ut.api.AdapterSendResult
+import ru.mailchat.ut.api.AdapterStatus
+import ru.mailchat.ut.api.DeliveryPolicy
+import ru.mailchat.ut.api.DiscoveryRequest
+import ru.mailchat.ut.api.DiscoveryResult
+import ru.mailchat.ut.api.OutboundTransfer
+import ru.mailchat.ut.api.StoredTransfer
+import ru.mailchat.ut.api.TransferId
+import ru.mailchat.ut.api.TransferState
+import ru.mailchat.ut.api.TransportCapabilities
+import ru.mailchat.ut.api.TransportError
+import ru.mailchat.ut.api.TransportErrorCode
+import ru.mailchat.ut.api.TransportFamily
+import ru.mailchat.ut.api.UtFrame
+import ru.mailchat.ut.api.UtTransportAdapter
+import ru.mailchat.ut.core.DispatchOutcome
+import ru.mailchat.ut.core.FileUtOutboxStore
+import ru.mailchat.ut.core.InMemoryUtEndpointDirectory
+import ru.mailchat.ut.core.RoutePlanner
+import ru.mailchat.ut.core.TransferCoordinator
+import ru.mailchat.ut.core.UtAdapterRegistry
+import ru.mailchat.ut.core.UtRouteMetrics
+import ru.mailchat.ut.core.UtRouteMetricsProvider
+
+class UtRoutingAndDispatchTest {
+
+    @get:Rule
+    val temporaryFolder = TemporaryFolder()
+
+    private val now = 1_800_000_000_000L
+
+    private fun request(
+        id: String = "route-transfer-01",
+        policy: DeliveryPolicy = DeliveryPolicy.AUTO,
+        preferredAdapterId: String? = null,
+        expiresAtMs: Long = now + 60_000L,
+        payload: ByteArray = byteArrayOf(1, 2, 3)
+    ) = OutboundTransfer(
+        transferId = TransferId(id),
+        recipientNodeId = "node-recipient-01",
+        payload = payload,
+        createdAtMs = now - 1_000L,
+        expiresAtMs = expiresAtMs,
+        policy = policy,
+        preferredAdapterId = preferredAdapterId
+    )
+
+    private fun adapter(
+        id: String,
+        maxFrameBytes: Int = 1024,
+        availability: AdapterAvailability = AdapterAvailability.AVAILABLE,
+        sendHandler: suspend (AdapterEndpoint, UtFrame) -> AdapterSendResult =
+            { _, _ -> AdapterSendResult.Accepted() },
+        discovery: DiscoveryResult = DiscoveryResult.NoEndpoints
+    ) = FakeAdapter(
+        descriptor = AdapterDescriptor(
+            adapterId = id,
+            adapterVersion = 1,
+            family = TransportFamily.IP_P2P,
+            capabilities = TransportCapabilities(
+                canSend = true,
+                canReceive = true,
+                supportsDiscovery = true,
+                supportsPersistentSession = true,
+                requiresInternet = false,
+                requiresAccount = false,
+                maxFrameBytes = maxFrameBytes,
+                acknowledgementLevel = AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+            )
+        ),
+        status = AdapterStatus(availability, now),
+        sendHandler = sendHandler,
+        discovery = discovery
+    )
+
+    private fun endpoint(adapterId: String, endpointId: String = "peer") =
+        AdapterEndpoint(adapterId, endpointId, "opaque:$adapterId:$endpointId")
+
+    private class FakeAdapter(
+        override val descriptor: AdapterDescriptor,
+        var status: AdapterStatus,
+        private val sendHandler: suspend (AdapterEndpoint, UtFrame) -> AdapterSendResult,
+        private val discovery: DiscoveryResult = DiscoveryResult.NoEndpoints
+    ) : UtTransportAdapter {
+        val sentFrames = mutableListOf<UtFrame>()
+        val sentEndpoints = mutableListOf<AdapterEndpoint>()
+        val events = MutableSharedFlow<AdapterEvent>(extraBufferCapacity = 16)
+        var cancelCalls = 0
+
+        override suspend fun initialize(context: AdapterContext) = Unit
+        override suspend fun getStatus(): AdapterStatus = status
+        override suspend fun discover(request: DiscoveryRequest): DiscoveryResult = discovery
+        override suspend fun startReceiving() = Unit
+        override suspend fun stopReceiving() = Unit
+
+        override suspend fun send(
+            endpoint: AdapterEndpoint,
+            frame: UtFrame
+        ): AdapterSendResult {
+            sentEndpoints += endpoint
+            sentFrames += frame
+            return sendHandler(endpoint, frame)
+        }
+
+        override suspend fun cancel(frameId: String): Boolean {
+            cancelCalls++
+            return true
+        }
+
+        override fun observeEvents(): Flow<AdapterEvent> = events
+        override suspend fun shutdown() = Unit
+    }
+
+    @Test
+    fun plannerRanksFreshMeasuredRouteAboveUnmeasuredRoute() = runBlocking {
+        val registry = UtAdapterRegistry()
+        val fast = adapter("test.fast")
+        val slow = adapter("test.slow")
+        registry.register(slow)
+        registry.register(fast)
+
+        val endpoints = InMemoryUtEndpointDirectory { now }
+        endpoints.put("node-recipient-01", endpoint("test.fast"))
+        endpoints.put("node-recipient-01", endpoint("test.slow"))
+
+        val metrics = mapOf(
+            "test.fast" to UtRouteMetrics(
+                successRate = 0.99,
+                medianLatencyMs = 120,
+                throughputBytesPerSecond = 500_000,
+                measuredAtMs = now
+            ),
+            "test.slow" to UtRouteMetrics(
+                successRate = 0.60,
+                medianLatencyMs = 3_000,
+                throughputBytesPerSecond = 50_000,
+                measuredAtMs = now
+            )
+        )
+        val planner = RoutePlanner(
+            registry,
+            endpoints,
+            UtRouteMetricsProvider { adapterId, _ -> metrics[adapterId] },
+            nowMs = { now }
+        )
+
+        val plan = planner.plan(request())
+        assertEquals(2, plan.candidates.size)
+        assertEquals("test.fast", plan.candidates.first().adapter.descriptor.adapterId)
+        assertTrue(plan.candidates.first().score!! > plan.candidates.last().score!!)
+    }
+
+    @Test
+    fun plannerExcludesUnavailableAndOversizedAdapters() = runBlocking {
+        val registry = UtAdapterRegistry()
+        registry.register(adapter("test.offline", availability = AdapterAvailability.UNAVAILABLE))
+        registry.register(adapter("test.small", maxFrameBytes = 2))
+        registry.register(adapter("test.good"))
+
+        val endpoints = InMemoryUtEndpointDirectory { now }
+        endpoints.put("node-recipient-01", endpoint("test.offline"))
+        endpoints.put("node-recipient-01", endpoint("test.small"))
+        endpoints.put("node-recipient-01", endpoint("test.good"))
+
+        val plan = RoutePlanner(registry, endpoints, nowMs = { now }).plan(request())
+        assertEquals(listOf("test.good"), plan.candidates.map { it.adapter.descriptor.adapterId })
+        assertTrue(plan.rejections.any { it.error.code == TransportErrorCode.TOO_LARGE })
+        assertTrue(plan.rejections.any { it.error.code == TransportErrorCode.TARGET_UNREACHABLE })
+    }
+
+    @Test
+    fun plannerUsesDiscoveryWhenNoCachedEndpointExists() = runBlocking {
+        val registry = UtAdapterRegistry()
+        val discovered = adapter(
+            "test.discover",
+            discovery = DiscoveryResult.Found(listOf(endpoint("test.discover", "fresh-peer")))
+        )
+        registry.register(discovered)
+
+        val planner = RoutePlanner(
+            registry,
+            InMemoryUtEndpointDirectory { now },
+            nowMs = { now }
+        )
+        val plan = planner.plan(request())
+
+        assertEquals(1, plan.candidates.size)
+        assertEquals("fresh-peer", plan.candidates.single().endpoint.endpointId)
+    }
+
+    @Test
+    fun singlePolicyNeverSelectsAnotherAdapter() = runBlocking {
+        val registry = UtAdapterRegistry()
+        registry.register(adapter("test.a"))
+        registry.register(adapter("test.b"))
+        val endpoints = InMemoryUtEndpointDirectory { now }
+        endpoints.put("node-recipient-01", endpoint("test.a"))
+        endpoints.put("node-recipient-01", endpoint("test.b"))
+
+        val plan = RoutePlanner(registry, endpoints, nowMs = { now })
+            .plan(request(policy = DeliveryPolicy.SINGLE, preferredAdapterId = "test.b"))
+
+        assertEquals(listOf("test.b"), plan.candidates.map { it.adapter.descriptor.adapterId })
+    }
+
+    @Test
+    fun failoverTriesNextAdapterAndCompletesOnlyAfterPeerReceipt() = runBlocking {
+        val store = FileUtOutboxStore(temporaryFolder.newFolder("failover-outbox"))
+        val registry = UtAdapterRegistry()
+        val first = adapter("test.a", sendHandler = { _, _ ->
+            AdapterSendResult.Rejected(
+                TransportError(TransportErrorCode.TEMPORARY, "simulated first-path failure")
+            )
+        })
+        val second = adapter("test.b")
+        registry.register(first)
+        registry.register(second)
+
+        val endpoints = InMemoryUtEndpointDirectory { now }
+        endpoints.put("node-recipient-01", endpoint("test.a"))
+        endpoints.put("node-recipient-01", endpoint("test.b"))
+        val planner = RoutePlanner(registry, endpoints, nowMs = { now })
+        val coordinator = TransferCoordinator(
+            store,
+            registry,
+            planner,
+            localNodeId = "node-local-01",
+            nowMs = { now }
+        )
+        val outbound = request(policy = DeliveryPolicy.FAILOVER)
+        store.enqueue(StoredTransfer(request = outbound, updatedAtMs = now))
+
+        val outcome = coordinator.dispatch(outbound.transferId)
+        assertTrue(outcome is DispatchOutcome.WaitingForAcknowledgement)
+        assertEquals(1, first.sentFrames.size)
+        assertEquals(1, second.sentFrames.size)
+
+        val waiting = store.get(outbound.transferId)!!
+        assertEquals(TransferState.WAITING_FOR_ACK, waiting.state)
+        assertEquals(2, waiting.attemptCount)
+        assertEquals(listOf("test.b"), waiting.acceptedAdapterIds)
+        assertEquals("node-local-01", second.sentFrames.single().senderNodeId)
+        assertEquals(outbound.payload.toList(), second.sentFrames.single().payload.toList())
+
+        assertFalse(
+            coordinator.handleReceipt(
+                "test.a",
+                outbound.transferId.value + "-0000",
+                AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+            )
+        )
+        assertTrue(
+            coordinator.handleReceipt(
+                "test.b",
+                outbound.transferId.value + "-0000",
+                AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+            )
+        )
+        assertEquals(TransferState.COMPLETED, store.get(outbound.transferId)!!.state)
+        assertFalse(
+            coordinator.handleReceipt(
+                "test.b",
+                outbound.transferId.value + "-0000",
+                AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+            )
+        )
+    }
+
+    @Test
+    fun retryableFailurePersistsRetryTimeAndDoesNotDispatchEarly() = runBlocking {
+        val store = FileUtOutboxStore(temporaryFolder.newFolder("retry-outbox"))
+        val registry = UtAdapterRegistry()
+        val failing = adapter("test.retry", sendHandler = { _, _ ->
+            AdapterSendResult.Rejected(
+                TransportError(
+                    TransportErrorCode.RATE_LIMITED,
+                    "simulated rate limit",
+                    retryAfterMs = 5_000L
+                )
+            )
+        })
+        registry.register(failing)
+
+        val endpoints = InMemoryUtEndpointDirectory { now }
+        endpoints.put("node-recipient-01", endpoint("test.retry"))
+        val planner = RoutePlanner(registry, endpoints, nowMs = { now })
+        val coordinator = TransferCoordinator(
+            store,
+            registry,
+            planner,
+            localNodeId = "node-local-01",
+            nowMs = { now },
+            retryBaseDelayMs = 1_000L,
+            retryMaxDelayMs = 10_000L
+        )
+        val outbound = request()
+        store.enqueue(StoredTransfer(request = outbound, updatedAtMs = now))
+
+        val outcome = coordinator.dispatch(outbound.transferId)
+        assertTrue(outcome is DispatchOutcome.RetryScheduled)
+        val saved = store.get(outbound.transferId)!!
+        assertEquals(TransferState.RETRY_WAIT, saved.state)
+        assertNotNull(saved.nextAttemptAtMs)
+        assertEquals(now + 5_000L, saved.nextAttemptAtMs)
+
+        assertTrue(coordinator.dispatchPending().isEmpty())
+        assertEquals(1, failing.sentFrames.size)
+    }
+
+    @Test
+    fun redundantPolicySendsToAllSuitableAdaptersAndAcceptsReceiptFromEither() = runBlocking {
+        val store = FileUtOutboxStore(temporaryFolder.newFolder("redundant-outbox"))
+        val registry = UtAdapterRegistry()
+        val first = adapter("test.a")
+        val second = adapter("test.b")
+        registry.register(first)
+        registry.register(second)
+        val endpoints = InMemoryUtEndpointDirectory { now }
+        endpoints.put("node-recipient-01", endpoint("test.a"))
+        endpoints.put("node-recipient-01", endpoint("test.b"))
+        val coordinator = TransferCoordinator(
+            store,
+            registry,
+            RoutePlanner(registry, endpoints, nowMs = { now }),
+            localNodeId = "node-local-01",
+            nowMs = { now }
+        )
+        val outbound = request(policy = DeliveryPolicy.REDUNDANT)
+        store.enqueue(StoredTransfer(request = outbound, updatedAtMs = now))
+
+        val outcome = coordinator.dispatch(outbound.transferId)
+        assertTrue(outcome is DispatchOutcome.WaitingForAcknowledgement)
+        assertEquals(1, first.sentFrames.size)
+        assertEquals(1, second.sentFrames.size)
+        assertEquals(setOf("test.a", "test.b"), store.get(outbound.transferId)!!.acceptedAdapterIds.toSet())
+
+        assertTrue(
+            coordinator.handleReceipt(
+                "test.a",
+                outbound.transferId.value + "-0000",
+                AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+            )
+        )
+        assertEquals(TransferState.COMPLETED, store.get(outbound.transferId)!!.state)
+    }
+
+    @Test
+    fun cancellationCallsAcceptedAdapterAndIsDurablyRecorded() = runBlocking {
+        val store = FileUtOutboxStore(temporaryFolder.newFolder("cancel-outbox"))
+        val registry = UtAdapterRegistry()
+        val sending = adapter("test.cancel")
+        registry.register(sending)
+        val endpoints = InMemoryUtEndpointDirectory { now }
+        endpoints.put("node-recipient-01", endpoint("test.cancel"))
+        val coordinator = TransferCoordinator(
+            store,
+            registry,
+            RoutePlanner(registry, endpoints, nowMs = { now }),
+            localNodeId = "node-local-01",
+            nowMs = { now }
+        )
+        val outbound = request()
+        store.enqueue(StoredTransfer(request = outbound, updatedAtMs = now))
+        coordinator.dispatch(outbound.transferId)
+
+        assertTrue(coordinator.cancel(outbound.transferId))
+        assertEquals(1, sending.cancelCalls)
+        assertEquals(TransferState.CANCELLED, store.get(outbound.transferId)!!.state)
+        assertFalse(coordinator.cancel(outbound.transferId))
+    }
+
+    @Test
+    fun expiredTransferNeverReachesAdapter() = runBlocking {
+        val store = FileUtOutboxStore(temporaryFolder.newFolder("expired-outbox"))
+        val registry = UtAdapterRegistry()
+        val sending = adapter("test.expired")
+        registry.register(sending)
+        val endpoints = InMemoryUtEndpointDirectory { now }
+        endpoints.put("node-recipient-01", endpoint("test.expired"))
+        val coordinator = TransferCoordinator(
+            store,
+            registry,
+            RoutePlanner(registry, endpoints, nowMs = { now }),
+            localNodeId = "node-local-01",
+            nowMs = { now }
+        )
+        val outbound = request(expiresAtMs = now - 1L)
+        store.enqueue(StoredTransfer(request = outbound, updatedAtMs = now))
+
+        val result = coordinator.dispatch(outbound.transferId)
+        assertTrue(result is DispatchOutcome.Failed)
+        assertEquals(TransferState.EXPIRED, store.get(outbound.transferId)!!.state)
+        assertTrue(sending.sentFrames.isEmpty())
+    }
+
+    @Test
+    fun adapterEventStreamCanCompleteWaitingTransfer() = runBlocking {
+        val store = FileUtOutboxStore(temporaryFolder.newFolder("event-receipt-outbox"))
+        val registry = UtAdapterRegistry()
+        val sending = adapter("test.events")
+        registry.register(sending)
+        val endpoints = InMemoryUtEndpointDirectory { now }
+        endpoints.put("node-recipient-01", endpoint("test.events"))
+        val coordinator = TransferCoordinator(
+            store,
+            registry,
+            RoutePlanner(registry, endpoints, nowMs = { now }),
+            localNodeId = "node-local-01",
+            nowMs = { now }
+        )
+        val outbound = request()
+        store.enqueue(StoredTransfer(request = outbound, updatedAtMs = now))
+
+        coordinator.start(this)
+        coordinator.dispatch(outbound.transferId)
+        sending.events.emit(
+            AdapterEvent.ReceiptObserved(
+                frameId = outbound.transferId.value + "-0000",
+                level = AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+            )
+        )
+        delay(50L)
+
+        assertEquals(TransferState.COMPLETED, store.get(outbound.transferId)!!.state)
+        coordinator.stop()
+    }
+}
