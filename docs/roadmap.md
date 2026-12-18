@@ -51,16 +51,24 @@
 - [x] UtEndpointDirectory (пока in-memory).
 - [x] RoutePlanner: capability/status/endpoint/discovery filtering и первичное ранжирование по свежим метрикам.
 - [x] TransferCoordinator: AUTO/SINGLE/FAILOVER/REDUNDANT, retry, ACK timeout, cancellation, expiry и peer receipt.
-- [x] Unit-тесты foundation и routing/dispatch.
+- [x] Переключение на ещё не подтверждавший адаптер после ACK timeout; fallback на старый маршрут с тем же frameId, если альтернатив нет.
+- [x] Восстановление DISPATCHING после аварийного завершения с сохранением acceptedAdapterIds.
+- [x] Outbox/client/route discovery/adapter I/O переведены на Dispatchers.IO.
+- [x] Unit-тесты foundation, routing/dispatch, failover после ACK timeout и crash recovery.
 
 ### Следующие незавершённые работы
 - [ ] FrameFragmenter/Reassembler и durable Incoming Inbox.
 - [ ] DeduplicationStore и ACK-after-persist на принимающей стороне.
-- [ ] Сбор и постоянное хранение route metrics и endpoint records.
-- [ ] Вызов TransferCoordinator из единого UT runtime и запуск dispatchPending через lifecycle/WorkManager.
+- [ ] Сбор и постоянное хранение route metrics и endpoint records. Текущий интерфейс метрик — только provider boundary, in-memory EndpointDirectory пока не переживает перезапуск.
+- [ ] Вызов TransferCoordinator из единого UT runtime и запуск dispatchPending через lifecycle/WorkManager; сейчас dispatchPending существует как вызов, но не запланирован Android background runtime.
 - [ ] GmailAdapter wrapper и сохранение текущего Gmail sync owner.
 - [ ] IpP2pAdapter facade и сохранение текущего P2P handshake/socket behavior.
 - [ ] Перевод MC на UtClient, регрессия и тесты двух реальных устройств.
+
+### Проверка
+- Базовый CI run 962 на коммите с исправлением event subscription прошёл `testDebugUnitTest`, `assembleDebug` и APK identity/signature.
+- Более поздние изменения ACK failover, DISPATCHING recovery и Dispatchers.IO требуют нового CI-прогона; до его завершения не помечать их как «проверено CI».
+- Физические устройства в текущем этапе не тестировались.
 
 Подробные алгоритмы и ограничения: [маршрутизация и диспетчеризация UT](architecture/ut-core-routing-and-dispatch.md). Нельзя ставить [x] у этапа миграции, пока реальные Gmail/P2P пути не прошли регрессию через новые адаптеры.
 
