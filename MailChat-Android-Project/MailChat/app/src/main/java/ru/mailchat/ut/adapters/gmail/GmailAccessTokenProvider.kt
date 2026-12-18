@@ -6,6 +6,8 @@ import ru.mailchat.app.McAuth
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+class GmailAuthenticationException(message: String) : Exception(message)
+
 fun interface GmailAccessTokenProvider {
     suspend fun accessToken(forceRefresh: Boolean = false): String
 }
@@ -20,7 +22,7 @@ class McAuthGmailAccessTokenProvider(context: Context) : GmailAccessTokenProvide
                 if (!continuation.isActive) return@callback
                 if (!access.isNullOrBlank()) continuation.resume(access)
                 else continuation.resumeWithException(
-                    IllegalStateException(error ?: "Google account is not connected")
+                    GmailAuthenticationException(error ?: "Google account is not connected")
                 )
             }
         }
