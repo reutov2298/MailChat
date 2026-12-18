@@ -55,12 +55,13 @@ jobs:
           GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
         run: gradle testDebugUnitTest
 
-      - name: Build signed APK
+      - name: Build signed UT integration test APK
         env:
           GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          MC_UT_TEST_BUILD: "true"
         run: gradle assembleDebug
 
       - name: Verify APK identity and signature
@@ -75,8 +76,8 @@ jobs:
           "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --verbose "$APK"
           BADGING="$("$ANDROID_HOME/build-tools/$BUILD_TOOLS/aapt" dump badging "$APK")"
           echo "$BADGING" | grep -q "package: name='ru.mailchat.app'"
-          EXPECTED_VERSION_NAME="$(jq -r .versionName "$GITHUB_WORKSPACE/release-notes/current.json")"
-          EXPECTED_VERSION_CODE="$(jq -r .versionCode "$GITHUB_WORKSPACE/release-notes/current.json")"
+          EXPECTED_VERSION_NAME="1.1.73-ut-test"
+          EXPECTED_VERSION_CODE="107"
           echo "$BADGING" | grep -q "versionName='$EXPECTED_VERSION_NAME'"
           VERSION_CODE="$(echo "$BADGING" | sed -n "s/.*versionCode='\\([0-9][0-9]*\\)'.*/\\1/p" | head -1)"
           test -n "$VERSION_CODE" && test "$VERSION_CODE" -eq "$EXPECTED_VERSION_CODE"
@@ -84,7 +85,15 @@ jobs:
           EXPECTED="$(keytool -list -v -keystore "$RUNNER_TEMP/mc-release.jks" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" | sed -n 's/.*SHA256: //p' | head -1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
           test -n "$EXPECTED" || { echo "Could not read signing certificate from keystore"; exit 1; }
           test "$ACTUAL" = "$EXPECTED" || { echo "Signing certificate mismatch"; exit 1; }
-          echo "APK identity, versionCode=$VERSION_CODE and permanent signing certificate verified."
+          echo "APK identity, test versionName=$EXPECTED_VERSION_NAME, versionCode=$VERSION_CODE and permanent signing certificate verified."
+
+      - name: Upload UT integration test APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MC-UT-integration-test-1.1.73-build107
+          path: MailChat-Android-Project/MailChat/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Restore legacy build 74 asset name for build 73 updater
         if: github.ref == 'refs/heads/fix/mc-upd-03' && github.event_name == 'push'
