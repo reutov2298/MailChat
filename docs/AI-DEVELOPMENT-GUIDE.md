@@ -77,8 +77,13 @@
 - `UtEndpointDirectory`;
 - `RoutePlanner`;
 - `TransferCoordinator`;
-- тесты foundation и routing/dispatch.
+- retry/failover после ACK timeout с сохранением поздних ACK;
+- recovery записей из `DISPATCHING` с сохранением acceptedAdapterIds;
+- файловые операции и adapter I/O на `Dispatchers.IO`;
+- тесты foundation, route selection, ACK timeout, late receipt и crash recovery.
 
-На текущем этапе Gmail/P2P адаптеры ещё не подключены, MC не переключён на UtClient, payload fragmentation и incoming Inbox/dedup не готовы, EndpointDirectory пока in-memory, автоматическое расписание WorkManager не настроено. Текущие пользовательские отправки по-прежнему используют legacy пути.
+Базовый CI run 962 на коммите `14acc8d641458e312ab4af767e0f1053ac2fbd65` прошёл тесты, APK build и проверку постоянной подписи. Более поздние изменения ACK failover / DISPATCHING recovery / IO ещё требуют отдельного нового CI-прогона.
+
+На текущем этапе Gmail/P2P адаптеры ещё не подключены, MC не переключён на UtClient, payload fragmentation и incoming Inbox/dedup не готовы, EndpointDirectory пока in-memory, сборщик route metrics не подключён, автоматическое расписание WorkManager не настроено. Текущие пользовательские отправки по-прежнему используют legacy пути.
 
 Перед следующей работой проверить точный HEAD ветки и актуальные статусы CI/PR: этот раздел является контрольной точкой, а не заменой GitHub-аудита.
