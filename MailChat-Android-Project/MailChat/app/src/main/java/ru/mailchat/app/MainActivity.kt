@@ -1437,6 +1437,7 @@ class MainActivity : ComponentActivity() {
                                     logger.debug("Gmail History: подтверждено удаление письма; Gmail ID=$id")
                                     repo.markProcessed(id)
                                     repo.removePendingHistoryIds(listOf(id))
+                                    repo.removeDeferredUtTransportMessages(listOf(id))
                                 }
                                 repo.addPendingHistoryIds(plan.idsToFetch)
                                 val allPending = repo.pendingHistoryIds()
@@ -1473,7 +1474,10 @@ class MainActivity : ComponentActivity() {
                                     logger.debug("Gmail History: Gmail подтвердил отсутствие письма (HTTP 404); ID=$id")
                                     repo.markProcessed(id)
                                 }
-                                if (disappeared.isNotEmpty()) repo.removePendingHistoryIds(disappeared)
+                                if (disappeared.isNotEmpty()) {
+                                    repo.removePendingHistoryIds(disappeared)
+                                    repo.removeDeferredUtTransportMessages(disappeared)
+                                }
                                 logger.debug("Gmail History: запрошено ID=${pendingIds.size}; получено=${fetchedIds.size}; подтверждённо удалено=${disappeared.size}")
                                 val trashedIds = fetched.filter { it.trashed }.map { it.id }
                                 trashedIds.forEach { id ->
@@ -1481,7 +1485,10 @@ class MainActivity : ComponentActivity() {
                                     repo.markProcessed(id)
                                     repo.markSelfSentImported(id)
                                 }
-                                if (trashedIds.isNotEmpty()) repo.removePendingHistoryIds(trashedIds)
+                                if (trashedIds.isNotEmpty()) {
+                                    repo.removePendingHistoryIds(trashedIds)
+                                    repo.removeDeferredUtTransportMessages(trashedIds)
+                                }
                                 fetched.filterNot { it.trashed }
                             } catch (e: GmailTransport.GmailApiException) {
                                 if (e.statusCode != 404) throw e
@@ -1618,6 +1625,7 @@ class MainActivity : ComponentActivity() {
                         repo.markProcessed(mail.id)
                         repo.markSelfSentImported(mail.id)
                         repo.removePendingHistoryIds(listOf(mail.id))
+                        repo.removeDeferredUtTransportMessages(listOf(mail.id))
                         skipped++
                         continue
                     }
