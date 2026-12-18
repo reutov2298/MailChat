@@ -399,3 +399,20 @@ File Outbox хранит opaque payload в приватном каталоге �
 Тесты runtime increment проверяют, что неполная передача не ACK-ается, полная передача сначала оказывается в Inbox и лишь затем вызывает receipt, неаутентифицированный sender отклоняется, а несовпадающий adapter/endpoint не допускается.
 
 **Ограничения:** WorkManager и уникальное расписание ещё не подключены; runtime factory не встроен в Application; Gmail/P2P адаптеров пока нет; fragment dispatch исходящего coordinator ещё не реализован; двухтелефонных испытаний нет. Не включать runtime в MC пользовательский путь до завершения следующих интеграционных шагов и отдельного feature flag.
+
+
+## 18. Актуальный статус кода UT Runtime — 18.12.2026
+
+Исторические описания выше отражают исходный проект и не всегда соответствуют текущему коду. Фактическая реализация находится в feature/ut-inbound-pipeline-v1:
+
+- UtRuntime связывает submission client, TransferCoordinator, UtAdapterRegistry, Inbox и inbound processor; проверяет sender через injected UtInboundAuthenticator; публикует pending Inbox replay и новые входящие передачи.
+- ACK PEER_UT_RECEIVED запрашивается только после InboundResult.Persisted, то есть после сохранения полной передачи в Inbox. Реальный успех зависит от boolean результата adapter sendReceipt.
+- Runtime принимает ownership над adapter event streams: один collector маршрутизирует incoming frames в inbound processor, peer receipts в coordinator, а diagnostic/availability events в runtime diagnostics. Coordinator collector при этом отключается через start(scope, collectAdapterEvents = false). При самостоятельном использовании coordinator его прежний collector остаётся включён по умолчанию.
+- Runtime increment 1 прошёл CI push run 1037 на commit dceee6d552808950f3f940c7fb8721d2dee63cba. Следующее исправление единого event collector ожидает CI на новом HEAD.
+
+Ограничения:
+- WorkManager/уникальное durable scheduling и application-level runtime factory ещё не подключены.
+- Нет конкретных Gmail/P2P адаптеров и wire receipt реализации.
+- Outbound TransferCoordinator пока отправляет один кадр на transfer; универсальная fragment dispatch ещё не подключена.
+- Межустройственное тестирование не выполнялось; существующие legacy MC transport paths не мигрированы.
+- Не считать раздел 3 завершённым и не включать runtime в пользовательский pipeline MC до закрытия его критериев выхода.
