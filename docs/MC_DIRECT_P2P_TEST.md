@@ -154,3 +154,6 @@ Show both peer reports, each attempted method, timestamps, measured values, and 
 ### Ответ без публичных кандидатов
 
 Если устройство не может подтвердить ни одного публичного endpoint, его корректный подписанный сетевой отчёт всё равно принимается. Инициатор сохраняет удалённый отчёт, завершает проверку с `no_candidates` и не запускает TCP/UDP-пробы по пустому списку. В журнале фиксируется `P2P_PEER_NO_USABLE_CANDIDATES`.
+
+
+Уточнение build 90: `natPortMappingVerified` означает только STUN mapping фактического P2P UDP-сокета. Прямой глобальный IPv4 активного интерфейса отражается отдельным полем `directPublicIpv4Confirmed` и не выдаётся за NAT mapping.

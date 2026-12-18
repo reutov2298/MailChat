@@ -286,7 +286,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                         })
                         .put("stunAttempts", stunJson)
                         .put("stunMappingConsistency", mappingConsistency)
-                        .put("natPortMappingVerified", mapped4 != null || direct4.isNotBlank()))
+                        .put("natPortMappingVerified", mapped4 != null)
+                        .put("directPublicIpv4Confirmed", direct4.isNotBlank()))
                 trace("P2P_STUN_SOCKET_RESULT session=" + sessionId +
                     " interface=" + snapshot.interfaceName +
                     " local4=" + local4 +
