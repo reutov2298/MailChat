@@ -568,7 +568,6 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     }.getOrNull()
 
     private fun closeListeners() {
-        directDataChannel?.sessionKey?.fill(0)
         directDataChannel = null
         dataSequence.set(0L)
         pendingDataAcks.values.forEach { it.completion.complete(false) }
