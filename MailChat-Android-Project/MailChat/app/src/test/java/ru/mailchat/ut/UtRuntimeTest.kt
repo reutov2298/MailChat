@@ -146,8 +146,12 @@ class UtRuntimeTest {
 
     private class RecordingDispatchScheduler : UtDispatchScheduler {
         val scheduled = mutableListOf<Pair<TransferId, Long>>()
+        val cancelled = mutableListOf<TransferId>()
         override fun enqueue(transferId: TransferId, delayMs: Long, replaceExisting: Boolean) {
             scheduled += transferId to delayMs
+        }
+        override fun cancel(transferId: TransferId) {
+            cancelled += transferId
         }
     }
 
@@ -188,6 +192,23 @@ class UtRuntimeTest {
         } finally {
             f.runtime.stop()
         }
+    }
+
+
+    @Test fun userCancellationRemovesScheduledDispatchWork() = runBlocking {
+        val scheduler = RecordingDispatchScheduler()
+        val f = fixture(dispatchScheduler = scheduler)
+        val transfer = OutboundTransfer(
+            transferId = TransferId("runtime-cancel-01"),
+            recipientNodeId = "node-peer-0001",
+            payload = byteArrayOf(7, 8, 9),
+            createdAtMs = now,
+            expiresAtMs = now + 60_000L
+        )
+        f.runtime.submit(transfer)
+
+        assertTrue(f.runtime.cancel(transfer.transferId))
+        assertEquals(listOf(transfer.transferId), scheduler.cancelled)
     }
 
 }
