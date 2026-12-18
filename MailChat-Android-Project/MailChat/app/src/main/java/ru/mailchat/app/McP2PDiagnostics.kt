@@ -340,6 +340,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             pendingDataAcks.remove(id, pending)
         }
         trace("P2P_DATA_CHANNEL_CLOSED session=$sessionId")
+        if (directDataChannels.isEmpty()) closeListeners()
         return true
     }
 
