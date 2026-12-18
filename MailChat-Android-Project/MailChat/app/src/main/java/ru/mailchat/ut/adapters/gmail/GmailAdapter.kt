@@ -141,7 +141,7 @@ class GmailAdapter(
         throw cancelled
     } catch (error: Exception) {
         AdapterStatus(
-            if (error is GmailTransport.GmailApiException && error.statusCode in setOf(401, 403))
+            if (mapError(error).code == TransportErrorCode.AUTH_REQUIRED)
                 AdapterAvailability.AUTH_REQUIRED else AdapterAvailability.DEGRADED,
             System.currentTimeMillis(),
             mapError(error)
@@ -371,11 +371,9 @@ class GmailAdapter(
             error.statusCode == 404 -> TransportError(TransportErrorCode.TARGET_UNREACHABLE, "Gmail message or endpoint not found")
             else -> TransportError(TransportErrorCode.INTERNAL, "Gmail API request failed")
         }
+        is GmailAuthenticationException ->
+            TransportError(TransportErrorCode.AUTH_REQUIRED, "Google account authorization required")
         is IOException -> TransportError(TransportErrorCode.TEMPORARY, "Gmail network request failed")
-        is IllegalStateException -> if (error.message?.contains("account", true) == true ||
-            error.message?.contains("authorization", true) == true
-        ) TransportError(TransportErrorCode.AUTH_REQUIRED, "Google account authorization required")
-        else TransportError(TransportErrorCode.INTERNAL, "Gmail adapter operation failed")
         else -> TransportError(TransportErrorCode.INTERNAL, "Gmail adapter operation failed")
     }
 
