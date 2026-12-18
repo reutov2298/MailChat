@@ -167,8 +167,10 @@ class TransferCoordinator(
                 return@withLock DispatchOutcome.Failed(transferId, error)
             }
 
+            val previouslyAcceptedAdapterIds =
+                if (record.state == TransferState.WAITING_FOR_ACK) record.acceptedAdapterIds else emptyList()
             record = persistState(record, TransferState.DISPATCHING, now, "Planning transport route")
-                .copy(nextAttemptAtMs = null, acceptedAdapterIds = emptyList())
+                .copy(nextAttemptAtMs = null, acceptedAdapterIds = previouslyAcceptedAdapterIds)
                 .also { check(outbox.update(it)) { "UT Outbox transfer disappeared during dispatch" } }
 
             val routePlan = try {
@@ -200,7 +202,9 @@ class TransferCoordinator(
             }
 
             var latestError: TransportError? = null
-            val acceptedAdapterIds = linkedSetOf<String>()
+            val acceptedAdapterIds = linkedSetOf<String>().apply {
+                addAll(previouslyAcceptedAdapterIds)
+            }
 
             for (candidate in candidates) {
                 if (record.request.expiresAtMs <= nowMs()) {
@@ -359,6 +363,36 @@ class TransferCoordinator(
         error: TransportError
     ): DispatchOutcome {
         val transferId = record.request.transferId
+        if (record.acceptedAdapterIds.isNotEmpty()) {
+            val retryAt = minOf(record.request.expiresAtMs, nowMs() + acknowledgementTimeoutMs)
+            if (retryAt <= nowMs()) {
+                val expired = record.copy(
+                    state = TransferState.EXPIRED,
+                    updatedAtMs = nowMs(),
+                    nextAttemptAtMs = null,
+                    lastError = error
+                )
+                outbox.update(expired)
+                emitState(expired, "Transfer expired while waiting for a delayed peer receipt")
+                return DispatchOutcome.Failed(
+                    transferId,
+                    TransportError(TransportErrorCode.EXPIRED, "Transfer expired while waiting for peer receipt")
+                )
+            }
+            val waiting = record.copy(
+                state = TransferState.WAITING_FOR_ACK,
+                updatedAtMs = nowMs(),
+                nextAttemptAtMs = retryAt,
+                lastError = error
+            )
+            outbox.update(waiting)
+            emitState(waiting, "A previously accepted path may still deliver; waiting for its peer receipt")
+            return DispatchOutcome.WaitingForAcknowledgement(
+                transferId,
+                waiting.acceptedAdapterIds
+            )
+        }
+
         if (!isRetryable(error.code) || record.attemptCount >= maxAttempts) {
             val failed = record.copy(
                 state = TransferState.FAILED,
