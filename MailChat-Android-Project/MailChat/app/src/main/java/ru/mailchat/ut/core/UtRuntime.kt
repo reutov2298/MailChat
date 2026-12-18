@@ -107,9 +107,9 @@ class UtRuntime(
                                             UtRuntimeDiagnostic("adapter_availability_changed", adapterId)
                                         )
                                     is AdapterEvent.Diagnostic ->
-                                        runtimeDiagnostics.emit(
-                                            UtRuntimeDiagnostic(event.code, adapterId, detail = event.attributes.toString())
-                                        )
+                                        // Do not copy arbitrary adapter attributes into runtime diagnostics:
+                                        // providers may accidentally include addresses or credentials.
+                                        runtimeDiagnostics.emit(UtRuntimeDiagnostic(event.code, adapterId))
                                 }
                             }
                             runtimeDiagnostics.emit(UtRuntimeDiagnostic("adapter_event_stream_completed", adapterId))
