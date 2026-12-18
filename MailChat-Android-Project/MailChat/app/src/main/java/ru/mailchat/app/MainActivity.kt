@@ -1670,6 +1670,11 @@ class MainActivity : ComponentActivity() {
                                 val recipientNodeId = receipt.getString("recipientNodeId")
                                 val frameId = receipt.getString("frameId")
                                 val level = AdapterAcknowledgementLevel.valueOf(receipt.getString("level"))
+                                val receiptCreatedAtMs = receipt.getLong("createdAtMs")
+                                require(receiptCreatedAtMs > 0L &&
+                                    parsed.timestamp == receiptCreatedAtMs / 1000L &&
+                                    parsed.sequence == receiptCreatedAtMs
+                                ) { "UT receipt timestamp/sequence mismatch" }
                                 require(level == AdapterAcknowledgementLevel.PEER_UT_RECEIVED) {
                                     "UT receipt имеет неподдерживаемый уровень подтверждения"
                                 }
