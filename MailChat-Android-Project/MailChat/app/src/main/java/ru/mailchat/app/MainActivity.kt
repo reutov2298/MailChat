@@ -1627,7 +1627,9 @@ class MainActivity : ComponentActivity() {
                             continue
                         }
                         if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
-                            throw IllegalStateException("Получен UT envelope, но UT Runtime выключен; Gmail History cursor сохранён для повтора")
+                            logger.error("UT envelope отложен: Runtime выключен; Gmail History ID останется в очереди")
+                            skipped++
+                            continue
                         }
                         val peerEmail = parsed.sender.trim().lowercase(Locale.ROOT)
                         val pinnedPublicKey = identity.trustedPeerPublicKey(peerEmail)
@@ -1638,9 +1640,17 @@ class MainActivity : ComponentActivity() {
                         val peerNodeId = McUtNodeIdentity.fromPublicKey(pinnedPublicKey)
                         val localNodeId = McUtNodeIdentity.local(applicationContext)
                         val activeRuntime = (application as? McApplication)?.ensureUtRuntimeStarted()
-                            ?: throw IllegalStateException("UT Runtime недоступен")
+                        if (activeRuntime == null) {
+                            logger.error("UT envelope отложен: UT Runtime не удалось запустить; Gmail History ID останется в очереди")
+                            skipped++
+                            continue
+                        }
                         val gmailAdapter = activeRuntime.adapter(GmailAdapter.ADAPTER_ID) as? GmailAdapter
-                            ?: throw IllegalStateException("Gmail UT adapter не зарегистрирован")
+                        if (gmailAdapter == null) {
+                            logger.error("UT envelope отложен: Gmail UT adapter не зарегистрирован; Gmail History ID останется в очереди")
+                            skipped++
+                            continue
+                        }
                         val endpoint = AdapterEndpoint(GmailAdapter.ADAPTER_ID, peerNodeId, peerEmail)
 
                         when (parsed.messageType) {
