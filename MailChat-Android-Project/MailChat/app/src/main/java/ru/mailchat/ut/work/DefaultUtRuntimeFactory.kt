@@ -7,7 +7,6 @@ import ru.mailchat.ut.core.FileDeduplicationStore
 import ru.mailchat.ut.core.FileUtInboxStore
 import ru.mailchat.ut.core.FileUtOutboxStore
 import ru.mailchat.ut.core.FrameReassembler
-import ru.mailchat.ut.core.InMemoryUtEndpointDirectory
 import ru.mailchat.ut.core.NoUtRouteMetrics
 import ru.mailchat.ut.core.RoutePlanner
 import ru.mailchat.ut.core.UtAdapterRegistry
@@ -34,7 +33,7 @@ class DefaultUtRuntimeFactory(
     private val localNodeId: String,
     private val authenticator: UtInboundAuthenticator,
     private val adapterFactories: List<UtTransportAdapterFactory>,
-    private val endpointDirectoryFactory: (Context) -> UtEndpointDirectory = { InMemoryUtEndpointDirectory() },
+    private val endpointDirectoryFactory: (Context) -> UtEndpointDirectory,
     private val metricsProvider: UtRouteMetricsProvider = NoUtRouteMetrics
 ) : UtRuntimeFactory {
     init {
