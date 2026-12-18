@@ -38,13 +38,18 @@ object McUtRuntimeComposition {
         val app = context.applicationContext
         val localNodeId = McUtNodeIdentity.local(app)
         val authenticator = McUtInboundAuthenticator(app)
+        val gmailTransport = GmailTransport()
+        val gmailSigner = McGmailUtEnvelopeSigner(app)
+        val gmailLifecycle = McGmailUtMessageLifecycle(app, gmailTransport)
         val logger = McLogger(app)
         val factories = listOf(
             UtTransportAdapterFactory { appContext ->
                 GmailAdapter(
                     localNodeId = localNodeId,
                     tokenProvider = McAuthGmailAccessTokenProvider(appContext),
-                    peerIdentityResolver = authenticator
+                    gateway = ru.mailchat.ut.adapters.gmail.GmailTransportUtGateway(gmailTransport, gmailSigner),
+                    peerIdentityResolver = authenticator,
+                    messageLifecycle = gmailLifecycle
                 )
             },
             UtTransportAdapterFactory { _ ->
