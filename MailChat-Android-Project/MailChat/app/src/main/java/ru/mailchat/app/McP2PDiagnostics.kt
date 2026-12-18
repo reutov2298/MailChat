@@ -280,7 +280,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 val messageId = "hb-" + UUID.randomUUID().toString()
                 val acknowledged = runCatching { sendDirectDataFrame("heartbeat", messageId, payload) }
                     .getOrElse { error ->
-                        trace("P2P_PEER_KEEPALIVE_ERROR session=$sessionId reason=${error.javaClass.simpleName}")
+                        trace("P2P_PEER_KEEPALIVE_ERROR session=$sessionId reason=${error.javaClass.simpleName} detail=${error.message?.take(160) ?: "none"}")
                         false
                     }
                 val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L

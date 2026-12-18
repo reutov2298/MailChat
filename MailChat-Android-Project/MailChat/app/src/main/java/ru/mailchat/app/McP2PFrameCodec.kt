@@ -21,7 +21,7 @@ internal object McP2PFrameCodec {
     const val MAX_FRAME_BYTES = 1_048_576
     const val MAX_PAYLOAD_BYTES = 524_288
 
-    private val allowedKinds = setOf("message", "ack", "event", "disconnect", "handshake_offer", "handshake_response")
+    private val allowedKinds = setOf("message", "ack", "event", "disconnect", "handshake_offer", "handshake_response", "heartbeat")
 
     data class Frame(
         val kind: String,

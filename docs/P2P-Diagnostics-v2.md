@@ -463,3 +463,20 @@ Ed25519 здесь обеспечивает аутентичность отпр�
 3. После простоя отправить сообщение в каждом направлении; ожидать P2P_DATA_FRAME_ACKED, P2P_CHAT_MESSAGE_PERSISTED и отсутствие Gmail fallback для содержимого.
 4. Повторить с выключенным экраном и затем с приложением на переднем плане отдельно; сравнить heartbeat пропуски с учётом ограничений фонового выполнения Android.
 5. Проверить свёрнутый монитор и отсутствие пустого пространства между последней карточкой сообщения и composer.
+
+
+## MC 1.1.73 / build 106 — исправление heartbeat codec
+
+- По свежим логам двух устройств в сессии `d43974d9-15d8-441b-8754-a7f2f2868ccc` обе стороны каждые 10 секунд регистрировали `P2P_PEER_KEEPALIVE_ERROR reason=IllegalArgumentException`; входящих `P2P_PEER_KEEPALIVE_RECEIVED` не было.
+- Причина: `McP2PDiagnostics` отправлял кадр с `kind=heartbeat`, но `McP2PFrameCodec.validateFrame()` отклонял его, поскольку `heartbeat` отсутствовал в `allowedKinds`. Ошибка возникала до вызова `DatagramSocket.send()`; следовательно, build 105 фактически не отправлял heartbeat по UDP.
+- В allowlist добавлен `heartbeat`; добавлен unit-тест подписанного encode/verify round-trip с проверкой sessionId, messageId и payload.
+- Лог ошибки heartbeat дополнен кратким сообщением исключения, чтобы последующие ошибки не сводились к одному имени класса.
+- Build 106 не меняет формат пользовательских сообщений/ACK, существующие Ed25519 identity keys, endpoint pinning или политику отсутствия скрытого Gmail fallback.
+
+### Проверка build 106
+
+1. На обоих устройствах проверить `P2P_DATA_CHANNEL_AUTHENTICATED` и `P2P_PEER_KEEPALIVE_STARTED`.
+2. В течение 3–5 минут ожидать heartbeat каждые 10 секунд: `P2P_DATA_FRAME_SENT kind=heartbeat`, `P2P_PEER_KEEPALIVE_RECEIVED`, `P2P_DATA_ACK_RECEIVED`, `P2P_PEER_KEEPALIVE_ACK` с RTT на обеих сторонах.
+3. Убедиться, что нет `P2P_PEER_KEEPALIVE_ERROR` и счётчик `P2P_PEER_KEEPALIVE_MISSED` не растёт.
+4. После простоя отправить сообщения в обе стороны и проверить сохранение и ACK.
+5. Повторить с экраном выключенным и приложением в фоне; отдельно подтвердить foreground-поведение.

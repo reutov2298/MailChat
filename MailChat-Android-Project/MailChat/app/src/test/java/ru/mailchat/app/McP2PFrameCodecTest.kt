@@ -63,6 +63,23 @@ class McP2PFrameCodecTest {
     }
 
     @Test
+    fun signedHeartbeatFrameRoundTripsOnAuthenticatedChannel() {
+        val original = sample().copy(
+            kind = "heartbeat",
+            messageId = "hb-12345678",
+            payload = """{"sessionId":"session-123456789","sentAtMs":1800000000000}""".toByteArray(Charsets.UTF_8)
+        )
+        val encoded = McP2PFrameCodec.encode(original, pair)
+        val verified = McP2PFrameCodec.verify(
+            encoded, original.sessionId, original.sender, original.recipient, publicKey
+        )
+        assertEquals("heartbeat", verified.frame.kind)
+        assertEquals(original.sessionId, verified.frame.sessionId)
+        assertEquals(original.messageId, verified.frame.messageId)
+        assertArrayEquals(original.payload, verified.frame.payload)
+    }
+
+    @Test
     fun rejectsWrongSession() {
         val frame = sample()
         val encoded = McP2PFrameCodec.encode(frame, pair)
