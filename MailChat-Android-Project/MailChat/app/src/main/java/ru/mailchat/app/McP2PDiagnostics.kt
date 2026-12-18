@@ -202,6 +202,10 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     private val listenerMutex = Mutex()
     private val udpWaiters = ConcurrentHashMap<String, CompletableDeferred<SocketAddress>>()
     private val stunWaiters = ConcurrentHashMap<String, StunWaiter>()
+    private data class PendingDataAck(
+        val sessionId: String,
+        val completion: CompletableDeferred<Boolean>
+    )
     private data class DirectDataChannel(
         val sessionId: String,
         val ownEmail: String,
@@ -214,6 +218,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     )
     @Volatile private var directDataChannel: DirectDataChannel? = null
     private val dataSequence = AtomicLong(0L)
+    private val pendingDataAcks = ConcurrentHashMap<String, PendingDataAck>()
     private val dataFrameMagic = byteArrayOf(0x4d, 0x43, 0x46, 0x31) // MCF1
 
     @Volatile private var candidates: Candidates? = null
@@ -254,35 +259,64 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         val current = directDataChannel ?: return false
         if (current.sessionId != sessionId) return false
         directDataChannel = null
+        pendingDataAcks.entries.filter { it.value.sessionId == sessionId }.forEach { (id, pending) ->
+            pending.completion.complete(false)
+            pendingDataAcks.remove(id, pending)
+        }
         trace("P2P_DATA_CHANNEL_CLOSED session=$sessionId")
         return true
     }
 
     /** Sends one signed frame over the same bound UDP socket used for direct reachability. */
+    /**
+     * Sends one signed application frame and waits for its signed, session-bound ACK.
+     * Retries reuse the stable messageId so the receiver can safely deduplicate them.
+     */
     internal suspend fun sendDirectDataFrame(
         kind: String,
         messageId: String,
         payload: ByteArray
     ): Boolean = withContext(Dispatchers.IO) {
         val channel = directDataChannel ?: return@withContext false
-        val socket = udpSocketFor(channel.peerEndpoint.address) ?: return@withContext false
-        val frame = McP2PFrameCodec.Frame(
-            kind = kind,
-            sessionId = channel.sessionId,
-            messageId = messageId,
-            chatId = channel.chatId,
-            sender = channel.ownEmail,
-            recipient = channel.peerEmail,
-            sequence = dataSequence.incrementAndGet(),
-            timestampMs = System.currentTimeMillis(),
-            payload = payload
-        )
-        val encoded = McP2PFrameCodec.encode(frame, channel.identity)
-        val packetBytes = dataFrameMagic + encoded
-        require(packetBytes.size <= MAX_FRAME_BYTES) { "P2P UDP frame exceeds datagram limit" }
-        socket.send(DatagramPacket(packetBytes, packetBytes.size, channel.peerEndpoint))
-        trace("P2P_DATA_FRAME_SENT kind=$kind messageId=$messageId bytes=${packetBytes.size} endpoint=${channel.peerEndpoint}")
-        true
+        if (kind == "ack") return@withContext false
+        val waiter = PendingDataAck(channel.sessionId, CompletableDeferred())
+        if (pendingDataAcks.putIfAbsent(messageId, waiter) != null) {
+            trace("P2P_DATA_SEND_REJECTED reason=duplicate_pending_ack messageId=$messageId")
+            return@withContext false
+        }
+        try {
+            val frame = McP2PFrameCodec.Frame(
+                kind = kind,
+                sessionId = channel.sessionId,
+                messageId = messageId,
+                chatId = channel.chatId,
+                sender = channel.ownEmail,
+                recipient = channel.peerEmail,
+                sequence = dataSequence.incrementAndGet(),
+                timestampMs = System.currentTimeMillis(),
+                payload = payload
+            )
+            val encoded = McP2PFrameCodec.encode(frame, channel.identity)
+            val packetBytes = dataFrameMagic + encoded
+            require(packetBytes.size <= MAX_FRAME_BYTES) { "P2P UDP frame exceeds datagram limit" }
+            for (attempt in 1..DIRECT_DATA_RETRY_ATTEMPTS) {
+                if (directDataChannel?.sessionId != channel.sessionId) return@withContext false
+                val socket = udpSocketFor(channel.peerEndpoint.address) ?: return@withContext false
+                socket.send(DatagramPacket(packetBytes, packetBytes.size, channel.peerEndpoint))
+                trace("P2P_DATA_FRAME_SENT kind=$kind messageId=$messageId attempt=$attempt bytes=${packetBytes.size} endpoint=${channel.peerEndpoint}")
+                val acknowledged = withTimeoutOrNull(McP2PUdpPunchPolicy.DATA_ACK_TIMEOUT_MS) {
+                    waiter.completion.await()
+                } == true
+                if (acknowledged) {
+                    trace("P2P_DATA_FRAME_ACKED messageId=$messageId attempt=$attempt")
+                    return@withContext true
+                }
+                trace("P2P_DATA_FRAME_ACK_TIMEOUT messageId=$messageId attempt=$attempt")
+            }
+            false
+        } finally {
+            pendingDataAcks.remove(messageId, waiter)
+        }
     }
 
     private fun handleDirectDataPacket(server: DatagramSocket, packet: DatagramPacket) {
@@ -305,6 +339,18 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 val frame = verified.frame
                 if (frame.chatId != channel.chatId) {
                     trace("P2P_DATA_FRAME_REJECTED reason=chat_mismatch messageId=${frame.messageId}")
+                    return@launch
+                }
+                if (frame.kind == "ack") {
+                    val acknowledgedId = String(frame.payload, Charsets.UTF_8)
+                    if (acknowledgedId != frame.messageId) {
+                        trace("P2P_DATA_ACK_REJECTED reason=message_id_mismatch messageId=${frame.messageId}")
+                        return@launch
+                    }
+                    val pending = pendingDataAcks[frame.messageId]
+                    val completed = pending?.takeIf { it.sessionId == channel.sessionId }
+                        ?.completion?.complete(true) ?: false
+                    trace("P2P_DATA_ACK_RECEIVED messageId=${frame.messageId} matched=$completed")
                     return@launch
                 }
                 val accepted = channel.onVerifiedFrame(verified)
@@ -522,6 +568,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     private fun closeListeners() {
         directDataChannel = null
         dataSequence.set(0L)
+        pendingDataAcks.values.forEach { it.completion.complete(false) }
+        pendingDataAcks.clear()
         tcpServers.forEach { runCatching { it.close() } }
         udpServers.forEach { runCatching { it.close() } }
         listenerJobs.forEach { it.cancel() }
