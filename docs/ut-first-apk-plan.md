@@ -14,13 +14,13 @@
 |---|---|---|
 | 1 | Основа UT Core: API, Outbox, реестр адаптеров, маршрутизация, coordinator, retry/ACK/recovery | Реализовано в отдельной foundation-ветке; CI ранее проходил на зафиксированном commit. Не слито в main |
 | 2 | Входящий pipeline: Inbox, durable dedup, фрагментация/сборка, проверка адресата, сохранение до ACK | Реализовано и проверено CI: runs 1026 и 1027 прошли unit tests, assembleDebug и APK identity/signature. Не проверено на двух телефонах |
-| 3 | Единый UT Runtime: связать Outbox, Inbox, coordinator, inbound processor, реестр адаптеров, события и ACK | В работе: добавлены lifecycle runtime, event collector, sender-auth boundary, durable Inbox replay и ACK-after-persist contract; новый CI ещё не выполнен |
+| 3 | Единый UT Runtime: связать Outbox, Inbox, coordinator, inbound processor, реестр адаптеров, события, ACK и фоновые повторы | В работе: lifecycle/event ownership, auth boundary, durable Inbox replay, outbound fragmentation, per-transfer WorkManager scheduling и Application factory host реализованы в коде; полный CI для текущего HEAD ожидается |
 | 4 | Адаптеры Gmail и P2P поверх существующих транспортов | Не начат |
 | 5 | Интеграция MC ↔ UT: MC передаёт защищённый opaque payload; входящие данные возвращаются в MC ingestion pipeline | Не начат |
 | 6 | Первая интеграционная тестовая APK и двухтелефонная проверка | Не начат |
 | 7 | Полная миграция legacy вызовов, дополнительные транспорты и production hardening | После первой APK; не является условием первой тестовой APK |
 
-**Текущая точка:** раздел 3, первый runtime increment. Раздел 2 закрыт по CI: runs 1026 (push) и 1027 (PR) на commit `36e1a6e726beaf144749d98a6b2fa9a8028563e5` завершились success; `testDebugUnitTest`, `assembleDebug` и проверка package/signature прошли. Межустройственные тесты не выполнялись. PR #39 остаётся Draft, base main, не слит; main не изменён.
+**Текущая точка:** раздел 3, runtime increment 3 (background scheduling + outbound fragmentation). Раздел 2 закрыт по CI: runs 1026 (push) и 1027 (PR) на commit `36e1a6e726beaf144749d98a6b2fa9a8028563e5` завершились success; `testDebugUnitTest`, `assembleDebug` и проверка package/signature прошли. Межустройственные тесты не выполнялись. PR #39 остаётся Draft, base main, не слит; main не изменён.
 
 ## 2. Последовательность работ и критерии выхода
 
@@ -142,3 +142,33 @@
 - Новые изменения не трогают main, production version/update metadata и release assets.
 
 Остаток раздела 3: проверить этот фикс CI; затем добавить единый WorkManager dispatch/recovery scheduling и application-level runtime factory, покрыть lifecycle/restart tests. Outbound fragmentation ещё не подключена к coordinator; wire receipts зависят от конкретных адаптеров раздела 4.
+
+
+## 7. Журнал реализации — runtime increment 3
+
+**Текущая точка:** раздел 3 из 7 — UT Runtime. Кодовые части lifecycle, фонового восстановления и исходящей фрагментации добавлены; полный CI на актуальном HEAD ещё должен подтвердить компиляцию и тесты.
+
+### Реализовано в коде
+- UtRuntime владеет одной подпиской на observeEvents() каждого адаптера; TransferCoordinator сохраняет standalone collector по умолчанию, но отключает его внутри runtime composition.
+- Добавлен regression test runtimeOwnsExactlyOneAdapterEventSubscription().
+- Исправлен race между durable Inbox replay и live incoming flow: подписка на live события устанавливается до чтения pending Inbox; один и тот же senderNodeId + transferId не эмитится дважды в рамках одной подписки.
+- Runtime изолирует ошибки event stream диагностикой; неуспешный адаптер не должен останавливать остальные.
+- Lifecycle shutdown работает только с успешно инициализированными адаптерами; stopReceiving и shutdown обрабатываются независимо.
+- TransferCoordinator отправляет все фрагменты передачи по выбранному адаптеру; attemptCount учитывает попытку передачи через адаптер, а не количество фрагментов. Адаптер считается принявшим transfer только после принятия всех фрагментов. Повторная отправка использует стабильные frameId, поэтому при at-least-once возможны безопасные повторы.
+- RoutePlanner больше не отбрасывает payload только из-за превышения maxFrameBytes; он проверяет лимит полного transfer и минимальный размер кадра для envelope. Фрагментацию выполняет FrameFragmenter.
+- Добавлен UtDispatchScheduler boundary и WorkManager implementation: уникальная one-time работа на каждый transfer ID; REPLACE используется для нового/пересчитанного расписания, APPEND_OR_REPLACE — для retry, поставленного из выполняющегося worker. Периодический polling не используется.
+- Добавлены UtDispatchWorker и UtRecoveryWorker; durable Outbox восстанавливается после старта процесса, а сроки retry/ACK берутся из сохранённой записи.
+- Добавлены UtRuntimeFactory, registry и McApplication host; manifest зарегистрировал Application. Фабрика намеренно устанавливается adapter composition layer: до появления реальных Gmail/P2P adapters runtime не создаёт пустой фиктивный registry и не перехватывает legacy delivery.
+- Добавлены тесты для fragment dispatch, количества попыток на адаптер и runtime scheduling boundary.
+
+### Важные границы
+- Текущий код не подключает Gmail/P2P adapters, не реализует их wire receipts и не переключает MC на UtClient. Это следующие разделы 4 и 5.
+- Application host активирует UT только после установки реального UtRuntimeFactory; до этого старые MC transport paths остаются без изменений.
+- Входящие partial fragments всё ещё хранятся in-memory и теряются при process death; sender должен повторить transfer, ACK до полной durable Inbox commit не отправляется.
+- Inbox/dedup файлы не зашифрованы; payload обязан быть предварительно защищён MC и храниться в private app storage.
+- Межустройственные испытания не выполнялись.
+
+### CI
+- Commit d2ab813004882239009949c085869274ebe877d2, push run 1052 и PR run 1053 (run IDs 50369484636 и 50369491995) прошли success: unit tests, assembleDebug и APK identity/signature. Это подтверждает single-collector regression test на том SHA.
+- Все изменения increment 3 внесены после этого SHA. Их нельзя считать проверенными CI до полного success workflow на актуальном HEAD.
+- PR #39 остаётся Draft, не слит; main, production version metadata, updater manifest и release assets не менялись.
