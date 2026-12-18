@@ -21,7 +21,10 @@ class McApplication : Application(), UtRuntimeProvider {
 
     override fun onCreate() {
         super.onCreate()
-        if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) return
+        if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
+            WorkManagerUtDispatchScheduler.cancelPending(applicationContext)
+            return
+        }
         applicationScope.launch {
             if (ensureUtRuntimeStarted() != null) {
                 WorkManagerUtDispatchScheduler.enqueueRecovery(applicationContext)
