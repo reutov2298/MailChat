@@ -243,3 +243,62 @@ CI:
 - Неполная сборка фрагментов остаётся in-memory согласно ограничению раздела 2; sender повторяет transfer после process death.
 
 **Следующий этап:** раздел 5 — подключить MC к UtClient, передавать только защищённый opaque payload и возвращать принятые передачи в существующий MC ingestion pipeline. Не удалять legacy пути до регрессии.
+
+
+## 9. Раздел 4 из 7 — Gmail и прямой P2P adapters завершён
+
+**Статус:** реализовано и проверено CI. Кодовый SHA: `81c337b0fd7365f3020cf3588becd2794a267b09`.
+
+### Gmail adapter
+
+- `GmailAdapter` и `GmailTransportUtGateway` используют существующие Gmail OAuth, `GmailTransport`, MC signed envelope, MC message label и MC History cursor.
+- Добавлены MC message types `ut_frame` и `ut_receipt` (version 2).
+- Не создаются второй Gmail History cursor, отдельный Gmail label, polling loop или новый full-sync worker.
+- Существующий MC History importer проверяет подпись и pinned key, декодирует UT wire frame и передаёт его в GmailAdapter.
+- Message IDs группируются по sender node + transfer ID; все фрагменты текущего History batch подаются до ожидания durable Inbox handoff.
+- После durable Inbox commit MC-owned lifecycle callback обрабатывает Gmail History IDs, добавляет MC label, архивирует письмо, сохраняя SPAM classification, и очищает pending/deferred ID. Исходящие UT envelopes отмечаются как self-sent.
+- Frame limit 1 MiB, transfer limit 8 MiB.
+- Если Runtime выключен или sender ещё не trusted, UT Gmail message ID сохраняется в durable deferred queue; после opt-in/trust сообщение будет обработано существующим History importer.
+
+### Direct P2P adapter
+
+- `IpP2pAdapter` использует существующие authenticated direct data sessions и `McP2PFrameCodec`; relay не добавлялся.
+- Реализованы UT frame/receipt wire kinds и dynamic discovery по всем активным session IDs.
+- Максимум кадра 32 KiB, transfer 8 MiB.
+- `McP2PDiagnostics` хранит direct channels, sequence counters, pending link ACKs и keepalive по session ID; отключение одного peer не закрывает остальные.
+- `McP2PRuntime` ведёт отдельный monitor job на каждую сессию.
+- Link-level ACK отделён от `PEER_UT_RECEIVED`; peer receipt отправляется после durable UT Inbox commit.
+
+### Identity, безопасность и rollback
+
+- Node ID выводится из уже существующего MC Ed25519 public key; отдельные identity keys не создаются.
+- Gmail: проверка MC envelope signature + сравнение с pinned public key + email-to-node binding.
+- P2P: существующая проверка подписи direct frame + проверка sender/recipient node ID и session.
+- Payload остаётся opaque для UT; прикладная конфиденциальность/проверка принадлежат MC.
+- UT Runtime default-off. `McApplication.setUtRuntimeEnabled(false)` отменяет tagged WorkManager dispatch/recovery, останавливает runtime и сохраняет durable Outbox для будущего восстановления.
+- Старые MC transport paths не удалялись.
+
+### Тесты и CI
+
+Добавлены/расширены тесты:
+- UT frame wire codec.
+- Gmail outbound/inbound adapter, pinned peer validation, stable receipts, multi-fragment durable handoff, разные peers с одинаковым transfer ID.
+- P2P adapter discovery, multiple sessions, send/receive/receipt, wrong peer/session и oversized payload.
+- Multi-session direct-channel lifecycle.
+- MC signed protocol допускает UT control message types.
+
+CI на code SHA `81c337b0fd7365f3020cf3588becd2794a267b09`:
+- Push run `50381419552` — success.
+- PR run `50381431660` — success.
+- Unit tests, signed APK build, package identity и signature verification — success.
+- Release/update manifest/publish steps — skipped; APK не выпускалась.
+
+### Границы перед разделом 5
+
+- Реальные Gmail аккаунты и два физических телефона не тестировались; CI не заменяет межустройственные испытания.
+- Gmail inbound работает через существующий MC History importer, когда тот запускается; отдельный фоновый full-sync worker не добавлялся.
+- In-memory partial reassembly теряется при process death; sender должен повторить transfer, ACK до полного durable Inbox commit не отправляется.
+- MC пока не читает UT Inbox как источник прикладных сообщений и не отправляет новые сообщения через `UtClient`. Это раздел 5.
+- PR #39 остаётся Draft, не слит. `main`, production version/update metadata и release assets не менялись.
+
+**Следующий шаг по плану: раздел 5 из 7 — интеграция MC ↔ UT.**
