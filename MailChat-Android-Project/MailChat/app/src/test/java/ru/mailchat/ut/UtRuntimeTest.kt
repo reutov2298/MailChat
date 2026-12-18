@@ -1,6 +1,8 @@
 package ru.mailchat.ut
 
-import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
@@ -17,6 +19,7 @@ class UtRuntimeTest {
         private val afterReceipt: (String, AdapterAcknowledgementLevel) -> Unit = { _, _ -> }
     ) : UtTransportAdapter {
         val receipts = mutableListOf<Pair<String, AdapterAcknowledgementLevel>>()
+        var observeSubscriptions = 0
         override val descriptor = AdapterDescriptor(
             "adapter.test", 1, TransportFamily.IP_P2P,
             TransportCapabilities(
@@ -41,7 +44,10 @@ class UtRuntimeTest {
             receipts += frameId to level
             return true
         }
-        override fun observeEvents() = emptyFlow<AdapterEvent>()
+        override fun observeEvents(): Flow<AdapterEvent> = flow {
+            observeSubscriptions++
+            awaitCancellation()
+        }
         override suspend fun shutdown() = Unit
     }
 
@@ -85,6 +91,17 @@ class UtRuntimeTest {
             expiresAtMs = now + 60_000
         )
         return FrameFragmenter().fragment(transfer, "node-peer-0001", 700)
+    }
+
+
+    @Test fun runtimeOwnsExactlyOneAdapterEventSubscription() = runBlocking {
+        val f = fixture()
+        f.runtime.start(AdapterContext(org.mockito.Mockito.mock(android.content.Context::class.java)))
+        try {
+            assertEquals(1, f.adapter.observeSubscriptions)
+        } finally {
+            f.runtime.stop()
+        }
     }
 
     @Test fun runtimeSendsPeerReceiptOnlyAfterCompleteInboxCommit() = runBlocking {
