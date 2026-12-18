@@ -277,7 +277,7 @@ class GmailAdapter(
     }
 
     private fun transferKey(senderNodeId: String, transferId: String): String =
-        "$senderNodeId\\u0000$transferId"
+        "$senderNodeId\u0000$transferId"
 
     private fun mapError(error: Exception): TransportError = when (error) {
         is GmailAuthenticationException ->
