@@ -159,6 +159,7 @@ class GmailAdapter(
             endpoint.endpointId != frame.senderNodeId ||
             frame.recipientNodeId != localNodeId ||
             frame.chunkCount != 1 || frame.chunkIndex != 0 ||
+            frame.payload.isEmpty() || frame.payload.size > MAX_FRAME_BYTES ||
             trustedNodeForAddress(endpoint.opaqueAddress) != frame.senderNodeId
         ) return false
 
