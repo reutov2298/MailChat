@@ -477,6 +477,20 @@ class MainActivity : ComponentActivity() {
             senderAvatarUrl = repo.ownProfileAvatar()
         ) { bytes -> McCrypto.sign(identity.keyPair(), bytes) }
         val transferId = McUtApplicationCodec.transferIdFor(message)
+        // Persist the UT ownership marker before dispatch: a fast peer receipt may arrive
+        // while submit() is still running, and must never be overwritten by a late QUEUED save.
+        val current = repo.chats()
+        val updated = current.map { chat ->
+            if (!chat.email.equals(peerEmail, true)) chat else chat.copy(
+                messages = chat.messages.map { item ->
+                    if (item.protocolMessageId == message.protocolMessageId && item.version == message.version)
+                        item.copy(state = DeliveryState.QUEUED, transport = "ut", statusUpdatedAtMs = System.currentTimeMillis())
+                    else item
+                }
+            )
+        }
+        repo.save(updated)
+        chats = repo.chats()
         runtime.submit(
             OutboundTransfer(
                 transferId = transferId,
@@ -487,18 +501,6 @@ class MainActivity : ComponentActivity() {
                 preferredAdapterId = adapterId
             )
         )
-        val current = repo.chats()
-        val updated = current.map { chat ->
-            if (!chat.email.equals(peerEmail, true)) chat else chat.copy(
-                messages = chat.messages.map { item ->
-                    if (item.protocolMessageId == message.protocolMessageId && item.version == message.version)
-                        item.copy(state = DeliveryState.QUEUED, transport = "ut")
-                    else item
-                }
-            )
-        }
-        repo.save(updated)
-        chats = repo.chats()
         if (!p2pSessionActive && message.version == 1L && !message.deleted) {
             val wasFastPolling = repo.startFastPolling()
             if (wasFastPolling) logger.info("FAST_POLL_RESET reason=UT_OUTGOING_TEXT messageId=${message.protocolMessageId}")
@@ -509,6 +511,55 @@ class MainActivity : ComponentActivity() {
         }
         logger.info("MC_UT_OUTBOUND_QUEUED transferId=$transferId messageId=${message.protocolMessageId} version=${message.version} adapter=$adapterId")
         return true
+    }
+
+    private suspend fun sendUtImportReceipt(
+        runtime: ru.mailchat.ut.api.UtRuntime,
+        incoming: ru.mailchat.ut.api.IncomingTransfer,
+        parsed: McProtocol.Parsed
+    ) {
+        val own = (accountEmail.ifBlank { repo.myEmail() }).trim().lowercase(Locale.ROOT)
+        val peer = parsed.sender.trim().lowercase(Locale.ROOT)
+        val receiptId = McUtApplicationCodec.receiptMessageIdFor(parsed.messageId, parsed.messageVersion)
+        val receiptText = JSONObject()
+            .put("messageId", parsed.messageId)
+            .put("messageVersion", parsed.messageVersion)
+            .toString()
+        val receiptMessage = McMessage(
+            id = receiptId,
+            chatId = peer,
+            sender = own,
+            recipient = peer,
+            text = receiptText,
+            timestamp = System.currentTimeMillis() / 1000L,
+            incoming = false,
+            sequence = repo.nextSequence(peer, own),
+            version = 2L,
+            protocolMessageId = receiptId
+        )
+        val payload = McUtApplicationCodec.encode(
+            message = receiptMessage,
+            sender = own,
+            recipient = peer,
+            senderPublicKey = identity.publicKey(),
+            senderId = "android-${Build.MODEL}",
+            senderName = repo.ownProfileName(),
+            senderAvatarUrl = repo.ownProfileAvatar(),
+            sign = { bytes -> McCrypto.sign(identity.keyPair(), bytes) },
+            messageTypeOverride = "receipt"
+        )
+        val receiptTransferId = McUtApplicationCodec.transferIdFor(receiptMessage, "receipt")
+        runtime.submit(
+            OutboundTransfer(
+                transferId = receiptTransferId,
+                recipientNodeId = incoming.senderNodeId,
+                payload = payload,
+                priority = TransferPriority.HIGH,
+                policy = DeliveryPolicy.SINGLE,
+                preferredAdapterId = incoming.adapterId
+            )
+        )
+        logger.info("MC_UT_IMPORT_RECEIPT_QUEUED transferId=$receiptTransferId messageId=${parsed.messageId} version=${parsed.messageVersion} adapter=${incoming.adapterId}")
     }
 
     private fun startUtIntegration() {
@@ -543,16 +594,44 @@ class MainActivity : ComponentActivity() {
                                 pinned
                             )
                             val transport = if (transfer.adapterId == GmailAdapter.ADAPTER_ID) "gmail" else "p2p"
-                            val changed = repo.importUtMessage(parsed, transport)
-                            val committed = runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
-                            if (!committed) {
-                                logger.warn("MC_UT_INBOX_MARK_DELIVERED_NOT_CHANGED transferId=${transfer.transferId}")
+                            if (parsed.messageType == "receipt") {
+                                val receipt = JSONObject(parsed.text)
+                                val originalMessageId = receipt.getString("messageId")
+                                val originalVersion = receipt.getLong("messageVersion")
+                                require(originalMessageId.isNotBlank() && originalVersion > 0L) {
+                                    "Invalid MC import receipt"
+                                }
+                                val result = repo.applyDeliveryState(
+                                    chatEmail = parsed.sender,
+                                    protocolMessageId = originalMessageId,
+                                    messageVersion = originalVersion,
+                                    nextState = DeliveryState.DELIVERED,
+                                    transport = transport,
+                                    eventTimeMs = System.currentTimeMillis(),
+                                    source = "MC_RECEIPT"
+                                )
+                                if (result != DeliveryStateUpdateResult.APPLIED) {
+                                    logger.warn("message_status_transition_rejected source=MC_RECEIPT messageId=$originalMessageId version=$originalVersion result=$result")
+                                } else {
+                                    logger.info("message_status_transition source=MC_RECEIPT messageId=$originalMessageId version=$originalVersion state=DELIVERED transport=$transport")
+                                }
+                                val committed = runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+                                if (!committed) logger.warn("MC_UT_INBOX_MARK_DELIVERED_NOT_CHANGED transferId=${transfer.transferId}")
+                                runOnUiThread { chats = repo.chats() }
+                                logger.info("MC_UT_IMPORT_RECEIPT_ACCEPTED transferId=${transfer.transferId} messageId=$originalMessageId version=$originalVersion adapter=${transfer.adapterId}")
+                            } else {
+                                val changed = repo.importUtMessage(parsed, transport)
+                                // Persist the receipt in the durable UT Outbox before acknowledging
+                                // the inbound Inbox item; replay after a crash is idempotent.
+                                sendUtImportReceipt(runtime, transfer, parsed)
+                                val committed = runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+                                if (!committed) logger.warn("MC_UT_INBOX_MARK_DELIVERED_NOT_CHANGED transferId=${transfer.transferId}")
+                                runOnUiThread {
+                                    chats = repo.chats()
+                                    if (changed && parsed.messageType == "text") playIncomingSound()
+                                }
+                                logger.info("MC_UT_INCOMING_ACCEPTED transferId=${transfer.transferId} messageId=${parsed.messageId} adapter=${transfer.adapterId} duplicate=${!changed}")
                             }
-                            runOnUiThread {
-                                chats = repo.chats()
-                                if (changed && parsed.messageType == "text") playIncomingSound()
-                            }
-                            logger.info("MC_UT_INCOMING_ACCEPTED transferId=${transfer.transferId} messageId=${parsed.messageId} adapter=${transfer.adapterId} duplicate=${!changed}")
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (error: Exception) {
@@ -587,25 +666,35 @@ class MainActivity : ComponentActivity() {
                                 !item.incoming && McUtApplicationCodec.transferIdFor(item) == event.transferId
                             }?.let { chat.email to it }
                         } ?: return@collect
-                        val nextState = McUtDeliveryStatePolicy.toDeliveryState(event.state, event.adapterId)
-                            ?: return@collect
                         val transport = when (event.adapterId) {
                             McUtDeliveryStatePolicy.P2P_ADAPTER_ID -> "p2p"
                             McUtDeliveryStatePolicy.GMAIL_ADAPTER_ID -> "gmail"
                             else -> null
                         }
-                        val updated = repo.chats().map { chat ->
-                            if (!chat.email.equals(target.first, true)) chat else chat.copy(
-                                messages = chat.messages.map { item ->
-                                    if (item.protocolMessageId == target.second.protocolMessageId &&
-                                        item.version == target.second.version && item.transport == "ut"
-                                    ) item.copy(state = nextState, transport = transport ?: item.transport) else item
-                                }
-                            )
+                        val nextState = McUtDeliveryStatePolicy.toDeliveryState(event.state, event.adapterId)
+                        if (nextState == null || transport == null) {
+                            if (event.state in setOf(TransferState.COMPLETED, TransferState.FAILED, TransferState.EXPIRED)) {
+                                logger.warn("message_status_mapping_error transferId=${event.transferId} adapter=${event.adapterId ?: "unknown"} state=${event.state}")
+                            }
+                            return@collect
                         }
-                        repo.save(updated)
-                        runOnUiThread { chats = repo.chats() }
-                        logger.info("MC_UT_TRANSFER_STATE transferId=${event.transferId} state=${event.state} adapter=${event.adapterId ?: "unknown"} transport=${transport ?: "unknown"}")
+                        val previousState = target.second.state
+                        val result = repo.applyDeliveryState(
+                            chatEmail = target.first,
+                            protocolMessageId = target.second.protocolMessageId,
+                            messageVersion = target.second.version,
+                            nextState = nextState,
+                            transport = transport,
+                            eventTimeMs = event.timestampMs,
+                            source = "UT_TRANSFER_EVENT"
+                        )
+                        if (result == DeliveryStateUpdateResult.APPLIED) {
+                            runOnUiThread { chats = repo.chats() }
+                            logger.info("message_status_transition messageId=${target.second.protocolMessageId} transferId=${event.transferId} adapter=$transport old=$previousState new=$nextState source=UT_TRANSFER_EVENT eventTimeMs=${event.timestampMs}")
+                        } else {
+                            logger.info("message_status_transition_rejected messageId=${target.second.protocolMessageId} transferId=${event.transferId} adapter=$transport current=$previousState attempted=$nextState result=$result source=UT_TRANSFER_EVENT eventTimeMs=${event.timestampMs}")
+                        }
+                        logger.info("MC_UT_TRANSFER_STATE transferId=${event.transferId} state=${event.state} adapter=${event.adapterId ?: "unknown"} transport=$transport")
                     }
                 }
             }
@@ -645,13 +734,18 @@ class MainActivity : ComponentActivity() {
                     if (!delivered) throw IllegalStateException("Нет подтверждения доставки от второго устройства")
                     logger.info("P2P_CHAT_MESSAGE_ACK_RECEIVED messageId=" + message.protocolMessageId +
                         " session=" + p2pUiSessionId + " peer=" + to)
-                    val updated = repo.chats().map { chat ->
-                        if (!chat.email.equals(to, true)) chat else chat.copy(messages = chat.messages.map { item ->
-                            if (item.protocolMessageId == message.protocolMessageId && item.version == message.version)
-                                item.copy(state = DeliveryState.DELIVERED, transport = "p2p") else item
-                        })
+                    val legacyResult = repo.applyDeliveryState(
+                        chatEmail = to,
+                        protocolMessageId = message.protocolMessageId,
+                        messageVersion = message.version,
+                        nextState = DeliveryState.DELIVERED,
+                        transport = "p2p",
+                        eventTimeMs = System.currentTimeMillis(),
+                        source = "LEGACY_P2P_ACK"
+                    )
+                    if (legacyResult != DeliveryStateUpdateResult.APPLIED) {
+                        logger.warn("message_status_transition_rejected messageId=${message.protocolMessageId} source=LEGACY_P2P_ACK result=$legacyResult")
                     }
-                    repo.save(updated)
                     chats = repo.chats()
                     logger.info("P2P_CHAT_MESSAGE_DELIVERED messageId=" + message.protocolMessageId + " peer=" + to)
                     done(null)

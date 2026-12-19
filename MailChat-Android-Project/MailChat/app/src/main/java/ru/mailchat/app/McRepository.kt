@@ -610,7 +610,8 @@ class McRepository(context: Context) {
                     m.optString("gmailId"),
                     m.optString("protocolMessageId").ifBlank { m.optString("id") },
                     m.optString("transport"),
-                    m.optString("senderPublicKey")
+                    m.optString("senderPublicKey"),
+                    m.optLong("statusUpdatedAtMs", 0L)
                 )
             }
             val email = j.optString("email")
@@ -704,6 +705,46 @@ class McRepository(context: Context) {
         true
     }
 
+    /**
+     * Atomically applies an outbound delivery-state event to the exact MC message version.
+     * UT transport receipts and MC application receipts are deliberately distinct.
+     */
+    fun applyDeliveryState(
+        chatEmail: String,
+        protocolMessageId: String,
+        messageVersion: Long,
+        nextState: DeliveryState,
+        transport: String,
+        eventTimeMs: Long,
+        source: String
+    ): DeliveryStateUpdateResult = synchronized(syncLock) {
+        val current = chats().toMutableList()
+        val chatIndex = current.indexOfFirst { it.email.equals(chatEmail, true) }
+        if (chatIndex < 0) return@synchronized DeliveryStateUpdateResult.NOT_FOUND
+        val chat = current[chatIndex]
+        val messageIndex = chat.messages.indexOfFirst {
+            !it.incoming && it.protocolMessageId == protocolMessageId && it.version == messageVersion
+        }
+        if (messageIndex < 0) return@synchronized DeliveryStateUpdateResult.NOT_FOUND
+        val message = chat.messages[messageIndex]
+        if (eventTimeMs <= message.statusUpdatedAtMs) return@synchronized DeliveryStateUpdateResult.STALE
+        if (message.transport.isNotBlank() && message.transport != "ut" && message.transport != transport) {
+            return@synchronized DeliveryStateUpdateResult.REJECTED
+        }
+        if (!McUtDeliveryStatePolicy.allowsTransition(message.state, nextState, source)) {
+            return@synchronized DeliveryStateUpdateResult.REJECTED
+        }
+        val updatedMessages = chat.messages.toMutableList()
+        updatedMessages[messageIndex] = message.copy(
+            state = nextState,
+            transport = transport,
+            statusUpdatedAtMs = eventTimeMs
+        )
+        current[chatIndex] = chat.copy(messages = updatedMessages)
+        save(current)
+        DeliveryStateUpdateResult.APPLIED
+    }
+
     fun save(chats: List<McChat>) {
         val root = JSONArray()
         chats.forEach { c ->
@@ -722,6 +763,7 @@ class McRepository(context: Context) {
                         .put("protocolMessageId", m.protocolMessageId)
                         .put("transport", m.transport)
                         .put("senderPublicKey", m.senderPublicKey)
+                        .put("statusUpdatedAtMs", m.statusUpdatedAtMs)
                 )
             }
             root.put(JSONObject().put("email", c.email).put("title", c.title).put("nameManuallySet", c.nameManuallySet).put("senderName", c.senderName).put("avatarUrl", c.avatarUrl).put("messages", messages))

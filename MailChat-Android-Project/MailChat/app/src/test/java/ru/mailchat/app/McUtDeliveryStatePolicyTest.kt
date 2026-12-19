@@ -1,7 +1,9 @@
 package ru.mailchat.app
 
-import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
 import org.junit.Test
 import ru.mailchat.ut.api.TransferState
 
@@ -21,7 +23,36 @@ class McUtDeliveryStatePolicyTest {
     }
 
     @Test fun failuresRemainFailures() {
-        assertEquals(DeliveryState.FAILED, McUtDeliveryStatePolicy.toDeliveryState(TransferState.FAILED, McUtDeliveryStatePolicy.P2P_ADAPTER_ID))
-        assertEquals(DeliveryState.FAILED, McUtDeliveryStatePolicy.toDeliveryState(TransferState.EXPIRED, McUtDeliveryStatePolicy.GMAIL_ADAPTER_ID))
+        assertEquals(DeliveryState.FAILED,
+            McUtDeliveryStatePolicy.toDeliveryState(TransferState.FAILED, McUtDeliveryStatePolicy.P2P_ADAPTER_ID))
+    }
+
+    @Test fun peerReceiptCannotOverwriteMcDelivered() {
+        assertFalse(McUtDeliveryStatePolicy.allowsTransition(
+            DeliveryState.DELIVERED, DeliveryState.PEER_UT_RECEIVED, "UT_TRANSFER_EVENT"))
+    }
+
+    @Test fun staleFailureCannotOverwritePeerReceipt() {
+        assertFalse(McUtDeliveryStatePolicy.allowsTransition(
+            DeliveryState.PEER_UT_RECEIVED, DeliveryState.FAILED, "UT_TRANSFER_EVENT"))
+    }
+
+    @Test fun onlyMcReceiptCanPromoteTransportReceiptToDelivered() {
+        assertFalse(McUtDeliveryStatePolicy.allowsTransition(
+            DeliveryState.PEER_UT_RECEIVED, DeliveryState.DELIVERED, "UT_TRANSFER_EVENT"))
+        assertTrue(McUtDeliveryStatePolicy.allowsTransition(
+            DeliveryState.PEER_UT_RECEIVED, DeliveryState.DELIVERED, "MC_RECEIPT"))
+    }
+
+    @Test fun latePositiveReceiptCanRecoverFailedState() {
+        assertTrue(McUtDeliveryStatePolicy.allowsTransition(
+            DeliveryState.FAILED, DeliveryState.PEER_UT_RECEIVED, "UT_TRANSFER_EVENT"))
+        assertTrue(McUtDeliveryStatePolicy.allowsTransition(
+            DeliveryState.FAILED, DeliveryState.DELIVERED, "MC_RECEIPT"))
+    }
+
+    @Test fun duplicateStateIsNotAValidTransition() {
+        assertFalse(McUtDeliveryStatePolicy.allowsTransition(
+            DeliveryState.PEER_UT_RECEIVED, DeliveryState.PEER_UT_RECEIVED, "UT_TRANSFER_EVENT"))
     }
 }

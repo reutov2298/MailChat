@@ -28,11 +28,18 @@ object McUtApplicationCodec {
         return json.get("sender").asString.trim().lowercase(Locale.ROOT) to json.get("publicKey").asString
     }
 
-    fun transferIdFor(message: McMessage): ru.mailchat.ut.api.TransferId {
-        val type = messageTypeFor(message)
+    fun transferIdFor(message: McMessage, messageTypeOverride: String? = null): ru.mailchat.ut.api.TransferId {
+        val type = messageTypeOverride ?: messageTypeFor(message)
         val stable = message.protocolMessageId + ":" + message.version + ":" + type
         val uuid = java.util.UUID.nameUUIDFromBytes(stable.toByteArray(Charsets.UTF_8))
         return ru.mailchat.ut.api.TransferId(uuid.toString())
+    }
+
+    fun receiptMessageIdFor(messageId: String, messageVersion: Long): String {
+        require(messageId.isNotBlank() && messageVersion > 0L)
+        return java.util.UUID.nameUUIDFromBytes(
+            "mc-import-receipt:$messageId:$messageVersion".toByteArray(Charsets.UTF_8)
+        ).toString()
     }
 
     fun encode(
@@ -43,14 +50,15 @@ object McUtApplicationCodec {
         senderId: String,
         senderName: String,
         senderAvatarUrl: String,
-        sign: (ByteArray) -> String
+        sign: (ByteArray) -> String,
+        messageTypeOverride: String? = null
     ): ByteArray {
         require(message.protocolMessageId.isNotBlank())
         require(sender.isNotBlank() && recipient.isNotBlank())
         require(message.text.toByteArray(Charsets.UTF_8).size <= MAX_TEXT_BYTES)
         require(message.sequence > 0L && message.version > 0L)
         require(messageTypeAllowed(messageTypeFor(message)))
-        val type = messageTypeFor(message)
+        val type = messageTypeOverride ?: messageTypeFor(message)
         val input = McProtocol.CanonicalInput(
             message.protocolMessageId,
             message.chatId,
@@ -176,5 +184,5 @@ object McUtApplicationCodec {
         else -> "text"
     }
 
-    private fun messageTypeAllowed(type: String): Boolean = type in setOf("text", "edit", "delete")
+    private fun messageTypeAllowed(type: String): Boolean = type in setOf("text", "edit", "delete", "receipt")
 }

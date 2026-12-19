@@ -17,4 +17,24 @@ object McUtDeliveryStatePolicy {
             TransferState.FAILED, TransferState.EXPIRED -> DeliveryState.FAILED
             else -> null
         }
+
+    /** Reject stale/semantically impossible status changes before persisting them. */
+    fun allowsTransition(
+        current: DeliveryState,
+        next: DeliveryState,
+        source: String
+    ): Boolean {
+        if (current == next || current == DeliveryState.DELIVERED) return false
+        if (next == DeliveryState.DELIVERED) {
+            return source == "MC_RECEIPT" ||
+                (source == "LEGACY_P2P_ACK" && current == DeliveryState.QUEUED)
+        }
+        return when (next) {
+            DeliveryState.SENT_TO_GMAIL -> current == DeliveryState.QUEUED
+            DeliveryState.PEER_UT_RECEIVED ->
+                current == DeliveryState.QUEUED || current == DeliveryState.FAILED
+            DeliveryState.FAILED -> current == DeliveryState.QUEUED
+            DeliveryState.QUEUED, DeliveryState.DELIVERED -> false
+        }
+    }
 }
