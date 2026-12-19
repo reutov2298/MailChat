@@ -35,6 +35,23 @@ class SharedPreferencesProfileStoreRecoveryTest {
             .legacyOwner()?.profileId)
     }
 
+
+    @Test
+    fun missingPrimaryCatalogIsRestoredFromBackupInsteadOfCreatingFreshProfile() {
+        val context = context()
+        val manager = ProfileManager(SharedPreferencesProfileStore(context), clock = { 100L })
+        val original = manager.ensureActiveProfile()
+        manager.createProfile("Второй профиль")
+
+        context.getSharedPreferences("mc_profile_catalog", Context.MODE_PRIVATE)
+            .edit().remove("catalog_v1").commit()
+
+        val restored = ProfileManager(SharedPreferencesProfileStore(context))
+        assertEquals(2, restored.profiles().size)
+        assertEquals(original.profileId, restored.legacyOwner()?.profileId)
+        assertEquals(original.profileId, restored.activeProfile()?.profileId)
+    }
+
     @Test
     fun bothDamagedCatalogCopiesFailClosedWithoutCreatingNewProfile() {
         val context = context()
