@@ -11,8 +11,10 @@ import java.util.UUID
  * The claim is committed before either handler performs network work.
  */
 class McP2PSessionStore(context: Context, profileContext: ProfileContext? = null) {
+    private val storageName = McP2PSessionStoragePolicy.preferencesName(profileContext)
+    private val lock = McP2PSessionStoragePolicy.lockFor(storageName)
     private val prefs = context.applicationContext.getSharedPreferences(
-        McP2PSessionStoragePolicy.preferencesName(profileContext),
+        storageName,
         Context.MODE_PRIVATE
     )
 
@@ -24,7 +26,7 @@ class McP2PSessionStore(context: Context, profileContext: ProfileContext? = null
     fun releaseResponse(sessionId: String) = release("response", sessionId)
 
     /** Persistently rejects replayed signed offers, including after process restart. */
-    fun claimHandshakeOffer(sessionId: String, peerEmail: String, nonce: String): Boolean = synchronized(LOCK) {
+    fun claimHandshakeOffer(sessionId: String, peerEmail: String, nonce: String): Boolean = synchronized(lock) {
         if (runCatching { UUID.fromString(sessionId) }.isFailure) return@synchronized false
         val nonceBytes = runCatching { Base64.getDecoder().decode(nonce) }.getOrNull()
             ?: return@synchronized false
@@ -65,7 +67,7 @@ class McP2PSessionStore(context: Context, profileContext: ProfileContext? = null
         bytesReceived: Long = 0L,
         sendBytesPerSecond: Long = 0L,
         receiveBytesPerSecond: Long = 0L
-    ) = synchronized(LOCK) {
+    ) = synchronized(lock) {
         val state = JSONObject()
             .put("sessionId", sessionId)
             .put("peerEmail", peerEmail.trim().lowercase())
@@ -88,14 +90,14 @@ class McP2PSessionStore(context: Context, profileContext: ProfileContext? = null
         }
     }
 
-    fun monitorState(peerEmail: String): JSONObject? = synchronized(LOCK) {
+    fun monitorState(peerEmail: String): JSONObject? = synchronized(lock) {
         val state = runCatching { JSONObject(prefs.getString(MONITOR_STATE_KEY, "{}") ?: "{}") }.getOrNull()
             ?: return@synchronized null
         if (!state.optString("peerEmail").equals(peerEmail.trim(), true)) return@synchronized null
         state
     }
 
-    private fun claim(phase: String, sessionId: String, source: String): Boolean = synchronized(LOCK) {
+    private fun claim(phase: String, sessionId: String, source: String): Boolean = synchronized(lock) {
         if (runCatching { UUID.fromString(sessionId) }.isFailure) return@synchronized false
         val now = System.currentTimeMillis()
         val states = readStates()
@@ -111,7 +113,7 @@ class McP2PSessionStore(context: Context, profileContext: ProfileContext? = null
         prefs.edit().putString(STATE_KEY, states.toString()).commit()
     }
 
-    private fun complete(phase: String, sessionId: String) = synchronized(LOCK) {
+    private fun complete(phase: String, sessionId: String) = synchronized(lock) {
         val states = readStates()
         states.put(phase + ":" + sessionId, JSONObject().put("status", "DONE").put("updatedAt", System.currentTimeMillis()))
         trim(states)
@@ -124,7 +126,7 @@ class McP2PSessionStore(context: Context, profileContext: ProfileContext? = null
         editor.commit()
     }
 
-    private fun release(phase: String, sessionId: String) = synchronized(LOCK) {
+    private fun release(phase: String, sessionId: String) = synchronized(lock) {
         val states = readStates()
         val key = phase + ":" + sessionId
         if (states.optJSONObject(key)?.optString("status") == "IN_PROGRESS") {
@@ -150,7 +152,8 @@ class McP2PSessionStore(context: Context, profileContext: ProfileContext? = null
         private const val MAX_HANDSHAKE_OFFERS = 512
         private const val HANDSHAKE_OFFER_RETENTION_MS = 7L * 24L * 60L * 60L * 1000L
         private const val MAX_SESSIONS = 100
-        private val LOCK = Any()
+        private val locks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+        internal fun lockFor(storageName: String): Any = locks.getOrPut(storageName) { Any() }
     }
 }
 
@@ -173,4 +176,7 @@ internal object McP2PSessionStoragePolicy {
         profileContext.usesLegacyIdentityStorage -> "mc_p2p_sessions"
         else -> "mc_p2p_sessions_profile_" + profileContext.profileId.value
     }
+
+    /** Locks are shared by instances using the same ledger, never across profile ledgers. */
+    fun lockFor(storageName: String): Any = McP2PSessionStore.lockFor(storageName)
 }
