@@ -315,11 +315,11 @@
 - [x] 9.2 Каталог профилей и миграция schema v1 → v2 с безопасным назначением legacy owner.
 - [x] 9.3 Раздельные OAuth-хранилища, MasterKey aliases и Ed25519 identity/trust stores.
 - [x] 9.4 Profile-aware McRepository: legacy owner остаётся на прежнем `mc_local`; дополнительные профили получают `mc_local_profile_<UUID>`. Чаты, сообщения, настройки, Gmail cursors, dedup/retry/notification queues, read markers, fast-poll и sync locks разделены по хранилищу.
-- [ ] 9.5 Подключить ProfileContext к MainActivity, экрану и состоянию UI.
+- [x] 9.5 Подключить единый ProfileContext к MainActivity, McRepository, McAuth и McIdentity; сбрасывать Compose remember-state по ProfileId, подготовить безопасный внутренний switch/recreate и показывать имя активного профиля.
 - [ ] 9.6 Разделить WorkManager jobs, scheduler и уведомления по ProfileId.
 - [ ] 9.7 Разделить P2P/UT runtime, peer trust, Inbox/Outbox и transfer state.
 - [ ] 9.8 Проверить миграцию и совместимость старых данных/jobs.
 - [ ] 9.9 Реализовать управление профилями в UI.
 - [ ] 9.10 Провести полную приёмку на двух физических устройствах.
 
-**Ограничение:** 9.4 добавляет profile-aware storage API, но пока не включает переключение профилей. До завершения 9.5–9.9 MainActivity/Worker продолжают использовать legacy constructor. Не повышать versionCode/versionName, не собирать APK и не публиковать Test Release без отдельного согласования.
+**Ограничение:** 9.5 подключает профильный контекст к foreground MainActivity, но пользовательский переключатель будет только в 9.9. WorkManager и P2P/UT runtime ещё не profile-aware (9.6–9.7); не включать переключение до завершения этих этапов. Background Worker пока работает через legacy store. Не повышать versionCode/versionName, не собирать APK и не публиковать Test Release без отдельного согласования.
