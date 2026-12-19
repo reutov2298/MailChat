@@ -74,7 +74,9 @@ data class OutboundTransfer(
     val expiresAtMs: Long = createdAtMs + DEFAULT_TTL_MS,
     val priority: TransferPriority = TransferPriority.NORMAL,
     val policy: DeliveryPolicy = DeliveryPolicy.AUTO,
-    val preferredAdapterId: String? = null
+    val preferredAdapterId: String? = null,
+    /** Optional human-readable mail presentation; never used as UT payload or for encrypted content. */
+    val presentationText: String? = null
 ) {
     companion object {
         const val DEFAULT_TTL_MS: Long = 24 * 60 * 60 * 1000L
