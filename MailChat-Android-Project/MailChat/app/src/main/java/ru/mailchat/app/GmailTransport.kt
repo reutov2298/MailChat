@@ -113,6 +113,20 @@ class GmailTransport {
         val id = messageId
         val ts = messageTimestamp ?: System.currentTimeMillis() / 1000
         val normalizedText = McProtocol.normalizeText(text)
+        // UT control envelopes are machine payloads. Keep their signed payload in
+        // X-MC-Text-Base64, but show a human-readable explanation in Gmail's body.
+        // User message bodies remain unchanged and readable when MC encryption is off.
+        val visibleBody = when (messageType) {
+            "ut_frame" -> "MC / UT — СЛУЖЕБНОЕ ПИСЬМО\n" +
+                "Тип: кадр передачи данных.\n" +
+                "Назначение: передать транспортный пакет устройству-получателю MC. " +
+                "Это письмо участвует в доставке сообщения."
+            "ut_receipt" -> "MC / UT — СЛУЖЕБНОЕ ПИСЬМО\n" +
+                "Тип: подтверждение получения.\n" +
+                "Назначение: сообщить отправителю, что принимающая сторона получила " +
+                "и обработала транспортные данные."
+            else -> normalizedText
+        }
         val senderId = "android-${android.os.Build.MODEL}"
         val version = "1.0.0-prototype"
         val sequenceValue = sequence.toString()
@@ -160,7 +174,7 @@ class GmailTransport {
             technical.forEach { append(it).append("\r\n") }
             append("X-MC-Text-Base64: ").append(textBase64.chunked(72).joinToString("\r\n ")).append("\r\n")
             append("\r\n")
-            append(normalizedText.replace("\n", "\r\n"))
+            append(visibleBody.replace("\n", "\r\n"))
             append("\r\n")
             if (showTechnicalInfo) {
                 append("-----BEGIN MC DATA-----\r\n")
