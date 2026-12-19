@@ -53,7 +53,7 @@ class McSyncWorker(
                     return Result.failure()
                 }
         }
-        val auth = McAuth(applicationContext)
+        val auth = McAuth(applicationContext, profileContext)
         val repo = McRepository(applicationContext, profileContext)
         val identity = profileContext?.let { McIdentity(applicationContext, it) } ?: McIdentity(applicationContext)
         val sessionStore = McP2PSessionStore(applicationContext, profileContext)
