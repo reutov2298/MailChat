@@ -13,23 +13,44 @@ import java.util.concurrent.TimeUnit
 object McSyncScheduler {
     private const val LEGACY_PERIODIC_WORK_NAME = "mc_background_mail_sync"
     private const val WORK_NAME = "mc_background_mail_sync_adaptive"
-    private const val WORK_TAG = "mc_background_mail_sync_profiled"
+    private const val LEGACY_WORK_TAG = "mc_background_mail_sync_profiled"
 
     fun schedule(
         context: Context,
         @Suppress("UNUSED_PARAMETER") closedIntervalSeconds: Int,
         profileContext: ProfileContext? = activeProfile(context)
     ) {
-        val workManager = WorkManager.getInstance(context)
-        workManager.cancelUniqueWork(LEGACY_PERIODIC_WORK_NAME)
+        // Retire pre-profile periodic work only when scheduling the legacy owner.
+        if (profileContext == null || profileContext.usesLegacyIdentityStorage) {
+            WorkManager.getInstance(context).cancelUniqueWork(LEGACY_PERIODIC_WORK_NAME)
+            WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
+            WorkManager.getInstance(context).cancelAllWorkByTag(LEGACY_WORK_TAG)
+        }
         scheduleNext(context, profileContext = profileContext, replace = true)
     }
 
-    fun cancelBackground(context: Context) {
-        val workManager = WorkManager.getInstance(context)
+    /** Cancel only the selected profile's queue. No profile can cancel another profile's work. */
+    fun cancelBackground(context: Context, profileContext: ProfileContext? = activeProfile(context)) {
+        if (profileContext == null) {
+            cancelLegacyWork(context)
+            return
+        }
+        cancelProfile(context, profileContext)
+    }
+
+    fun cancelProfile(context: Context, profileContext: ProfileContext) {
+        val workManager = WorkManager.getInstance(context.applicationContext)
+        workManager.cancelUniqueWork(McProfileWorkPolicy.syncWorkName(profileContext.profileId.value))
+        workManager.cancelAllWorkByTag(McProfileWorkPolicy.syncWorkTag(profileContext.profileId.value))
+        if (profileContext.usesLegacyIdentityStorage) cancelLegacyWork(context)
+        McLogger(context).info("WORK_PROFILE_CANCELLED profileId=${profileContext.profileId.value}")
+    }
+
+    private fun cancelLegacyWork(context: Context) {
+        val workManager = WorkManager.getInstance(context.applicationContext)
         workManager.cancelUniqueWork(WORK_NAME)
         workManager.cancelUniqueWork(LEGACY_PERIODIC_WORK_NAME)
-        workManager.cancelAllWorkByTag(WORK_TAG)
+        workManager.cancelAllWorkByTag(LEGACY_WORK_TAG)
     }
 
     /** Existing callers capture the active profile at enqueue time. */
@@ -37,24 +58,30 @@ object McSyncScheduler {
         scheduleNext(context, profileContext = activeProfile(context), replace = replace)
     }
 
-    /**
-     * The supplied immutable context is serialized into WorkManager input. A worker chain
-     * is unique per profile, so switching profiles cannot retarget already-enqueued work.
-     */
+    /** The supplied immutable context is serialized into WorkManager input. */
     fun scheduleNext(context: Context, profileContext: ProfileContext?, replace: Boolean = false) {
-        val repository = McRepository(context)
+        if (profileContext != null) {
+            val current = ProfileManager(SharedPreferencesProfileStore(context)).profileById(profileContext.profileId)
+            if (current == null) {
+                cancelProfile(context, profileContext)
+                McLogger(context).warn("WORK_NOT_ENQUEUED reason=PROFILE_DELETED profileId=${profileContext.profileId.value}")
+                return
+            }
+        }
+
+        val repository = McRepository(context, profileContext)
         if (repository.isAppForeground()) {
-            cancelBackground(context)
+            cancelBackground(context, profileContext)
             return
         }
 
         val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val fastInterval = repository.fastPollIntervalSeconds()
         if (fastInterval == null && repository.finishFastPollingIfExpired()) {
-            McLogger(context).info("FAST_POLL_FINISHED source=BACKGROUND_SCHEDULER")
+            McLogger(context).info("FAST_POLL_FINISHED source=BACKGROUND_SCHEDULER profileId=${profileContext?.profileId?.value ?: "legacy"}")
         }
         if (fastInterval != null && repository.recordFastPollInterval(fastInterval)) {
-            McLogger(context).info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=${fastInterval} source=BACKGROUND")
+            McLogger(context).info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=${fastInterval} source=BACKGROUND profileId=${profileContext?.profileId?.value ?: "legacy"}")
         }
         val delaySeconds = fastInterval?.toLong() ?: McSyncIntervalPolicy.backgroundDelaySeconds(
             screenInteractive = powerManager.isInteractive,
@@ -64,24 +91,41 @@ object McSyncScheduler {
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
+        val profileId = profileContext?.profileId?.value
         val requestBuilder = OneTimeWorkRequestBuilder<McSyncWorker>()
             .setInitialDelay(delaySeconds, TimeUnit.SECONDS)
             .setConstraints(constraints)
-            .addTag(WORK_TAG)
-        if (profileContext != null) {
-            requestBuilder.setInputData(workDataOf(McSyncWorker.KEY_PROFILE_ID to profileContext.profileId.value))
+            .addTag(McProfileWorkPolicy.syncWorkTag(profileId))
+        if (profileId != null) {
+            requestBuilder.setInputData(workDataOf(McSyncWorker.KEY_PROFILE_ID to profileId))
         }
         val request = requestBuilder.build()
-        val workName = profileContext?.let { WORK_NAME + "_profile_" + it.profileId.value } ?: WORK_NAME
+        val workName = McProfileWorkPolicy.syncWorkName(profileId)
         val policy = if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.APPEND_OR_REPLACE
         McLogger(context).info(
-            "WORK_ENQUEUED worker=McSyncWorker id=${request.id} profileId=${profileContext?.profileId?.value ?: "legacy"} delaySeconds=$delaySeconds networkConstraint=CONNECTED policy=$policy"
+            "WORK_ENQUEUED worker=McSyncWorker id=${request.id} profileId=${profileId ?: "legacy"} delaySeconds=$delaySeconds networkConstraint=CONNECTED policy=$policy"
         )
         WorkManager.getInstance(context).enqueueUniqueWork(workName, policy, request)
     }
 
     private fun activeProfile(context: Context): ProfileContext? =
         ProfileManager(SharedPreferencesProfileStore(context)).activeProfile()
+}
+
+internal object McProfileWorkPolicy {
+    fun syncWorkName(profileId: String?): String =
+        if (profileId == null) "mc_background_mail_sync_adaptive"
+        else "mc_background_mail_sync_adaptive_profile_$profileId"
+
+    fun syncWorkTag(profileId: String?): String =
+        if (profileId == null) "mc_background_mail_sync_profiled"
+        else "mc_background_mail_sync_profile_$profileId"
+
+    fun incomingNotificationId(profileId: String?): Int =
+        if (profileId == null) 1001 else 1001 + (profileId.hashCode() and 0x3fffffff)
+
+    fun incomingNotificationChannelId(profileId: String?): String =
+        if (profileId == null) "mc_incoming" else "mc_incoming_$profileId"
 }
 
 internal object McSyncIntervalPolicy {
