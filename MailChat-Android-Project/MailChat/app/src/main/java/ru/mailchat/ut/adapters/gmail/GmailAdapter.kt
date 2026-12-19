@@ -64,8 +64,8 @@ class GmailAdapter(
     )
 
     private val events = MutableSharedFlow<AdapterEvent>(replay = 64, extraBufferCapacity = 128)
-    // Gmail may carry several UT fragments for one transfer. History IDs and
-    // the persistence waiter are therefore grouped by transferId, not frameId.
+    // Duplicate Gmail deliveries are grouped by transferId so one successful
+    // MC Inbox commit can finalize all corresponding History IDs together.
     private val pendingMessageIds = ConcurrentHashMap<String, MutableSet<String>>()
     private val pendingCreatedAtMs = ConcurrentHashMap<String, Long>()
     private val persistenceWaiters = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
