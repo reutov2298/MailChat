@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
@@ -44,7 +45,7 @@ class McSyncWorker(
             } else null
         if (profileContext == null) {
             logger.error("WORK_REJECTED worker=McSyncWorker reason=PROFILE_NOT_FOUND requestedProfileId=${requestedProfileId ?: "legacy_missing"}")
-            return Result.failure()
+            return Result.failure(workDataOf(McProfileWorkPolicy.INPUT_PROFILE_ID to requestedProfileId.orEmpty()))
         }
         val auth = McAuth(applicationContext, profileContext)
         val repo = McRepository(applicationContext, profileContext)
@@ -59,11 +60,11 @@ class McSyncWorker(
         return try {
             if (repo.isAppForeground()) {
                 logger.info("WORK_SKIPPED worker=McSyncWorker reason=APP_FOREGROUND")
-                return Result.success()
+                return Result.success(workDataOf(McProfileWorkPolicy.INPUT_PROFILE_ID to profileContext.profileId.value))
             }
             if (!repo.acquireSyncLock(lockOwner)) {
                 logger.info("WORK_SKIPPED worker=McSyncWorker reason=SYNC_LOCK_BUSY")
-                return Result.success()
+                return Result.success(workDataOf(McProfileWorkPolicy.INPUT_PROFILE_ID to profileContext.profileId.value))
             }
             lockAcquired = true
             lockHeartbeatJob = CoroutineScope(currentCoroutineContext()).launch {
@@ -82,7 +83,7 @@ class McSyncWorker(
                 }
             } ?: run {
                 logger.info("WORK_SKIPPED worker=McSyncWorker reason=GOOGLE_ACCOUNT_NOT_CONNECTED")
-                return Result.success()
+                return Result.success(workDataOf(McProfileWorkPolicy.INPUT_PROFILE_ID to profileContext.profileId.value))
             }
 
             val gmail = GmailTransport().apply {
@@ -242,7 +243,7 @@ class McSyncWorker(
                 if (cursor.isNotBlank()) repo.setNotificationHistoryId(cursor)
                 logger.info("Установлена начальная точка лёгкой проверки Gmail; старые письма не уведомляются")
                 logger.info("WORK_COMPLETED worker=McSyncWorker result=INITIAL_CURSOR_SET durationMs=${System.currentTimeMillis() - workStartedAt}")
-                return Result.success()
+                return Result.success(workDataOf(McProfileWorkPolicy.INPUT_PROFILE_ID to profileContext.profileId.value))
             }
 
             val changes = try {
@@ -255,7 +256,7 @@ class McSyncWorker(
                 repo.setNotificationHistoryId(recoveredCursor)
                 logger.warn("Лёгкая проверка: notification historyId истёк; точка восстановлена без уведомлений о старых письмах")
                 logger.info("WORK_COMPLETED worker=McSyncWorker result=CURSOR_RECOVERED durationMs=${System.currentTimeMillis() - workStartedAt}")
-                return Result.success()
+                return Result.success(workDataOf(McProfileWorkPolicy.INPUT_PROFILE_ID to profileContext.profileId.value))
             }
 
             var notificationCount = 0
@@ -374,7 +375,7 @@ class McSyncWorker(
                     "новых кандидатов MC=$notificationCount; тело писем не загружалось"
             )
             logger.info("WORK_COMPLETED worker=McSyncWorker durationMs=${System.currentTimeMillis() - workStartedAt}")
-            Result.success()
+            Result.success(workDataOf(McProfileWorkPolicy.INPUT_PROFILE_ID to profileContext.profileId.value))
         } catch (e: CancellationException) {
             logger.info("WORK_CANCELLED worker=McSyncWorker durationMs=${System.currentTimeMillis() - workStartedAt}")
             throw e
