@@ -2,32 +2,87 @@ package ru.mailchat.app
 
 import android.content.Context
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
 /**
  * Durable profile catalog. The catalog contains profile metadata only; OAuth tokens,
  * identity keys and message data remain in their own profile-scoped stores.
+ *
+ * A second SharedPreferences file keeps the last committed catalog independently from
+ * the primary file. Recovery never manufactures a profile when both copies are unusable.
  */
 class SharedPreferencesProfileStore(context: Context) : ProfileStore {
-    private val prefs = context.applicationContext.getSharedPreferences(
-        PREFS_NAME,
-        Context.MODE_PRIVATE
-    )
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val backupPrefs = appContext.getSharedPreferences(BACKUP_PREFS_NAME, Context.MODE_PRIVATE)
 
     @Synchronized
     override fun read(): ProfileStoreSnapshot {
         val raw = prefs.getString(KEY_CATALOG, null)
             ?: return ProfileStoreSnapshot(emptyList(), null)
-        val root = JSONObject(raw)
-        val version = root.optInt("schemaVersion", 0)
-        require(version == 1 || version == SCHEMA_VERSION) {
-            "Unsupported MC profile catalog schema: $version"
+
+        val snapshot = try {
+            parseCatalog(raw)
+        } catch (error: UnsupportedProfileCatalogSchemaException) {
+            // A newer app may have written this catalog. Never roll it back to an older backup.
+            throw error
+        } catch (error: Exception) {
+            val backupRaw = backupPrefs.getString(KEY_CATALOG, null)
+                ?: throw IllegalStateException(
+                    "Каталог профилей MC повреждён, резервная копия отсутствует; данные не изменены",
+                    error
+                )
+            val recovered = try {
+                parseCatalog(backupRaw)
+            } catch (backupError: Exception) {
+                throw IllegalStateException(
+                    "Основной и резервный каталоги профилей MC повреждены; данные не изменены",
+                    backupError
+                )
+            }
+            check(prefs.edit().putString(KEY_CATALOG, backupRaw).commit()) {
+                "Не удалось восстановить каталог профилей MC из резервной копии"
+            }
+            return recovered
         }
 
-        val profilesJson = root.optJSONArray("profiles") ?: JSONArray()
+        // v1 predates the owner marker. Repair catalogs missing it deterministically:
+        // the oldest profile adopts the historical stores in place, without copying secrets.
+        val migratedProfiles = ProfileCatalogMigrationPolicy.ensureLegacyOwner(snapshot.profiles)
+        val migrated = ProfileStoreSnapshot(migratedProfiles, snapshot.activeProfileId)
+        if (migrated != snapshot && !write(migrated)) {
+            throw IllegalStateException("Не удалось безопасно обновить каталог профилей MC")
+        }
+        return migrated
+    }
+
+    @Synchronized
+    override fun write(snapshot: ProfileStoreSnapshot): Boolean {
+        val raw = serializeCatalog(snapshot)
+        // Write the independent recovery copy first. If the primary commit fails, its old
+        // valid value remains authoritative; if it is later damaged, this copy can restore it.
+        if (!backupPrefs.edit().putString(KEY_CATALOG, raw).commit()) return false
+        return prefs.edit().putString(KEY_CATALOG, raw).commit()
+    }
+
+    private fun parseCatalog(raw: String): ProfileStoreSnapshot {
+        val root = try {
+            JSONObject(raw)
+        } catch (error: JSONException) {
+            throw error
+        }
+        val version = root.optInt("schemaVersion", 0)
+        if (version != 1 && version != SCHEMA_VERSION) {
+            throw UnsupportedProfileCatalogSchemaException(version)
+        }
+
+        val profilesJson = root.optJSONArray("profiles")
+            ?: throw JSONException("Missing profiles array")
         val profiles = buildList {
             for (index in 0 until profilesJson.length()) {
-                val item = profilesJson.getJSONObject(index)
+                val item = profilesJson.optJSONObject(index)
+                    ?: throw JSONException("Invalid profile at index $index")
                 add(
                     ProfileRecord(
                         id = ProfileId.parse(item.getString("id")),
@@ -48,19 +103,13 @@ class SharedPreferencesProfileStore(context: Context) : ProfileStore {
         }
         val active = if (root.isNull("activeProfileId")) null
             else root.getString("activeProfileId").takeIf { it.isNotBlank() }?.let(ProfileId::parse)
-
-        // v1 predates the owner marker. Repair catalogs missing it deterministically:
-        // the oldest profile adopts the historical stores in place, without copying secrets.
-        val migratedProfiles = ProfileCatalogMigrationPolicy.ensureLegacyOwner(profiles)
-        val snapshot = ProfileStoreSnapshot(migratedProfiles, active)
-        if ((version == 1 || migratedProfiles != profiles) && !write(snapshot)) {
-            throw IllegalStateException("Не удалось безопасно обновить каталог профилей MC")
-        }
-        return snapshot
+        return ProfileStoreSnapshot(
+            ProfileCatalogMigrationPolicy.ensureLegacyOwner(profiles),
+            active
+        )
     }
 
-    @Synchronized
-    override fun write(snapshot: ProfileStoreSnapshot): Boolean {
+    private fun serializeCatalog(snapshot: ProfileStoreSnapshot): String {
         val profilesJson = JSONArray()
         snapshot.profiles.forEach { profile ->
             profilesJson.put(
@@ -74,16 +123,19 @@ class SharedPreferencesProfileStore(context: Context) : ProfileStore {
                     .put("usesLegacyIdentityStorage", profile.usesLegacyIdentityStorage)
             )
         }
-        val root = JSONObject()
+        return JSONObject()
             .put("schemaVersion", SCHEMA_VERSION)
             .put("profiles", profilesJson)
             .put("activeProfileId", snapshot.activeProfileId?.value ?: JSONObject.NULL)
-
-        return prefs.edit().putString(KEY_CATALOG, root.toString()).commit()
+            .toString()
     }
+
+    private class UnsupportedProfileCatalogSchemaException(version: Int) :
+        IllegalStateException("Unsupported MC profile catalog schema: $version")
 
     companion object {
         private const val PREFS_NAME = "mc_profile_catalog"
+        private const val BACKUP_PREFS_NAME = "mc_profile_catalog_backup"
         private const val KEY_CATALOG = "catalog_v1"
         private const val SCHEMA_VERSION = 2
     }
