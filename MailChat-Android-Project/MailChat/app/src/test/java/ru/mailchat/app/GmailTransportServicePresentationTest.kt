@@ -52,4 +52,21 @@ class GmailTransportServicePresentationTest {
     fun unknownUtServiceMimeTypeIsRejected() {
         GmailTransport.encodeUtAttachmentPayload("unknown", "payload")
     }
+
+    @Test
+    fun unencryptedUserTextAppearsAfterTheUtServiceExplanation() {
+        val message = "Привет!\nКак дела?"
+        val body = GmailTransport.visibleBody("ut_frame", "wire-payload", message)
+        assertTrue(body.startsWith("MC / UT — СЛУЖЕБНОЕ ПИСЬМО"))
+        assertTrue(body.indexOf("Назначение:") < body.indexOf("Содержимое сообщения"))
+        assertTrue(body.endsWith(message))
+        assertTrue(body.contains("шифрование MC выключено"))
+    }
+
+    @Test
+    fun encryptedMessageDoesNotAddPlaintextPresentationToServiceMail() {
+        val body = GmailTransport.visibleBody("ut_frame", "wire-payload", null)
+        assertTrue(body.startsWith("MC / UT — СЛУЖЕБНОЕ ПИСЬМО"))
+        assertTrue(!body.contains("Содержимое сообщения"))
+    }
 }
