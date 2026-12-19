@@ -142,6 +142,49 @@ class ProfileManagerTest {
         assertEquals(listOf(owner.profileId), manager.profiles().map { it.id })
     }
 
+    @Test fun deleteReturnsStorageCleanupFailuresAfterRemovingProfile() {
+        val manager = ProfileManager(
+            MemoryProfileStore(),
+            clock = { 100L },
+            afterDelete = { listOf("ut-files:delete_failed") }
+        )
+        val owner = manager.createProfile("Владелец")
+        val removable = manager.createProfile("Удаляемый")
+        manager.activate(owner.profileId)
+
+        val failures = manager.delete(removable.profileId)
+
+        assertEquals(listOf("ut-files:delete_failed"), failures)
+        assertNull(manager.profileById(removable.profileId))
+        assertEquals(listOf(owner.profileId), manager.profiles().map { it.id })
+    }
+
+    @Test fun failedPreDeletionCancellationKeepsProfileCatalogEntryAndSkipsStorageCleanup() {
+        val store = MemoryProfileStore()
+        var cleanupCalled = false
+        val manager = ProfileManager(
+            store,
+            beforeDelete = { throw IllegalStateException("work cancellation failed") },
+            clock = { 100L },
+            afterDelete = {
+                cleanupCalled = true
+                emptyList()
+            }
+        )
+        val owner = manager.createProfile("Владелец")
+        val removable = manager.createProfile("Удаляемый")
+        manager.activate(owner.profileId)
+
+        try {
+            manager.delete(removable.profileId)
+            fail("Expected cancellation failure")
+        } catch (_: IllegalStateException) { }
+
+        assertNotNull(manager.profileById(removable.profileId))
+        assertFalse(cleanupCalled)
+        assertEquals(2, manager.profiles().size)
+    }
+
     @Test fun migratedCatalogKeepsSelectedProfileAndLegacyOwnerSeparate() {
         val oldestId = ProfileId.parse("00000000-0000-0000-0000-000000000001")
         val selectedId = ProfileId.parse("00000000-0000-0000-0000-000000000002")
