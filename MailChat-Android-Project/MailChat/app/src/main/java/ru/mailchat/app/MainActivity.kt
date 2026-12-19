@@ -259,6 +259,16 @@ class MainActivity : ComponentActivity() {
                 McSyncScheduler.cancelProfile(applicationContext, profile)
                 (application as? McApplication)?.removeUtRuntime(profile)
                 McP2PRuntime.removeProfile(profile)
+            },
+            afterDelete = { profile ->
+                val failures = McProfileDataEraser.erase(applicationContext, profile)
+                if (failures.isEmpty()) {
+                    McLogger(applicationContext).info("MC_PROFILE_STORAGE_ERASED profileId=${profile.profileId.value}")
+                } else {
+                    McLogger(applicationContext).warn(
+                        "MC_PROFILE_STORAGE_ERASE_INCOMPLETE profileId=${profile.profileId.value} failures=${failures.joinToString(",")}"
+                    )
+                }
             }
         )
         val notificationProfileId = intent.getStringExtra(McProfileNotifications.EXTRA_PROFILE_ID)
