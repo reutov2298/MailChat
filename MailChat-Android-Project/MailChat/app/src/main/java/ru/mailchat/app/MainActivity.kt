@@ -1186,7 +1186,7 @@ class MainActivity : ComponentActivity() {
         val pinned = identity.trustedPeerPublicKey(parsed.sender)
             ?: throw IllegalStateException("Ключ инициатора не закреплён")
         val responder = McP2PHandshake.acceptOffer(offer, pinned, identity.keyPair())
-        if (!McP2PSessionStore(this).claimHandshakeOffer(sessionId, parsed.sender, offer.nonce)) {
+        if (!McP2PSessionStore(this, profileContext).claimHandshakeOffer(sessionId, parsed.sender, offer.nonce)) {
             throw IllegalStateException("Повторный P2P handshake offer отклонён")
         }
         try {
@@ -1359,7 +1359,7 @@ class MainActivity : ComponentActivity() {
                 logger.info("P2P_SESSION_DISCONNECTED session=$sessionId peer=$peer local=true notificationSent=true")
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                McP2PRuntime.cancelMonitor(sessionId); p2pDiagnostics.clearDirectDataChannel(sessionId)
+                McP2PRuntime.cancelMonitor(profileContext, sessionId); p2pDiagnostics.clearDirectDataChannel(sessionId)
                 pendingP2PHandshakes.remove(sessionId); p2pPeerPath = null; activeP2PTest = null
                 p2pUiStage = "disconnected"
                 p2pUiStatus = "Локальный канал закрыт; уведомление собеседнику не отправлено: " + (e.message ?: e.javaClass.simpleName)
@@ -1375,7 +1375,7 @@ class MainActivity : ComponentActivity() {
         require(payload.optString("kind") == "disconnect") { "Неверный тип P2P disconnect" }
         require(sessionId.isNotBlank() && sessionId == p2pUiSessionId) { "P2P disconnect относится к другой сессии" }
         require(parsed.sender.equals(p2pUiPeer, true)) { "P2P disconnect пришёл не от собеседника текущей сессии" }
-        McP2PRuntime.cancelMonitor(sessionId); p2pDiagnostics.clearDirectDataChannel(sessionId)
+        McP2PRuntime.cancelMonitor(profileContext, sessionId); p2pDiagnostics.clearDirectDataChannel(sessionId)
         pendingP2PHandshakes.remove(sessionId); p2pPeerPath = null; activeP2PTest = null
         p2pUiStage = "disconnected"
         p2pUiStatus = "Собеседник завершил P2P-сессию. Нажмите иконку, чтобы подключиться снова."
@@ -1384,7 +1384,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun rememberP2PRequest(sessionId: String): Boolean =
-        McP2PSessionStore(this).claimRequest(sessionId, "foreground")
+        McP2PSessionStore(this, profileContext).claimRequest(sessionId, "foreground")
 
     private suspend fun handleP2PReportRequest(parsed: McProtocol.Parsed) {
         val payload = JSONObject(parsed.text)
@@ -1436,7 +1436,7 @@ class MainActivity : ComponentActivity() {
         p2pUiStatus = "Ответ отправляется. Запускаем встречные прямые UDP/TCP-пробы."
         persistP2PUiState()
         sendP2PEvent(parsed.sender, response.toString(), "p2p_report_response")
-        McP2PSessionStore(this).completeRequest(sessionId)
+        McP2PSessionStore(this, profileContext).completeRequest(sessionId)
         logger.info("P2P_REPORT_RESPONSE_SENT session=" + sessionId + " peer=" + parsed.sender + " candidates=" + candidates.toJson())
 
         // The responder must punch from its already-advertised listener socket too.
@@ -1513,7 +1513,7 @@ class MainActivity : ComponentActivity() {
         require(payload.optString("sessionId") == active.sessionId) { "ID сессии в отчёте не совпадает с запросом" }
         val createdAt = payload.optLong("createdAt", 0L)
         require(createdAt > 0L && System.currentTimeMillis() - createdAt in 0L..300_000L) { "Ответный отчёт устарел" }
-        val responseStore = McP2PSessionStore(this)
+        val responseStore = McP2PSessionStore(this, profileContext)
         if (!responseStore.claimResponse(active.sessionId, "foreground")) {
             logger.info("P2P_DUPLICATE_RESPONSE_IGNORED session=" + active.sessionId + " messageId=" + parsed.messageId)
             return
@@ -1662,7 +1662,7 @@ class MainActivity : ComponentActivity() {
     private fun persistP2PUiState() {
         if (p2pUiSessionId.isBlank() || p2pUiPeer.isBlank()) return
         runCatching {
-            McP2PSessionStore(this).saveMonitorState(
+            McP2PSessionStore(this, profileContext).saveMonitorState(
                 sessionId = p2pUiSessionId,
                 peerEmail = p2pUiPeer,
                 role = p2pUiRole,
@@ -1684,7 +1684,7 @@ class MainActivity : ComponentActivity() {
 
     private fun restoreP2PUiState(peerEmail: String) {
         if (peerEmail.isBlank()) return
-        val state = McP2PSessionStore(this).monitorState(peerEmail) ?: return
+        val state = McP2PSessionStore(this, profileContext).monitorState(peerEmail) ?: return
         p2pUiSessionId = state.optString("sessionId")
         p2pUiPeer = state.optString("peerEmail")
         p2pUiRole = state.optString("role")
@@ -2122,11 +2122,11 @@ class MainActivity : ComponentActivity() {
                         } catch (e: Exception) {
                             val failedSessionId = runCatching { JSONObject(parsed.text).optString("sessionId") }.getOrDefault("")
                             if (parsed.messageType == "p2p_report_request") {
-                                McP2PSessionStore(this).releaseRequest(failedSessionId)
+                                McP2PSessionStore(this, profileContext).releaseRequest(failedSessionId)
                                 p2pDiagnostics.traceLifecycle(failedSessionId, "P2P_SESSION_FAILED", "responder", diagnostics.installationId, "request_failed", e.message)
                             }
                             if (parsed.messageType == "p2p_report_response") {
-                                McP2PSessionStore(this).releaseResponse(failedSessionId)
+                                McP2PSessionStore(this, profileContext).releaseResponse(failedSessionId)
                                 p2pDiagnostics.traceLifecycle(failedSessionId, "P2P_SESSION_FAILED", "initiator", diagnostics.installationId, "response_failed", e.message)
                             }
                             logger.error("P2P_EVENT_REJECTED type=" + parsed.messageType + " id=" + parsed.messageId + ": " + e.javaClass.simpleName + ": " + e.message.orEmpty().take(220))
