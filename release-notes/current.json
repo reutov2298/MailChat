@@ -1,22 +1,15 @@
 {
   "schemaVersion": 1,
-  "versionName": "1.1.89",
-  "versionCode": 122,
-  "added": [
-    "Обычные текстовые сообщения MC снова отправляются напрямую через Gmail: одно сообщение — одно письмо.",
-    "Восстановлена профильная настройка «Показывать техническую информацию в теле письма» с исходным форматом блока MC DATA.",
-    "Добавлен экспериментальный акустический адаптер Morse Single Frequency: одна несущая частота, точка и тире задаются длительностью импульса.",
-    "Добавлены настройки Audio и их отдельное хранение для каждого профиля MC."
-  ],
+  "versionName": "1.1.90",
+  "versionCode": 123,
+  "added": [],
   "fixed": [
-    "Gmail больше не отправляет автоматические подтверждения получения или прочтения.",
-    "Обычные сообщения Gmail не упаковываются в UT-кадры и не фрагментируются.",
-    "Устаревшие входящие Gmail UT-кадры и подтверждения больше не запускают обработку или ответные письма.",
-    "Отправка через Gmail блокируется при включённом E2E, чтобы не передавать содержимое открытым текстом."
+    "Gmail UT now sends ut_payload in the typed application/vnd.mc.ut-frame MIME part expected by the receiver.",
+    "Older signed UT payloads can be recovered from X-MC-Text-Base64 when the typed MIME part is absent.",
+    "UT service messages with the dedicated [MC] UT service message subject pass MC signature verification.",
+    "A malformed Gmail message is isolated and quarantined without aborting the rest of the Gmail batch."
   ],
   "changed": [
-    "Gmail остаётся минимальным почтовым адаптером и работает внутри UT; прямое P2P также обслуживается адаптером UT.",
-    "Gmail, P2P и Audio зарегистрированы как адаптеры внутри единой подсистемы UT.",
-    "Аудиоадаптер выключен по умолчанию; физическая проверка между двумя Android-устройствами ещё требуется."
+    "Background Gmail notification scanning now excludes ut_payload transport messages from ordinary chat notifications."
   ]
 }
