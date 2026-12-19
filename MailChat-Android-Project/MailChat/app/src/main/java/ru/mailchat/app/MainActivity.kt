@@ -230,6 +230,7 @@ class MainActivity : ComponentActivity() {
     private var updateCheckInProgress by mutableStateOf(false)
     private var updateDownloadProgress by mutableFloatStateOf(0f)
     private var updateDownloadHasTotal by mutableStateOf(false)
+    private var updateDownloadStarted by mutableStateOf(false)
     private var updateDownloadReady by mutableStateOf(false)
     private val gmail = GmailTransport()
     private var token: String? = null
@@ -419,11 +420,13 @@ class MainActivity : ComponentActivity() {
             updateCheckInProgress = true
             updateDownloadProgress = 0f
             updateDownloadHasTotal = false
+            updateDownloadStarted = false
             updateStatus = "Проверяем обновления MC..."
             logger.info("MC_UPDATE_UI_CHECK_REQUEST source=" + source)
             try {
                 val result = updateManager.checkAndDownload(source = source) { downloadedBytes, totalBytes ->
                     withContext(Dispatchers.Main.immediate) {
+                        updateDownloadStarted = true
                         updateDownloadHasTotal = totalBytes > 0L
                         updateDownloadProgress = if (totalBytes > 0L) {
                             (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
@@ -442,6 +445,7 @@ class MainActivity : ComponentActivity() {
                     if (!updateDownloadReady) {
                         updateDownloadProgress = 0f
                         updateDownloadHasTotal = false
+                        updateDownloadStarted = false
                     }
                     updateStatus = "Обновлений нет. Установлена последняя доступная версия MC."
                     logger.info("MC_UPDATE_CHECK_COMPLETE no_update=true")
@@ -450,6 +454,7 @@ class MainActivity : ComponentActivity() {
                 updateDownloadReady = false
                 updateDownloadProgress = 0f
                 updateDownloadHasTotal = false
+                updateDownloadStarted = false
                 updateStatus = e.message ?: "Не удалось проверить обновления"
                 logger.error("MC_UPDATE_CHECK_FAILED: ${updateStatus.take(240)}")
             } finally {
@@ -3029,6 +3034,7 @@ class MainActivity : ComponentActivity() {
                                                                         updateDownloadReady -> "Установить обновление"
                                                                         updateCheckInProgress && updateDownloadHasTotal ->
                                                                             "Загрузка обновления — ${mcUpdateProgressPercent((updateDownloadProgress * 10000).toLong(), 10000)}%"
+                                                                        updateCheckInProgress && updateDownloadStarted -> "Загружаем обновление…"
                                                                         updateCheckInProgress -> "Проверяем обновления…"
                                                                         else -> "Проверить обновления"
                                                                     }
