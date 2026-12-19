@@ -33,10 +33,30 @@ class McSyncWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
 
+    companion object {
+        const val KEY_PROFILE_ID = "mc_profile_id"
+    }
+
     override suspend fun doWork(): Result {
+        val logger = McLogger(applicationContext)
+        val profileIdValue = inputData.getString(KEY_PROFILE_ID)
+        val profileContext = if (profileIdValue.isNullOrBlank()) {
+            null // Existing queued work from pre-profile builds remains on legacy storage.
+        } else {
+            val profileId = runCatching { ProfileId.parse(profileIdValue) }.getOrElse {
+                logger.error("WORK_PROFILE_INVALID worker=McSyncWorker profileId=${profileIdValue.take(80)}")
+                return Result.failure()
+            }
+            ProfileManager(SharedPreferencesProfileStore(applicationContext)).profileById(profileId)
+                ?: run {
+                    logger.error("WORK_PROFILE_MISSING worker=McSyncWorker profileId=${profileId.value}; refusing active-profile fallback")
+                    return Result.failure()
+                }
+        }
         val auth = McAuth(applicationContext)
         val repo = McRepository(applicationContext)
-        val logger = McLogger(applicationContext)
+        val identity = profileContext?.let { McIdentity(applicationContext, it) } ?: McIdentity(applicationContext)
+        val sessionStore = McP2PSessionStore(applicationContext, profileContext)
         val diagnostics = McDiagnostics(applicationContext)
         logger.onErrorLogged = { McDiagnosticsScheduler.scheduleImmediate(applicationContext) }
         val workStartedAt = System.currentTimeMillis()
@@ -123,7 +143,6 @@ class McSyncWorker(
                     repo.markNotificationSeen(gmailId)
                     return true
                 }
-                val identity = McIdentity(applicationContext)
                 if (parsed.senderPublicKey.isBlank() || !identity.rememberPeerKeyCandidate(parsed.sender, parsed.senderPublicKey)) {
                     logger.warn("BACKGROUND_P2P_REJECTED gmailId=" + gmailId + " reason=invalid_or_unpersisted_peer_key")
                     repo.markProcessed(gmailId)
@@ -131,7 +150,6 @@ class McSyncWorker(
                     return true
                 }
                 logger.info("P2P_PEER_KEY_CANDIDATE_SAVED source=background_sync peer=" + parsed.sender)
-                val sessionStore = McP2PSessionStore(applicationContext)
                 if (!sessionStore.claimRequest(sessionId, "background")) {
                     logger.info("P2P_DUPLICATE_REQUEST_IGNORED session=" + sessionId + " source=background")
                     repo.markProcessed(gmailId)
@@ -165,7 +183,6 @@ class McSyncWorker(
                         .put("report", localReport)
                         .put("candidates", candidates.toJson())
                     logger.info("P2P_REPORT_RESPONSE_PREPARED session=${sessionId} peer=${parsed.sender} reportChars=${localReport.length} candidates=${candidates.toJson()}")
-                    val identity = McIdentity(applicationContext)
                     val sent = gmailCall { fresh ->
                         withContext(Dispatchers.IO) {
                             val pair = identity.keyPair()
@@ -366,7 +383,7 @@ class McSyncWorker(
             lockHeartbeatJob?.cancel()
             if (lockAcquired) repo.releaseSyncLock(lockOwner)
             auth.close()
-            McSyncScheduler.scheduleNext(applicationContext)
+            McSyncScheduler.scheduleNext(applicationContext, profileContext = profileContext)
         }
     }
 
