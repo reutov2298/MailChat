@@ -41,7 +41,14 @@ class McSyncWorker(
         val logger = McLogger(applicationContext)
         val profileIdValue = inputData.getString(KEY_PROFILE_ID)
         val profileContext = if (profileIdValue.isNullOrBlank()) {
-            null // Existing queued work from pre-profile builds remains on legacy storage.
+            // Map pre-profile queued work to the catalog owner of the old storage when available.
+            // This preserves the legacy namespace while giving its notifications a stable profile route.
+            val legacyOwner = ProfileManager(SharedPreferencesProfileStore(applicationContext))
+                .profiles().singleOrNull { it.usesLegacyIdentityStorage }
+            if (legacyOwner != null) {
+                logger.info("WORK_LEGACY_PROFILE_RESOLVED profileId=${legacyOwner.id.value}")
+                ProfileContext(legacyOwner)
+            } else null
         } else {
             val profileId = runCatching { ProfileId.parse(profileIdValue) }.getOrElse {
                 logger.error("WORK_PROFILE_INVALID worker=McSyncWorker profileId=${profileIdValue.take(80)}")
