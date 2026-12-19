@@ -48,12 +48,12 @@ class GmailTransport {
             technicalLines: List<String>,
             showTechnicalInfo: Boolean
         ): String = buildString {
-            append(normalizedText.replace("\\n", "\\r\\n"))
-            append("\\r\\n")
+            append(normalizedText.replace("\n", "\r\n"))
+            append("\r\n")
             if (showTechnicalInfo) {
-                append("-----BEGIN MC DATA-----\\r\\n")
-                technicalLines.forEach { append(it).append("\\r\\n") }
-                append("-----END MC DATA-----\\r\\n")
+                append("-----BEGIN MC DATA-----\r\n")
+                technicalLines.forEach { append(it).append("\r\n") }
+                append("-----END MC DATA-----\r\n")
             }
         }
 
