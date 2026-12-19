@@ -65,3 +65,15 @@ The application envelope is **signed, not encrypted**. Ed25519 provides authenti
 - No exactly-once guarantee; delivery is at-least-once with deduplication.
 - Legacy transport paths have not yet been removed.
 - P2P signalling/handshake remains on the existing MC signalling path.
+
+
+## Актуальное архитектурное решение (19.12.2026)
+
+Целевая архитектура MC encryption / UT / Gmail MIME зафиксирована в [отдельной спецификации](mc-encryption-ut-gmail-envelope.md). Она уточняет прежние временные допущения:
+
+- UT является целевой транспортной подсистемой MC; старый непосредственный Gmail send/import — только временный миграционный путь и подлежит удалению после полной приёмки UT parity.
+- MC отвечает за шифрование/расшифровку пользовательского содержимого; UT передаёт opaque payload; адаптер преобразует его под транспорт.
+- При выключенном шифровании Gmail должен показывать читаемый текст пользовательского сообщения. При включённом шифровании Gmail не должен раскрывать исходный текст.
+- UT service/control письма должны начинаться с понятного описания назначения; машинный пакет находится в отдельной типизированной MIME-части.
+
+**Текущее состояние кода на ветке integration/mc-profiles-on-build111, HEAD 18c5c5d5438eea59397b1610f197bc63751c6a89 (MC 1.1.85 build 118):** McUtApplicationCodec формирует подписанный, но не зашифрованный envelope; McCrypto предоставляет Ed25519 sign/verify, а не E2E encryption. GmailTransportUtGateway передаёт UT frame как Base64 в параметр text обычного Gmail письма. Следовательно, утверждать, что E2E encryption уже реализовано, нельзя. Требуются отдельные этапы реализации и тестирования, описанные в спецификации.
