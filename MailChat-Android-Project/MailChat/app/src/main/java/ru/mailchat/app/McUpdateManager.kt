@@ -22,10 +22,17 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.TimeUnit
+
+internal fun mcUpdateProgressPercent(downloadedBytes: Long, totalBytes: Long): Int {
+    if (totalBytes <= 0L) return 0
+    return ((downloadedBytes.coerceIn(0L, totalBytes).toDouble() / totalBytes.toDouble()) * 100.0)
+        .toInt().coerceIn(0, 100)
+}
 
 data class McUpdateEntry(
     val versionName: String,
@@ -106,7 +113,10 @@ class McUpdateManager(context: Context) {
         prefs.edit().remove(KEY_INSTALL_EXPECTED_BUILD).apply()
     }
 
-    suspend fun checkAndDownload(source: String = "manual"): McUpdateResult? = withContext(Dispatchers.IO) {
+    suspend fun checkAndDownload(
+        source: String = "manual",
+        onDownloadProgress: suspend (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> }
+    ): McUpdateResult? = withContext(Dispatchers.IO) {
         val checkStartedAt = System.currentTimeMillis()
         logger.info("MC_UPDATE_CHECK_START source=" + source + " installedVersion=" + BuildConfig.VERSION_NAME + " installedBuild=" + BuildConfig.VERSION_CODE)
         val token = prefs.getString("github_token", null)?.takeIf { it.isNotBlank() }
@@ -248,15 +258,14 @@ class McUpdateManager(context: Context) {
         val finalApk = File(updateDir, "mc-update.apk")
         val downloadStartedAt = System.currentTimeMillis()
         logger.info("MC_UPDATE_DOWNLOAD_START build=" + latest.versionCode)
-        val apkBytes = try {
-            downloadAssetBytes(latest.apkAssetUrl, token)
+        val downloadedAsset = try {
+            downloadAssetToFile(latest.apkAssetUrl, token, temp, onDownloadProgress)
         } catch (e: Exception) {
+            temp.delete()
             throw IOException("Этап: скачивание APK build " + latest.versionCode + ": " + e.message, e)
         }
-        temp.writeBytes(apkBytes)
-        logger.info("MC_UPDATE_DOWNLOAD_COMPLETE build=" + latest.versionCode + " bytes=" + apkBytes.size + " elapsedMs=" + (System.currentTimeMillis() - downloadStartedAt))
-        val actualHash = MessageDigest.getInstance("SHA-256").digest(apkBytes)
-            .joinToString("") { "%02x".format(it) }
+        logger.info("MC_UPDATE_DOWNLOAD_COMPLETE build=" + latest.versionCode + " bytes=" + downloadedAsset.bytes + " elapsedMs=" + (System.currentTimeMillis() - downloadStartedAt))
+        val actualHash = downloadedAsset.sha256
         val hashMatches = actualHash.equals(latest.sha256, true)
         logger.info("MC_UPDATE_SHA256_CHECK build=" + latest.versionCode + " expected=" + latest.sha256 + " actual=" + actualHash + " passed=" + hashMatches)
         if (!hashMatches) {
@@ -416,7 +425,14 @@ class McUpdateManager(context: Context) {
             } else raw
         }
 
-    private fun downloadAssetBytes(url: String, token: String): ByteArray {
+    private data class DownloadedAsset(val bytes: Long, val sha256: String)
+
+    private suspend fun downloadAssetToFile(
+        url: String,
+        token: String,
+        destination: File,
+        onProgress: suspend (downloadedBytes: Long, totalBytes: Long) -> Unit
+    ): DownloadedAsset {
         val request = Request.Builder().url(url)
             .header("Authorization", "Bearer $token")
             .header("Accept", "application/octet-stream")
@@ -424,7 +440,38 @@ class McUpdateManager(context: Context) {
             .get().build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("Не удалось скачать файл GitHub Release: HTTP ${response.code}")
-            return response.body?.bytes() ?: throw IOException("GitHub вернул пустой файл")
+            val body = response.body ?: throw IOException("GitHub вернул пустой файл")
+            val totalBytes = body.contentLength()
+            val digest = MessageDigest.getInstance("SHA-256")
+            var downloadedBytes = 0L
+            var lastReportedPercent = -1
+            var lastReportedBytes = 0L
+            body.byteStream().use { input ->
+                FileOutputStream(destination).use { output ->
+                    val buffer = ByteArray(32 * 1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                        digest.update(buffer, 0, count)
+                        downloadedBytes += count
+                        val percent = if (totalBytes > 0L) {
+                            ((downloadedBytes.toDouble() / totalBytes.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+                        } else -1
+                        val shouldReport = if (totalBytes > 0L) percent != lastReportedPercent
+                            else downloadedBytes - lastReportedBytes >= 256 * 1024
+                        if (shouldReport) {
+                            onProgress(downloadedBytes, totalBytes)
+                            lastReportedPercent = percent
+                            lastReportedBytes = downloadedBytes
+                        }
+                    }
+                    output.flush()
+                }
+            }
+            if (downloadedBytes <= 0L) throw IOException("GitHub вернул пустой файл")
+            onProgress(downloadedBytes, if (totalBytes > 0L) totalBytes else downloadedBytes)
+            return DownloadedAsset(downloadedBytes, digest.digest().joinToString("") { "%02x".format(it) })
         }
     }
 
