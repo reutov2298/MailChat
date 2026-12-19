@@ -544,16 +544,36 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun messageTypeForPresentation(message: McMessage): Boolean =
+        !message.deleted && message.text.isNotBlank()
+
     private suspend fun submitMessageViaUt(
         to: String,
         message: McMessage,
         p2pSessionActive: Boolean
     ): Boolean {
-        if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) return false
+        val encryptionEnabled = identity.isEncryptionEnabled()
+        if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
+            if (encryptionEnabled) throw SecurityException("E2E включено, но транспорт UT выключен. Открытая отправка запрещена.")
+            return false
+        }
         val peerEmail = to.trim().lowercase(Locale.ROOT)
-        val pinnedPublicKey = identity.trustedPeerPublicKey(peerEmail) ?: return false
-        val app = application as? McApplication ?: return false
-        val runtime = app.ensureUtRuntimeStarted(profileContext) ?: return false
+        val pinnedPublicKey = identity.trustedPeerPublicKey(peerEmail) ?: run {
+            if (encryptionEnabled) throw SecurityException("Для E2E нет подтверждённого ключа MC собеседника.")
+            return false
+        }
+        val recipientEncryptionPublicKey = if (encryptionEnabled) {
+            identity.trustedPeerEncryptionPublicKey(peerEmail)
+                ?: throw SecurityException("Нет подтверждённого X25519-ключа собеседника. Сначала обменяйтесь ключами MC при выключенном E2E.")
+        } else null
+        val app = application as? McApplication ?: run {
+            if (encryptionEnabled) throw SecurityException("UT Runtime недоступен. Открытая отправка запрещена.")
+            return false
+        }
+        val runtime = app.ensureUtRuntimeStarted(profileContext) ?: run {
+            if (encryptionEnabled) throw SecurityException("Не удалось запустить UT Runtime. Открытая отправка запрещена.")
+            return false
+        }
         val recipientNodeId = McUtNodeIdentity.fromPublicKey(pinnedPublicKey)
         val adapterId = if (p2pSessionActive) {
             IpP2pAdapter.ADAPTER_ID
@@ -572,7 +592,9 @@ class MainActivity : ComponentActivity() {
             senderId = "android-${Build.MODEL}",
             senderName = repo.ownProfileName(),
             senderAvatarUrl = repo.ownProfileAvatar(),
-            senderEncryptionPublicKey = identity.encryptionPublicKey()
+            senderEncryptionPublicKey = identity.encryptionPublicKey(),
+            encryptContent = encryptionEnabled,
+            recipientEncryptionPublicKey = recipientEncryptionPublicKey
         ) { bytes -> McCrypto.sign(identity.keyPair(), bytes) }
         val transferId = McUtApplicationCodec.transferIdFor(message)
         // Persist the UT ownership marker before dispatch: a fast peer receipt may arrive
@@ -596,7 +618,8 @@ class MainActivity : ComponentActivity() {
                 payload = payload,
                 priority = TransferPriority.NORMAL,
                 policy = DeliveryPolicy.SINGLE,
-                preferredAdapterId = adapterId
+                preferredAdapterId = adapterId,
+                presentationText = if (!encryptionEnabled && messageTypeForPresentation(message)) message.text else null
             )
         )
         if (!p2pSessionActive && message.version == 1L && !message.deleted) {
@@ -741,7 +764,9 @@ class MainActivity : ComponentActivity() {
                             val parsed = McUtApplicationCodec.decode(
                                 transfer.payload,
                                 accountEmail.ifBlank { repo.myEmail() },
-                                pinned
+                                pinned,
+                                recipientEncryptionPrivateKey = identity.encryptionKeyPair().private,
+                                ownEncryptionPublicKey = identity.encryptionPublicKey()
                             )
                             if (parsed.senderEncryptionPublicKey.isNotBlank() &&
                                 !identity.pinPeerEncryptionPublicKey(parsed.sender, parsed.senderEncryptionPublicKey)
@@ -2401,6 +2426,7 @@ class MainActivity : ComponentActivity() {
         var showMailCheckIndicator by remember { mutableStateOf(repo.showMailCheckIndicatorEnabled()) }
         var diagnosticClick by remember { mutableStateOf(repo.diagnosticClickEnabled()) }
         var showTechnicalInfo by remember { mutableStateOf(repo.showTechnicalInfoEnabled()) }
+        var encryptionEnabled by remember { mutableStateOf(identity.isEncryptionEnabled()) }
         var utRuntimeEnabled by remember { mutableStateOf(McUtFeatureFlags.isRuntimeEnabled(applicationContext)) }
         val pendingDeleteDeadlines = remember { mutableStateMapOf<String, Long>().apply { putAll(repo.pendingChatDeletions()) } }
         var deleteCountdownNow by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -2961,7 +2987,36 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
-                        Text("Безопасность: текст первой версии не зашифрован. Закрытый ключ подписи хранится в зашифрованных локальных настройках.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Безопасность MC", fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = encryptionEnabled,
+                                onCheckedChange = { enabled ->
+                                    if (enabled && !McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
+                                        status = "Сначала включите транспорт UT. При включённом E2E открытая отправка запрещена."
+                                    } else {
+                                        encryptionEnabled = enabled
+                                        if (!identity.setEncryptionEnabled(enabled)) {
+                                            encryptionEnabled = identity.isEncryptionEnabled()
+                                            status = "Не удалось сохранить настройку E2E для текущего профиля."
+                                        } else {
+                                            status = if (enabled) "E2E включено. Сообщения без подтверждённого ключа собеседника отправляться не будут."
+                                                else "E2E выключено. Новые сообщения будут передаваться открытым текстом."
+                                            logger.info("MC_E2E_SETTING_CHANGED enabled=$enabled profile=\${profileContext.profileId.value}")
+                                        }
+                                    }
+                                }
+                            )
+                            Text("Сквозное шифрование E2E", fontSize = 14.sp)
+                        }
+                        Text(
+                            if (encryptionEnabled)
+                                "Текст шифруется в MC до передачи в UT. В Gmail будет только служебное описание и зашифрованный пакет. Если ключ собеседника отсутствует или изменился, отправка блокируется без открытого fallback."
+                            else
+                                "Шифрование выключено: текст остаётся читаемым в MC и в теле Gmail-письма. Публичные ключи MC обмениваются в подписанных конвертах.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         HorizontalDivider()
                         Text("Транспорт UT", fontWeight = FontWeight.Bold)
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2987,10 +3042,10 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             )
-                            Text("Включить экспериментальный UT", fontSize = 14.sp)
+                            Text("Использовать UT", fontSize = 14.sp)
                         }
                         Text(
-                            "По умолчанию выключен. Требует закреплённого ключа собеседника. При отсутствии подходящего UT-маршрута сохраняется legacy-путь; подтверждение UT означает сохранение в Inbox собеседника, а не прочтение сообщения.",
+                            "UT передаёт сообщения через выбранные адаптеры. Подтверждение UT означает сохранение в Inbox собеседника, а не прочтение сообщения. При включённом E2E отключение UT блокирует отправку открытым способом.",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
