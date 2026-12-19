@@ -179,6 +179,11 @@ class MainActivity : ComponentActivity() {
     private lateinit var repo: McRepository
     private lateinit var logger: McLogger
     private lateinit var identity: McIdentity
+    private lateinit var profileManager: ProfileManager
+    private var profileContext: ProfileContext? = null
+
+    private fun p2pSessionStore(): McP2PSessionStore =
+        McP2PSessionStore(this, profileContext)
     private lateinit var diagnostics: McDiagnostics
     private lateinit var networkDiagnostics: McNetworkDiagnostics
     private lateinit var p2pDiagnostics: McP2PDiagnostics
@@ -235,7 +240,12 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = false
         }
         Security.setProperty("crypto.policy", "unlimited")
-        auth = McAuth(this); repo = McRepository(this); logger = McLogger(this); identity = McIdentity(this); diagnostics = McDiagnostics(this); networkDiagnostics = McNetworkDiagnostics(this); p2pDiagnostics = McP2PRuntime.diagnostics { logger.info(it) }; updateManager = McUpdateManager(this)
+        profileManager = ProfileManager(SharedPreferencesProfileStore(this))
+        profileContext = profileManager.activeProfile()
+        auth = McAuth(this); repo = McRepository(this); logger = McLogger(this)
+        identity = profileContext?.let { McIdentity(this, it) } ?: McIdentity(this)
+        diagnostics = McDiagnostics(this); networkDiagnostics = McNetworkDiagnostics(this); p2pDiagnostics = McP2PRuntime.diagnostics { logger.info(it) }; updateManager = McUpdateManager(this)
+        logger.info("PROFILE_CONTEXT_BOUND profileId=${profileContext?.profileId?.value ?: "legacy"} identityStorage=${if (profileContext?.usesLegacyIdentityStorage == false) "profile" else "legacy"}")
         updateManager.recordInstallOutcomeOnAppStart()
         if (intent.action == McUpdateManager.ACTION_OPEN_UPDATE) {
             logger.info("MC_UPDATE_NOTIFICATION_OPENED pendingBuild=" + (updateManager.pendingUpdate()?.latestVersionCode ?: 0))
@@ -251,7 +261,7 @@ class MainActivity : ComponentActivity() {
         gmail.onRequestStarted = { if (repo.diagnosticClickEnabled()) playDiagnosticClick() }
         gmail.onServerRequest = { logger.server("Запрос Gmail API: $it") }
         gmail.onDiagnostic = { logger.debug(it) }
-        McSyncScheduler.schedule(this, repo.closedIntervalSeconds())
+        McSyncScheduler.schedule(this, repo.closedIntervalSeconds(), profileContext)
         McDiagnosticsScheduler.schedule(this)
         updateManager.schedulePeriodic()
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -520,7 +530,7 @@ class MainActivity : ComponentActivity() {
                     else logger.info("FAST_POLL_STARTED reason=OUTGOING_TEXT messageId=${message.protocolMessageId} durationSeconds=180")
                     if (repo.recordFastPollInterval(5)) logger.info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=5 source=SEND")
                     restartAutoSyncLoop()
-                    McSyncScheduler.scheduleNext(applicationContext, replace = true)
+                    McSyncScheduler.scheduleNext(applicationContext, profileContext = profileContext, replace = true)
                 }
                 runCatching {
                     gmailRequest { fresh ->
@@ -644,7 +654,7 @@ class MainActivity : ComponentActivity() {
             val pinned = identity.trustedPeerPublicKey(frame.sender)
                 ?: throw IllegalStateException("Ключ инициатора не закреплён")
             val responder = McP2PHandshake.acceptOffer(offer, pinned, identity.keyPair())
-            if (!McP2PSessionStore(this).claimHandshakeOffer(sessionId, frame.sender, offer.nonce)) {
+            if (!p2pSessionStore().claimHandshakeOffer(sessionId, frame.sender, offer.nonce)) {
                 throw IllegalStateException("Повторный P2P handshake offer отклонён")
             }
             val responseEnvelope = JSONObject().put("sessionId", sessionId)
@@ -802,7 +812,7 @@ class MainActivity : ComponentActivity() {
         val pinned = identity.trustedPeerPublicKey(parsed.sender)
             ?: throw IllegalStateException("Ключ инициатора не закреплён")
         val responder = McP2PHandshake.acceptOffer(offer, pinned, identity.keyPair())
-        if (!McP2PSessionStore(this).claimHandshakeOffer(sessionId, parsed.sender, offer.nonce)) {
+        if (!p2pSessionStore().claimHandshakeOffer(sessionId, parsed.sender, offer.nonce)) {
             throw IllegalStateException("Повторный P2P handshake offer отклонён")
         }
         try {
@@ -918,7 +928,7 @@ class MainActivity : ComponentActivity() {
                 p2pUiStatus = "Запрос отправлен. Часто проверяем Gmail и ожидаем ответ абонента."
                 persistP2PUiState()
                 restartAutoSyncLoop()
-                McSyncScheduler.scheduleNext(applicationContext, replace = true)
+                McSyncScheduler.scheduleNext(applicationContext, profileContext = profileContext, replace = true)
                 p2pStatus = "Запрос отправлен. Ожидаем автоматический ответ второго телефона..."
                 lifecycleScope.launch {
                     // A request may take up to 5 minutes to reach the peer, and its
@@ -1001,7 +1011,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun rememberP2PRequest(sessionId: String): Boolean =
-        McP2PSessionStore(this).claimRequest(sessionId, "foreground")
+        p2pSessionStore().claimRequest(sessionId, "foreground")
 
     private suspend fun handleP2PReportRequest(parsed: McProtocol.Parsed) {
         val payload = JSONObject(parsed.text)
@@ -1053,7 +1063,7 @@ class MainActivity : ComponentActivity() {
         p2pUiStatus = "Ответ отправляется. Запускаем встречные прямые UDP/TCP-пробы."
         persistP2PUiState()
         sendP2PEvent(parsed.sender, response.toString(), "p2p_report_response")
-        McP2PSessionStore(this).completeRequest(sessionId)
+        p2pSessionStore().completeRequest(sessionId)
         logger.info("P2P_REPORT_RESPONSE_SENT session=" + sessionId + " peer=" + parsed.sender + " candidates=" + candidates.toJson())
 
         // The responder must punch from its already-advertised listener socket too.
@@ -1130,7 +1140,7 @@ class MainActivity : ComponentActivity() {
         require(payload.optString("sessionId") == active.sessionId) { "ID сессии в отчёте не совпадает с запросом" }
         val createdAt = payload.optLong("createdAt", 0L)
         require(createdAt > 0L && System.currentTimeMillis() - createdAt in 0L..300_000L) { "Ответный отчёт устарел" }
-        val responseStore = McP2PSessionStore(this)
+        val responseStore = p2pSessionStore()
         if (!responseStore.claimResponse(active.sessionId, "foreground")) {
             logger.info("P2P_DUPLICATE_RESPONSE_IGNORED session=" + active.sessionId + " messageId=" + parsed.messageId)
             return
@@ -1279,7 +1289,7 @@ class MainActivity : ComponentActivity() {
     private fun persistP2PUiState() {
         if (p2pUiSessionId.isBlank() || p2pUiPeer.isBlank()) return
         runCatching {
-            McP2PSessionStore(this).saveMonitorState(
+            p2pSessionStore().saveMonitorState(
                 sessionId = p2pUiSessionId,
                 peerEmail = p2pUiPeer,
                 role = p2pUiRole,
@@ -1301,7 +1311,7 @@ class MainActivity : ComponentActivity() {
 
     private fun restoreP2PUiState(peerEmail: String) {
         if (peerEmail.isBlank()) return
-        val state = McP2PSessionStore(this).monitorState(peerEmail) ?: return
+        val state = p2pSessionStore().monitorState(peerEmail) ?: return
         p2pUiSessionId = state.optString("sessionId")
         p2pUiPeer = state.optString("peerEmail")
         p2pUiRole = state.optString("role")
@@ -1621,11 +1631,11 @@ class MainActivity : ComponentActivity() {
                         } catch (e: Exception) {
                             val failedSessionId = runCatching { JSONObject(parsed.text).optString("sessionId") }.getOrDefault("")
                             if (parsed.messageType == "p2p_report_request") {
-                                McP2PSessionStore(this).releaseRequest(failedSessionId)
+                                p2pSessionStore().releaseRequest(failedSessionId)
                                 p2pDiagnostics.traceLifecycle(failedSessionId, "P2P_SESSION_FAILED", "responder", diagnostics.installationId, "request_failed", e.message)
                             }
                             if (parsed.messageType == "p2p_report_response") {
-                                McP2PSessionStore(this).releaseResponse(failedSessionId)
+                                p2pSessionStore().releaseResponse(failedSessionId)
                                 p2pDiagnostics.traceLifecycle(failedSessionId, "P2P_SESSION_FAILED", "initiator", diagnostics.installationId, "response_failed", e.message)
                             }
                             logger.error("P2P_EVENT_REJECTED type=" + parsed.messageType + " id=" + parsed.messageId + ": " + e.javaClass.simpleName + ": " + e.message.orEmpty().take(220))
@@ -1862,7 +1872,7 @@ class MainActivity : ComponentActivity() {
                 showTechnicalInfo,
                 showMailCheckIndicator
             )
-            McSyncScheduler.schedule(this@MainActivity, repo.closedIntervalSeconds())
+            McSyncScheduler.schedule(this@MainActivity, repo.closedIntervalSeconds(), profileContext)
             restartAutoSyncLoop()
             logger.add("Настройки интервалов синхронизации применены")
         }
@@ -3592,7 +3602,7 @@ class MainActivity : ComponentActivity() {
             repo.setAppForeground(false)
             autoSyncJob?.cancel()
             // The background worker performs only a metadata probe, never a full sync.
-            McSyncScheduler.scheduleNext(this, replace = true)
+            McSyncScheduler.scheduleNext(this, profileContext = profileContext, replace = true)
         }
         super.onPause()
     }
