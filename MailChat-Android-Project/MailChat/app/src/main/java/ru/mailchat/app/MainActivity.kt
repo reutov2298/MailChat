@@ -2543,7 +2543,7 @@ class MainActivity : ComponentActivity() {
                 }, actions = {
                     if (!settings && !profileManagement && !logs && !chatAppearanceSettings && !networkSettings && !utSettings && !audioAdapterSettingsPage && selected == null) {
                         IconButton(onClick = { settings = true }) { Icon(Icons.Default.Settings, "Настройки") }
-                    } else if (!settings && !logs && !networkSettings && selectedChat != null) {
+                    } else if (!settings && !logs && !networkSettings && !utSettings && !audioAdapterSettingsPage && selectedChat != null) {
                         IconButton(onClick = {
                             contactName = if (selectedChat.nameManuallySet) selectedChat.title else selectedChat.senderName.orEmpty()
                             editContactProfile = true
