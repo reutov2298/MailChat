@@ -102,14 +102,23 @@ class IpP2pAdapterTest {
         assertFalse(bridge.deliver(
             "session-peer-0001", IpP2pAdapter.KIND_FRAME, "wrong-link-id", incomingWire
         ))
+        val receiveDiagnostic = async(start = CoroutineStart.UNDISPATCHED) {
+            withTimeout(2_000L) {
+                adapter.observeEvents().first {
+                    it is AdapterEvent.Diagnostic && it.code == "p2p_ut_frame_received"
+                } as AdapterEvent.Diagnostic
+            }
+        }
         val received = async(start = CoroutineStart.UNDISPATCHED) {
-            withTimeout(2_000L) { adapter.observeEvents().first() }
+            withTimeout(2_000L) { adapter.observeEvents().first { it is AdapterEvent.IncomingFrame } as AdapterEvent.IncomingFrame }
         }
         assertTrue(bridge.deliver(
             "session-peer-0001", IpP2pAdapter.KIND_FRAME,
             stableMessageId(incoming.frameId), incomingWire
         ))
-        val event = received.await() as AdapterEvent.IncomingFrame
+        val diagnostic = receiveDiagnostic.await()
+        assertEquals(incoming.transferId.value, diagnostic.attributes["transferId"])
+        val event = received.await()
         assertEquals(incoming.transferId, event.frame.transferId)
         assertEquals("session-peer-0001", event.endpoint.endpointId)
 
@@ -122,15 +131,23 @@ class IpP2pAdapterTest {
         assertFalse(bridge.deliver(
             "session-peer-0001", IpP2pAdapter.KIND_RECEIPT, "wrong-receipt-id", receiptPayload
         ))
+        val receiptDiagnostic = async(start = CoroutineStart.UNDISPATCHED) {
+            withTimeout(2_000L) {
+                adapter.observeEvents().first {
+                    it is AdapterEvent.Diagnostic && it.code == "p2p_ut_receipt_received"
+                } as AdapterEvent.Diagnostic
+            }
+        }
         val receipt = async(start = CoroutineStart.UNDISPATCHED) {
-            withTimeout(2_000L) { adapter.observeEvents().first { it is AdapterEvent.ReceiptObserved } }
+            withTimeout(2_000L) { adapter.observeEvents().first { it is AdapterEvent.ReceiptObserved } as AdapterEvent.ReceiptObserved }
         }
         assertTrue(bridge.deliver(
             "session-peer-0001", IpP2pAdapter.KIND_RECEIPT,
             stableMessageId("receipt:${outbound.frameId}:${AdapterAcknowledgementLevel.PEER_UT_RECEIVED}"),
             receiptPayload
         ))
-        assertEquals(outbound.frameId, (receipt.await() as AdapterEvent.ReceiptObserved).frameId)
+        assertEquals(outbound.frameId, receiptDiagnostic.await().attributes["frameId"])
+        assertEquals(outbound.frameId, receipt.await().frameId)
         adapter.shutdown()
     }
 
