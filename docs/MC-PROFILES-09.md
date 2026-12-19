@@ -95,17 +95,28 @@
 - [ ] Проверить unit tests и полный CI на итоговом commit 9.7.1 (последнее исправление вызова `McIdentity` через `mcIdentityForProfile` внесено; проверка ожидается).
 - [ ] Проверить P2P между двумя физическими устройствами для legacy и дополнительного профиля.
 
-**Подэтап 9.7.2 — durable UT storage и endpoint directory (реализация внесена; ожидает CI):**
+**Подэтап 9.7.2 — durable UT storage и endpoint directory (CI success):**
 - [x] Добавить единый `UtProfileStoragePolicy` для namespace durable UT данных.
 - [x] Legacy owner и вызовы без ProfileContext сохраняют прежний каталог `filesDir/ut` и прежний encrypted preferences file `ut_endpoint_directory`.
 - [x] Дополнительные профили получают отдельный каталог `filesDir/ut_profile_<UUID>`; внутри него раздельно размещаются FileUtOutboxStore, FileUtInboxStore и FileDeduplicationStore.
 - [x] Endpoint directory использует отдельный EncryptedSharedPreferences file и отдельный MasterKey alias для каждого дополнительного профиля.
 - [x] McUtRuntimeComposition передаёт один захваченный ProfileContext в endpoint registration/removal и DefaultUtRuntimeFactory.
 - [x] Добавлены unit tests для legacy compatibility, независимости namespace и alias.
-- [ ] Проверить unit tests, signed APK build и identity/signature verification на актуальном CI commit.
+- [x] CI run `50497393746` на commit `f62e1a7f6cf099e8b178e595853dc9a9b46298ad`: unit tests, signed Test APK build и identity/signature verification — success; публикация APK пропущена.
 - [ ] Отдельно проверить отсутствие перекрёстного чтения/записи между двумя профилями.
 
-**Следующий подэтап 9.7.3:** ProfileId в UT WorkManager dispatch/recovery jobs, unique work names, worker runtime resolution и отмена jobs при удалении профиля. До него UT WorkManager остаётся глобальным и не должен обслуживать параллельные профили. Не включать пользовательское переключение профилей до завершения всего этапа 9.7 и этапа 9.9.
+**Подэтап 9.7.3 — UT WorkManager dispatch/recovery (реализация внесена; ожидает CI):**
+- [x] `ProfileId` передаётся в inputData новых dispatch/recovery jobs.
+- [x] Дополнительные профили получают отдельные unique work names и profile tags; одинаковые transfer ID в разных профилях не конфликтуют.
+- [x] Legacy owner сохраняет прежние имена `ut-dispatch-<transferId>` и `ut-outbox-recovery`; jobs без ProfileId разрешаются только в legacy owner, без fallback на активный профиль.
+- [x] Worker отвергает malformed/unknown/deleted ProfileId и получает runtime только для разрешённого владельца.
+- [x] `McApplication` хранит отдельные runtime instances по ProfileId; factory и MainActivity используют захваченный ProfileContext.
+- [x] Удаление дополнительного профиля отменяет его UT dispatch/recovery jobs и удаляет его runtime; глобальный kill switch отменяет jobs всех профилей.
+- [x] Добавлены unit tests на legacy compatibility, уникальность имён/tag и независимость legacy-owner resolution.
+- [ ] Проверить unit tests, signed Test APK build и identity/signature verification на итоговом CI commit.
+- [ ] Проверить на двух устройствах параллельные передачи и отсутствие перекрёстного dispatch/recovery.
+
+Не включать пользовательское переключение профилей до завершения всего этапа 9.7 и этапа 9.9.
 - [ ] Сохранить совместимость текущих Gmail и direct P2P путей.
 
 #### 9.8 — миграция и совместимость
@@ -132,8 +143,8 @@
 
 ## Текущий статус и ограничения
 
-- Выполнены этапы 9.1–9.4 в integration branch.
-- CI должен пройти на последнем commit до признания этапа 9.4 проверенным.
-- Профильный runtime ещё не подключён; пока не следует считать, что переключение профилей уже работает.
+- Этапы 9.1–9.7.2 реализованы; CI 9.7.1 и 9.7.2 пройден. Реализация 9.7.3 внесена и ожидает CI.
+- Для 9.7.3 требуется итоговый CI и физическая проверка на двух устройствах.
+- Пользовательский UI переключения профилей не включён; полная приёмка и проверка на двух физических устройствах остаются обязательными.
 - PR #45 Draft, не слит. `main` не менялся.
 - Версия приложения не повышалась; APK/Test Release не создавались и не публиковались.
