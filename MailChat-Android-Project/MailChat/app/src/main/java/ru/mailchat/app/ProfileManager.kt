@@ -5,7 +5,8 @@ import java.util.UUID
 class ProfileManager(
     private val store: ProfileStore,
     private val beforeDelete: (ProfileContext) -> Unit = {},
-    private val clock: () -> Long = System::currentTimeMillis
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val afterDelete: (ProfileContext) -> Unit = {}
 ) {
     @Synchronized
     fun profiles(): List<ProfileRecord> = store.read().profiles
@@ -121,6 +122,8 @@ class ProfileManager(
         beforeDelete(ProfileContext(profile))
         val next = snapshot.copy(profiles = snapshot.profiles.filterNot { it.id == profileId })
         check(store.write(next)) { "Не удалось удалить профиль MC из каталога" }
+        // Destructive storage cleanup runs only after the catalog no longer exposes this profile.
+        afterDelete(ProfileContext(profile))
     }
 
     @Synchronized
