@@ -14,10 +14,12 @@ value class ProfileId private constructor(val value: String) {
 
         fun parse(value: String): ProfileId {
             val normalized = value.trim()
-            require(runCatching { UUID.fromString(normalized) }.isSuccess) {
-                "Invalid MC Profile ID"
+            val parsed = runCatching { UUID.fromString(normalized) }.getOrNull()
+                ?: throw IllegalArgumentException("Invalid MC Profile ID")
+            require(parsed.toString().equals(normalized, ignoreCase = true)) {
+                "MC Profile ID must be a canonical UUID"
             }
-            return ProfileId(normalized.lowercase())
+            return ProfileId(parsed.toString())
         }
     }
 
