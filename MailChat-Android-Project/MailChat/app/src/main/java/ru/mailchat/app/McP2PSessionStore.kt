@@ -10,8 +10,21 @@ import java.util.UUID
  * Durable deduplication shared by the foreground sync and WorkManager handlers.
  * The claim is committed before either handler performs network work.
  */
-class McP2PSessionStore(context: Context) {
-    private val prefs = context.getSharedPreferences("mc_p2p_sessions", Context.MODE_PRIVATE)
+internal object McP2PSessionStoragePolicy {
+    const val LEGACY_PREFERENCES = "mc_p2p_sessions"
+    private const val PROFILE_PREFIX = "mc_p2p_sessions_profile_"
+
+    fun preferencesName(profile: ProfileContext?): String {
+        if (profile == null || profile.usesLegacyIdentityStorage) return LEGACY_PREFERENCES
+        return PROFILE_PREFIX + profile.profileId.value
+    }
+}
+
+class McP2PSessionStore(context: Context, profile: ProfileContext? = null) {
+    private val prefs = context.applicationContext.getSharedPreferences(
+        McP2PSessionStoragePolicy.preferencesName(profile),
+        Context.MODE_PRIVATE
+    )
 
     fun claimRequest(sessionId: String, source: String): Boolean = claim("request", sessionId, source)
     fun claimResponse(sessionId: String, source: String): Boolean = claim("response", sessionId, source)
