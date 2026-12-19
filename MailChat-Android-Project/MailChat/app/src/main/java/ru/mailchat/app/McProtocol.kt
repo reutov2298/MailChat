@@ -18,7 +18,8 @@ object McProtocol {
         val messageType: String = "text",
         val senderName: String = "",
         val senderAvatarUrl: String = "",
-        val senderPublicKey: String = ""
+        val senderPublicKey: String = "",
+        val senderEncryptionPublicKey: String = ""
     )
 
     data class Verification(
