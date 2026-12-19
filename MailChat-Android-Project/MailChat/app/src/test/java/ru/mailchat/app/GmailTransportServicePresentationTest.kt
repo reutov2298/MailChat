@@ -69,4 +69,20 @@ class GmailTransportServicePresentationTest {
         assertTrue(body.startsWith("MC / UT — СЛУЖЕБНОЕ ПИСЬМО"))
         assertTrue(!body.contains("Содержимое сообщения"))
     }
+
+    @Test
+    fun directGmailBodyOmitsTechnicalBlockWhenSettingIsOff() {
+        val body = GmailTransport.directMessageBody("Привет", listOf("X-MC-Message-ID: abc"), false)
+        assertEquals("Привет\\r\\n", body)
+        assertTrue(!body.contains("BEGIN MC DATA"))
+    }
+
+    @Test
+    fun directGmailBodyRestoresHistoricalTechnicalBlockWhenSettingIsOn() {
+        val body = GmailTransport.directMessageBody("Привет", listOf("X-MC-Message-ID: abc"), true)
+        assertEquals(
+            "Привет\\r\\n-----BEGIN MC DATA-----\\r\\nX-MC-Message-ID: abc\\r\\n-----END MC DATA-----\\r\\n",
+            body
+        )
+    }
 }
