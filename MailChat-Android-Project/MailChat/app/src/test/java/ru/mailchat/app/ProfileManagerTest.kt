@@ -130,6 +130,7 @@ class ProfileManagerTest {
             afterDelete = { context ->
                 cleanedProfile = context.profileId
                 cleanupSawProfilePresent = store.read().profiles.any { it.id == context.profileId }
+                emptyList()
             }
         )
         val owner = manager.createProfile("Владелец")
