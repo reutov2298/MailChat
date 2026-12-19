@@ -513,6 +513,42 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
+    private suspend fun recoverUtDeliveryStates(runtime: ru.mailchat.ut.core.UtRuntime) {
+        logger.info("message_status_sync_started source=UT_OUTBOX_RECOVERY")
+        var recovered = 0
+        var inspected = 0
+        repo.chats().forEach { chat ->
+            chat.messages.filter { !it.incoming && it.transport == "ut" }.forEach { message ->
+                inspected++
+                val transferId = McUtApplicationCodec.transferIdFor(message)
+                val stored = runtime.transferSnapshot(transferId) ?: return@forEach
+                val adapterId = stored.selectedAdapterId ?: stored.acceptedAdapterIds.firstOrNull()
+                val nextState = McUtDeliveryStatePolicy.toDeliveryState(stored.state, adapterId)
+                    ?: return@forEach
+                val transport = when (adapterId) {
+                    McUtDeliveryStatePolicy.P2P_ADAPTER_ID -> "p2p"
+                    McUtDeliveryStatePolicy.GMAIL_ADAPTER_ID -> "gmail"
+                    else -> message.transport
+                }
+                val result = repo.applyDeliveryState(
+                    chatEmail = chat.email,
+                    protocolMessageId = message.protocolMessageId,
+                    messageVersion = message.version,
+                    nextState = nextState,
+                    transport = transport,
+                    eventTimeMs = stored.updatedAtMs,
+                    source = "UT_RECOVERY"
+                )
+                if (result == DeliveryStateUpdateResult.APPLIED) {
+                    recovered++
+                    logger.info("message_status_recovered messageId=${message.protocolMessageId} transferId=$transferId state=$nextState adapter=${adapterId ?: "unknown"}")
+                }
+            }
+        }
+        runOnUiThread { chats = repo.chats() }
+        logger.info("message_status_sync_completed source=UT_OUTBOX_RECOVERY inspected=$inspected recovered=$recovered")
+    }
+
     private suspend fun sendUtImportReceipt(
         runtime: ru.mailchat.ut.core.UtRuntime,
         incoming: ru.mailchat.ut.api.IncomingTransfer,
@@ -575,6 +611,8 @@ class MainActivity : ComponentActivity() {
                 logger.error("MC_UT_RUNTIME_START_FAILED type=${error.javaClass.simpleName}")
                 null
             } ?: return@launch
+
+            recoverUtDeliveryStates(runtime)
 
             if (utInboxJob?.isActive != true) {
                 utInboxJob = launch {
