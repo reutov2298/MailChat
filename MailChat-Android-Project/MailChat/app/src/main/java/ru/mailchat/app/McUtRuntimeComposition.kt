@@ -18,7 +18,7 @@ object McUtRuntimeComposition {
         val app = context.applicationContext
         val normalized = peerEmail.trim().lowercase(java.util.Locale.ROOT)
         val publicKey = try {
-            McIdentity(app, profileContext).trustedPeerPublicKey(normalized)
+            mcIdentityForProfile(app, profileContext).trustedPeerPublicKey(normalized)
         } catch (error: IllegalArgumentException) {
             // Old chat records may contain non-address placeholders; they are not UT peers.
             android.util.Log.w("MC_UT", "Skipping saved chat with invalid peer address during route restore")
