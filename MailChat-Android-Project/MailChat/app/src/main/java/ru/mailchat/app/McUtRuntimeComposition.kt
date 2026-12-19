@@ -14,11 +14,11 @@ import ru.mailchat.ut.work.UtTransportAdapterFactory
 /** Production composition for the two existing, non-relay transport paths. */
 object McUtRuntimeComposition {
     /** Called when MC has explicitly pinned a peer key; Gmail address is then bound to that node ID. */
-    fun registerGmailPeer(context: Context, peerEmail: String): String? {
+    fun registerGmailPeer(context: Context, peerEmail: String, profileContext: ProfileContext? = null): String? {
         val app = context.applicationContext
         val normalized = peerEmail.trim().lowercase(java.util.Locale.ROOT)
         val publicKey = try {
-            McIdentity(app).trustedPeerPublicKey(normalized)
+            McIdentity(app, profileContext).trustedPeerPublicKey(normalized)
         } catch (error: IllegalArgumentException) {
             // Old chat records may contain non-address placeholders; they are not UT peers.
             android.util.Log.w("MC_UT", "Skipping saved chat with invalid peer address during route restore")
@@ -37,12 +37,13 @@ object McUtRuntimeComposition {
     fun removeGmailPeer(
         context: Context,
         peerEmail: String,
-        previouslyPinnedPublicKey: String? = null
+        previouslyPinnedPublicKey: String? = null,
+        profileContext: ProfileContext? = null
     ): Boolean {
         val app = context.applicationContext
         val normalized = peerEmail.trim().lowercase(java.util.Locale.ROOT)
         val publicKey = previouslyPinnedPublicKey
-            ?: McIdentity(app).trustedPeerPublicKey(normalized)
+            ?: McIdentity(app, profileContext).trustedPeerPublicKey(normalized)
             ?: return false
         val nodeId = McUtNodeIdentity.fromPublicKey(publicKey)
         return EncryptedUtEndpointDirectory(app).remove(nodeId, GmailAdapter.ADAPTER_ID, nodeId)
@@ -53,7 +54,7 @@ object McUtRuntimeComposition {
         val profile = ProfileManager(SharedPreferencesProfileStore(app)).ensureActiveProfile()
         // Restore explicit Gmail routes for contacts whose Ed25519 keys were
         // pinned before UT was introduced. Unpinned addresses never become routes.
-        McRepository(app, profile).chats().forEach { chat -> registerGmailPeer(app, chat.email) }
+        McRepository(app, profile).chats().forEach { chat -> registerGmailPeer(app, chat.email, profile) }
         val localNodeId = McUtNodeIdentity.local(app, profile)
         val authenticator = McUtInboundAuthenticator(app)
         val gmailTransport = GmailTransport()
