@@ -13,7 +13,8 @@ class McAuth private constructor(
     private val context: Context,
     private val preferencesName: String,
     private val masterKeyAlias: String?,
-    private val profileMarker: String
+    private val profileMarker: String,
+    private val allowUnmarkedLegacyCallback: Boolean
 ) {
     constructor(context: Context) : this(context, null)
 
@@ -21,7 +22,8 @@ class McAuth private constructor(
         context.applicationContext,
         McAuthStoragePolicy.preferencesName(profileContext),
         McAuthStoragePolicy.masterKeyAlias(profileContext),
-        profileContext?.profileId?.value ?: LEGACY_PROFILE_MARKER
+        profileContext?.profileId?.value ?: LEGACY_PROFILE_MARKER,
+        profileContext == null || profileContext.usesLegacyIdentityStorage
     )
 
     companion object {
@@ -90,7 +92,12 @@ class McAuth private constructor(
         if (response == null && error == null) return false
 
         val callbackProfile = intent.getStringExtra(EXTRA_PROFILE_ID)
-        if (callbackProfile != profileMarker) {
+        if (!McAuthCallbackProfilePolicy.accepts(
+                profileMarker,
+                callbackProfile,
+                allowUnmarkedLegacyCallback
+            )
+        ) {
             callback(null, "Ответ OAuth относится к другому профилю MC; авторизация не сохранена")
             return true
         }
