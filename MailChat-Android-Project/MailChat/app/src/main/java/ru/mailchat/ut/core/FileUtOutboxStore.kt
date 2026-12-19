@@ -154,8 +154,7 @@ class FileUtOutboxStore(
             first.expiresAtMs == second.expiresAtMs &&
             first.priority == second.priority &&
             first.policy == second.policy &&
-            first.preferredAdapterId == second.preferredAdapterId &&
-            first.presentationText == second.presentationText
+            first.preferredAdapterId == second.preferredAdapterId
 
     private fun fileFor(id: TransferId): File = File(directory, "${id.value}.utx")
 
