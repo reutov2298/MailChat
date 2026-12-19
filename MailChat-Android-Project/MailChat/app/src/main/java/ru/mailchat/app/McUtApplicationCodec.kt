@@ -50,15 +50,15 @@ object McUtApplicationCodec {
         senderId: String,
         senderName: String,
         senderAvatarUrl: String,
-        sign: (ByteArray) -> String,
-        messageTypeOverride: String? = null
+        messageTypeOverride: String? = null,
+        sign: (ByteArray) -> String
     ): ByteArray {
         require(message.protocolMessageId.isNotBlank())
         require(sender.isNotBlank() && recipient.isNotBlank())
         require(message.text.toByteArray(Charsets.UTF_8).size <= MAX_TEXT_BYTES)
         require(message.sequence > 0L && message.version > 0L)
-        require(messageTypeAllowed(messageTypeFor(message)))
         val type = messageTypeOverride ?: messageTypeFor(message)
+        require(messageTypeAllowed(type))
         val input = McProtocol.CanonicalInput(
             message.protocolMessageId,
             message.chatId,

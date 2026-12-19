@@ -53,6 +53,31 @@ class McUtApplicationCodecTest {
     }
 
     @Test
+    fun signedMcImportReceiptRoundTripsAsItsOwnControlType() {
+        val originalId = UUID.randomUUID().toString()
+        val receiptId = McUtApplicationCodec.receiptMessageIdFor(originalId, 1L)
+        val receipt = message("""{"messageId":"$originalId","messageVersion":1}""").copy(
+            id = receiptId,
+            version = 2L,
+            protocolMessageId = receiptId
+        )
+        val payload = McUtApplicationCodec.encode(
+            message = receipt,
+            sender = sender,
+            recipient = recipient,
+            senderPublicKey = publicKey,
+            senderId = "android-test",
+            senderName = "Sender",
+            senderAvatarUrl = "https://example.com/avatar.png",
+            messageTypeOverride = "receipt"
+        ) { bytes -> McCrypto.sign(pair, bytes) }
+        val decoded = McUtApplicationCodec.decode(payload, recipient, publicKey)
+        assertEquals("receipt", decoded.messageType)
+        assertEquals(receiptId, decoded.messageId)
+        assertEquals("""{"messageId":"$originalId","messageVersion":1}""", decoded.text)
+    }
+
+    @Test
     fun modifiedPayloadIsRejectedBySignatureVerification() {
         val json = JsonParser.parseString(String(encode(message()), Charsets.UTF_8)).asJsonObject
         json.addProperty("textBase64", Base64.getUrlEncoder().withoutPadding().encodeToString("tampered".toByteArray(Charsets.UTF_8)))

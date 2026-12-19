@@ -518,13 +518,13 @@ class MainActivity : ComponentActivity() {
         var recovered = 0
         var inspected = 0
         repo.chats().forEach { chat ->
-            chat.messages.filter { !it.incoming && it.transport == "ut" }.forEach { message ->
+            chat.messages.filter { !it.incoming && it.transport == "ut" }.forEach messageLoop@ { message ->
                 inspected++
                 val transferId = McUtApplicationCodec.transferIdFor(message)
-                val stored = runtime.transferSnapshot(transferId) ?: return@forEach
+                val stored = runtime.transferSnapshot(transferId) ?: return@messageLoop
                 val adapterId = stored.selectedAdapterId ?: stored.acceptedAdapterIds.firstOrNull()
                 val nextState = McUtDeliveryStatePolicy.toDeliveryState(stored.state, adapterId)
-                    ?: return@forEach
+                    ?: return@messageLoop
                 val transport = when (adapterId) {
                     McUtDeliveryStatePolicy.P2P_ADAPTER_ID -> "p2p"
                     McUtDeliveryStatePolicy.GMAIL_ADAPTER_ID -> "gmail"

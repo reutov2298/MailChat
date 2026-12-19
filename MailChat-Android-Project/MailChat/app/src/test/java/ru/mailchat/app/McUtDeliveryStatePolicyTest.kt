@@ -37,6 +37,11 @@ class McUtDeliveryStatePolicyTest {
             DeliveryState.PEER_UT_RECEIVED, DeliveryState.FAILED, "UT_TRANSFER_EVENT"))
     }
 
+    @Test fun latePositiveGmailReceiptCanRecoverFailedState() {
+        assertTrue(McUtDeliveryStatePolicy.allowsTransition(
+            DeliveryState.FAILED, DeliveryState.SENT_TO_GMAIL, "UT_TRANSFER_EVENT"))
+    }
+
     @Test fun onlyMcReceiptCanPromoteTransportReceiptToDelivered() {
         assertFalse(McUtDeliveryStatePolicy.allowsTransition(
             DeliveryState.PEER_UT_RECEIVED, DeliveryState.DELIVERED, "UT_TRANSFER_EVENT"))

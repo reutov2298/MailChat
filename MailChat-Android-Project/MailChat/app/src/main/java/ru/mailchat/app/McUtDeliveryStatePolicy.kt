@@ -30,7 +30,8 @@ object McUtDeliveryStatePolicy {
                 (source == "LEGACY_P2P_ACK" && current == DeliveryState.QUEUED)
         }
         return when (next) {
-            DeliveryState.SENT_TO_GMAIL -> current == DeliveryState.QUEUED
+            DeliveryState.SENT_TO_GMAIL ->
+                current == DeliveryState.QUEUED || current == DeliveryState.FAILED
             DeliveryState.PEER_UT_RECEIVED ->
                 current == DeliveryState.QUEUED || current == DeliveryState.FAILED
             DeliveryState.FAILED -> current == DeliveryState.QUEUED
