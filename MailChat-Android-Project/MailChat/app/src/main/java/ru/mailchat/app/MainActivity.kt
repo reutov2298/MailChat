@@ -287,7 +287,10 @@ class MainActivity : ComponentActivity() {
         Security.setProperty("crypto.policy", "unlimited")
         profileManager = ProfileManager(
             SharedPreferencesProfileStore(this),
-            beforeDelete = { McSyncScheduler.cancelProfile(this, it) }
+            beforeDelete = {
+                McSyncScheduler.cancelProfile(this, it)
+                McP2PRuntime.closeProfile(it)
+            }
         )
         val notificationProfileId = intent.getStringExtra(McSyncWorker.KEY_PROFILE_ID)
         profileContext = notificationProfileId?.let { value ->
