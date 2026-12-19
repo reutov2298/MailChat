@@ -102,6 +102,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import ru.mailchat.ut.api.AdapterAcknowledgementLevel
 import ru.mailchat.ut.api.AdapterEndpoint
+import ru.mailchat.ut.api.TransferId
+import ru.mailchat.ut.api.UtFrame
+import ru.mailchat.ut.api.AdapterEndpoint
 import ru.mailchat.ut.adapters.UtFrameWireCodec
 import ru.mailchat.ut.adapters.gmail.GmailAdapter
 import kotlinx.coroutines.flow.collect
@@ -551,36 +554,37 @@ class MainActivity : ComponentActivity() {
         message: McMessage,
         p2pSessionActive: Boolean
     ): Boolean {
-        // Ordinary mail is deliberately kept outside UT: one MC message becomes one Gmail email.
-        // UT remains available for an already active direct P2P session.
-        if (!p2pSessionActive) {
-            logger.info("MC_GMAIL_DIRECT_PATH messageId=${message.protocolMessageId}")
-            return false
-        }
+        // Every message uses a registered UT adapter. Gmail and P2P are not
+        // invoked directly from the MC application layer.
         val encryptionEnabled = identity.isEncryptionEnabled()
         if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
-            if (encryptionEnabled) throw SecurityException("E2E включено, но транспорт UT выключен. Открытая отправка запрещена.")
-            return false
+            throw IllegalStateException("UT выключен. Прямая отправка через Gmail/P2P запрещена.")
         }
         val peerEmail = to.trim().lowercase(Locale.ROOT)
-        val pinnedPublicKey = identity.trustedPeerPublicKey(peerEmail) ?: run {
-            if (encryptionEnabled) throw SecurityException("Для E2E нет подтверждённого ключа MC собеседника.")
-            return false
+        val pinnedPublicKey = identity.trustedPeerPublicKey(peerEmail)
+        val candidatePublicKey = identity.peerKeyCandidate(peerEmail)
+        if (p2pSessionActive && pinnedPublicKey == null) {
+            throw SecurityException("Для P2P UT требуется подтверждённая идентичность собеседника.")
+        }
+        if (encryptionEnabled && pinnedPublicKey == null) {
+            throw SecurityException("Для E2E требуется подтверждённая идентичность собеседника.")
         }
         val recipientEncryptionPublicKey = if (encryptionEnabled) {
             identity.trustedPeerEncryptionPublicKey(peerEmail)
                 ?: throw SecurityException("Нет подтверждённого X25519-ключа собеседника. Сначала обменяйтесь ключами MC при выключенном E2E.")
         } else null
-        val app = application as? McApplication ?: run {
-            if (encryptionEnabled) throw SecurityException("UT Runtime недоступен. Открытая отправка запрещена.")
-            return false
+        val app = application as? McApplication
+            ?: throw IllegalStateException("UT Runtime недоступен")
+        val runtime = app.ensureUtRuntimeStarted(profileContext)
+            ?: throw IllegalStateException("Не удалось запустить UT Runtime")
+        val recipientNodeId = pinnedPublicKey?.let(McUtNodeIdentity::fromPublicKey)
+            ?: candidatePublicKey?.let(McUtNodeIdentity::fromPublicKey)
+            ?: McUtNodeIdentity.forGmailAddress(peerEmail)
+        val adapterId = if (p2pSessionActive) IpP2pAdapter.ADAPTER_ID else GmailAdapter.ADAPTER_ID
+        if (adapterId == GmailAdapter.ADAPTER_ID) {
+            ru.mailchat.ut.work.EncryptedUtEndpointDirectory(applicationContext, profileContext)
+                .put(recipientNodeId, AdapterEndpoint(adapterId, recipientNodeId, peerEmail))
         }
-        val runtime = app.ensureUtRuntimeStarted(profileContext) ?: run {
-            if (encryptionEnabled) throw SecurityException("Не удалось запустить UT Runtime. Открытая отправка запрещена.")
-            return false
-        }
-        val recipientNodeId = McUtNodeIdentity.fromPublicKey(pinnedPublicKey)
-        val adapterId = IpP2pAdapter.ADAPTER_ID
         val sender = (accountEmail.ifBlank { repo.myEmail() }).trim().lowercase(Locale.ROOT)
         require(sender.isNotBlank()) { "Не определён аккаунт MC отправителя" }
         val payload = McUtApplicationCodec.encode(
@@ -755,8 +759,13 @@ class MainActivity : ComponentActivity() {
                             val (senderEmail, envelopePublicKey) =
                                 McUtApplicationCodec.senderIdentity(transfer.payload)
                             val pinned = identity.trustedPeerPublicKey(senderEmail)
-                                ?: throw SecurityException("UT sender has no pinned MC identity")
-                            require(pinned == envelopePublicKey) { "UT envelope key differs from pinned MC identity" }
+                                ?: identity.peerKeyCandidate(senderEmail)
+                                ?: envelopePublicKey.also { candidate ->
+                                    require(identity.rememberPeerKeyCandidate(senderEmail, candidate)) {
+                                        "Unable to retain verified first-contact MC key candidate"
+                                    }
+                                }
+                            require(pinned == envelopePublicKey) { "UT envelope key differs from verified MC identity candidate" }
                             require(McUtNodeIdentity.fromPublicKey(pinned) == transfer.senderNodeId) {
                                 "UT sender node ID does not match pinned MC identity"
                             }
@@ -814,7 +823,9 @@ class MainActivity : ComponentActivity() {
                                 val changed = repo.importUtMessage(parsed, transport)
                                 // Persist the receipt in the durable UT Outbox before acknowledging
                                 // the inbound Inbox item; replay after a crash is idempotent.
-                                sendUtImportReceipt(runtime, transfer, parsed)
+                                if (transfer.adapterId != GmailAdapter.ADAPTER_ID) {
+                                    sendUtImportReceipt(runtime, transfer, parsed)
+                                }
                                 val committed = runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
                                 if (!committed) logger.warn("MC_UT_INBOX_MARK_DELIVERED_NOT_CHANGED transferId=${transfer.transferId}")
                                 runOnUiThread {
@@ -2108,6 +2119,49 @@ class MainActivity : ComponentActivity() {
                         continue
                     }
                     logger.info("Криптографическая подпись подтверждена. MC messageId: " + parsed.messageId)
+
+                    if (parsed.messageType == "ut_payload") {
+                        val runtime = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
+                        val gmailAdapter = runtime?.adapter(GmailAdapter.ADAPTER_ID) as? GmailAdapter
+                        if (gmailAdapter == null) {
+                            repo.deferUtTransportMessage(mail.id)
+                            logger.warn("UT_GMAIL_DEFERRED gmailId=${mail.id} reason=runtime_unavailable")
+                            skipped++
+                            continue
+                        }
+                        val peerKey = identity.trustedPeerPublicKey(parsed.sender)
+                            ?: identity.peerKeyCandidate(parsed.sender)
+                            ?: parsed.publicKey.also { candidate ->
+                                require(identity.rememberPeerKeyCandidate(parsed.sender, candidate)) {
+                                    "Unable to retain verified Gmail peer key candidate"
+                                }
+                            }
+                        require(peerKey == parsed.publicKey) { "Gmail UT sender key differs from MC identity" }
+                        val senderNodeId = McUtNodeIdentity.fromPublicKey(peerKey)
+                        val localNodeId = McUtNodeIdentity.local(this@MainActivity, profileContext)
+                        val transferId = TransferId(parsed.messageId)
+                        val createdAtMs = parsed.timestamp * 1000L
+                        val frame = UtFrame(
+                            protocolVersion = 1,
+                            transferId = transferId,
+                            frameId = "${transferId.value}-0000",
+                            senderNodeId = senderNodeId,
+                            recipientNodeId = localNodeId,
+                            createdAtMs = createdAtMs,
+                            expiresAtMs = maxOf(createdAtMs + 24L * 60L * 60L * 1000L, System.currentTimeMillis() + 60_000L),
+                            chunkIndex = 0,
+                            chunkCount = 1,
+                            payload = parsed.text.toByteArray(Charsets.UTF_8)
+                        )
+                        val endpoint = AdapterEndpoint(GmailAdapter.ADAPTER_ID, senderNodeId, parsed.sender)
+                        require(gmailAdapter.acceptIncomingFrame(endpoint, frame, mail.id)) {
+                            "Gmail UT adapter rejected verified incoming payload"
+                        }
+                        utPersistenceWaiters[senderNodeId to transferId.value] =
+                            Triple(gmailAdapter, senderNodeId, frame.frameId)
+                        logger.info("UT_GMAIL_FRAME_ACCEPTED gmailId=${mail.id} transferId=${transferId.value} senderNodeId=$senderNodeId")
+                        continue
+                    }
 
                     if (identity.isEncryptionEnabled() && parsed.messageType in setOf("text", "edit", "delete")) {
                         repo.recordRejectedIncoming(
