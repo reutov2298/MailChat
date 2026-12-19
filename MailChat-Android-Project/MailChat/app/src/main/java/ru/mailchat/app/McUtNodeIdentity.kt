@@ -12,6 +12,6 @@ object McUtNodeIdentity {
         return "ed25519:" + digest.joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
-    fun local(context: android.content.Context): String =
-        fromPublicKey(McIdentity(context.applicationContext).publicKey())
+    fun local(context: android.content.Context, profileContext: ProfileContext? = null): String =
+        fromPublicKey(McIdentity(context.applicationContext, profileContext).publicKey())
 }
