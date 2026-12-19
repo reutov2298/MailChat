@@ -108,4 +108,48 @@ class McUtApplicationCodecTest {
             McUtApplicationCodec.transferIdFor(source.copy(version = 2L))
         )
     }
+
+    @Test
+    fun signedEncryptionIdentityRoundTripsWithoutChangingLegacyEnvelopeSchema() {
+        val x25519 = McE2ECrypto.generateKeyPair()
+        val encryptionPublicKey = McE2ECrypto.publicKey(x25519)
+        val source = message("signed key exchange")
+        val payload = McUtApplicationCodec.encode(
+            message = source,
+            sender = sender,
+            recipient = recipient,
+            senderPublicKey = publicKey,
+            senderId = "android-test",
+            senderName = "Sender",
+            senderAvatarUrl = "",
+            senderEncryptionPublicKey = encryptionPublicKey
+        ) { bytes -> McCrypto.sign(pair, bytes) }
+
+        val json = JsonParser.parseString(String(payload, Charsets.UTF_8)).asJsonObject
+        assertEquals("mc-ut-message-v1", json.get("schema").asString)
+        val decoded = McUtApplicationCodec.decode(payload, recipient, publicKey)
+        assertEquals(encryptionPublicKey, decoded.senderEncryptionPublicKey)
+        assertEquals(source.text, decoded.text)
+    }
+
+    @Test
+    fun tamperedEncryptionIdentityIsRejectedEvenWhenMessageBodyIsUntouched() {
+        val x25519 = McE2ECrypto.generateKeyPair()
+        val payload = McUtApplicationCodec.encode(
+            message = message("key binding test"),
+            sender = sender,
+            recipient = recipient,
+            senderPublicKey = publicKey,
+            senderId = "android-test",
+            senderName = "Sender",
+            senderAvatarUrl = "",
+            senderEncryptionPublicKey = McE2ECrypto.publicKey(x25519)
+        ) { bytes -> McCrypto.sign(pair, bytes) }
+        val json = JsonParser.parseString(String(payload, Charsets.UTF_8)).asJsonObject
+        val replacement = McE2ECrypto.publicKey(McE2ECrypto.generateKeyPair())
+        json.addProperty("encryptionPublicKey", replacement)
+        assertThrows(IllegalArgumentException::class.java) {
+            McUtApplicationCodec.decode(json.toString().toByteArray(Charsets.UTF_8), recipient, publicKey)
+        }
+    }
 }
