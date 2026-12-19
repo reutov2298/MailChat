@@ -20,6 +20,7 @@ class UtRuntimeTest {
     private val now = 1_800_000_000_000L
 
     private class FakeAdapter(
+        private val acknowledgementLevel: AdapterAcknowledgementLevel = AdapterAcknowledgementLevel.PEER_UT_RECEIVED,
         private val afterReceipt: (String, AdapterAcknowledgementLevel) -> Unit = { _, _ -> }
     ) : UtTransportAdapter {
         val receipts = mutableListOf<Pair<String, AdapterAcknowledgementLevel>>()
@@ -29,7 +30,8 @@ class UtRuntimeTest {
             TransportCapabilities(
                 canSend = true, canReceive = true, supportsDiscovery = false,
                 supportsPersistentSession = true, requiresInternet = false,
-                requiresAccount = false, maxFrameBytes = 1024
+                requiresAccount = false, maxFrameBytes = 1024,
+                acknowledgementLevel = acknowledgementLevel
             )
         )
         override suspend fun initialize(context: AdapterContext) = Unit
@@ -64,7 +66,8 @@ class UtRuntimeTest {
 
     private fun fixture(
         authenticated: Boolean = true,
-        dispatchScheduler: UtDispatchScheduler = NoOpUtDispatchScheduler
+        dispatchScheduler: UtDispatchScheduler = NoOpUtDispatchScheduler,
+        acknowledgementLevel: AdapterAcknowledgementLevel = AdapterAcknowledgementLevel.PEER_UT_RECEIVED
     ): Fixture {
         val root = temporaryFolder.newFolder()
         val outbox = FileUtOutboxStore(java.io.File(root, "outbox"))
@@ -72,7 +75,7 @@ class UtRuntimeTest {
         val dedup = FileDeduplicationStore(java.io.File(root, "dedup"))
         val registry = UtAdapterRegistry()
         lateinit var adapter: FakeAdapter
-        adapter = FakeAdapter { _, _ -> assertEquals(1, inbox.countPending()) }
+        adapter = FakeAdapter(acknowledgementLevel) { _, _ -> assertEquals(1, inbox.countPending()) }
         registry.register(adapter)
         val endpoints = InMemoryUtEndpointDirectory()
         val planner = RoutePlanner(registry, endpoints)
@@ -128,6 +131,27 @@ class UtRuntimeTest {
             listOf("${parts.first().transferId.value}-0000" to AdapterAcknowledgementLevel.PEER_UT_RECEIVED),
             f.adapter.receipts
         )
+    }
+
+    @Test fun runtimeDoesNotSendPeerReceiptForServiceAcceptedAdapter() = runBlocking {
+        val f = fixture(acknowledgementLevel = AdapterAcknowledgementLevel.SERVICE_ACCEPTED)
+        val frame = UtFrame(
+            protocolVersion = 1,
+            transferId = TransferId("runtime-service-accepted"),
+            frameId = "runtime-service-accepted-0000",
+            senderNodeId = "peer-1",
+            recipientNodeId = "node-local-0001",
+            createdAtMs = now,
+            expiresAtMs = now + 60_000L,
+            chunkIndex = 0,
+            chunkCount = 1,
+            payload = byteArrayOf(1, 2, 3)
+        )
+
+        val result = f.runtime.handleIncomingFrame("adapter.test", f.endpoint, frame)
+        assertTrue(result is InboundResult.Persisted)
+        assertEquals(1, f.inbox.countPending())
+        assertTrue(f.adapter.receipts.isEmpty())
     }
 
     @Test fun runtimeRejectsUnauthenticatedSenderWithoutPersistenceOrReceipt() = runBlocking {
