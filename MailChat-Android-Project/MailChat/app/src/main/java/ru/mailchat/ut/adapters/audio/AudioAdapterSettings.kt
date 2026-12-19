@@ -9,7 +9,7 @@ import ru.mailchat.app.ProfileContext
  */
 data class AudioAdapterSettings(
     val enabled: Boolean = false,
-    val automaticTuning: Boolean = true,
+    val automaticTuning: Boolean = false,
     val frequencyHz: Int = DEFAULT_FREQUENCY_HZ,
     val dotDurationMs: Int = DEFAULT_DOT_DURATION_MS,
     val transmitVolumePercent: Int = DEFAULT_TRANSMIT_VOLUME_PERCENT,
@@ -55,7 +55,7 @@ class AudioAdapterSettingsStore(
     @Synchronized
     fun load(): AudioAdapterSettings = AudioAdapterSettings(
         enabled = preferences.getBoolean(KEY_ENABLED, false),
-        automaticTuning = preferences.getBoolean(KEY_AUTOMATIC_TUNING, true),
+        automaticTuning = preferences.getBoolean(KEY_AUTOMATIC_TUNING, false),
         frequencyHz = preferences.getInt(KEY_FREQUENCY_HZ, AudioAdapterSettings.DEFAULT_FREQUENCY_HZ),
         dotDurationMs = preferences.getInt(KEY_DOT_DURATION_MS, AudioAdapterSettings.DEFAULT_DOT_DURATION_MS),
         transmitVolumePercent = preferences.getInt(
