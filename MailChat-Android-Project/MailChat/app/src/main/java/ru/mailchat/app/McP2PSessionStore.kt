@@ -43,8 +43,15 @@ class McP2PSessionStore(context: Context, profile: ProfileContext? = null) {
         val key = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it.toInt() and 0xff) }
         val now = System.currentTimeMillis()
-        val consumed = runCatching { JSONObject(prefs.getString(HANDSHAKE_OFFERS_KEY, "{}") ?: "{}") }
-            .getOrDefault(JSONObject())
+        val consumedRaw = prefs.getString(HANDSHAKE_OFFERS_KEY, null)
+        val consumed = try {
+            if (consumedRaw == null) JSONObject() else JSONObject(consumedRaw)
+        } catch (error: Exception) {
+            throw IllegalStateException(
+                "P2P handshake replay ledger is damaged; refusing offer",
+                error
+            )
+        }
         if (consumed.has(key)) return@synchronized false
         val cutoff = now - HANDSHAKE_OFFER_RETENTION_MS
         consumed.keys().asSequence().toList().forEach { oldKey ->
@@ -143,8 +150,17 @@ class McP2PSessionStore(context: Context, profile: ProfileContext? = null) {
         }
     }
 
-    private fun readStates(): JSONObject =
-        runCatching { JSONObject(prefs.getString(STATE_KEY, "{}") ?: "{}") }.getOrDefault(JSONObject())
+    private fun readStates(): JSONObject {
+        val raw = prefs.getString(STATE_KEY, null) ?: return JSONObject()
+        return try {
+            JSONObject(raw)
+        } catch (error: Exception) {
+            throw IllegalStateException(
+                "P2P session claim ledger is damaged; refusing operation",
+                error
+            )
+        }
+    }
 
     private fun trim(states: JSONObject) {
         val keys = states.keys().asSequence().toList()
