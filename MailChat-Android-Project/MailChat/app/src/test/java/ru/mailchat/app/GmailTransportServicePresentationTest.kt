@@ -24,6 +24,26 @@ class GmailTransportServicePresentationTest {
     }
 
     @Test
+    fun quotaExceeded403IsRecognizedFromGoogleQuotaDescription() {
+        val body = "Quota exceeded for quota metric 'Total Query Cost' and limit 'Units per minute per user'"
+        assertTrue(GmailTransport.isQuotaRateLimitResponse(403, body))
+    }
+
+    @Test
+    fun quotaClassifierDoesNotTreatPermission403AsRateLimit() {
+        assertTrue(!GmailTransport.isQuotaRateLimitResponse(403, "insufficientPermissions"))
+        assertTrue(!GmailTransport.isQuotaRateLimitResponse(403, "forbidden"))
+    }
+
+    @Test
+    fun quotaBackoffIsExponentialAndHonorsRetryAfter() {
+        assertEquals(60_000L, GmailTransport.quotaBackoffDelayMs(0))
+        assertEquals(120_000L, GmailTransport.quotaBackoffDelayMs(1))
+        assertEquals(300_000L, GmailTransport.quotaBackoffDelayMs(0, 300L))
+        assertEquals(6L * 60L * 60L * 1000L, GmailTransport.quotaBackoffDelayMs(16))
+    }
+
+    @Test
     fun ordinaryUserMessageBodyIsPreservedExactly() {
         val message = "Привет!\nКак дела?"
         assertEquals(message, GmailTransport.visibleBody("text", message))
