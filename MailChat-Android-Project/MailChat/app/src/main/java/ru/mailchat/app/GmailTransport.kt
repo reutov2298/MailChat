@@ -24,6 +24,25 @@ class GmailTransport {
         private var lastRequestStartedAt = 0L
         private const val MIN_REQUEST_GAP_MS = 500L
 
+        internal fun encodeUtAttachmentPayload(messageType: String, signedTransportText: String): ByteArray = when (messageType) {
+            "ut_frame" -> java.util.Base64.getUrlDecoder().decode(signedTransportText)
+            "ut_receipt" -> signedTransportText.toByteArray(StandardCharsets.UTF_8)
+            else -> throw IllegalArgumentException("Unsupported UT service message type")
+        }.also { require(it.isNotEmpty() && it.size <= 2_100_000) { "UT MIME payload size is invalid" } }
+
+        internal fun decodeUtAttachmentPayload(messageType: String, payloadBytes: ByteArray): String {
+            require(payloadBytes.isNotEmpty() && payloadBytes.size <= 2_100_000) { "UT MIME payload size is invalid" }
+            return when (messageType) {
+                "ut_frame" -> java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(payloadBytes)
+                "ut_receipt" -> String(payloadBytes, StandardCharsets.UTF_8).also { text ->
+                    require(text.toByteArray(StandardCharsets.UTF_8).contentEquals(payloadBytes)) {
+                        "Gmail UT receipt is not valid UTF-8"
+                    }
+                }
+                else -> throw IllegalArgumentException("Unsupported UT service message type")
+            }
+        }
+
         internal fun visibleBody(messageType: String, normalizedText: String): String = when (messageType) {
             "ut_frame" -> "MC / UT — СЛУЖЕБНОЕ ПИСЬМО\n" +
                 "Тип: кадр передачи данных.\n" +
@@ -164,13 +183,9 @@ class GmailTransport {
         val utMimeType = if (messageType == "ut_frame") "application/vnd.mc.ut-frame" else "application/vnd.mc.ut-receipt"
         val utFileName = if (messageType == "ut_frame") "mc-ut-frame.bin" else "mc-ut-receipt.json"
         val mimeBoundary = "mc_ut_" + UUID.randomUUID().toString().replace("-", "")
-        // Frame payload is stored as its original binary wire bytes. The receiver
-        // recreates the URL-safe text representation used by the existing MC signature.
-        val attachmentBytes = if (messageType == "ut_frame") {
-            java.util.Base64.getUrlDecoder().decode(normalizedText)
-        } else {
-            normalizedText.toByteArray(StandardCharsets.UTF_8)
-        }
+        // Store binary frame bytes in MIME; preserve the signed textual representation on receive.
+        val attachmentBytes = if (isUtControl) encodeUtAttachmentPayload(messageType, normalizedText)
+            else normalizedText.toByteArray(StandardCharsets.UTF_8)
         val attachmentBase64 = java.util.Base64.getMimeEncoder(76, "\r\n".toByteArray(StandardCharsets.US_ASCII))
             .encodeToString(attachmentBytes)
         val rfcMessageId = "<" + UUID.randomUUID().toString() + "@mc.local>"
@@ -488,16 +503,7 @@ class GmailTransport {
                             require(payloadBytes.isNotEmpty() && payloadBytes.size <= 2_100_000) {
                                 "Gmail UT MIME payload size is invalid"
                             }
-                            val signedTransportText = when (mcMessageType) {
-                                "ut_frame" -> java.util.Base64.getUrlEncoder().withoutPadding()
-                                    .encodeToString(payloadBytes)
-                                "ut_receipt" -> String(payloadBytes, StandardCharsets.UTF_8).also { receiptText ->
-                                    require(receiptText.toByteArray(StandardCharsets.UTF_8).contentEquals(payloadBytes)) {
-                                        "Gmail UT receipt is not valid UTF-8"
-                                    }
-                                }
-                                else -> error("Unexpected UT MIME type")
-                            }
+                            val signedTransportText = decodeUtAttachmentPayload(mcMessageType, payloadBytes)
                             headerMap["x-mc-text-base64"] = java.util.Base64.getUrlEncoder()
                                 .withoutPadding().encodeToString(signedTransportText.toByteArray(StandardCharsets.UTF_8))
                         }
