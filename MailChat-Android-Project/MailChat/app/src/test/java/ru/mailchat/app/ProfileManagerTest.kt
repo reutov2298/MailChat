@@ -105,11 +105,11 @@ class ProfileManagerTest {
         assertNull(manager.profileById(removable.profileId))
     }
 
-    @Test fun catalogWithoutLegacyMarkerKeepsSelectedProfileButAssignsOldestLegacyOwner() {
+    @Test fun migratedCatalogKeepsSelectedProfileAndLegacyOwnerSeparate() {
         val oldestId = ProfileId.parse("00000000-0000-0000-0000-000000000001")
         val selectedId = ProfileId.parse("00000000-0000-0000-0000-000000000002")
         val oldest = ProfileRecord(
-            oldestId, "ut-oldest", "Старый", createdAt = 10L, updatedAt = 10L
+            oldestId, "ut-oldest", "Старый", createdAt = 10L, updatedAt = 10L, usesLegacyIdentityStorage = true
         )
         val selected = ProfileRecord(
             selectedId, "ut-selected", "Выбранный", createdAt = 20L, updatedAt = 20L
