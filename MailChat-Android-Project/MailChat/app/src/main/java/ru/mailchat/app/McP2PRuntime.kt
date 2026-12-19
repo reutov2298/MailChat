@@ -62,6 +62,19 @@ internal object McP2PRuntime {
         }
     }
 
+    /** Permanently tears down a deleted profile's process runtime and listeners. */
+    @Synchronized
+    fun closeProfile(profileContext: ProfileContext) {
+        val key = McP2PRuntimeProfilePolicy.key(profileContext)
+        val entry = profiles.remove(key) ?: return
+        synchronized(entry) {
+            entry.monitorJob?.cancel()
+            entry.monitorJob = null
+            entry.monitorSessionId = null
+            entry.diagnostics.close()
+        }
+    }
+
     @Synchronized
     fun cancelMonitor(profileContext: ProfileContext?, sessionId: String): Boolean {
         val entry = runtime(profileContext)
