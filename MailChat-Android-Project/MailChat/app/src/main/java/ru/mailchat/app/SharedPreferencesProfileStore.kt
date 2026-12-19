@@ -20,7 +20,30 @@ class SharedPreferencesProfileStore(context: Context) : ProfileStore {
     @Synchronized
     override fun read(): ProfileStoreSnapshot {
         val raw = prefs.getString(KEY_CATALOG, null)
-            ?: return ProfileStoreSnapshot(emptyList(), null)
+        if (raw == null) {
+            val backupRaw = backupPrefs.getString(KEY_CATALOG, null)
+                ?: return ProfileStoreSnapshot(emptyList(), null)
+            val backupSnapshot = try {
+                parseCatalog(backupRaw)
+            } catch (error: Exception) {
+                throw IllegalStateException(
+                    "Основной каталог MC отсутствует, а резервная копия повреждена; данные не изменены",
+                    error
+                )
+            }
+            val recovered = ProfileStoreSnapshot(
+                ProfileCatalogMigrationPolicy.ensureLegacyOwner(backupSnapshot.profiles),
+                backupSnapshot.activeProfileId
+            )
+            val normalized = serializeCatalog(recovered)
+            check(prefs.edit().putString(KEY_CATALOG, normalized).commit()) {
+                "Не удалось восстановить отсутствующий каталог профилей MC"
+            }
+            check(backupPrefs.edit().putString(KEY_CATALOG, normalized).commit()) {
+                "Не удалось обновить резервную копию каталога профилей MC"
+            }
+            return recovered
+        }
 
         val sourceVersion = try {
             JSONObject(raw).optInt("schemaVersion", 0)
