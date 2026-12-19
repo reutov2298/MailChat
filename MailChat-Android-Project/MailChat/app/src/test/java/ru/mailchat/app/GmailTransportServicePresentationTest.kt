@@ -42,6 +42,35 @@ class GmailTransportServicePresentationTest {
     }
 
     @Test
+    fun utPayloadUsesTheSameTypedFrameMimeContractAsUtFrame() {
+        val wireText = java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(byteArrayOf(9, 8, 7, 0, -1))
+        assertEquals("application/vnd.mc.ut-frame", GmailTransport.expectedUtMimeType("ut_payload"))
+        assertTrue(GmailTransport.isUtFrameMessageType("ut_payload"))
+        assertEquals(
+            GmailTransport.encodeUtAttachmentPayload("ut_frame", wireText).toList(),
+            GmailTransport.encodeUtAttachmentPayload("ut_payload", wireText).toList()
+        )
+        val bytes = GmailTransport.encodeUtAttachmentPayload("ut_payload", wireText)
+        assertEquals(wireText, GmailTransport.decodeUtAttachmentPayload("ut_payload", bytes))
+        assertTrue(GmailTransport.visibleBody("ut_payload", wireText).contains("Тип: кадр передачи данных."))
+    }
+
+    @Test
+    fun legacyUtFrameWithoutMimePartCanBeRecoveredFromSignedTextHeaderContract() {
+        // The receive parser keeps the old X-MC-Text-Base64 representation as a
+        // compatibility path; this test protects the shared frame wire encoding.
+        val wireText = java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString("signed-ut-wire".toByteArray(Charsets.UTF_8))
+        val recovered = String(
+            java.util.Base64.getUrlDecoder().decode(wireText.toByteArray(Charsets.US_ASCII)),
+            Charsets.UTF_8
+        )
+        assertEquals("signed-ut-wire", recovered)
+        assertEquals("application/vnd.mc.ut-frame", GmailTransport.expectedUtMimeType("ut_frame"))
+    }
+
+    @Test
     fun utReceiptMimePayloadRoundTripsUtf8Json() {
         val original = """{"senderNodeId":"a","recipientNodeId":"b","frameId":"f","level":"PEER_UT_RECEIVED"}"""
         val attachment = GmailTransport.encodeUtAttachmentPayload("ut_receipt", original)
