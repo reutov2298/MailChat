@@ -1,0 +1,81 @@
+package ru.mailchat.app
+
+import android.content.Context
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class SharedPreferencesProfileStoreRecoveryTest {
+    private fun context(): Context = RuntimeEnvironment.getApplication() as Context
+
+    @Test
+    fun damagedPrimaryCatalogIsRestoredFromIndependentBackup() {
+        val context = context()
+        val store = SharedPreferencesProfileStore(context)
+        val manager = ProfileManager(store, clock = { 100L })
+        val legacy = manager.ensureActiveProfile()
+        val second = manager.createProfile("Второй профиль")
+        manager.activate(second.profileId)
+
+        context.getSharedPreferences("mc_profile_catalog", Context.MODE_PRIVATE)
+            .edit().putString("catalog_v1", "{ damaged json").commit()
+
+        val recovered = ProfileManager(SharedPreferencesProfileStore(context)).activeProfile()
+        assertNotNull(recovered)
+        assertEquals(second.profileId, recovered?.profileId)
+        assertEquals(2, ProfileManager(SharedPreferencesProfileStore(context)).profiles().size)
+        assertEquals(legacy.profileId, ProfileManager(SharedPreferencesProfileStore(context))
+            .legacyOwner()?.profileId)
+    }
+
+    @Test
+    fun bothDamagedCatalogCopiesFailClosedWithoutCreatingNewProfile() {
+        val context = context()
+        val manager = ProfileManager(SharedPreferencesProfileStore(context), clock = { 100L })
+        val original = manager.ensureActiveProfile()
+
+        context.getSharedPreferences("mc_profile_catalog", Context.MODE_PRIVATE)
+            .edit().putString("catalog_v1", "broken-primary").commit()
+        context.getSharedPreferences("mc_profile_catalog_backup", Context.MODE_PRIVATE)
+            .edit().putString("catalog_v1", "broken-backup").commit()
+
+        try {
+            ProfileManager(SharedPreferencesProfileStore(context)).ensureActiveProfile()
+            throw AssertionError("Expected damaged catalogs to fail closed")
+        } catch (error: IllegalStateException) {
+            assertTrue(error.message.orEmpty().contains("повреждены"))
+        }
+        assertEquals("broken-primary", context.getSharedPreferences(
+            "mc_profile_catalog", Context.MODE_PRIVATE
+        ).getString("catalog_v1", null))
+        assertEquals("broken-backup", context.getSharedPreferences(
+            "mc_profile_catalog_backup", Context.MODE_PRIVATE
+        ).getString("catalog_v1", null))
+        assertEquals(original.profileId, manager.activeProfile()?.profileId)
+    }
+
+    @Test
+    fun newerUnknownSchemaIsNotRolledBackToBackup() {
+        val context = context()
+        ProfileManager(SharedPreferencesProfileStore(context), clock = { 100L }).ensureActiveProfile()
+        context.getSharedPreferences("mc_profile_catalog", Context.MODE_PRIVATE)
+            .edit().putString("catalog_v1", """{"schemaVersion":999,"profiles":[]}""").commit()
+
+        try {
+            ProfileManager(SharedPreferencesProfileStore(context)).ensureActiveProfile()
+            throw AssertionError("Expected unsupported schema to be rejected")
+        } catch (error: IllegalStateException) {
+            assertTrue(error.message.orEmpty().contains("Unsupported MC profile catalog schema"))
+        }
+        assertEquals(999, org.json.JSONObject(context.getSharedPreferences(
+            "mc_profile_catalog", Context.MODE_PRIVATE
+        ).getString("catalog_v1", null)!!).getInt("schemaVersion"))
+    }
+}
