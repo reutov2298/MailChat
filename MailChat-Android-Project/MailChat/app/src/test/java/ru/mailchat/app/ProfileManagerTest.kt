@@ -86,6 +86,31 @@ class ProfileManagerTest {
         assertNull(manager.activeProfile())
     }
 
+    @Test fun deletingProfileRunsCancellationHookBeforeCatalogRemoval() {
+        val store = MemoryProfileStore()
+        var cancelledProfile: ProfileId? = null
+        var profileStillExistsDuringCancellation = false
+        val manager = ProfileManager(
+            store,
+            beforeDelete = { context ->
+                cancelledProfile = context.profileId
+                profileStillExistsDuringCancellation = managerProfilesContains(store, context.profileId)
+            },
+            clock = { 100L }
+        )
+        val legacyOwner = manager.createProfile("Владелец")
+        val removable = manager.createProfile("Удаляемый")
+        manager.activate(legacyOwner.profileId)
+        manager.delete(removable.profileId)
+
+        assertEquals(removable.profileId, cancelledProfile)
+        assert(profileStillExistsDuringCancellation)
+        assertEquals(null, manager.profileById(removable.profileId))
+    }
+
+    private fun managerProfilesContains(store: MemoryProfileStore, profileId: ProfileId): Boolean =
+        store.read().profiles.any { it.id == profileId }
+
     @Test fun blankNamesAreRejected() {
         val manager = ProfileManager(MemoryProfileStore())
         try {
