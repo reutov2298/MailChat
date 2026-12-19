@@ -14,6 +14,7 @@ import java.util.concurrent.ConcurrentHashMap
 internal object McP2PRuntime {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val profiles = ConcurrentHashMap<String, ProfileRuntime>()
+    private val closedProfiles = ConcurrentHashMap.newKeySet<String>()
 
     private class ProfileRuntime(
         val profileKey: String,
@@ -29,6 +30,7 @@ internal object McP2PRuntime {
 
     private fun runtime(profileContext: ProfileContext?): ProfileRuntime {
         val key = McP2PRuntimeProfilePolicy.key(profileContext)
+        check(key !in closedProfiles) { "MC profile runtime has been closed after profile deletion" }
         return profiles.computeIfAbsent(key) { ProfileRuntime(key) {} }
     }
 
@@ -66,6 +68,7 @@ internal object McP2PRuntime {
     @Synchronized
     fun closeProfile(profileContext: ProfileContext) {
         val key = McP2PRuntimeProfilePolicy.key(profileContext)
+        closedProfiles.add(key)
         val entry = profiles.remove(key) ?: return
         synchronized(entry) {
             entry.monitorJob?.cancel()
