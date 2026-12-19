@@ -27,6 +27,26 @@ class McUtDeliveryStatePolicyTest {
             McUtDeliveryStatePolicy.toDeliveryState(TransferState.FAILED, McUtDeliveryStatePolicy.P2P_ADAPTER_ID))
     }
 
+    @Test fun submitCallbackPreservesCommittedP2pStatus() {
+        assertTrue(McUtDeliveryStatePolicy.shouldPreserveSubmitCallback(
+            DeliveryState.PEER_UT_RECEIVED, "p2p", 1234L, true))
+    }
+
+    @Test fun submitCallbackPreservesCommittedGmailStatus() {
+        assertTrue(McUtDeliveryStatePolicy.shouldPreserveSubmitCallback(
+            DeliveryState.SENT_TO_GMAIL, "gmail", 1234L, true))
+    }
+
+    @Test fun successfulUtSubmitPreservesQueuedMarker() {
+        assertTrue(McUtDeliveryStatePolicy.shouldPreserveSubmitCallback(
+            DeliveryState.QUEUED, "ut", 1234L, true))
+    }
+
+    @Test fun failedUtSubmitDoesNotPreserveUnadvancedQueuedMarker() {
+        assertFalse(McUtDeliveryStatePolicy.shouldPreserveSubmitCallback(
+            DeliveryState.QUEUED, "ut", 1234L, false))
+    }
+
     @Test fun peerReceiptCannotOverwriteMcDelivered() {
         assertFalse(McUtDeliveryStatePolicy.allowsTransition(
             DeliveryState.DELIVERED, DeliveryState.PEER_UT_RECEIVED, "UT_TRANSFER_EVENT"))

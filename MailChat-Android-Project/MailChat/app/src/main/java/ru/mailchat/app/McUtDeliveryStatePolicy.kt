@@ -18,6 +18,16 @@ object McUtDeliveryStatePolicy {
             else -> null
         }
 
+    /** Preserve a status already committed by UT or a legacy P2P application ACK. */
+    fun shouldPreserveSubmitCallback(
+        state: DeliveryState,
+        transport: String,
+        statusUpdatedAtMs: Long,
+        sendSucceeded: Boolean
+    ): Boolean =
+        (statusUpdatedAtMs > 0L && state != DeliveryState.QUEUED) ||
+            (sendSucceeded && transport == "ut")
+
     /** Reject stale/semantically impossible status changes before persisting them. */
     fun allowsTransition(
         current: DeliveryState,

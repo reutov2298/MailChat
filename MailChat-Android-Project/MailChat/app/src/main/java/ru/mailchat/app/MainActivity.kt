@@ -2843,7 +2843,8 @@ class MainActivity : ComponentActivity() {
                                     text = body, timestamp = System.currentTimeMillis() / 1000L,
                                     version = editing.version + 1L, deleted = false,
                                     sequence = repo.sequenceForMutation(email.lowercase(), accountEmail, editing.protocolMessageId, editing.sequence),
-                                    state = DeliveryState.QUEUED
+                                    state = DeliveryState.QUEUED,
+                                    statusUpdatedAtMs = 0L
                                 )
                                 val updatedChats = chats.map { currentChat ->
                                     if (currentChat.email.equals(email, true)) {
@@ -2851,7 +2852,8 @@ class MainActivity : ComponentActivity() {
                                         else currentChat.messages.map { if (it.protocolMessageId == editing.protocolMessageId) it.copy(
                                             text = outgoing.text, timestamp = outgoing.timestamp, version = outgoing.version,
                                             deleted = false, sequence = outgoing.sequence,
-                                            state = if (it.incoming) DeliveryState.DELIVERED else DeliveryState.QUEUED
+                                            state = if (it.incoming) DeliveryState.DELIVERED else DeliveryState.QUEUED,
+                                            statusUpdatedAtMs = if (it.incoming) it.statusUpdatedAtMs else 0L
                                         ) else it }
                                         currentChat.copy(messages = repo.orderedMessages(messages))
                                     } else currentChat
@@ -2860,22 +2862,34 @@ class MainActivity : ComponentActivity() {
                                     else updatedChats + McChat(email, messages = listOf(outgoing))
                                 repo.save(chats)
                                 sendMessage(email, outgoing, if (editing == null) "text" else "edit") { error ->
-                                    val persistedFailure = repo.chats()
+                                    val latestChats = repo.chats()
+                                    val persistedFailure = latestChats
                                         .firstOrNull { it.email.equals(email, true) }
                                         ?.messages?.firstOrNull { it.id == outgoing.id && it.version == outgoing.version }
                                         ?.takeIf { it.state == DeliveryState.FAILED && it.errorCode == "RECIPIENT_NOT_FOUND" }
-                                    chats = chats.map { currentChat ->
+                                    chats = latestChats.map { currentChat ->
                                         if (currentChat.email.equals(email, true)) currentChat.copy(
                                             messages = currentChat.messages.map { item ->
-                                                if (item.id == outgoing.id && item.version == outgoing.version)
-                                                    if (error == null && item.transport == "ut") item
-                                                    else if (error == null && item.transport == "p2p" && item.state == DeliveryState.DELIVERED) item
-                                                    else persistedFailure ?: item.copy(state = if (error == null) DeliveryState.SENT_TO_GMAIL else DeliveryState.FAILED, transport = if (error == null && item.transport != "ut") "gmail" else item.transport)
-                                                else item
+                                                if (item.id == outgoing.id && item.version == outgoing.version) {
+                                                    if (McUtDeliveryStatePolicy.shouldPreserveSubmitCallback(
+                                                            item.state, item.transport, item.statusUpdatedAtMs, error == null
+                                                        )
+                                                    ) item
+                                                    else persistedFailure ?: item.copy(
+                                                        state = if (error == null) DeliveryState.SENT_TO_GMAIL else DeliveryState.FAILED,
+                                                        transport = if (error == null && item.transport != "ut") "gmail" else item.transport,
+                                                        statusUpdatedAtMs = System.currentTimeMillis()
+                                                    )
+                                                } else item
                                             }
                                         ) else currentChat
                                     }
-                                    repo.save(chats); val actualTransport = repo.chats().firstOrNull { it.email.equals(email, true) }?.messages?.firstOrNull { it.protocolMessageId == outgoing.protocolMessageId && it.version == outgoing.version }?.transport; status = error ?: when (actualTransport) { "ut" -> "Передано в UT; ожидается подтверждение транспорта"; "p2p" -> "Доставлено P2P"; else -> "Принято Gmail" }; authChanged++
+                                    repo.save(chats)
+                                    chats = repo.chats()
+                                    val actualTransport = chats.firstOrNull { it.email.equals(email, true) }
+                                        ?.messages?.firstOrNull { it.protocolMessageId == outgoing.protocolMessageId && it.version == outgoing.version }?.transport
+                                    status = error ?: when (actualTransport) { "ut" -> "Передано в UT; ожидается подтверждение транспорта"; "p2p" -> "Доставлено P2P"; else -> "Принято Gmail" }
+                                    authChanged++
                                 }
                             },
                             onDeleteMessage = { target ->
@@ -2890,28 +2904,40 @@ class MainActivity : ComponentActivity() {
                                             if (item.protocolMessageId == target.protocolMessageId) item.copy(
                                                 text = "", version = deleted.version, deleted = true,
                                                 sequence = deleted.sequence,
-                                                state = if (item.incoming) DeliveryState.DELIVERED else DeliveryState.QUEUED
+                                                state = if (item.incoming) DeliveryState.DELIVERED else DeliveryState.QUEUED,
+                                                statusUpdatedAtMs = if (item.incoming) item.statusUpdatedAtMs else 0L
                                             ) else item
                                         })
                                     ) else currentChat
                                 }
                                 repo.save(chats)
                                 sendMessage(email, deleted, "delete") { error ->
-                                    val persistedFailure = repo.chats()
+                                    val latestChats = repo.chats()
+                                    val persistedFailure = latestChats
                                         .firstOrNull { it.email.equals(email, true) }
                                         ?.messages?.firstOrNull { it.id == deleted.id && it.version == deleted.version }
                                         ?.takeIf { it.state == DeliveryState.FAILED && it.errorCode == "RECIPIENT_NOT_FOUND" }
-                                    chats = chats.map { currentChat ->
+                                    chats = latestChats.map { currentChat ->
                                         if (currentChat.email.equals(email, true)) currentChat.copy(
                                             messages = currentChat.messages.map { item ->
-                                                if (item.id == deleted.id && item.version == deleted.version)
-                                                    if (error == null && item.transport == "ut" && item.state == DeliveryState.QUEUED) item
-                                                    else persistedFailure ?: item.copy(state = if (error == null) DeliveryState.SENT_TO_GMAIL else DeliveryState.FAILED, transport = if (error == null && item.transport != "ut") "gmail" else item.transport)
-                                                else item
+                                                if (item.id == deleted.id && item.version == deleted.version) {
+                                                    if (McUtDeliveryStatePolicy.shouldPreserveSubmitCallback(
+                                                            item.state, item.transport, item.statusUpdatedAtMs, error == null
+                                                        )
+                                                    ) item
+                                                    else persistedFailure ?: item.copy(
+                                                        state = if (error == null) DeliveryState.SENT_TO_GMAIL else DeliveryState.FAILED,
+                                                        transport = if (error == null && item.transport != "ut") "gmail" else item.transport,
+                                                        statusUpdatedAtMs = System.currentTimeMillis()
+                                                    )
+                                                } else item
                                             }
                                         ) else currentChat
                                     }
-                                    repo.save(chats); status = error ?: "Сообщение удалено"; authChanged++
+                                    repo.save(chats)
+                                    chats = repo.chats()
+                                    status = error ?: "Сообщение удалено"
+                                    authChanged++
                                 }
                             }
                         )
