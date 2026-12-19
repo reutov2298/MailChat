@@ -771,6 +771,12 @@ class MainActivity : ComponentActivity() {
                                 recipientEncryptionPrivateKey = identity.encryptionKeyPair().private,
                                 ownEncryptionPublicKey = identity.encryptionPublicKey()
                             )
+                            if (identity.isEncryptionEnabled() &&
+                                parsed.messageType in setOf("text", "edit", "delete") &&
+                                !parsed.isEncrypted
+                            ) {
+                                throw SecurityException("MC E2E is enabled; plaintext incoming content is rejected")
+                            }
                             if (parsed.senderEncryptionPublicKey.isNotBlank() &&
                                 !identity.pinPeerEncryptionPublicKey(parsed.sender, parsed.senderEncryptionPublicKey)
                             ) {
@@ -2102,6 +2108,21 @@ class MainActivity : ComponentActivity() {
                         continue
                     }
                     logger.info("Криптографическая подпись подтверждена. MC messageId: " + parsed.messageId)
+
+                    if (identity.isEncryptionEnabled() && parsed.messageType in setOf("text", "edit", "delete")) {
+                        repo.recordRejectedIncoming(
+                            parsed.sender,
+                            mail.id,
+                            "MC_E2E_REQUIRED",
+                            "Для этого профиля включено E2E; открытое входящее сообщение отклонено.",
+                            "Legacy direct Gmail import is disabled for user content while MC E2E is enabled."
+                        )
+                        repo.markProcessed(mail.id)
+                        repo.removePendingHistoryIds(listOf(mail.id))
+                        skipped++
+                        logger.error("MC_E2E_PLAINTEXT_INCOMING_REJECTED messageId=\${parsed.messageId} gmailId=\${mail.id}")
+                        continue
+                    }
 
                     if (parsed.messageType == "ut_frame" || parsed.messageType == "ut_receipt") {
                         val currentAccount = (accountEmail.ifBlank { repo.myEmail() }).trim()
