@@ -257,6 +257,7 @@ class MainActivity : ComponentActivity() {
             SharedPreferencesProfileStore(applicationContext),
             beforeDelete = { profile ->
                 McSyncScheduler.cancelProfile(applicationContext, profile)
+                (application as? McApplication)?.removeUtRuntime(profile)
                 McP2PRuntime.removeProfile(profile)
             }
         )
@@ -495,7 +496,7 @@ class MainActivity : ComponentActivity() {
         val peerEmail = to.trim().lowercase(Locale.ROOT)
         val pinnedPublicKey = identity.trustedPeerPublicKey(peerEmail) ?: return false
         val app = application as? McApplication ?: return false
-        val runtime = app.ensureUtRuntimeStarted() ?: return false
+        val runtime = app.ensureUtRuntimeStarted(profileContext) ?: return false
         val recipientNodeId = McUtNodeIdentity.fromPublicKey(pinnedPublicKey)
         val adapterId = if (p2pSessionActive) {
             IpP2pAdapter.ADAPTER_ID
@@ -2036,8 +2037,8 @@ class MainActivity : ComponentActivity() {
                             continue
                         }
                         val peerNodeId = McUtNodeIdentity.fromPublicKey(pinnedPublicKey)
-                        val localNodeId = McUtNodeIdentity.local(applicationContext)
-                        val activeRuntime = (application as? McApplication)?.ensureUtRuntimeStarted()
+                        val localNodeId = McUtNodeIdentity.local(applicationContext, profileContext)
+                        val activeRuntime = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
                         if (activeRuntime == null) {
                             repo.deferUtTransportMessage(mail.id)
                             logger.error("UT envelope отложен: UT Runtime не удалось запустить; gmailId=${mail.id}")
@@ -2813,7 +2814,7 @@ class MainActivity : ComponentActivity() {
                                 onCheckedChange = { enabled ->
                                     utRuntimeEnabled = enabled
                                     lifecycleScope.launch {
-                                        val changed = (application as? McApplication)?.setUtRuntimeEnabled(enabled) == true
+                                        val changed = (application as? McApplication)?.setUtRuntimeEnabled(enabled, profileContext) == true
                                         if (changed && enabled) {
                                             startUtIntegration()
                                             status = "UT включён. Новые сообщения пойдут через UT; незавершённые старые передачи сохраняются."
