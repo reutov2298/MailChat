@@ -1,7 +1,6 @@
 package ru.mailchat.app
 
 import android.content.Context
-import androidx.test.core.app.ApplicationProvider
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -11,6 +10,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.RuntimeEnvironment
 
 /**
  * Simulates an installation created before profile support:
@@ -21,7 +21,7 @@ import org.robolectric.annotation.Config
 class LegacyInstallUpgradeTest {
     @Test
     fun firstStartupAdoptsExistingLegacyStoresInPlaceWithoutCreatingAnotherProfile() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
+        val context = RuntimeEnvironment.getApplication() as Context
         val legacyLocal = context.getSharedPreferences("mc_local", Context.MODE_PRIVATE)
         val legacyAuth = context.getSharedPreferences("mc_auth", Context.MODE_PRIVATE)
         val legacyIdentity = context.getSharedPreferences("mc_identity", Context.MODE_PRIVATE)
