@@ -55,10 +55,10 @@ object McSyncScheduler {
         if (profileContext.usesLegacyIdentityStorage) cancelLegacyWork(app)
         if (removeNotifications) {
             val notifications = app.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
-            notifications.cancel(McProfileWorkPolicy.incomingNotificationId(profileContext.profileId.value))
+            notifications.cancel(McProfileWorkPolicy.incomingNotificationId(profileContext.profileId.value, profileContext.usesLegacyIdentityStorage))
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
                 notifications.deleteNotificationChannel(
-                    McProfileWorkPolicy.incomingNotificationChannelId(profileContext.profileId.value)
+                    McProfileWorkPolicy.incomingNotificationChannelId(profileContext.profileId.value, profileContext.usesLegacyIdentityStorage)
                 )
             }
         }
@@ -140,11 +140,11 @@ internal object McProfileWorkPolicy {
         if (profileId == null) "mc_background_mail_sync_profiled"
         else "mc_background_mail_sync_profile_$profileId"
 
-    fun incomingNotificationId(profileId: String?): Int =
-        if (profileId == null) 1001 else 1001 + (profileId.hashCode() and 0x3fffffff)
+    fun incomingNotificationId(profileId: String?, legacyOwner: Boolean = false): Int =
+        if (profileId == null || legacyOwner) 1001 else 1001 + (profileId.hashCode() and 0x3fffffff)
 
-    fun incomingNotificationChannelId(profileId: String?): String =
-        if (profileId == null) "mc_incoming" else "mc_incoming_$profileId"
+    fun incomingNotificationChannelId(profileId: String?, legacyOwner: Boolean = false): String =
+        if (profileId == null || legacyOwner) "mc_incoming" else "mc_incoming_$profileId"
 }
 
 internal object McSyncIntervalPolicy {
