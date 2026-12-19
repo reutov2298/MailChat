@@ -253,10 +253,21 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = false
         }
         Security.setProperty("crypto.policy", "unlimited")
-        profileManager = ProfileManager(SharedPreferencesProfileStore(applicationContext))
-        profileContext = profileManager.ensureActiveProfile()
+        profileManager = ProfileManager(
+            SharedPreferencesProfileStore(applicationContext),
+            beforeDelete = { profile -> McSyncScheduler.cancelProfile(applicationContext, profile) }
+        )
+        val notificationProfileId = intent.getStringExtra(McProfileNotifications.EXTRA_PROFILE_ID)
+        val notificationProfile = notificationProfileId
+            ?.let { runCatching { ProfileId.parse(it) }.getOrNull() }
+            ?.let(profileManager::profileById)
+        profileContext = notificationProfile?.let { profileManager.activate(it.profileId) }
+            ?: profileManager.ensureActiveProfile()
         logger = McLogger(this)
         logger.info("MC_PROFILE_SESSION_START profileId=${profileContext.profileId.value} legacyOwner=${profileContext.usesLegacyIdentityStorage}")
+        if (notificationProfileId != null && notificationProfileId != profileContext.profileId.value) {
+            logger.warn("MC_PROFILE_NOTIFICATION_TARGET_MISSING requestedProfileId=$notificationProfileId activeProfileId=${profileContext.profileId.value}")
+        }
         auth = McAuth(this, profileContext)
         repo = McRepository(this, profileContext)
         identity = McIdentity(this, profileContext)
@@ -279,7 +290,7 @@ class MainActivity : ComponentActivity() {
         gmail.onRequestStarted = { if (repo.diagnosticClickEnabled()) playDiagnosticClick() }
         gmail.onServerRequest = { logger.server("Запрос Gmail API: $it") }
         gmail.onDiagnostic = { logger.debug(it) }
-        McSyncScheduler.schedule(this, repo.closedIntervalSeconds())
+        McSyncScheduler.schedule(this, repo.closedIntervalSeconds(), profileContext)
         McDiagnosticsScheduler.schedule(this)
         updateManager.schedulePeriodic()
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -302,8 +313,18 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.action == "ru.mailchat.app.OPEN_FROM_NOTIFICATION") {
-            syncNow(source = "после нажатия уведомления")
+        if (intent.action == McProfileNotifications.OPEN_FROM_NOTIFICATION_ACTION) {
+            val requestedId = intent.getStringExtra(McProfileNotifications.EXTRA_PROFILE_ID)
+                ?.let { runCatching { ProfileId.parse(it) }.getOrNull() }
+            if (requestedId != null && requestedId != profileContext.profileId) {
+                if (profileManager.profileById(requestedId) != null) {
+                    activateProfileAndRecreate(requestedId)
+                    return
+                }
+                logger.warn("MC_PROFILE_NOTIFICATION_TARGET_MISSING requestedProfileId=${requestedId.value}")
+                return
+            }
+            if (requestedId == profileContext.profileId) syncNow(source = "после нажатия уведомления")
         }
         if (intent.action == McUpdateManager.ACTION_OPEN_UPDATE) {
             logger.info("MC_UPDATE_NOTIFICATION_OPENED pendingBuild=" + (updateManager.pendingUpdate()?.latestVersionCode ?: 0))
@@ -522,7 +543,7 @@ class MainActivity : ComponentActivity() {
             else logger.info("FAST_POLL_STARTED reason=UT_OUTGOING_TEXT messageId=${message.protocolMessageId} durationSeconds=180")
             if (repo.recordFastPollInterval(5)) logger.info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=5 source=UT_SEND")
             restartAutoSyncLoop()
-            McSyncScheduler.scheduleNext(applicationContext, replace = true)
+            McSyncScheduler.scheduleNext(applicationContext, profileContext, replace = true)
         }
         logger.info("MC_UT_OUTBOUND_QUEUED transferId=$transferId messageId=${message.protocolMessageId} version=${message.version} adapter=$adapterId")
         return true
@@ -4151,7 +4172,7 @@ class MainActivity : ComponentActivity() {
         if (::repo.isInitialized) {
             restoreP2PUiState(repo.lastChat())
             repo.setAppForeground(true)
-            McSyncScheduler.cancelBackground(this)
+            McSyncScheduler.cancelBackground(this, profileContext)
             chats = repo.chats()
         }
         restartAutoSyncLoop()
@@ -4164,7 +4185,7 @@ class MainActivity : ComponentActivity() {
             repo.setAppForeground(false)
             autoSyncJob?.cancel()
             // The background worker performs only a metadata probe, never a full sync.
-            McSyncScheduler.scheduleNext(this, replace = true)
+            McSyncScheduler.scheduleNext(this, profileContext, replace = true)
         }
         super.onPause()
     }
