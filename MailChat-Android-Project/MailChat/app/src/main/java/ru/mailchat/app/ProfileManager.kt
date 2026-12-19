@@ -2,12 +2,6 @@ package ru.mailchat.app
 
 import java.util.UUID
 
-/**
- * Coordinates profile catalog operations.
- *
- * This step introduces the profile model and catalog only. It intentionally does not
- * migrate or redirect legacy MC stores; that work is staged for steps 9.3–9.9.
- */
 class ProfileManager(
     private val store: ProfileStore,
     private val clock: () -> Long = System::currentTimeMillis
@@ -36,7 +30,10 @@ class ProfileManager(
             displayName = name,
             avatarUri = avatarUri?.trim()?.takeIf { it.isNotEmpty() },
             createdAt = now,
-            updatedAt = now
+            updatedAt = now,
+            // The first catalog profile adopts the old identity in place; no key copy occurs.
+            usesLegacyIdentityStorage = snapshot.profiles.none { it.usesLegacyIdentityStorage }
+                && snapshot.profiles.isEmpty()
         )
         val next = ProfileStoreSnapshot(
             profiles = snapshot.profiles + profile,
@@ -76,21 +73,18 @@ class ProfileManager(
         return updated
     }
 
-    /**
-     * Active profiles must be explicitly deactivated before deletion.
-     * This prevents accidental implicit switching while background work is not yet
-     * profile-aware (that lifecycle is implemented in step 9.7).
-     */
     @Synchronized
     fun delete(profileId: ProfileId) {
         val snapshot = store.read()
         require(snapshot.activeProfileId != profileId) {
             "Сначала деактивируйте профиль MC перед удалением"
         }
-        if (snapshot.profiles.none { it.id == profileId }) {
-            throw NoSuchElementException("MC profile not found")
+        val profile = snapshot.profiles.singleOrNull { it.id == profileId }
+            ?: throw NoSuchElementException("MC profile not found")
+        require(!profile.usesLegacyIdentityStorage) {
+            "Профиль-владелец прежней MC-идентичности нельзя удалить до отдельной миграции"
         }
-        val next = snapshot.copy(profiles = snapshot.profiles.filterNot { it.id == profileId })
+        val next = snapshot.copy(profiles = snapshot.profiles.filterNot { it.id != profileId })
         check(store.write(next)) { "Не удалось удалить профиль MC из каталога" }
     }
 
