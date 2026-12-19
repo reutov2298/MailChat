@@ -36,15 +36,14 @@ class DefaultUtRuntimeFactory(
     private val authenticator: UtInboundAuthenticator,
     private val adapterFactories: List<UtTransportAdapterFactory>,
     private val endpointDirectoryFactory: (Context) -> UtEndpointDirectory,
-    private val metricsProvider: UtRouteMetricsProvider = NoUtRouteMetrics,
-    private val profileContext: ProfileContext? = null
-) : UtRuntimeFactory {
+    private val metricsProvider: UtRouteMetricsProvider = NoUtRouteMetrics
+) {
     init {
         require(localNodeId.isNotBlank() && localNodeId.length <= 256)
         require(adapterFactories.isNotEmpty()) { "UT runtime requires at least one real adapter factory" }
     }
 
-    override fun create(applicationContext: Context, profileContext: ProfileContext): UtRuntime {
+    fun create(applicationContext: Context, profileContext: ProfileContext): UtRuntime {
         val appContext = applicationContext.applicationContext
         val root = UtProfileStoragePolicy.rootDirectory(appContext.filesDir, profileContext)
         val outbox = FileUtOutboxStore(File(root, "outbox"))
