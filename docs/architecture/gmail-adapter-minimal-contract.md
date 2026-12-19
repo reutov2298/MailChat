@@ -90,3 +90,37 @@ The Gmail flow returns to the original direct MC mail behavior. Future encryptio
 The current UT Gmail frame/receipt implementation and Gmail E2E/key-exchange behavior are not the target design. Compare against the original direct Gmail implementation in Git history, restore its message format and profile preference, and remove only the Gmail-specific machinery made obsolete by this contract. Preserve unrelated profile, updater, diagnostics, and P2P functionality.
 
 Do not merge the integration branch into `main` without separate approval.
+
+
+## 10. Historical behavior recovered from Git history
+
+The original direct Gmail implementation was recovered from commit
+`6d287f8ce7e5ac721bfd5eb7834ea4761fc84186` (the change that introduced the
+optional visible technical block):
+
+- The email body begins with the normalized user message as ordinary readable text.
+- When the preference is enabled, the body then contains
+  `-----BEGIN MC DATA-----`, the original technical header lines (including
+  `X-MC-Text-Base64`), and `-----END MC DATA-----`.
+- When the preference is disabled, the body contains only the readable user text.
+- The historical preference key is `show_technical_info_in_email`; its default is
+  `false`.
+- In the profile-aware implementation, the preference is stored in the active
+  profile's `McRepository` preferences file, so profiles retain independent values.
+
+## 11. Implementation notes
+
+- Ordinary Gmail text/edit/delete messages bypass the Gmail UT adapter and use the
+  direct `GmailTransport.send` path. Each MC event is one Gmail API
+  `messages.send` request.
+- An active direct P2P session continues to use the P2P UT adapter; Gmail framing
+  is not used for that route.
+- The Gmail UT adapter no longer sends peer receipt emails. Legacy incoming Gmail
+  UT frame/receipt messages are consumed as obsolete service messages and are not
+  imported or answered.
+- Direct Gmail sending is blocked while the profile's E2E switch is enabled, rather
+  than silently sending plaintext. E2E remains available only on the separate
+  supported transport path.
+- Gmail API send requests are not retried after ambiguous I/O failure. Explicit
+  quota/rate-limit responses remain eligible for bounded retry because Gmail
+  returned a definite rejection.
