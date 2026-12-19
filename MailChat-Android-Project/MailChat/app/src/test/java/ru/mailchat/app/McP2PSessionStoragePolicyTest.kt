@@ -2,6 +2,8 @@ package ru.mailchat.app
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Test
 
 class McP2PSessionStoragePolicyTest {
@@ -45,6 +47,34 @@ class McP2PSessionStoragePolicyTest {
         assertEquals(
             McP2PSessionStoragePolicy.preferencesName(first),
             McP2PSessionStoragePolicy.preferencesName(sameId)
+        )
+    }
+
+    @Test
+    fun sessionLedgerLocksAreSharedOnlyWithinTheSameProfileNamespace() {
+        val firstProfile = profile("first")
+        val secondProfile = profile("second")
+        val firstNamespace = McP2PSessionStoragePolicy.preferencesName(firstProfile)
+        val secondNamespace = McP2PSessionStoragePolicy.preferencesName(secondProfile)
+
+        assertSame(
+            McP2PSessionStoragePolicy.lockFor(firstNamespace),
+            McP2PSessionStoragePolicy.lockFor(firstNamespace)
+        )
+        assertNotSame(
+            McP2PSessionStoragePolicy.lockFor(firstNamespace),
+            McP2PSessionStoragePolicy.lockFor(secondNamespace)
+        )
+    }
+
+    @Test
+    fun legacyLedgerKeepsItsOwnStableLock() {
+        val legacyNamespace = McP2PSessionStoragePolicy.preferencesName(null)
+        val ownerNamespace = McP2PSessionStoragePolicy.preferencesName(profile("owner", legacy = true))
+        assertEquals(legacyNamespace, ownerNamespace)
+        assertSame(
+            McP2PSessionStoragePolicy.lockFor(legacyNamespace),
+            McP2PSessionStoragePolicy.lockFor(ownerNamespace)
         )
     }
 
