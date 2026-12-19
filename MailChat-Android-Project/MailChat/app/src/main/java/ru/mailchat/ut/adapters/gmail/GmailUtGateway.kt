@@ -26,6 +26,19 @@ fun interface GmailMessageLifecycle {
 
 interface GmailUtGateway {
     fun sendFrame(token: String, to: String, frame: UtFrame): String
+    fun profile(token: String): GmailTransport.Profile
+    fun ownProfile(token: String): GmailTransport.OwnProfile
+    fun ensureMcLabel(token: String): String
+    fun history(token: String, startHistoryId: String): GmailTransport.HistoryChanges
+    fun getMessages(token: String, ids: List<String>): List<GmailTransport.RemoteMessage>
+    fun list(token: String, query: String, max: Int, excludeIds: Set<String>): List<GmailTransport.RemoteMessage>
+    fun labelIncoming(token: String, messageId: String, labelId: String): String
+    fun quotaCooldownRemainingMs(): Long
+    fun configureDiagnostics(
+        onRequestStarted: () -> Unit,
+        onServerRequest: (String) -> Unit,
+        onDiagnostic: (String) -> Unit
+    )
 }
 
 /**
@@ -36,6 +49,32 @@ class GmailTransportUtGateway(
     private val transport: GmailTransport,
     private val signer: GmailUtEnvelopeSigner
 ) : GmailUtGateway {
+    override fun profile(token: String): GmailTransport.Profile = transport.profile(token)
+    override fun ownProfile(token: String): GmailTransport.OwnProfile = transport.ownProfile(token)
+    override fun ensureMcLabel(token: String): String = transport.ensureMcLabel(token)
+    override fun history(token: String, startHistoryId: String): GmailTransport.HistoryChanges =
+        transport.history(token, startHistoryId)
+    override fun getMessages(token: String, ids: List<String>): List<GmailTransport.RemoteMessage> =
+        transport.getMessages(token, ids)
+    override fun list(
+        token: String,
+        query: String,
+        max: Int,
+        excludeIds: Set<String>
+    ): List<GmailTransport.RemoteMessage> = transport.list(token, query, max, excludeIds)
+    override fun labelIncoming(token: String, messageId: String, labelId: String): String =
+        transport.labelIncoming(token, messageId, labelId)
+    override fun quotaCooldownRemainingMs(): Long = GmailTransport.quotaCooldownRemainingMs()
+    override fun configureDiagnostics(
+        onRequestStarted: () -> Unit,
+        onServerRequest: (String) -> Unit,
+        onDiagnostic: (String) -> Unit
+    ) {
+        transport.onRequestStarted = onRequestStarted
+        transport.onServerRequest = onServerRequest
+        transport.onDiagnostic = onDiagnostic
+    }
+
     override fun sendFrame(token: String, to: String, frame: UtFrame): String {
         require(frame.chunkCount == 1 && frame.chunkIndex == 0) {
             "Gmail accepts one complete MC message per email; UT fragmentation is disabled"
