@@ -49,6 +49,33 @@ class UtWorkManagerProfilePolicyTest {
         )
     }
 
+
+    @Test fun startupRecoveryIncludesLegacyOwnerWhenAnotherProfileIsActive() {
+        val active = profile(legacy = false)
+        val legacy = profile(legacy = true)
+
+        val selected = UtRecoveryProfilePolicy.profilesToRecover(active, legacy)
+
+        assertEquals(listOf(active, legacy), selected)
+    }
+
+    @Test fun startupRecoveryDoesNotDuplicateLegacyOwnerWhenItIsActive() {
+        val legacy = profile(legacy = true)
+
+        val selected = UtRecoveryProfilePolicy.profilesToRecover(legacy, legacy)
+
+        assertEquals(listOf(legacy), selected)
+    }
+
+    @Test fun startupRecoveryWorksWithoutLegacyOwner() {
+        val active = profile(legacy = false)
+
+        assertEquals(
+            listOf(active),
+            UtRecoveryProfilePolicy.profilesToRecover(active, null)
+        )
+    }
+
     @Test fun missingProfileContextRetainsLegacyWorkNamesForOldCallers() {
         val transferId = TransferId("transfer-old-call-01")
 
