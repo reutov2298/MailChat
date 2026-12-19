@@ -33,6 +33,17 @@ class GmailTransport {
             else -> ""
         }
 
+        internal fun decodeLegacyUtPayloadFromHeader(headerValue: String): String {
+            val compact = headerValue.replace(Regex("\\s+"), "")
+            require(compact.isNotBlank()) { "Legacy Gmail UT payload header is empty" }
+            val bytes = Base64.decode(compact, Base64.URL_SAFE or Base64.NO_WRAP)
+            return String(bytes, StandardCharsets.UTF_8).also { decoded ->
+                require(decoded.toByteArray(StandardCharsets.UTF_8).contentEquals(bytes)) {
+                    "Legacy Gmail UT payload header is not valid UTF-8"
+                }
+            }
+        }
+
         internal fun encodeUtAttachmentPayload(messageType: String, signedTransportText: String): ByteArray = when {
             isUtFrameMessageType(messageType) -> java.util.Base64.getUrlDecoder().decode(signedTransportText)
             messageType == "ut_receipt" -> signedTransportText.toByteArray(StandardCharsets.UTF_8)
@@ -512,14 +523,10 @@ class GmailTransport {
                                 // stored the signed wire text in X-MC-Text-Base64 instead of a
                                 // typed MIME part. Signature verification still runs in MC.
                                 val legacyBase64 = headerMap["x-mc-text-base64"].orEmpty()
-                                    .replace(Regex("\\s+"), "")
                                 require(legacyBase64.isNotBlank()) {
                                     "Gmail UT MIME payload missing for $mcMessageType; legacy signed payload absent"
                                 }
-                                String(
-                                    Base64.decode(legacyBase64, Base64.URL_SAFE or Base64.NO_WRAP),
-                                    StandardCharsets.UTF_8
-                                )
+                                decodeLegacyUtPayloadFromHeader(legacyBase64)
                             } else {
                                 val partBody = matchingParts.single().optJSONObject("body")
                                     ?: throw IllegalStateException("Gmail UT MIME part has no body")
