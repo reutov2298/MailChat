@@ -58,6 +58,7 @@ class GmailTransportUtGateway(
             token = token,
             to = to,
             text = wireText,
+            presentationText = frame.presentationText,
             messageId = stableMessageId,
             sequence = frame.createdAtMs,
             timestampSeconds = frame.createdAtMs / 1000L,
@@ -97,6 +98,7 @@ class GmailTransportUtGateway(
         token: String,
         to: String,
         text: String,
+        presentationText: String? = null,
         messageId: String,
         sequence: Long,
         timestampSeconds: Long,
@@ -117,6 +119,7 @@ class GmailTransportUtGateway(
             messageType = messageType,
             messageTimestamp = timestampSeconds,
             showTechnicalInfo = false,
+            presentationText = presentationText,
             sign = signer::sign
         )
         // Sent messages retain the existing MC label/query semantics.
