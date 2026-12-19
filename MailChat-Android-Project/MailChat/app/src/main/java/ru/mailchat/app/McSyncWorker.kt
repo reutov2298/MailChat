@@ -351,7 +351,7 @@ class McSyncWorker(
             val notificationsToPost = pendingIds - alreadyImported.toSet()
             if (notificationsToPost.isNotEmpty()) {
                 logger.info("NOTIFICATION_POST_ATTEMPT pendingCount=${notificationsToPost.size}")
-                if (showIncomingNotification(notificationsToPost.size, logger)) {
+                if (showIncomingNotification(notificationsToPost.size, logger, profileContext)) {
                     // Reusing the stable summary ID makes a retry update the same card, not create a duplicate.
                     if (notificationsToPost.any(repo::isSelfSentGmailId)) {
                         logger.info("SELF_CHAT_NOTIFICATION_POSTED count=${notificationsToPost.size}")
@@ -392,9 +392,11 @@ class McSyncWorker(
         return (bracketed ?: value).trim().trim('"', 39.toChar()).substringBefore(',').trim()
     }
 
-    private fun showIncomingNotification(count: Int, logger: McLogger): Boolean {
+    private fun showIncomingNotification(count: Int, logger: McLogger, profileContext: ProfileContext?): Boolean {
         val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val channelId = "mc_incoming"
+        val profileId = profileContext?.profileId?.value
+        val notificationId = McProfileWorkPolicy.incomingNotificationId(profileId)
+        val channelId = McProfileWorkPolicy.incomingNotificationChannelId(profileId)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 channelId,
@@ -422,24 +424,25 @@ class McSyncWorker(
 
         val openApp = Intent(applicationContext, MainActivity::class.java).apply {
             action = "ru.mailchat.app.OPEN_FROM_NOTIFICATION"
+            if (profileId != null) putExtra(KEY_PROFILE_ID, profileId)
             addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
         val pendingIntent = PendingIntent.getActivity(
             applicationContext,
-            1001,
+            notificationId,
             openApp,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = android.app.Notification.Builder(applicationContext, channelId)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
-            .setContentTitle("MC")
+            .setContentTitle(profileContext?.profile?.displayName?.let { "MC · $it" } ?: "MC")
             .setContentText(if (count == 1) "Новое сообщение" else "Новых сообщений: $count")
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
             .build()
         return try {
-            manager.notify(1001, notification)
-            logger.info("NOTIFICATION_POSTED channel=$channelId pendingCount=$count notificationId=1001")
+            manager.notify(notificationId, notification)
+            logger.info("NOTIFICATION_POSTED channel=$channelId pendingCount=$count notificationId=$notificationId profileId=${profileId ?: "legacy"}")
             true
         } catch (e: SecurityException) {
             logger.warn("NOTIFICATION_FAILED class=${e.javaClass.simpleName} reason=${e.message.orEmpty().take(160)}")
