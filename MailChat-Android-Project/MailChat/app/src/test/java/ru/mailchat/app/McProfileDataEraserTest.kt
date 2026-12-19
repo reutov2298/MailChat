@@ -62,6 +62,7 @@ class McProfileDataEraserTest {
         assertTrue(File(otherDirectory, "keep.bin").isFile)
         assertTrue(context.getSharedPreferences("mc_profile_catalog", Context.MODE_PRIVATE)
             .getString("catalog_v1", null) != null)
+        assertEquals(3, manager.profiles().size)
     }
 
     @Test
