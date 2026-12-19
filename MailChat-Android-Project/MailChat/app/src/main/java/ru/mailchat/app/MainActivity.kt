@@ -244,7 +244,7 @@ class MainActivity : ComponentActivity() {
         profileContext = profileManager.activeProfile()
         auth = McAuth(this); repo = McRepository(this); logger = McLogger(this)
         identity = profileContext?.let { McIdentity(this, it) } ?: McIdentity(this)
-        diagnostics = McDiagnostics(this); networkDiagnostics = McNetworkDiagnostics(this); p2pDiagnostics = McP2PRuntime.diagnostics { logger.info(it) }; updateManager = McUpdateManager(this)
+        diagnostics = McDiagnostics(this); networkDiagnostics = McNetworkDiagnostics(this); p2pDiagnostics = McP2PRuntime.diagnostics(profileContext) { logger.info(it) }; updateManager = McUpdateManager(this)
         logger.info("PROFILE_CONTEXT_BOUND profileId=${profileContext?.profileId?.value ?: "legacy"} identityStorage=${if (profileContext?.usesLegacyIdentityStorage == false) "profile" else "legacy"}")
         updateManager.recordInstallOutcomeOnAppStart()
         if (intent.action == McUpdateManager.ACTION_OPEN_UPDATE) {
@@ -704,7 +704,7 @@ class MainActivity : ComponentActivity() {
                 require(command.optString("kind") == "disconnect" && command.optString("sessionId") == frame.sessionId)
                 lifecycleScope.launch {
                     delay(350L) // allow the encrypted ACK to leave the listener before closing it
-                    McP2PRuntime.cancelMonitor(frame.sessionId)
+                    McP2PRuntime.cancelMonitor(profileContext, frame.sessionId)
                     p2pDiagnostics.clearDirectDataChannel(frame.sessionId)
                     p2pDiagnostics.close()
                     p2pPeerPath = null
@@ -974,7 +974,7 @@ class MainActivity : ComponentActivity() {
                     sendP2PEvent(peer, payload.toString(), "p2p_disconnect")
                     logger.info("P2P_DISCONNECT_COMMAND_SENT_OVER_GMAIL_SIGNALING session=" + sessionId + " peer=" + peer)
                 }
-                McP2PRuntime.cancelMonitor(sessionId)
+                McP2PRuntime.cancelMonitor(profileContext, sessionId)
                 p2pDiagnostics.clearDirectDataChannel(sessionId)
                 p2pDiagnostics.close()
                 pendingP2PHandshakes.remove(sessionId)
@@ -986,7 +986,7 @@ class MainActivity : ComponentActivity() {
                 logger.info("P2P_SESSION_DISCONNECTED session=$sessionId peer=$peer local=true notificationSent=true")
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                McP2PRuntime.cancelMonitor(sessionId); p2pDiagnostics.clearDirectDataChannel(sessionId); p2pDiagnostics.close()
+                McP2PRuntime.cancelMonitor(profileContext, sessionId); p2pDiagnostics.clearDirectDataChannel(sessionId); p2pDiagnostics.close()
                 pendingP2PHandshakes.remove(sessionId); p2pPeerPath = null; activeP2PTest = null
                 p2pUiStage = "disconnected"
                 p2pUiStatus = "Локальный канал закрыт; уведомление собеседнику не отправлено: " + (e.message ?: e.javaClass.simpleName)
@@ -1002,7 +1002,7 @@ class MainActivity : ComponentActivity() {
         require(payload.optString("kind") == "disconnect") { "Неверный тип P2P disconnect" }
         require(sessionId.isNotBlank() && sessionId == p2pUiSessionId) { "P2P disconnect относится к другой сессии" }
         require(parsed.sender.equals(p2pUiPeer, true)) { "P2P disconnect пришёл не от собеседника текущей сессии" }
-        McP2PRuntime.cancelMonitor(sessionId); p2pDiagnostics.clearDirectDataChannel(sessionId); p2pDiagnostics.close()
+        McP2PRuntime.cancelMonitor(profileContext, sessionId); p2pDiagnostics.clearDirectDataChannel(sessionId); p2pDiagnostics.close()
         pendingP2PHandshakes.remove(sessionId); p2pPeerPath = null; activeP2PTest = null
         p2pUiStage = "disconnected"
         p2pUiStatus = "Собеседник завершил P2P-сессию. Нажмите иконку, чтобы подключиться снова."
@@ -1228,7 +1228,7 @@ class MainActivity : ComponentActivity() {
         p2pUiStage = "stability"
         p2pUiStatus = "Прямой UDP-путь подтверждён. Проверяем 20 секунд; пакет раз в секунду. Защищённый канал устанавливается отдельно."
         persistP2PUiState()
-        McP2PRuntime.launchMonitor(sessionId) {
+        McP2PRuntime.launchMonitor(profileContext, sessionId) {
             try {
                 val stability = p2pDiagnostics.monitorUdpPeer(
                     sessionId, peerCandidates, method, role, diagnostics.installationId
