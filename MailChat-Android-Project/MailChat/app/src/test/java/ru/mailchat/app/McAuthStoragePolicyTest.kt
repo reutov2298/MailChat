@@ -51,4 +51,16 @@ class McAuthStoragePolicyTest {
         assertEquals("mc_auth", McAuthStoragePolicy.preferencesName(null))
         assertNull(McAuthStoragePolicy.masterKeyAlias(null))
     }
+
+    @Test
+    fun legacyOwnerAcceptsAnInFlightCallbackCreatedBeforeProfileIdsExisted() {
+        assertEquals(true, McAuthCallbackProfilePolicy.accepts("profile-legacy", null, true))
+    }
+
+    @Test
+    fun newProfilesRejectUnmarkedAndForeignOAuthCallbacks() {
+        assertEquals(false, McAuthCallbackProfilePolicy.accepts("profile-a", null, false))
+        assertEquals(false, McAuthCallbackProfilePolicy.accepts("profile-a", "profile-b", false))
+        assertEquals(true, McAuthCallbackProfilePolicy.accepts("profile-a", "profile-a", false))
+    }
 }
