@@ -5,10 +5,13 @@ import ru.mailchat.ut.adapters.gmail.GmailMessageLifecycle
 import ru.mailchat.ut.adapters.gmail.GmailUtEnvelopeSigner
 
 /** MC-owned identity and signature provider for the existing Gmail message envelope. */
-class McGmailUtEnvelopeSigner(context: Context) : GmailUtEnvelopeSigner {
+class McGmailUtEnvelopeSigner(
+    context: Context,
+    profileContext: ProfileContext? = null
+) : GmailUtEnvelopeSigner {
     private val app = context.applicationContext
-    private val identity = McIdentity(app)
-    private val repository = McRepository(app)
+    private val identity = mcIdentityForProfile(app, profileContext)
+    private val repository = McRepository(app, profileContext)
 
     override fun senderEmail(): String = repository.myEmail().trim().lowercase(java.util.Locale.ROOT)
     override fun publicKey(): String = identity.publicKey()
@@ -22,9 +25,10 @@ class McGmailUtEnvelopeSigner(context: Context) : GmailUtEnvelopeSigner {
  */
 class McGmailUtMessageLifecycle(
     context: Context,
-    private val transport: GmailTransport
+    private val transport: GmailTransport,
+    profileContext: ProfileContext? = null
 ) : GmailMessageLifecycle {
-    private val repository = McRepository(context.applicationContext)
+    private val repository = McRepository(context.applicationContext, profileContext)
 
     override suspend fun onPersisted(accessToken: String, gmailMessageIds: List<String>) {
         val ids = gmailMessageIds.distinct().filter(String::isNotBlank)
