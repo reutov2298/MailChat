@@ -56,6 +56,16 @@ class ProfileManagerTest {
         assertTrue(renamed.usesLegacyIdentityStorage)
     }
 
+    @Test fun legacyOwnerResolutionDoesNotFollowActiveProfile() {
+        val manager = ProfileManager(MemoryProfileStore(), clock = { 100L })
+        val legacy = manager.createProfile("Основной")
+        val additional = manager.createProfile("Дополнительный")
+        manager.activate(additional.profileId)
+
+        assertEquals(legacy.profileId, manager.legacyOwner()?.profileId)
+        assertEquals(additional.profileId, manager.activeProfile()?.profileId)
+    }
+
     @Test fun activeProfileCannotBeDeletedUntilDeactivated() {
         val manager = ProfileManager(MemoryProfileStore(), clock = { 100L })
         val legacyOwner = manager.createProfile("Старый профиль")
