@@ -110,7 +110,7 @@ class SharedPreferencesProfileStoreRecoveryTest {
 
         assertEquals(2, refreshed.size)
         assertEquals(currentPrimary, backupPrefs.getString("catalog_v1", null))
-        assertTrue(refreshed.any { it.profileId == first.profileId })
+        assertTrue(refreshed.any { it.id == first.profileId })
     }
 
     @Test
