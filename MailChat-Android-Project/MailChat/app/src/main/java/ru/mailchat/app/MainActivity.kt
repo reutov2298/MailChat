@@ -2961,6 +2961,76 @@ class MainActivity : ComponentActivity() {
                 }) { Text("Позже") } }
             )
         }
+        if (profileDialog != "none") {
+            AlertDialog(
+                onDismissRequest = { profileDialog = "none"; profileError = "" },
+                title = { Text(if (profileDialog == "create") "Новый профиль MC" else "Переименование профиля") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = profileNameInput,
+                            onValueChange = { profileNameInput = it.take(64) },
+                            label = { Text("Имя профиля") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (profileError.isNotBlank()) Text(profileError, color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        try {
+                            if (profileDialog == "create") {
+                                profileManager.createProfile(profileNameInput)
+                                logger.info("PROFILE_CREATED name=${profileNameInput.trim()}")
+                            } else {
+                                val target = profileDialogTarget ?: throw IllegalStateException("Не выбран профиль")
+                                profileManager.rename(target, profileNameInput)
+                                logger.info("PROFILE_RENAMED profileId=${target.value}")
+                            }
+                            profileCatalog = profileManager.profiles()
+                            profileDialog = "none"
+                            profileError = ""
+                        } catch (e: Exception) {
+                            profileError = e.message ?: "Не удалось сохранить профиль"
+                        }
+                    }) { Text("Сохранить") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { profileDialog = "none"; profileError = "" }) { Text("Отмена") }
+                }
+            )
+        }
+        profileToDelete?.let { targetId ->
+            val target = profileCatalog.firstOrNull { it.id == targetId }
+            AlertDialog(
+                onDismissRequest = { profileToDelete = null },
+                title = { Text("Удалить профиль?") },
+                text = {
+                    Text(
+                        target?.let { "Профиль «${it.displayName}» будет удалён из каталога. Его локальные файлы и зашифрованные ключи пока не удаляются." }
+                            ?: "Профиль больше не найден."
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        try {
+                            profileManager.delete(targetId)
+                            profileCatalog = profileManager.profiles()
+                            logger.info("PROFILE_DELETED profileId=${targetId.value}; profile storage retained pending dedicated secure cleanup")
+                            profileToDelete = null
+                            profileError = ""
+                        } catch (e: Exception) {
+                            profileError = e.message ?: "Не удалось удалить профиль"
+                            profileToDelete = null
+                        }
+                    }) { Text("Удалить", color = MaterialTheme.colorScheme.error) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { profileToDelete = null }) { Text("Отмена") }
+                }
+            )
+        }
     }
 
 
@@ -3715,76 +3785,6 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-            }
-            if (profileDialog != "none") {
-                AlertDialog(
-                    onDismissRequest = { profileDialog = "none"; profileError = "" },
-                    title = { Text(if (profileDialog == "create") "Новый профиль MC" else "Переименование профиля") },
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = profileNameInput,
-                                onValueChange = { profileNameInput = it.take(64) },
-                                label = { Text("Имя профиля") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            if (profileError.isNotBlank()) Text(profileError, color = MaterialTheme.colorScheme.error)
-                        }
-                    },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            try {
-                                if (profileDialog == "create") {
-                                    profileManager.createProfile(profileNameInput)
-                                    logger.info("PROFILE_CREATED name=${profileNameInput.trim()}")
-                                } else {
-                                    val target = profileDialogTarget ?: throw IllegalStateException("Не выбран профиль")
-                                    profileManager.rename(target, profileNameInput)
-                                    logger.info("PROFILE_RENAMED profileId=${target.value}")
-                                }
-                                profileCatalog = profileManager.profiles()
-                                profileDialog = "none"
-                                profileError = ""
-                            } catch (e: Exception) {
-                                profileError = e.message ?: "Не удалось сохранить профиль"
-                            }
-                        }) { Text("Сохранить") }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { profileDialog = "none"; profileError = "" }) { Text("Отмена") }
-                    }
-                )
-            }
-            profileToDelete?.let { targetId ->
-                val target = profileCatalog.firstOrNull { it.id == targetId }
-                AlertDialog(
-                    onDismissRequest = { profileToDelete = null },
-                    title = { Text("Удалить профиль?") },
-                    text = {
-                        Text(
-                            target?.let { "Профиль «${it.displayName}» будет удалён из каталога. Его локальные файлы и зашифрованные ключи пока не удаляются." }
-                                ?: "Профиль больше не найден."
-                        )
-                    },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            try {
-                                profileManager.delete(targetId)
-                                profileCatalog = profileManager.profiles()
-                                logger.info("PROFILE_DELETED profileId=${targetId.value}; profile storage retained pending dedicated secure cleanup")
-                                profileToDelete = null
-                                profileError = ""
-                            } catch (e: Exception) {
-                                profileError = e.message ?: "Не удалось удалить профиль"
-                                profileToDelete = null
-                            }
-                        }) { Text("Удалить", color = MaterialTheme.colorScheme.error) }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { profileToDelete = null }) { Text("Отмена") }
-                    }
-                )
             }
         }
     }
