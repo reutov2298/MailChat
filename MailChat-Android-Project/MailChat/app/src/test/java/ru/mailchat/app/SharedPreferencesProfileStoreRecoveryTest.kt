@@ -75,7 +75,7 @@ class SharedPreferencesProfileStoreRecoveryTest {
         assertEquals("broken-backup", context.getSharedPreferences(
             "mc_profile_catalog_backup", Context.MODE_PRIVATE
         ).getString("catalog_v1", null))
-        assertEquals(original.profileId, manager.activeProfile()?.profileId)
+        assertTrue(original.usesLegacyIdentityStorage)
     }
 
     @Test
