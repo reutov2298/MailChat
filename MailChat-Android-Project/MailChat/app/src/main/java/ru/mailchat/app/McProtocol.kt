@@ -165,7 +165,7 @@ object McProtocol {
         ownEmail: String
     ): Verification {
         try {
-            if (mail.subject != "[MC] Message") {
+            if (mail.subject !in setOf("[MC] Message", "[MC] UT service message")) {
                 return Verification(null, "Тема письма не соответствует MC")
             }
 
@@ -270,6 +270,13 @@ object McProtocol {
             val messageType = values.getValue("x-mc-message-type")
             if (messageType !in setOf("text", "edit", "delete", "p2p_report_request", "p2p_report_response", "p2p_disconnect", "p2p_handshake_offer", "p2p_handshake_response", "ut_frame", "ut_receipt", "ut_payload")) {
                 return Verification(null, "Неизвестный тип события MC")
+            }
+            val isUtServiceMessage = messageType in setOf("ut_frame", "ut_receipt", "ut_payload")
+            if (isUtServiceMessage && mail.subject !in setOf("[MC] Message", "[MC] UT service message")) {
+                return Verification(null, "Тема UT-служебного письма не соответствует MC")
+            }
+            if (!isUtServiceMessage && mail.subject != "[MC] Message") {
+                return Verification(null, "Тема пользовательского письма не соответствует MC")
             }
             if (protocol == "1" && messageType != "text") return Verification(null, "Событие требует протокол MC 2")
             if (protocol in setOf("2", "3") && ((protocol == "2" && messageType == "text") || !values.containsKey("x-mc-message-version"))) {
