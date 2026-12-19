@@ -514,7 +514,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private suspend fun sendUtImportReceipt(
-        runtime: ru.mailchat.ut.api.UtRuntime,
+        runtime: ru.mailchat.ut.core.UtRuntime,
         incoming: ru.mailchat.ut.api.IncomingTransfer,
         parsed: McProtocol.Parsed
     ) {
