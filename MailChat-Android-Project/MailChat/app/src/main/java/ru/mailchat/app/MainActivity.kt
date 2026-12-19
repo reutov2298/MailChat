@@ -2684,6 +2684,7 @@ class MainActivity : ComponentActivity() {
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         OutlinedButton(
+                            enabled = deletingProfileId == null,
                             onClick = {
                                 profileManagementStatus = ""
                                 newProfileName = ""
@@ -2739,7 +2740,9 @@ class MainActivity : ComponentActivity() {
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        TextButton(onClick = {
+                                        TextButton(
+                                            enabled = deletingProfileId == null,
+                                            onClick = {
                                             profileNameInput = profile.displayName
                                             profileToRename = profile
                                             profileManagementStatus = ""
