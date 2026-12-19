@@ -26,8 +26,19 @@ class McApplication : Application(), UtRuntimeProvider {
             return
         }
         applicationScope.launch {
-            if (ensureUtRuntimeStarted() != null) {
-                WorkManagerUtDispatchScheduler.enqueueRecovery(applicationContext)
+            try {
+                if (ensureUtRuntimeStarted() != null) {
+                    WorkManagerUtDispatchScheduler.enqueueRecovery(applicationContext)
+                }
+            } catch (error: Exception) {
+                // A failed opt-in must never create a startup crash loop.
+                McUtFeatureFlags.setRuntimeEnabled(applicationContext, false)
+                WorkManagerUtDispatchScheduler.cancelPending(applicationContext)
+                val previous = synchronized(this@McApplication) {
+                    runtime.also { runtime = null }
+                }
+                try { previous?.stop() } catch (_: Exception) { }
+                android.util.Log.e("MC_UT", "UT startup failed; runtime was automatically disabled", error)
             }
         }
     }
@@ -53,9 +64,22 @@ class McApplication : Application(), UtRuntimeProvider {
     suspend fun setUtRuntimeEnabled(enabled: Boolean): Boolean {
         if (!McUtFeatureFlags.setRuntimeEnabled(applicationContext, enabled)) return false
         if (enabled) {
-            val activeRuntime = ensureUtRuntimeStarted() ?: return false
-            WorkManagerUtDispatchScheduler.enqueueRecovery(applicationContext)
-            return true
+            try {
+                val activeRuntime = ensureUtRuntimeStarted()
+                    ?: throw IllegalStateException("UT Runtime factory returned null")
+                WorkManagerUtDispatchScheduler.enqueueRecovery(applicationContext)
+                return true
+            } catch (error: Exception) {
+                // Roll back the persisted flag before returning to the UI.
+                McUtFeatureFlags.setRuntimeEnabled(applicationContext, false)
+                WorkManagerUtDispatchScheduler.cancelPending(applicationContext)
+                val previous = synchronized(this) {
+                    runtime.also { runtime = null }
+                }
+                try { previous?.stop() } catch (_: Exception) { }
+                android.util.Log.e("MC_UT", "UT enable failed; setting rolled back", error)
+                return false
+            }
         }
         WorkManagerUtDispatchScheduler.cancelPending(applicationContext)
         val previous = synchronized(this) {
