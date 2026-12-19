@@ -78,7 +78,9 @@ class WorkManagerUtDispatchScheduler(
         fun cancelProfile(context: Context, profileContext: ProfileContext) {
             val workManager = WorkManager.getInstance(context.applicationContext)
             workManager.cancelAllWorkByTag(profileTag(profileContext))
+                .result.get(30, TimeUnit.SECONDS)
             workManager.cancelUniqueWork(recoveryWorkName(profileContext))
+                .result.get(30, TimeUnit.SECONDS)
         }
 
         /** Global kill switch: cancels both current profile-scoped and pre-migration UT jobs. */
