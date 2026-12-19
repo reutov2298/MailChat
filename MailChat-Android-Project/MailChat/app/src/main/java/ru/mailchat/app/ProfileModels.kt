@@ -2,11 +2,6 @@ package ru.mailchat.app
 
 import java.util.UUID
 
-/**
- * Stable identifier for one local MC profile.
- *
- * It is deliberately independent from Google account identifiers and MC public identity.
- */
 @JvmInline
 value class ProfileId private constructor(val value: String) {
     companion object {
@@ -26,19 +21,15 @@ value class ProfileId private constructor(val value: String) {
     override fun toString(): String = value
 }
 
-/**
- * Persisted, non-secret profile catalog entry.
- *
- * Do not add OAuth tokens, private keys, message content, or other secrets here.
- * Those belong to profile-scoped encrypted stores introduced in later steps.
- */
 data class ProfileRecord(
     val id: ProfileId,
     val utNamespace: String,
     val displayName: String,
     val avatarUri: String? = null,
     val createdAt: Long,
-    val updatedAt: Long
+    val updatedAt: Long,
+    /** True only for the profile that owns the pre-profiles MC identity. */
+    val usesLegacyIdentityStorage: Boolean = false
 ) {
     init {
         require(utNamespace.isNotBlank()) { "UT namespace must not be blank" }
@@ -47,17 +38,11 @@ data class ProfileRecord(
     }
 }
 
-/**
- * Immutable context captured by an operation when it starts.
- *
- * Background work must carry this context explicitly and must never resolve its owner
- * by asking ProfileManager for whichever profile happens to be active later.
- */
-data class ProfileContext internal constructor(
-    val profile: ProfileRecord
-) {
+/** Immutable context captured when an operation starts. */
+data class ProfileContext internal constructor(val profile: ProfileRecord) {
     val profileId: ProfileId get() = profile.id
     val utNamespace: String get() = profile.utNamespace
+    val usesLegacyIdentityStorage: Boolean get() = profile.usesLegacyIdentityStorage
 }
 
 data class ProfileStoreSnapshot(
@@ -71,13 +56,13 @@ data class ProfileStoreSnapshot(
         require(activeProfileId == null || profiles.any { it.id == activeProfileId }) {
             "Active MC profile is missing from catalog"
         }
+        require(profiles.count { it.usesLegacyIdentityStorage } <= 1) {
+            "Only one MC profile may own the legacy identity"
+        }
     }
 }
 
-/** Atomic persistence boundary for the profile catalog. */
 interface ProfileStore {
     fun read(): ProfileStoreSnapshot
-
-    /** Must persist the complete catalog and active ID as one atomic commit. */
     fun write(snapshot: ProfileStoreSnapshot): Boolean
 }
