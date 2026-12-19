@@ -162,3 +162,8 @@ internal object McIdentityStoragePolicy {
         if (profileContext.usesLegacyIdentityStorage) null
         else "mc_identity_master_" + profileContext.profileId.value
 }
+
+
+/** Resolves nullable profile context without exposing the storage constructor. */
+internal fun mcIdentityForProfile(context: Context, profileContext: ProfileContext?): McIdentity =
+    if (profileContext == null) McIdentity(context) else McIdentity(context, profileContext)
