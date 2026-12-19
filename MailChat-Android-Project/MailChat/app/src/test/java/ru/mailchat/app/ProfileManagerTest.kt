@@ -85,6 +85,21 @@ class ProfileManagerTest {
         assertTrue(renamed.usesLegacyIdentityStorage)
     }
 
+    @Test fun renamingInactiveProfileDoesNotChangeActiveProfileOrStorageNamespace() {
+        val manager = ProfileManager(MemoryProfileStore(), clock = { 100L })
+        val legacy = manager.ensureActiveProfile()
+        val additional = manager.createProfile("До переименования")
+        manager.activate(legacy.profileId)
+
+        val renamed = manager.rename(additional.profileId, "После переименования")
+
+        assertEquals(legacy.profileId, manager.activeProfile()?.profileId)
+        assertEquals(additional.profileId, renamed.id)
+        assertEquals(additional.utNamespace, renamed.utNamespace)
+        assertFalse(renamed.usesLegacyIdentityStorage)
+        assertEquals("После переименования", manager.profileById(additional.profileId)?.profile?.displayName)
+    }
+
     @Test fun legacyOwnerResolutionDoesNotFollowActiveProfile() {
         val manager = ProfileManager(MemoryProfileStore(), clock = { 100L })
         val legacy = manager.createProfile("Основной")
