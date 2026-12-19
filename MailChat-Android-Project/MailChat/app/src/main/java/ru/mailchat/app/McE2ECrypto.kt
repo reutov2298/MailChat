@@ -50,21 +50,25 @@ internal object McE2ECrypto {
         val recipient = decodePublicKey(recipientPublicKey)
         val ephemeral = generateKeyPair()
         val sharedSecret = agree(ephemeral, recipient)
-        val salt = ByteArray(SALT_BYTES).also(random::nextBytes)
-        val nonce = ByteArray(NONCE_BYTES).also(random::nextBytes)
-        val key = hkdfSha256(sharedSecret, salt, "MC-E2E-v1".toByteArray(Charsets.UTF_8), AES_KEY_BYTES)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
-        cipher.updateAAD(associatedData)
-        val ciphertext = cipher.doFinal(plaintext)
-        sharedSecret.fill(0)
-        key.fill(0)
-        return EncryptedPayload(
-            Base64.getEncoder().encodeToString(ephemeral.public.encoded),
-            Base64.getEncoder().encodeToString(salt),
-            Base64.getEncoder().encodeToString(nonce),
-            Base64.getEncoder().encodeToString(ciphertext)
-        )
+        var key: ByteArray? = null
+        try {
+            val salt = ByteArray(SALT_BYTES).also(random::nextBytes)
+            val nonce = ByteArray(NONCE_BYTES).also(random::nextBytes)
+            key = hkdfSha256(sharedSecret, salt, "MC-E2E-v1".toByteArray(Charsets.UTF_8), AES_KEY_BYTES)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+            cipher.updateAAD(associatedData)
+            val ciphertext = cipher.doFinal(plaintext)
+            return EncryptedPayload(
+                Base64.getEncoder().encodeToString(ephemeral.public.encoded),
+                Base64.getEncoder().encodeToString(salt),
+                Base64.getEncoder().encodeToString(nonce),
+                Base64.getEncoder().encodeToString(ciphertext)
+            )
+        } finally {
+            sharedSecret.fill(0)
+            key?.fill(0)
+        }
     }
 
     fun decrypt(
@@ -80,15 +84,19 @@ internal object McE2ECrypto {
         require(salt.size == SALT_BYTES && nonce.size == NONCE_BYTES)
         require(ciphertext.size in 17..(MAX_PLAINTEXT_BYTES + 16))
         val sharedSecret = agree(recipientPrivateKey, ephemeralPublic)
-        val key = hkdfSha256(sharedSecret, salt, "MC-E2E-v1".toByteArray(Charsets.UTF_8), AES_KEY_BYTES)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
-        cipher.updateAAD(associatedData)
-        val plaintext = cipher.doFinal(ciphertext)
-        sharedSecret.fill(0)
-        key.fill(0)
-        require(plaintext.size <= MAX_PLAINTEXT_BYTES)
-        return plaintext
+        var key: ByteArray? = null
+        try {
+            key = hkdfSha256(sharedSecret, salt, "MC-E2E-v1".toByteArray(Charsets.UTF_8), AES_KEY_BYTES)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+            cipher.updateAAD(associatedData)
+            val plaintext = cipher.doFinal(ciphertext)
+            require(plaintext.size <= MAX_PLAINTEXT_BYTES)
+            return plaintext
+        } finally {
+            sharedSecret.fill(0)
+            key?.fill(0)
+        }
     }
 
     private fun agree(local: KeyPair, remote: PublicKey): ByteArray = agree(local.private, remote)
@@ -118,7 +126,11 @@ internal object McE2ECrypto {
         val expand = Mac.getInstance("HmacSHA256")
         expand.init(SecretKeySpec(pseudorandomKey, "HmacSHA256"))
         val block = expand.doFinal(info + byteArrayOf(1))
-        pseudorandomKey.fill(0)
-        return block.copyOf(outputBytes)
+        return try {
+            block.copyOf(outputBytes)
+        } finally {
+            pseudorandomKey.fill(0)
+            block.fill(0)
+        }
     }
 }
