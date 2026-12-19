@@ -2,6 +2,8 @@
 
 Тестовая сборка MC для Android. Application ID: `ru.mailchat.app`; versionCode: `122`; versionName: `1.1.89`.
 
+Развитие UT и его транспортных профилей документируется отдельно от прикладного уровня MC. Общая концепция и поэтапная дорожная карта находятся в [UT Audio Transport — архитектура и дорожная карта](../../docs/UT-Audio-Transport-Roadmap.md).
+
 ## MC 1.1.89 — build 122: объединение UT и Audio Morse
 
 - Сохранены Gmail и прямой P2P как адаптеры внутри UT; добавлен третий адаптер Audio.
