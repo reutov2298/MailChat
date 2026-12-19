@@ -441,6 +441,7 @@ class GmailTransport {
                         val jsonEnd = part.lastIndexOf("}")
                         if (jsonStart < 0 || jsonEnd < jsonStart) return@forEach
                         val j = JSONObject(part.substring(jsonStart, jsonEnd + 1))
+                        try {
                         val payload = j.optJSONObject("payload")
                         val mimeTypes = mutableListOf<String>()
                         fun collectMimeTypes(part: JSONObject?) {
@@ -581,6 +582,57 @@ class GmailTransport {
                             humanReadableBody, j.optString("internalDate").toLongOrNull() ?: 0L, spam, headerMap,
                             parseSenderDisplayName(from), mimeTypes, trashed,
                             reportText, embeddedMessageId, isDsn)
+                        } catch (e: GmailApiException) {
+                            throw e
+                        } catch (e: java.io.IOException) {
+                            throw e
+                        } catch (e: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            throw e
+                        } catch (e: Exception) {
+                            // A malformed individual message must not abort the entire Gmail
+                            // batch and block unrelated valid chat messages. Preserve its
+                            // signed MC headers so MainActivity can quarantine that one ID.
+                            val fallbackPayload = j.optJSONObject("payload")
+                            val fallbackHeaders = linkedMapOf<String, String>()
+                            val fallbackHeaderArray = fallbackPayload?.optJSONArray("headers")
+                            if (fallbackHeaderArray != null) {
+                                for (headerIndex in 0 until fallbackHeaderArray.length()) {
+                                    val header = fallbackHeaderArray.optJSONObject(headerIndex) ?: continue
+                                    val name = header.optString("name").trim().lowercase()
+                                    if (name.isNotBlank()) fallbackHeaders[name] = header.optString("value")
+                                }
+                            }
+                            val fallbackFrom = fallbackHeaders["from"].orEmpty()
+                            val fallbackTo = fallbackHeaders["to"].orEmpty()
+                            val fallbackSubject = fallbackHeaders["subject"].orEmpty()
+                            val fallbackLabels = j.optJSONArray("labelIds")
+                            val fallbackLabelIds = (0 until (fallbackLabels?.length() ?: 0))
+                                .map { fallbackLabels!!.optString(it) }
+                            val fallbackId = j.optString("id")
+                            onDiagnostic?.invoke(
+                                "Gmail message parse failed; isolating message for MC quarantine: id=" + fallbackId +
+                                    "; type=" + fallbackHeaders["x-mc-message-type"].orEmpty() +
+                                    "; reason=" + e.javaClass.simpleName + ": " + e.message.orEmpty().take(160)
+                            )
+                            batchResult += RemoteMessage(
+                                fallbackId,
+                                j.optString("threadId").takeIf { it.isNotBlank() },
+                                fallbackFrom,
+                                fallbackTo,
+                                fallbackSubject,
+                                extractBody(fallbackPayload),
+                                j.optString("internalDate").toLongOrNull() ?: 0L,
+                                "SPAM" in fallbackLabelIds,
+                                fallbackHeaders,
+                                parseSenderDisplayName(fallbackFrom),
+                                emptyList(),
+                                GmailHistorySyncPolicy.hasTrashLabel(fallbackLabelIds),
+                                "",
+                                "",
+                                false
+                            )
+                        }
                     }
                     val returnedIds = batchResult.map { it.id }
                     if (returnedIds.size != returnedIds.distinct().size || returnedIds.any { it !in batchIds }) {
