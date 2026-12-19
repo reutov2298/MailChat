@@ -400,7 +400,7 @@ class McSyncWorker(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 channelId,
-                "Входящие сообщения MC",
+                profileContext?.profile?.displayName?.let { "Входящие MC — $it" } ?: "Входящие сообщения MC",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
                 description = "Уведомления о новых сообщениях MC"
