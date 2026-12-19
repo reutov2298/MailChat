@@ -13,5 +13,5 @@ object McUtNodeIdentity {
     }
 
     fun local(context: android.content.Context, profileContext: ProfileContext? = null): String =
-        fromPublicKey(McIdentity(context.applicationContext, profileContext).publicKey())
+        fromPublicKey(mcIdentityForProfile(context.applicationContext, profileContext).publicKey())
 }
