@@ -269,6 +269,7 @@ class MainActivity : ComponentActivity() {
                         "MC_PROFILE_STORAGE_ERASE_INCOMPLETE profileId=${profile.profileId.value} failures=${failures.joinToString(",")}"
                     )
                 }
+                failures
             }
         )
         val notificationProfileId = intent.getStringExtra(McProfileNotifications.EXTRA_PROFILE_ID)
