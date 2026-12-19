@@ -2303,6 +2303,9 @@ class MainActivity : ComponentActivity() {
         var settings by remember { mutableStateOf(false) }
         var profileManagement by remember { mutableStateOf(false) }
         var profileRecords by remember { mutableStateOf(profileManager.profiles()) }
+        var showCreateProfile by remember { mutableStateOf(false) }
+        var newProfileName by remember { mutableStateOf("") }
+        var profileCreationError by remember { mutableStateOf("") }
         var networkSettings by remember { mutableStateOf(false) }
         val networkSnapshot by networkDiagnostics.state.collectAsState()
         var chatAppearanceSettings by remember { mutableStateOf(false) }
@@ -2664,6 +2667,18 @@ class MainActivity : ComponentActivity() {
                             fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        OutlinedButton(
+                            onClick = {
+                                newProfileName = ""
+                                profileCreationError = ""
+                                showCreateProfile = true
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Создать профиль")
+                        }
                         profileRecords.forEach { profile ->
                             val isActive = profile.id == profileContext.profileId
                             Surface(
@@ -2707,7 +2722,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         Text(
-                            "На этом этапе доступен только просмотр. Создание, переключение и удаление будут добавлены после проверки изоляции на устройствах.",
+                            "Новый профиль создаётся отдельно и не становится активным автоматически. Переключение и удаление останутся закрыты до проверки изоляции на устройствах.",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -3273,6 +3288,68 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+            }
+            if (showCreateProfile) {
+                AlertDialog(
+                    onDismissRequest = {
+                        showCreateProfile = false
+                        profileCreationError = ""
+                    },
+                    title = { Text("Новый профиль") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Будет создано отдельное хранилище для переписок, ключей и сетевых данных. Текущий профиль останется активным.")
+                            OutlinedTextField(
+                                value = newProfileName,
+                                onValueChange = { value ->
+                                    if (value.length <= 64) {
+                                        newProfileName = value
+                                        profileCreationError = ""
+                                    }
+                                },
+                                label = { Text("Название профиля") },
+                                singleLine = true,
+                                isError = profileCreationError.isNotBlank(),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (profileCreationError.isNotBlank()) {
+                                Text(
+                                    profileCreationError,
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            enabled = newProfileName.trim().isNotEmpty(),
+                            onClick = {
+                                val name = newProfileName.trim()
+                                try {
+                                    val created = profileManager.createProfile(name)
+                                    profileRecords = profileManager.profiles()
+                                    logger.info(
+                                        "MC_PROFILE_CREATED profileId=${created.profileId.value} " +
+                                            "legacyOwner=${created.usesLegacyIdentityStorage} active=${created.profileId == profileContext.profileId}"
+                                    )
+                                    showCreateProfile = false
+                                    newProfileName = ""
+                                    profileCreationError = ""
+                                } catch (error: Exception) {
+                                    profileCreationError = error.message ?: "Не удалось создать профиль"
+                                    logger.error("MC_PROFILE_CREATE_FAILED reason=${profileCreationError.take(160)}")
+                                }
+                            }
+                        ) { Text("Создать") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = {
+                            showCreateProfile = false
+                            profileCreationError = ""
+                        }) { Text("Отмена") }
+                    }
+                )
             }
             if (showNew) {
                 var email by remember { mutableStateOf("") }
