@@ -21,6 +21,21 @@ class GmailAdapterTest {
             sentFrames += to to frame
             return "gmail-out-${sentFrames.size}"
         }
+        override fun profile(token: String) = GmailTransport.Profile("mc@example.com", "history-1")
+        override fun ownProfile(token: String) = GmailTransport.OwnProfile("MC", null)
+        override fun ensureMcLabel(token: String) = "MC_LABEL"
+        override fun history(token: String, startHistoryId: String) =
+            GmailTransport.HistoryChanges(startHistoryId, emptyList())
+        override fun getMessages(token: String, ids: List<String>) = emptyList<GmailTransport.RemoteMessage>()
+        override fun list(token: String, query: String, max: Int, excludeIds: Set<String>) =
+            emptyList<GmailTransport.RemoteMessage>()
+        override fun labelIncoming(token: String, messageId: String, labelId: String) = messageId
+        override fun quotaCooldownRemainingMs() = 0L
+        override fun configureDiagnostics(
+            onRequestStarted: () -> Unit,
+            onServerRequest: (String) -> Unit,
+            onDiagnostic: (String) -> Unit
+        ) = Unit
     }
 
     private class Lifecycle : GmailMessageLifecycle {
