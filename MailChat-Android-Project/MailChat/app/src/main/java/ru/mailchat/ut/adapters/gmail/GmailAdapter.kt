@@ -31,6 +31,12 @@ import java.util.concurrent.ConcurrentHashMap
  * Incoming envelopes are handed in by the existing MC History pipeline after
  * MC signature verification. It owns no second mailbox cursor or polling worker.
  */
+class GmailAdapterException(
+    val statusCode: Int,
+    val responseBody: String,
+    val retryAfterSeconds: Long?
+) : IllegalStateException("Gmail adapter HTTP $statusCode: ${responseBody.take(300)}")
+
 class GmailAdapter(
     private val localNodeId: String,
     private val tokenProvider: GmailAccessTokenProvider,
@@ -73,9 +79,15 @@ class GmailAdapter(
         return try {
             withContext(Dispatchers.IO) { block(token) }
         } catch (error: GmailTransport.GmailApiException) {
-            if (error.statusCode != 401) throw error
+            if (error.statusCode != 401) {
+                throw GmailAdapterException(error.statusCode, error.responseBody, error.retryAfterSeconds)
+            }
             val refreshed = tokenProvider.accessToken(forceRefresh = true)
-            withContext(Dispatchers.IO) { block(refreshed) }
+            try {
+                withContext(Dispatchers.IO) { block(refreshed) }
+            } catch (retryError: GmailTransport.GmailApiException) {
+                throw GmailAdapterException(retryError.statusCode, retryError.responseBody, retryError.retryAfterSeconds)
+            }
         }
     }
 
@@ -328,6 +340,9 @@ class GmailAdapter(
 
     companion object {
         const val ADAPTER_ID = "gmail"
+        fun globalQuotaCooldownRemainingMs(nowMs: Long = System.currentTimeMillis()): Long =
+            GmailTransport.quotaCooldownRemainingMs(nowMs)
+
         // FrameFragmenter reserves 512 bytes; the resulting maximum payload
         // is exactly 2,100,000 bytes and therefore remains a single Gmail email.
         const val MAX_FRAME_BYTES = 2_100_512
