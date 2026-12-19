@@ -152,7 +152,7 @@ class GmailAdapterTest {
         val endpoint = AdapterEndpoint(GmailAdapter.ADAPTER_ID, peerNode, "peer@example.com")
 
         assertTrue(adapter.acceptIncomingFrame(endpoint, incomingFrame, "gmail-history-fail"))
-        assertTrue(adapter.markIncomingPersisted(peerNode, incomingFrame.transferId))
+        assertFalse(adapter.markIncomingPersisted(peerNode, incomingFrame.transferId))
         assertFalse(adapter.awaitDurablePersistence(peerNode, incomingFrame.frameId))
         adapter.shutdown()
     }
@@ -188,8 +188,8 @@ class GmailAdapterTest {
 
         assertTrue(adapter.acceptIncomingFrame(firstEndpoint, firstFrame, "gmail-peer-one"))
         assertTrue(adapter.acceptIncomingFrame(secondEndpoint, secondFrame, "gmail-peer-two"))
-        assertTrue(adapter.markIncomingPersisted(peerNode, incomingFrame.transferId))
-        assertTrue(adapter.markIncomingPersisted(peerNode, incomingFrame.transferId))
+        assertTrue(adapter.markIncomingPersisted(peerNode, firstFrame.transferId))
+        assertTrue(adapter.markIncomingPersisted(secondPeer, secondFrame.transferId))
         assertTrue(adapter.awaitDurablePersistence(peerNode, firstFrame.frameId))
         assertTrue(adapter.awaitDurablePersistence(secondPeer, secondFrame.frameId))
         assertEquals(setOf("gmail-peer-one", "gmail-peer-two"), lifecycle.finalized.toSet())
@@ -219,8 +219,8 @@ class GmailAdapterTest {
 
         assertTrue(adapter.acceptIncomingFrame(firstEndpoint, first, "gmail-peer1-frame"))
         assertTrue(adapter.acceptIncomingFrame(secondEndpoint, second, "gmail-peer2-frame"))
-        assertTrue(adapter.markIncomingPersisted(peerNode, incomingFrame.transferId))
-        assertTrue(adapter.markIncomingPersisted(peerNode, incomingFrame.transferId))
+        assertTrue(adapter.markIncomingPersisted(peerNode, first.transferId))
+        assertTrue(adapter.markIncomingPersisted(secondPeer, second.transferId))
         assertTrue(adapter.awaitDurablePersistence(peerNode, first.frameId))
         assertTrue(adapter.awaitDurablePersistence(secondPeer, second.frameId))
         assertEquals(setOf("gmail-peer1-frame", "gmail-peer2-frame"), lifecycle.finalized.toSet())
