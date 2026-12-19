@@ -11,6 +11,9 @@ class McProfileWorkPolicyTest {
         assertEquals("mc_background_mail_sync_profiled", McProfileWorkPolicy.syncWorkTag(null))
         assertEquals(1001, McProfileWorkPolicy.incomingNotificationId(null))
         assertEquals("mc_incoming", McProfileWorkPolicy.incomingNotificationChannelId(null))
+        val legacyOwner = ProfileId.create().value
+        assertEquals(1001, McProfileWorkPolicy.incomingNotificationId(legacyOwner, legacyOwner = true))
+        assertEquals("mc_incoming", McProfileWorkPolicy.incomingNotificationChannelId(legacyOwner, legacyOwner = true))
     }
 
     @Test
