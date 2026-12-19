@@ -727,7 +727,11 @@ class GmailTransport(context: Context? = null) {
                     batchComplete = true
                 } catch (e: GmailApiException) {
                     if (isQuotaRateLimitResponse(e.statusCode, e.responseBody)) {
-                        val delayMs = recordQuotaBackoff(e)
+                        val delayMs = if (quotaCooldownRemainingMs() > 0L) {
+                            quotaCooldownRemainingMs()
+                        } else {
+                            recordQuotaBackoff(e)
+                        }
                         onDiagnostic?.invoke("Gmail batch quota/rate limit HTTP ${e.statusCode}; синхронизация приостановлена на ${(delayMs + 999L) / 1000L} сек.")
                         throw e
                     }
