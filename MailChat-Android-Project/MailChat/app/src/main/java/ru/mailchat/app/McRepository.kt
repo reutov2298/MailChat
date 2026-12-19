@@ -153,7 +153,7 @@ class McRepository(context: Context, profileContext: ProfileContext? = null) {
 
     fun acknowledgePendingNotifications(gmailMessageIds: Collection<String>) {
         if (gmailMessageIds.isEmpty()) return
-        synchronized(notificationQueueLock) {
+        synchronized(locks.notificationQueue) {
             val key = mailboxKey("pending_notification_ids")
             val pending = prefs.getStringSet(key, emptySet())?.toMutableSet() ?: mutableSetOf()
             if (pending.removeAll(gmailMessageIds.toSet())) {
@@ -336,12 +336,12 @@ class McRepository(context: Context, profileContext: ProfileContext? = null) {
         wasActive
     }
 
-    fun fastPollIntervalSeconds(nowMillis: Long = System.currentTimeMillis()): Int? = synchronized(fastPollLock) {
+    fun fastPollIntervalSeconds(nowMillis: Long = System.currentTimeMillis()): Int? = synchronized(locks.fastPoll) {
         val startedAt = prefs.getLong("fast_poll_started_at", 0L)
         if (startedAt <= 0L) null else McFastPollPolicy.intervalSeconds(startedAt, nowMillis)
     }
 
-    fun finishFastPollingIfExpired(nowMillis: Long = System.currentTimeMillis()): Boolean = synchronized(fastPollLock) {
+    fun finishFastPollingIfExpired(nowMillis: Long = System.currentTimeMillis()): Boolean = synchronized(locks.fastPoll) {
         val startedAt = prefs.getLong("fast_poll_started_at", 0L)
         if (startedAt <= 0L || McFastPollPolicy.intervalSeconds(startedAt, nowMillis) != null) return@synchronized false
         check(prefs.edit().remove("fast_poll_started_at").remove("fast_poll_last_interval").commit()) {
@@ -350,7 +350,7 @@ class McRepository(context: Context, profileContext: ProfileContext? = null) {
         true
     }
 
-    fun recordFastPollInterval(intervalSeconds: Int): Boolean = synchronized(fastPollLock) {
+    fun recordFastPollInterval(intervalSeconds: Int): Boolean = synchronized(locks.fastPoll) {
         val previous = prefs.getInt("fast_poll_last_interval", 0)
         if (previous == intervalSeconds) return@synchronized false
         check(prefs.edit().putInt("fast_poll_last_interval", intervalSeconds).commit()) {
@@ -392,7 +392,7 @@ class McRepository(context: Context, profileContext: ProfileContext? = null) {
      * operation can never release a lock that has already been reclaimed by another.
      */
     fun acquireSyncLock(ownerId: String, now: Long = System.currentTimeMillis()): Boolean =
-        synchronized(syncLock) {
+        synchronized(locks.sync) {
             require(ownerId.isNotBlank()) { "Владелец блокировки не задан" }
             val currentOwner = prefs.getString("sync_lock_owner", null)
             val leaseUntil = prefs.getLong("sync_lock_until", 0L)
@@ -410,7 +410,7 @@ class McRepository(context: Context, profileContext: ProfileContext? = null) {
 
     /** Extends only a live lease owned by this exact operation. */
     fun renewSyncLock(ownerId: String, now: Long = System.currentTimeMillis()): Boolean =
-        synchronized(syncLock) {
+        synchronized(locks.sync) {
             val currentOwner = prefs.getString("sync_lock_owner", null)
             val leaseUntil = prefs.getLong("sync_lock_until", 0L)
             if (!SyncLockLeasePolicy.canRenew(currentOwner, ownerId, leaseUntil, now)) {
@@ -424,7 +424,7 @@ class McRepository(context: Context, profileContext: ProfileContext? = null) {
         }
 
     /** Releases only this operation's lease; stale owners cannot clear a successor's lock. */
-    fun releaseSyncLock(ownerId: String): Boolean = synchronized(syncLock) {
+    fun releaseSyncLock(ownerId: String): Boolean = synchronized(locks.sync) {
         val currentOwner = prefs.getString("sync_lock_owner", null)
         if (!SyncLockLeasePolicy.canRelease(currentOwner, ownerId)) return@synchronized false
         check(prefs.edit()
