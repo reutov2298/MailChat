@@ -2950,40 +2950,6 @@ class MainActivity : ComponentActivity() {
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     HorizontalDivider()
-                                    Text("Автоматическое обновление MC", fontWeight = FontWeight.Bold)
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Checkbox(
-                                            checked = automaticUpdates,
-                                            onCheckedChange = {
-                                                automaticUpdates = it
-                                                updateManager.setAutomaticEnabled(it)
-                                            }
-                                        )
-                                        Text("Проверять при запуске и в фоне", fontSize = 14.sp)
-                                    }
-                                    OutlinedTextField(
-                                        value = updateIntervalMinutes,
-                                        onValueChange = { updateIntervalMinutes = it.filter(Char::isDigit).take(6) },
-                                        label = { Text("Интервал фоновой проверки, минут (минимум 15)") },
-                                        singleLine = true,
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    Button(
-                                        onClick = {
-                                            val parsed = updateIntervalMinutes.toIntOrNull()
-                                            if (parsed == null || parsed !in 15..525600) {
-                                                updateStatus = "Введите целое число от 15 до 525600 минут."
-                                            } else {
-                                                updateManager.setAutoUpdateIntervalMinutes(parsed)
-                                                updateIntervalMinutes = parsed.toString()
-                                                updateStatus = "Интервал сохранён: " + parsed + " мин. Новое расписание применено."
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) { Text("Сохранить интервал") }
-                                    Text("Минимум 15 минут — ограничение Android WorkManager. Фактический запуск может быть позже из-за Doze, энергосбережения и ограничений производителя.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    HorizontalDivider()
                                 }
                             }
                         }
@@ -3040,6 +3006,49 @@ class MainActivity : ComponentActivity() {
                             Checkbox(checked = diagnosticClick, onCheckedChange = { diagnosticClick = it })
                             Text("Звук при каждом обращении к серверу", fontSize = 14.sp)
                         }
+                        Text("Обновление MC", fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = automaticUpdates,
+                                onCheckedChange = {
+                                    automaticUpdates = it
+                                    updateManager.setAutomaticEnabled(it)
+                                }
+                            )
+                            Text("Проверять при запуске и в фоне", fontSize = 14.sp)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Интервал проверки", fontSize = 14.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(
+                                    value = updateIntervalMinutes,
+                                    onValueChange = { value ->
+                                        updateIntervalMinutes = value.filter(Char::isDigit).take(6)
+                                        val parsed = updateIntervalMinutes.toIntOrNull()
+                                        if (parsed != null && parsed in 15..525600) {
+                                            updateManager.setAutoUpdateIntervalMinutes(parsed)
+                                            updateStatus = "Интервал сохранён: $parsed мин."
+                                        }
+                                    },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.width(104.dp),
+                                    textStyle = MaterialTheme.typography.bodyMedium
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("мин.", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Text(
+                            "Минимум 15 минут. Android может запускать фоновую проверку позже из-за энергосбережения.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        HorizontalDivider()
                                     Button(
                                         onClick = {
                                             if (updateDownloadReady && updateManager.pendingUpdate() != null) {
@@ -3058,7 +3067,8 @@ class MainActivity : ComponentActivity() {
                                             }
                                         },
                                         enabled = !updateCheckInProgress,
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)),
+                                        shape = RoundedCornerShape(12.dp),
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = if (updateCheckInProgress) MaterialTheme.colorScheme.surfaceVariant else Color(0xFF1976D2),
                                             contentColor = if (updateCheckInProgress && !updateDownloadHasTotal) MaterialTheme.colorScheme.onSurface else Color.White,
@@ -3095,7 +3105,6 @@ class MainActivity : ComponentActivity() {
                         if (updateStatus.isNotBlank()) {
                             Text(updateStatus, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Text("Обновление MC: кнопка проверяет наличие новой версии, загружает APK и после проверки предлагает установить его. Для доступа требуется подключение GitHub с правом Contents: Read к репозиторию MailChat.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         HorizontalDivider()
                         Text("Версия: ${BuildConfig.VERSION_NAME}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text("Номер сборки: ${BuildConfig.VERSION_CODE}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
