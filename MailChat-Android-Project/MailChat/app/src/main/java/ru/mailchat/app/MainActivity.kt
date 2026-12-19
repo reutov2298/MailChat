@@ -272,14 +272,24 @@ class MainActivity : ComponentActivity() {
                 failures
             }
         )
-        val notificationProfileId = intent.getStringExtra(McProfileNotifications.EXTRA_PROFILE_ID)
+        // A notification target is authoritative only for an explicit profile-notification launch.
+        // Never let an old EXTRA_PROFILE_ID survive Activity.recreate() and override manual selection.
+        val launchIntent = intent
+        setIntent(Intent(this, MainActivity::class.java))
+        val notificationProfileId = McProfileLaunchIntentPolicy.notificationProfileId(
+            launchIntent.action,
+            launchIntent.getStringExtra(McProfileNotifications.EXTRA_PROFILE_ID),
+            McProfileNotifications.OPEN_FROM_NOTIFICATION_ACTION
+        )
         val notificationProfile = notificationProfileId
             ?.let { runCatching { ProfileId.parse(it) }.getOrNull() }
             ?.let(profileManager::profileById)
         profileContext = notificationProfile?.let { profileManager.activate(it.profileId) }
             ?: profileManager.ensureActiveProfile()
         logger = McLogger(this)
+        val persistedProfileId = profileManager.activeProfile()?.profileId
         logger.info("MC_PROFILE_SESSION_START profileId=${profileContext.profileId.value} legacyOwner=${profileContext.usesLegacyIdentityStorage}")
+        logger.info("MC_PROFILE_ACTIVE_PROFILE_VERIFY persistedProfileId=${persistedProfileId?.value} sessionProfileId=${profileContext.profileId.value} match=${persistedProfileId == profileContext.profileId} launchAction=${launchIntent.action ?: "none"} notificationTargetApplied=${notificationProfileId != null}")
         if (notificationProfileId != null && notificationProfileId != profileContext.profileId.value) {
             logger.warn("MC_PROFILE_NOTIFICATION_TARGET_MISSING requestedProfileId=$notificationProfileId activeProfileId=${profileContext.profileId.value}")
         }
@@ -291,7 +301,7 @@ class MainActivity : ComponentActivity() {
         p2pDiagnostics = McP2PRuntime.diagnostics(profileContext) { logger.info(it) }
         updateManager = McUpdateManager(this)
         updateManager.recordInstallOutcomeOnAppStart()
-        if (intent.action == McUpdateManager.ACTION_OPEN_UPDATE) {
+        if (launchIntent.action == McUpdateManager.ACTION_OPEN_UPDATE) {
             logger.info("MC_UPDATE_NOTIFICATION_OPENED pendingBuild=" + (updateManager.pendingUpdate()?.latestVersionCode ?: 0))
             updateNotice = updateManager.pendingUpdate()
         }
@@ -315,7 +325,7 @@ class MainActivity : ComponentActivity() {
         chats = repo.chats()
         logger.add("Приложение запущено. Восстановлено чатов: ${chats.size}")
         McDiagnosticsScheduler.scheduleImmediate(this, 60)
-        if (!handleAuthIntent(intent) && auth.isConnected()) refreshToken()
+        if (!handleAuthIntent(launchIntent) && auth.isConnected()) refreshToken()
         setContent {
             // All remember/saveable UI state is owned by the captured profile session.
             key(profileContext.profileId.value) { McApp() }
@@ -327,7 +337,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
+        // Keep only a clean launch intent. Incoming notification extras are one-shot data.
+        setIntent(Intent(this, MainActivity::class.java))
+        logger.info("MC_PROFILE_INTENT_RECEIVED action=${intent.action ?: "none"} profileExtraPresent=${intent.hasExtra(McProfileNotifications.EXTRA_PROFILE_ID)}")
         if (intent.action == McProfileNotifications.OPEN_FROM_NOTIFICATION_ACTION) {
             val requestedId = intent.getStringExtra(McProfileNotifications.EXTRA_PROFILE_ID)
                 ?.let { runCatching { ProfileId.parse(it) }.getOrNull() }
@@ -4506,12 +4518,22 @@ class MainActivity : ComponentActivity() {
     private fun activateProfileAndRecreate(profileId: ProfileId) {
         if (!::profileManager.isInitialized || !::profileContext.isInitialized) return
         if (profileContext.profileId == profileId) return
+        val fromProfileId = profileContext.profileId
+        logger.info("MC_PROFILE_SWITCH_REQUESTED from=${fromProfileId.value} to=${profileId.value}")
         profileManager.activate(profileId)
+        val persistedProfileId = profileManager.activeProfile()?.profileId
+        if (persistedProfileId != profileId) {
+            logger.error("MC_PROFILE_SWITCH_FAILED stage=commit requestedProfileId=${profileId.value} persistedProfileId=${persistedProfileId?.value}")
+            return
+        }
+        logger.info("MC_PROFILE_SWITCH_COMMITTED from=${fromProfileId.value} to=${profileId.value} persistedProfileId=${persistedProfileId.value}")
         autoSyncJob?.cancel()
         utInboxJob?.cancel()
         utEventsJob?.cancel()
         utDiagnosticsJob?.cancel()
-        logger.info("MC_PROFILE_SWITCH_REQUEST from=${profileContext.profileId.value} to=${profileId.value}")
+        // Prevent recreate() from reusing a stale notification Intent.
+        setIntent(Intent(this, MainActivity::class.java))
+        logger.info("MC_PROFILE_SWITCH_ACTIVITY_RECREATE from=${fromProfileId.value} to=${profileId.value}")
         recreate()
     }
 
