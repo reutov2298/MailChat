@@ -105,7 +105,7 @@
 - [x] CI run `50497393746` на commit `f62e1a7f6cf099e8b178e595853dc9a9b46298ad`: unit tests, signed Test APK build и identity/signature verification — success; публикация APK пропущена.
 - [ ] Отдельно проверить отсутствие перекрёстного чтения/записи между двумя профилями.
 
-**Подэтап 9.7.3 — UT WorkManager dispatch/recovery (реализация внесена; ожидает CI):**
+**Подэтап 9.7.3 — UT WorkManager dispatch/recovery (CI success):**
 - [x] `ProfileId` передаётся в inputData новых dispatch/recovery jobs.
 - [x] Дополнительные профили получают отдельные unique work names и profile tags; одинаковые transfer ID в разных профилях не конфликтуют.
 - [x] Legacy owner сохраняет прежние имена `ut-dispatch-<transferId>` и `ut-outbox-recovery`; jobs без ProfileId разрешаются только в legacy owner, без fallback на активный профиль.
@@ -113,13 +113,21 @@
 - [x] `McApplication` хранит отдельные runtime instances по ProfileId; factory и MainActivity используют захваченный ProfileContext.
 - [x] Удаление дополнительного профиля отменяет его UT dispatch/recovery jobs и удаляет его runtime; глобальный kill switch отменяет jobs всех профилей.
 - [x] Добавлены unit tests на legacy compatibility, уникальность имён/tag и независимость legacy-owner resolution.
-- [ ] Проверить unit tests, signed Test APK build и identity/signature verification на итоговом CI commit.
+- [x] CI run `50498109429` на commit `462984422cfa4b239ce1db1530a585b3d3ccb0f5`: unit tests, signed Test APK build и identity/signature verification — success; публикация APK пропущена.
 - [ ] Проверить на двух устройствах параллельные передачи и отсутствие перекрёстного dispatch/recovery.
 
 Не включать пользовательское переключение профилей до завершения всего этапа 9.7 и этапа 9.9.
 - [ ] Сохранить совместимость текущих Gmail и direct P2P путей.
 
 #### 9.8 — миграция и совместимость
+
+**Подэтап 9.8.1 — защита legacy ownership и совместимости storage namespaces (реализация внесена; ожидает CI):**
+- [x] Добавлены regression tests, фиксирующие исторические namespaces `mc_local`, `mc_auth`, `mc_identity`, `mc_p2p_sessions`, `ut` и `ut_endpoint_directory`, а также прежний выбор default MasterKey для legacy owner.
+- [x] Проверено, что конструкторы/политики без ProfileContext продолжают обращаться к прежним namespaces.
+- [x] Добавлен тест каталога без legacy marker: активный профиль остаётся активным, а legacy ownership детерминированно назначается самому старому профилю.
+- [x] Добавлен tie-break по ProfileId при одинаковом `createdAt`.
+- [ ] Проверить unit tests, signed Test APK build и identity/signature verification на итоговом CI commit.
+
 - [ ] Проверить обновление существующей установки без очистки данных.
 - [ ] Подтвердить сохранность Google account, MC address, chats/messages, Ed25519 identity, settings, installation ID и public key.
 - [ ] Проверить восстановление старых незавершённых jobs и cursor state.
@@ -143,8 +151,8 @@
 
 ## Текущий статус и ограничения
 
-- Этапы 9.1–9.7.2 реализованы; CI 9.7.1 и 9.7.2 пройден. Реализация 9.7.3 внесена и ожидает CI.
-- Для 9.7.3 требуется итоговый CI и физическая проверка на двух устройствах.
+- Этапы 9.1–9.7.3 реализованы и CI-проверены; 9.8.1 внесён и ожидает CI.
+- Для 9.7 остаётся физическая проверка на двух устройствах; 9.8 требует проверки upgrade без очистки данных.
 - Пользовательский UI переключения профилей не включён; полная приёмка и проверка на двух физических устройствах остаются обязательными.
 - PR #45 Draft, не слит. `main` не менялся.
 - Версия приложения не повышалась; APK/Test Release не создавались и не публиковались.
