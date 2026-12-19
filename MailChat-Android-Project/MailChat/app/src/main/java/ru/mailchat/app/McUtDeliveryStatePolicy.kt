@@ -25,7 +25,8 @@ object McUtDeliveryStatePolicy {
         statusUpdatedAtMs: Long,
         sendSucceeded: Boolean
     ): Boolean =
-        (statusUpdatedAtMs > 0L && state != DeliveryState.QUEUED) ||
+        state in setOf(DeliveryState.SENT_TO_GMAIL, DeliveryState.PEER_UT_RECEIVED, DeliveryState.DELIVERED) ||
+            (statusUpdatedAtMs > 0L && state != DeliveryState.QUEUED) ||
             (sendSucceeded && transport == "ut")
 
     /** Reject stale/semantically impossible status changes before persisting them. */

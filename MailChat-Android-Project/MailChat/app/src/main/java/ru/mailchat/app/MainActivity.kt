@@ -521,7 +521,20 @@ class MainActivity : ComponentActivity() {
             chat.messages.filter { !it.incoming && it.transport == "ut" }.forEach messageLoop@ { message ->
                 inspected++
                 val transferId = McUtApplicationCodec.transferIdFor(message)
-                val stored = runtime.transferSnapshot(transferId) ?: return@messageLoop
+                val stored = runtime.transferSnapshot(transferId)
+                if (stored == null) {
+                    val result = repo.applyDeliveryState(
+                        chatEmail = chat.email,
+                        protocolMessageId = message.protocolMessageId,
+                        messageVersion = message.version,
+                        nextState = DeliveryState.FAILED,
+                        transport = message.transport,
+                        eventTimeMs = System.currentTimeMillis(),
+                        source = "UT_RECOVERY"
+                    )
+                    logger.warn("message_status_mapping_error messageId=${message.protocolMessageId} transferId=$transferId reason=outbox_record_missing result=$result")
+                    return@messageLoop
+                }
                 val adapterId = stored.selectedAdapterId ?: stored.acceptedAdapterIds.firstOrNull()
                 val nextState = McUtDeliveryStatePolicy.toDeliveryState(stored.state, adapterId)
                     ?: return@messageLoop
@@ -636,7 +649,13 @@ class MainActivity : ComponentActivity() {
                                 val receipt = JSONObject(parsed.text)
                                 val originalMessageId = receipt.getString("messageId")
                                 val originalVersion = receipt.getLong("messageVersion")
-                                require(originalMessageId.isNotBlank() && originalVersion > 0L) {
+                                require(
+                                    originalMessageId.isNotBlank() &&
+                                        originalVersion > 0L &&
+                                        parsed.messageVersion == 2L &&
+                                        parsed.messageId == McUtApplicationCodec.receiptMessageIdFor(originalMessageId, originalVersion) &&
+                                        parsed.chatId.equals(accountEmail.ifBlank { repo.myEmail() }, true)
+                                ) {
                                     "Invalid MC import receipt"
                                 }
                                 val result = repo.applyDeliveryState(
@@ -2896,7 +2915,8 @@ class MainActivity : ComponentActivity() {
                                 val deleted = target.copy(
                                     text = "", version = target.version + 1L, deleted = true,
                                     sequence = repo.sequenceForMutation(email.lowercase(), accountEmail, target.protocolMessageId, target.sequence),
-                                    state = DeliveryState.QUEUED
+                                    state = DeliveryState.QUEUED,
+                                    statusUpdatedAtMs = 0L
                                 )
                                 chats = chats.map { currentChat ->
                                     if (currentChat.email.equals(email, true)) currentChat.copy(
