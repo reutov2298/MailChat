@@ -18,6 +18,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -28,6 +29,8 @@ import ru.mailchat.ut.adapters.audio.AudioAdapterSettings
 
 @Composable
 internal fun UtSettingsScreen(
+    runtimeEnabled: Boolean,
+    onRuntimeEnabledChange: (Boolean) -> Unit,
     onAudioClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -36,6 +39,15 @@ internal fun UtSettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text("Универсальная транспортная подсистема", fontWeight = FontWeight.SemiBold)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = runtimeEnabled, onCheckedChange = onRuntimeEnabledChange)
+            Text("Использовать UT", fontWeight = FontWeight.Medium)
+        }
+        Text(
+            "При отключении UT его адаптеры останавливаются, а незавершённые передачи сохраняются.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall
+        )
         Text(
             "Все каналы передачи данных относятся к UT. Каждый адаптер имеет собственные параметры.",
             color = MaterialTheme.colorScheme.onSurfaceVariant
