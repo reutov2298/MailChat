@@ -50,6 +50,20 @@ class ProfileManagerTest {
         assertEquals(2, manager.profiles().size)
     }
 
+    @Test fun creatingAdditionalProfileDoesNotActivateItWhenCatalogHasNoSelection() {
+        val manager = ProfileManager(MemoryProfileStore(), clock = { 100L })
+        val legacy = manager.ensureActiveProfile()
+        manager.deactivate()
+
+        val additional = manager.createProfile("Новый")
+
+        assertNull(manager.activeProfile())
+        assertEquals(legacy.profileId, manager.legacyOwner()?.profileId)
+        assertFalse(additional.usesLegacyIdentityStorage)
+        assertEquals(2, manager.profiles().size)
+        assertEquals(legacy.profileId, manager.ensureActiveProfile().profileId)
+    }
+
     @Test fun activationChangesOnlyCatalogSelection() {
         val manager = ProfileManager(MemoryProfileStore(), clock = { 100L })
         val first = manager.createProfile("Первый")
