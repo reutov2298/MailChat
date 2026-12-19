@@ -2983,7 +2983,54 @@ class MainActivity : ComponentActivity() {
                                         modifier = Modifier.fillMaxWidth()
                                     ) { Text("Сохранить интервал") }
                                     Text("Минимум 15 минут — ограничение Android WorkManager. Фактический запуск может быть позже из-за Doze, энергосбережения и ограничений производителя.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
- { Text("Экран выключен — фоновая проверка, секунд (минимум 60)") }, singleLine = true)
+                                    HorizontalDivider()
+                                }
+                            }
+                        }
+                        Text("Безопасность: текст первой версии не зашифрован. Закрытый ключ подписи хранится в зашифрованных локальных настройках.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        HorizontalDivider()
+                        Text("Транспорт UT", fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = utRuntimeEnabled,
+                                onCheckedChange = { enabled ->
+                                    utRuntimeEnabled = enabled
+                                    lifecycleScope.launch {
+                                        val changed = (application as? McApplication)?.setUtRuntimeEnabled(enabled, profileContext) == true
+                                        if (changed && enabled) {
+                                            startUtIntegration()
+                                            status = "UT включён. Новые сообщения пойдут через UT; незавершённые старые передачи сохраняются."
+                                        } else if (changed) {
+                                            utInboxJob?.cancel()
+                                            utEventsJob?.cancel()
+                                            utInboxJob = null
+                                            utEventsJob = null
+                                            status = "UT выключен. Новые сообщения используют прежние пути Gmail/P2P."
+                                        } else {
+                                            utRuntimeEnabled = McUtFeatureFlags.isRuntimeEnabled(applicationContext)
+                                            status = "Не удалось изменить состояние UT Runtime."
+                                        }
+                                    }
+                                }
+                            )
+                            Text("Включить экспериментальный UT", fontSize = 14.sp)
+                        }
+                        Text(
+                            "По умолчанию выключен. Требует закреплённого ключа собеседника. При отсутствии подходящего UT-маршрута сохраняется legacy-путь; подтверждение UT означает сохранение в Inbox собеседника, а не прочтение сообщения.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        HorizontalDivider()
+                        Text("Отправка сообщений", fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = showTechnicalInfo, onCheckedChange = { showTechnicalInfo = it })
+                            Text("Показывать техническую информацию в письме", fontSize = 14.sp)                        }
+                        Text("Если флажок снят, в теле письма будет только текст сообщения. Служебные данные MC всё равно передаются в MIME-заголовках и используются для проверки и синхронизации.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        HorizontalDivider()
+                        Text("Автоматическая проверка почты", fontWeight = FontWeight.Bold)
+                        OutlinedTextField(value = openSeconds, onValueChange = { openSeconds = it.filter(Char::isDigit).take(6) }, label = { Text("Открытое приложение — полная синхронизация, секунд (минимум 60)") }, singleLine = true)
+                        OutlinedTextField(value = minimizedSeconds, onValueChange = { minimizedSeconds = it.filter(Char::isDigit).take(6) }, label = { Text("Приложение свёрнуто — фоновая проверка, секунд") }, singleLine = true)
+                        OutlinedTextField(value = closedSeconds, onValueChange = { closedSeconds = it.filter(Char::isDigit).take(6) }, label = { Text("Экран выключен — фоновая проверка, секунд (минимум 60)") }, singleLine = true)
                         Text("В открытом приложении выполняется полная синхронизация. В фоне MC проверяет только Gmail History и заголовки: при включённом экране используется интервал свёрнутого приложения, при выключенном — отдельный интервал. Android может задерживать запуск из-за Doze, энергосбережения и ограничений производителя; точное выполнение по секундам не гарантируется.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = showMailCheckIndicator, onCheckedChange = { showMailCheckIndicator = it })
@@ -2993,58 +3040,57 @@ class MainActivity : ComponentActivity() {
                             Checkbox(checked = diagnosticClick, onCheckedChange = { diagnosticClick = it })
                             Text("Звук при каждом обращении к серверу", fontSize = 14.sp)
                         }
-                        Button(
-                                                                onClick = {
-                                                                    if (updateDownloadReady && updateManager.pendingUpdate() != null) {
-                                                                        val pending = updateManager.pendingUpdate()
-                                                                        logger.info("MC_UPDATE_INSTALL_BUTTON_CLICK build=" + pending?.latestVersionCode)
-                                                                        val message = updateManager.installPending(this@MainActivity)
-                                                                        if (message == null) {
-                                                                            updateNotice = null
-                                                                            updateStatus = "Обновление передано системному установщику Android."
-                                                                        } else {
-                                                                            updateStatus = message
-                                                                        }
-                                                                    } else {
-                                                                        updateDownloadReady = false
-                                                                        checkForMcUpdate(source = "manual")
-                                                                    }
-                                                                },
-                                                                enabled = !updateCheckInProgress,
-                                                                modifier = Modifier.fillMaxWidth(),
-                                                                colors = ButtonDefaults.buttonColors(
-                                                                    containerColor = if (updateCheckInProgress) MaterialTheme.colorScheme.surfaceVariant else Color(0xFF1976D2),
-                                                                    contentColor = if (updateDownloadReady || updateDownloadHasTotal) Color.White else MaterialTheme.colorScheme.onSurface,
-                                                                    disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                                                    disabledContentColor = MaterialTheme.colorScheme.onSurface
-                                                                ),
-                                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
-                                                            ) {
-                                                                Box(Modifier.fillMaxWidth().height(24.dp)) {
-                                                                    if (updateCheckInProgress && updateDownloadHasTotal) {
-                                                                        Box(
-                                                                            Modifier
-                                                                                .fillMaxHeight()
-                                                                                .fillMaxWidth(updateDownloadProgress.coerceIn(0f, 1f))
-                                                                                .background(Color(0xFF1976D2))
-                                                                                .align(Alignment.CenterStart)
-                                                                        )
-                                                                    }
-                                                                    val buttonText = when {
-                                                                        updateDownloadReady -> "Установить обновление"
-                                                                        updateCheckInProgress && updateDownloadHasTotal ->
-                                                                            "Загрузка обновления — ${mcUpdateProgressPercent((updateDownloadProgress * 10000).toLong(), 10000)}%"
-                                                                        updateCheckInProgress && updateDownloadStarted -> "Загружаем обновление…"
-                                                                        updateCheckInProgress -> "Проверяем обновления…"
-                                                                        else -> "Проверить обновления"
-                                                                    }
-                                                                    Text(
-                                                                        buttonText,
-                                                                        modifier = Modifier.align(Alignment.Center),
-                                                                        color = if (updateDownloadReady || (updateCheckInProgress && updateDownloadHasTotal)) Color.White else MaterialTheme.colorScheme.onSurface
-                                                                    )
-                                                                }
-                                                            }
+                                    Button(
+                                        onClick = {
+                                            if (updateDownloadReady && updateManager.pendingUpdate() != null) {
+                                                val pending = updateManager.pendingUpdate()
+                                                logger.info("MC_UPDATE_INSTALL_BUTTON_CLICK build=" + pending?.latestVersionCode)
+                                                val message = updateManager.installPending(this@MainActivity)
+                                                if (message == null) {
+                                                    updateNotice = null
+                                                    updateStatus = "Обновление передано системному установщику Android."
+                                                } else {
+                                                    updateStatus = message
+                                                }
+                                            } else {
+                                                updateDownloadReady = false
+                                                checkForMcUpdate(source = "manual")
+                                            }
+                                        },
+                                        enabled = !updateCheckInProgress,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (updateCheckInProgress) MaterialTheme.colorScheme.surfaceVariant else Color(0xFF1976D2),
+                                            contentColor = if (updateDownloadReady || updateDownloadHasTotal) Color.White else MaterialTheme.colorScheme.onSurface,
+                                            disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                            disabledContentColor = MaterialTheme.colorScheme.onSurface
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                                    ) {
+                                        Box(Modifier.fillMaxWidth().height(24.dp)) {
+                                            if (updateCheckInProgress && updateDownloadHasTotal) {
+                                                Box(
+                                                    Modifier
+                                                        .fillMaxHeight()
+                                                        .fillMaxWidth(updateDownloadProgress.coerceIn(0f, 1f))
+                                                        .background(Color(0xFF1976D2))
+                                                        .align(Alignment.CenterStart)
+                                                )
+                                            }
+                                            val buttonText = when {
+                                                updateDownloadReady -> "Установить обновление"
+                                                updateCheckInProgress && updateDownloadHasTotal ->
+                                                    "Загрузка обновления — ${mcUpdateProgressPercent((updateDownloadProgress * 10000).toLong(), 10000)}%"
+                                                updateCheckInProgress && updateDownloadStarted -> "Загружаем обновление…"
+                                                else -> "Проверка обновлений"
+                                            }
+                                            Text(
+                                                buttonText,
+                                                modifier = Modifier.align(Alignment.Center),
+                                                color = if (updateDownloadReady || (updateCheckInProgress && updateDownloadHasTotal)) Color.White else MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
                         if (updateStatus.isNotBlank()) {
                             Text(updateStatus, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
