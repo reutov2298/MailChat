@@ -71,7 +71,8 @@ class ProfileManager(
         )
         val next = ProfileStoreSnapshot(
             profiles = snapshot.profiles + profile,
-            activeProfileId = snapshot.activeProfileId ?: id
+            activeProfileId = snapshot.activeProfileId
+                ?: if (snapshot.profiles.isEmpty()) id else null
         )
         check(store.write(next)) { "Не удалось сохранить каталог профилей MC" }
         return ProfileContext(profile)
