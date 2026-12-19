@@ -90,7 +90,7 @@ object McUtApplicationCodec {
         val schema = if (encryptionPublicKey.isBlank()) LEGACY_SCHEMA else SCHEMA
         val canonicalText = McProtocol.canonical(input)
         val signedCanonical = if (encryptionPublicKey.isBlank()) canonicalText
-            else canonicalText + "\\nMC-X25519:" + encryptionPublicKey
+            else canonicalText + "\nMC-X25519:" + encryptionPublicKey
         val signature = sign(signedCanonical.toByteArray(Charsets.UTF_8))
         val json = JsonObject().apply {
             addProperty("schema", schema)
@@ -183,7 +183,7 @@ object McUtApplicationCodec {
         val key = decodePublicKey(publicKey)
         val canonicalText = McProtocol.canonical(input)
         val signedCanonical = if (senderEncryptionPublicKey.isBlank()) canonicalText
-            else canonicalText + "\\nMC-X25519:" + senderEncryptionPublicKey
+            else canonicalText + "\nMC-X25519:" + senderEncryptionPublicKey
         val valid = McCrypto.verify(
             key,
             signedCanonical.toByteArray(Charsets.UTF_8),
