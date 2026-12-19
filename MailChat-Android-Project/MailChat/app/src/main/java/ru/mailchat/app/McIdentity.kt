@@ -10,26 +10,80 @@ import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 
-class McIdentity(context: Context) {
+/**
+ * Ed25519 identity and peer trust store.
+ *
+ * The one-argument constructor is the legacy store and deliberately keeps the exact
+ * historical namespace/master-key alias. The ProfileContext constructor creates a
+ * cryptographically separate store for that immutable profile.
+ *
+ * No automatic migration is performed here: migration must be an explicit, verified,
+ * idempotent operation so an existing identity can never be silently replaced.
+ */
+class McIdentity private constructor(
+    context: Context,
+    private val preferencesName: String,
+    private val masterKeyAlias: String?
+) {
+    constructor(context: Context) : this(
+        context.applicationContext,
+        LEGACY_PREFERENCES_NAME,
+        null
+    )
+
+    constructor(context: Context, profileContext: ProfileContext) : this(
+        context.applicationContext,
+        McIdentityStoragePolicy.preferencesName(profileContext),
+        McIdentityStoragePolicy.masterKeyAlias(profileContext)
+    )
+
+    private val appContext = context.applicationContext
+
     private val prefs by lazy {
-        val key = MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
-        EncryptedSharedPreferences.create(context, "mc_identity", key,
+        val key = if (masterKeyAlias == null) {
+            // Preserve the exact legacy Android Keystore alias used by existing installs.
+            MasterKey.Builder(appContext)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+        } else {
+            MasterKey.Builder(appContext, masterKeyAlias)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+        }
+        EncryptedSharedPreferences.create(
+            appContext,
+            preferencesName,
+            key,
             EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
     }
-    @Synchronized fun keyPair(): KeyPair {
+
+    @Synchronized
+    fun keyPair(): KeyPair {
         val factory = KeyFactory.getInstance("Ed25519", McCrypto.provider)
         val priv = prefs.getString("private", null)
         val pub = prefs.getString("public", null)
-        if (priv != null && pub != null) return KeyPair(
-            factory.generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(pub))),
-            factory.generatePrivate(PKCS8EncodedKeySpec(Base64.getDecoder().decode(priv)))
-        )
+        if (priv != null && pub != null) {
+            return KeyPair(
+                factory.generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(pub))),
+                factory.generatePrivate(PKCS8EncodedKeySpec(Base64.getDecoder().decode(priv)))
+            )
+        }
+        // A partial pair is corruption, not permission to silently generate a new identity.
+        require(priv == null && pub == null) {
+            "MC identity keypair is incomplete; refusing to replace existing identity"
+        }
         val pair = KeyPairGenerator.getInstance("Ed25519", McCrypto.provider).generateKeyPair()
-        prefs.edit().putString("private", Base64.getEncoder().encodeToString(pair.private.encoded))
-            .putString("public", Base64.getEncoder().encodeToString(pair.public.encoded)).apply()
+        check(
+            prefs.edit()
+                .putString("private", Base64.getEncoder().encodeToString(pair.private.encoded))
+                .putString("public", Base64.getEncoder().encodeToString(pair.public.encoded))
+                .commit()
+        ) { "Не удалось сохранить криптографическую идентичность MC" }
         return pair
     }
+
     fun publicKey(): String = Base64.getEncoder().encodeToString(keyPair().public.encoded)
 
     /** Returns the locally pinned Ed25519 key for a peer, if one was explicitly trusted. */
@@ -54,6 +108,7 @@ class McIdentity(context: Context) {
         return prefs.getString(peerCandidatePreference(normalized), null)
             ?.takeIf { McPeerTrustPolicy.evaluate(null, it) == McPeerTrustPolicy.Decision.TRUST_REQUIRED }
     }
+
     /** Compare a candidate key without ever trusting a key merely because it arrived in Gmail/UDP. */
     @Synchronized
     internal fun peerKeyStatus(email: String, candidatePublicKey: String): McPeerTrustPolicy.Decision {
@@ -86,7 +141,23 @@ class McIdentity(context: Context) {
     private fun peerKeyPreference(email: String) = "trusted_peer_ed25519:" + email
     private fun peerCandidatePreference(email: String) = "candidate_peer_ed25519:" + email
 
-    private fun normalizePeerEmail(email: String): String = email.trim().lowercase(java.util.Locale.ROOT).also {
-        require(it.length in 3..254 && '@' in it) { "Invalid MC peer address" }
+    private fun normalizePeerEmail(email: String): String =
+        email.trim().lowercase(java.util.Locale.ROOT).also {
+            require(it.length in 3..254 && '@' in it) { "Invalid MC peer address" }
+        }
+
+    companion object {
+        private const val LEGACY_PREFERENCES_NAME = "mc_identity"
     }
+}
+
+/** Deterministic names derived only from the stable Profile ID, never the active profile. */
+internal object McIdentityStoragePolicy {
+    fun preferencesName(profileContext: ProfileContext): String =
+        if (profileContext.usesLegacyIdentityStorage) "mc_identity"
+        else "mc_identity_profile_" + profileContext.profileId.value
+
+    fun masterKeyAlias(profileContext: ProfileContext): String? =
+        if (profileContext.usesLegacyIdentityStorage) null
+        else "mc_identity_master_" + profileContext.profileId.value
 }
