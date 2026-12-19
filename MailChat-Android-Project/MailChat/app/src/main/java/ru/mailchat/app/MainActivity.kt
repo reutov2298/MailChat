@@ -229,6 +229,49 @@ class MainActivity : ComponentActivity() {
     private var appForeground = true
     private var autoSyncJob: Job? = null
 
+    /** Switches the immutable Activity context only after quiescing its profile-owned work. */
+    private fun switchProfile(profileId: ProfileId): String? {
+        val current = profileContext
+        if (current?.profileId == profileId) return null
+        val target = profileManager.profileById(profileId)
+            ?: return "Профиль больше не существует"
+
+        return try {
+            appForeground = false
+            autoSyncJob?.cancel()
+            autoSyncJob = null
+            if (::repo.isInitialized) {
+                repo.setAppForeground(false)
+                // Keep the old profile's own background queue alive after this Activity leaves.
+                McSyncScheduler.scheduleNext(applicationContext, profileContext = current, replace = true)
+            }
+            if (p2pUiSessionId.isNotBlank()) {
+                current?.let { McP2PRuntime.cancelMonitor(it, p2pUiSessionId) }
+            }
+            if (::p2pDiagnostics.isInitialized) p2pDiagnostics.close()
+            pendingP2PHandshakes.clear()
+            p2pPeerPath = null
+            activeP2PTest = null
+            if (p2pUiSessionId.isNotBlank()) {
+                p2pUiStage = "disconnected"
+                p2pUiStatus = "Локальная P2P-сессия закрыта при переключении профиля."
+                persistP2PUiState()
+            }
+            logger.info("PROFILE_SWITCH_BEGIN from=${current?.profileId?.value ?: "legacy"} to=${profileId.value} p2pClosed=true")
+            profileManager.activate(target.profileId)
+            // Do not let recreate() replay a stale notification intent and reactivate the previous profile.
+            setIntent(Intent(this, MainActivity::class.java))
+            recreate()
+            null
+        } catch (e: Exception) {
+            appForeground = true
+            repo.setAppForeground(true)
+            restartAutoSyncLoop()
+            logger.error("PROFILE_SWITCH_FAILED target=${profileId.value} reason=${e.javaClass.simpleName}: ${e.message.orEmpty().take(180)}")
+            e.message ?: "Не удалось переключить профиль"
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -296,9 +339,8 @@ class MainActivity : ComponentActivity() {
                 val requested = runCatching { ProfileId.parse(notificationProfileId) }.getOrNull()
                     ?.let { profileManager.profileById(it) }
                 if (requested != null) {
-                    profileManager.activate(requested.profileId)
-                    logger.info("NOTIFICATION_PROFILE_ACTIVATED profileId=$notificationProfileId; recreating activity with isolated context")
-                    recreate()
+                    val failure = switchProfile(requested.profileId)
+                    if (failure != null) logger.warn("NOTIFICATION_PROFILE_SWITCH_FAILED profileId=$notificationProfileId reason=${failure.take(120)}")
                 } else {
                     logger.warn("NOTIFICATION_OPEN_REJECTED reason=PROFILE_MISSING profileId=${notificationProfileId.take(80)}")
                 }
@@ -1823,6 +1865,14 @@ class MainActivity : ComponentActivity() {
             mutableStateOf(repo.lastChat().takeIf { saved -> saved.isNotBlank() && chats.any { it.email.equals(saved, true) } })
         }
         var settings by remember { mutableStateOf(false) }
+        var profilesSettings by remember { mutableStateOf(false) }
+        var profileCatalog by remember { mutableStateOf(profileManager.profiles()) }
+        var profileDialog by remember { mutableStateOf("none") }
+        var profileDialogTarget by remember { mutableStateOf<ProfileId?>(null) }
+        var profileNameInput by remember { mutableStateOf("") }
+        var profileError by remember { mutableStateOf("") }
+        var profileToDelete by remember { mutableStateOf<ProfileId?>(null) }
+        var profileSwitching by remember { mutableStateOf(false) }
         var networkSettings by remember { mutableStateOf(false) }
         val networkSnapshot by networkDiagnostics.state.collectAsState()
         var chatAppearanceSettings by remember { mutableStateOf(false) }
@@ -1903,9 +1953,10 @@ class MainActivity : ComponentActivity() {
             getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
         }
         val refresh = authChanged
-        BackHandler(enabled = settings || logs || chatAppearanceSettings || networkSettings || selected != null) {
+        BackHandler(enabled = settings || profilesSettings || logs || chatAppearanceSettings || networkSettings || selected != null) {
             when {
                 networkSettings -> { networkSettings = false; settings = true }
+                profilesSettings -> { profilesSettings = false; settings = true }
                 chatAppearanceSettings -> chatAppearanceSettings = false
                 logs -> logs = false
                 settings -> { applySyncSettings(); settings = false }
@@ -1916,7 +1967,7 @@ class MainActivity : ComponentActivity() {
             Scaffold(
                 modifier = Modifier,
                 floatingActionButton = {
-                    if (!settings && !logs && !chatAppearanceSettings && !networkSettings && selected == null) {
+                    if (!settings && !profilesSettings && !logs && !chatAppearanceSettings && !networkSettings && selected == null) {
                         FloatingActionButton(onClick = { showNew = true }, shape = CircleShape) {
                             Icon(Icons.Default.Add, contentDescription = "Новый чат")
                         }
@@ -1949,7 +2000,7 @@ class MainActivity : ComponentActivity() {
                 Column {
                 TopAppBar(title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (!logs && !settings && !chatAppearanceSettings && !networkSettings) {
+                        if (!logs && !settings && !profilesSettings && !chatAppearanceSettings && !networkSettings) {
                             if (selectedChat != null) {
                                 HeaderAvatar(
                                     selectedChat.avatarUrl,
@@ -1970,6 +2021,7 @@ class MainActivity : ComponentActivity() {
                                 when {
                                     logs -> "Логирование"
                                     networkSettings -> "Сетевые параметры"
+                                    profilesSettings -> "Профили MC"
                                     chatAppearanceSettings -> "Настройка чата"
                                     settings -> "Настройки"
                                     authResolving -> "Подключение..."
@@ -1995,9 +2047,10 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }, navigationIcon = {
-                    if (selected != null || settings || logs || chatAppearanceSettings || networkSettings) IconButton(onClick = {
+                    if (selected != null || settings || profilesSettings || logs || chatAppearanceSettings || networkSettings) IconButton(onClick = {
                         when {
                             networkSettings -> { networkSettings = false; settings = true }
+                            profilesSettings -> { profilesSettings = false; settings = true }
                             chatAppearanceSettings -> chatAppearanceSettings = false
                                         logs -> logs = false
                             settings -> { applySyncSettings(); settings = false }
@@ -2005,7 +2058,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }) { Icon(Icons.Default.ArrowBack, "Назад") }
                 }, actions = {
-                    if (!settings && !logs && !chatAppearanceSettings && !networkSettings && selected == null) {
+                    if (!settings && !profilesSettings && !logs && !chatAppearanceSettings && !networkSettings && selected == null) {
                         IconButton(onClick = { settings = true }) { Icon(Icons.Default.Settings, "Настройки") }
                     } else if (!settings && !logs && !networkSettings && selectedChat != null) {
                         IconButton(onClick = {
@@ -2030,6 +2083,90 @@ class MainActivity : ComponentActivity() {
                 }
             }) { padding ->
                 when {
+                    profilesSettings -> Column(
+                        Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text("Активный профиль", fontWeight = FontWeight.Bold)
+                        Text(profileContext?.profile?.displayName ?: "Профиль не выбран", fontSize = 18.sp)
+                        Text(
+                            "У каждого профиля свои Google-аккаунт, чаты, ключи и сетевое состояние UT. Переключение перезапускает экран MC.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = {
+                                profileDialog = "create"
+                                profileDialogTarget = null
+                                profileNameInput = ""
+                                profileError = ""
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !profileSwitching
+                        ) { Text("Создать профиль") }
+                        HorizontalDivider()
+                        profileCatalog.forEach { profile ->
+                            val isActive = profile.id == profileContext?.profileId
+                            Card(modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(profile.displayName, fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                when {
+                                                    isActive -> "Активный профиль"
+                                                    profile.usesLegacyIdentityStorage -> "Владелец прежней идентичности MC"
+                                                    else -> "Отдельное хранилище"
+                                                },
+                                                fontSize = 12.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        if (isActive) Text("Активен", color = Blue, fontWeight = FontWeight.Bold)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (!isActive) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    profileSwitching = true
+                                                    profileError = ""
+                                                    val failure = switchProfile(profile.id)
+                                                    if (failure != null) {
+                                                        profileError = failure
+                                                        profileSwitching = false
+                                                    }
+                                                },
+                                                enabled = !profileSwitching
+                                            ) { Text("Переключить") }
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                profileDialog = "rename"
+                                                profileDialogTarget = profile.id
+                                                profileNameInput = profile.displayName
+                                                profileError = ""
+                                            },
+                                            enabled = !profileSwitching
+                                        ) { Text("Переименовать") }
+                                        if (!isActive && !profile.usesLegacyIdentityStorage) {
+                                            TextButton(
+                                                onClick = { profileToDelete = profile.id },
+                                                enabled = !profileSwitching
+                                            ) { Text("Удалить", color = MaterialTheme.colorScheme.error) }
+                                        }
+                                    }
+                                    if (profile.usesLegacyIdentityStorage) {
+                                        Text(
+                                            "Этот профиль хранит прежние ключи и данные установки. Его удаление будет доступно только после отдельной миграции.",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (profileError.isNotBlank()) Text(profileError, color = MaterialTheme.colorScheme.error)
+                    }
                     authResolving -> Box(Modifier.padding(padding).fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             CircularProgressIndicator()
@@ -2165,6 +2302,17 @@ class MainActivity : ComponentActivity() {
                         MainSettingsLayoutPolicy.primarySectionOrder.forEach { section ->
                             when (section) {
                                 MainSettingsSection.GOOGLE_ACCOUNT -> {
+                                    Text("Профили MC", fontWeight = FontWeight.Bold)
+                                    Text(profileContext?.profile?.displayName ?: "Профиль не выбран")
+                                    OutlinedButton(
+                                        onClick = {
+                                            profileCatalog = profileManager.profiles()
+                                            profileError = ""
+                                            profilesSettings = true
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) { Text("Управление профилями") }
+                                    HorizontalDivider()
                                     Text("Аккаунт Google", fontWeight = FontWeight.Bold)
                                     Text(when {
                                         token != null -> accountEmail.ifBlank { repo.myEmail() }
@@ -3567,6 +3715,76 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+            }
+            if (profileDialog != "none") {
+                AlertDialog(
+                    onDismissRequest = { profileDialog = "none"; profileError = "" },
+                    title = { Text(if (profileDialog == "create") "Новый профиль MC" else "Переименование профиля") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = profileNameInput,
+                                onValueChange = { profileNameInput = it.take(64) },
+                                label = { Text("Имя профиля") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (profileError.isNotBlank()) Text(profileError, color = MaterialTheme.colorScheme.error)
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            try {
+                                if (profileDialog == "create") {
+                                    profileManager.createProfile(profileNameInput)
+                                    logger.info("PROFILE_CREATED name=${profileNameInput.trim()}")
+                                } else {
+                                    val target = profileDialogTarget ?: throw IllegalStateException("Не выбран профиль")
+                                    profileManager.rename(target, profileNameInput)
+                                    logger.info("PROFILE_RENAMED profileId=${target.value}")
+                                }
+                                profileCatalog = profileManager.profiles()
+                                profileDialog = "none"
+                                profileError = ""
+                            } catch (e: Exception) {
+                                profileError = e.message ?: "Не удалось сохранить профиль"
+                            }
+                        }) { Text("Сохранить") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { profileDialog = "none"; profileError = "" }) { Text("Отмена") }
+                    }
+                )
+            }
+            profileToDelete?.let { targetId ->
+                val target = profileCatalog.firstOrNull { it.id == targetId }
+                AlertDialog(
+                    onDismissRequest = { profileToDelete = null },
+                    title = { Text("Удалить профиль?") },
+                    text = {
+                        Text(
+                            target?.let { "Профиль «${it.displayName}» будет удалён из каталога. Его локальные файлы и зашифрованные ключи пока не удаляются." }
+                                ?: "Профиль больше не найден."
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            try {
+                                profileManager.delete(targetId)
+                                profileCatalog = profileManager.profiles()
+                                logger.info("PROFILE_DELETED profileId=${targetId.value}; profile storage retained pending dedicated secure cleanup")
+                                profileToDelete = null
+                                profileError = ""
+                            } catch (e: Exception) {
+                                profileError = e.message ?: "Не удалось удалить профиль"
+                                profileToDelete = null
+                            }
+                        }) { Text("Удалить", color = MaterialTheme.colorScheme.error) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { profileToDelete = null }) { Text("Отмена") }
+                    }
+                )
             }
         }
     }
