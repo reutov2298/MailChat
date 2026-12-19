@@ -160,6 +160,12 @@ class GmailTransport {
             .encodeToString(normalizedText.toByteArray(StandardCharsets.UTF_8))
         val dataTechnical = technical.toMutableList()
         dataTechnical.add("X-MC-Text-Base64: " + textBase64.chunked(72).joinToString("\r\n "))
+        val isUtControl = messageType == "ut_frame" || messageType == "ut_receipt"
+        val utMimeType = if (messageType == "ut_frame") "application/vnd.mc.ut-frame" else "application/vnd.mc.ut-receipt"
+        val utFileName = if (messageType == "ut_frame") "mc-ut-frame.bin" else "mc-ut-receipt.json"
+        val mimeBoundary = "mc_ut_" + UUID.randomUUID().toString().replace("-", "")
+        val attachmentBase64 = java.util.Base64.getMimeEncoder(76, "\r\n".toByteArray(StandardCharsets.US_ASCII))
+            .encodeToString(normalizedText.toByteArray(StandardCharsets.UTF_8))
         val rfcMessageId = "<" + UUID.randomUUID().toString() + "@mc.local>"
         val replyReference = previousRfcMessageId?.trim()?.takeIf {
             it.length in 3..998 && it.startsWith("<") && it.endsWith(">") &&
@@ -172,12 +178,33 @@ class GmailTransport {
                 append("In-Reply-To: " + replyReference + "\r\n")
                 append("References: " + replyReference + "\r\n")
             }
-            append("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n")
+            append("MIME-Version: 1.0\r\n")
+            if (isUtControl) {
+                append("Subject: [MC] UT service message\r\n")
+                append("Content-Type: multipart/mixed; boundary=\"").append(mimeBoundary).append("\"\r\n")
+            } else {
+                append("Content-Type: text/plain; charset=UTF-8\r\n")
+            }
             technical.forEach { append(it).append("\r\n") }
-            append("X-MC-Text-Base64: ").append(textBase64.chunked(72).joinToString("\r\n ")).append("\r\n")
+            if (!isUtControl) {
+                append("X-MC-Text-Base64: ").append(textBase64.chunked(72).joinToString("\r\n ")).append("\r\n")
+            }
             append("\r\n")
-            append(visibleBody.replace("\n", "\r\n"))
-            append("\r\n")
+            if (isUtControl) {
+                append("--").append(mimeBoundary).append("\r\n")
+                append("Content-Type: text/plain; charset=UTF-8\r\n")
+                append("Content-Transfer-Encoding: 8bit\r\n\r\n")
+                append(visibleBody.replace("\n", "\r\n")).append("\r\n")
+                append("--").append(mimeBoundary).append("\r\n")
+                append("Content-Type: ").append(utMimeType).append("; name=\"").append(utFileName).append("\"\r\n")
+                append("Content-Disposition: attachment; filename=\"").append(utFileName).append("\"\r\n")
+                append("Content-Transfer-Encoding: base64\r\n\r\n")
+                append(attachmentBase64).append("\r\n")
+                append("--").append(mimeBoundary).append("--\r\n")
+            } else {
+                append(visibleBody.replace("\n", "\r\n"))
+                append("\r\n")
+            }
             if (showTechnicalInfo) {
                 append("-----BEGIN MC DATA-----\r\n")
                 dataTechnical.forEach { append(it).append("\r\n") }
