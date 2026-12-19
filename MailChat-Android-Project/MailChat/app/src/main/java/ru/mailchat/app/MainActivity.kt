@@ -242,7 +242,7 @@ class MainActivity : ComponentActivity() {
         Security.setProperty("crypto.policy", "unlimited")
         profileManager = ProfileManager(SharedPreferencesProfileStore(this))
         profileContext = profileManager.activeProfile()
-        auth = McAuth(this); repo = McRepository(this); logger = McLogger(this)
+        auth = McAuth(this); repo = McRepository(this, profileContext); logger = McLogger(this)
         identity = profileContext?.let { McIdentity(this, it) } ?: McIdentity(this)
         diagnostics = McDiagnostics(this); networkDiagnostics = McNetworkDiagnostics(this); p2pDiagnostics = McP2PRuntime.diagnostics(profileContext) { logger.info(it) }; updateManager = McUpdateManager(this)
         logger.info("PROFILE_CONTEXT_BOUND profileId=${profileContext?.profileId?.value ?: "legacy"} identityStorage=${if (profileContext?.usesLegacyIdentityStorage == false) "profile" else "legacy"}")
