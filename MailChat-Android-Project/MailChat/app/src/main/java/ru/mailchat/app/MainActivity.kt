@@ -3005,7 +3005,7 @@ class MainActivity : ComponentActivity() {
                                         } else {
                                             status = if (enabled) "E2E включено. Сообщения без подтверждённого ключа собеседника отправляться не будут."
                                                 else "E2E выключено. Новые сообщения будут передаваться открытым текстом."
-                                            logger.info("MC_E2E_SETTING_CHANGED enabled=$enabled profile=\${profileContext.profileId.value}")
+                                            logger.info("MC_E2E_SETTING_CHANGED enabled=$enabled profile=${profileContext.profileId.value}")
                                         }
                                     }
                                 }
