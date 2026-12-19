@@ -106,6 +106,7 @@ import ru.mailchat.ut.api.TransferId
 import ru.mailchat.ut.api.UtFrame
 import ru.mailchat.ut.adapters.UtFrameWireCodec
 import ru.mailchat.ut.adapters.gmail.GmailAdapter
+import ru.mailchat.ut.adapters.gmail.GmailAdapterException
 import kotlinx.coroutines.flow.collect
 import ru.mailchat.ut.api.DeliveryPolicy
 import ru.mailchat.ut.api.OutboundTransfer
@@ -237,7 +238,6 @@ class MainActivity : ComponentActivity() {
     private var updateDownloadStarted by mutableStateOf(false)
     private var updateDownloadReady by mutableStateOf(false)
     private var audioPermissionGranted by mutableStateOf(false)
-    private val gmail = GmailTransport()
     private var token: String? = null
     private var accountEmail: String = ""
     private var errorText by mutableStateOf("")
@@ -326,9 +326,6 @@ class MainActivity : ComponentActivity() {
         if (previousAppVersion != null) {
             logger.warn("Обновление приложения: $previousAppVersion -> ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})")
         }
-        gmail.onRequestStarted = { if (repo.diagnosticClickEnabled()) playDiagnosticClick() }
-        gmail.onServerRequest = { logger.server("Запрос Gmail API: $it") }
-        gmail.onDiagnostic = { logger.debug(it) }
         McSyncScheduler.schedule(this, repo.closedIntervalSeconds(), profileContext)
         McDiagnosticsScheduler.schedule(this)
         updateManager.schedulePeriodic()
@@ -402,17 +399,22 @@ class MainActivity : ComponentActivity() {
         }
 
     // Refresh once on HTTP 401. Transient failures must not clear the persisted OAuth session.
-    private suspend fun <T> gmailRequest(block: suspend (String) -> T): T {
-        val current = freshAccessToken()
-        return try {
-            block(current)
-        } catch (e: GmailTransport.GmailApiException) {
-            if (e.statusCode != 401) throw e
-            logger.error("Gmail вернул HTTP 401; выполняется принудительное обновление токена")
-            val renewed = freshAccessToken(forceRefresh = true)
-            logger.add("Токен Google обновлён после HTTP 401; запрос повторяется один раз")
-            block(renewed)
+    private suspend fun activeGmailAdapter(): GmailAdapter {
+        if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
+            throw IllegalStateException("UT выключен: Gmail как отдельный транспорт недоступен")
         }
+        val app = application as? McApplication
+            ?: throw IllegalStateException("UT Runtime недоступен")
+        val runtime = app.ensureUtRuntimeStarted(profileContext)
+            ?: throw IllegalStateException("Не удалось запустить UT Runtime")
+        val adapter = runtime.adapter(GmailAdapter.ADAPTER_ID) as? GmailAdapter
+            ?: throw IllegalStateException("Gmail UT adapter не зарегистрирован")
+        adapter.configureDiagnostics(
+            onRequestStarted = { if (::repo.isInitialized && repo.diagnosticClickEnabled()) playDiagnosticClick() },
+            onServerRequest = { logger.server("Запрос Gmail API: $it") },
+            onDiagnostic = { logger.debug(it) }
+        )
+        return adapter
     }
 
     private fun checkForMcUpdate(source: String = "manual") {
@@ -510,9 +512,10 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             try {
                 logger.add("Запрос профиля Gmail")
-                val profile = gmailRequest { fresh -> withContext(Dispatchers.IO) { gmail.profile(fresh) } }
+                val gmailAdapter = activeGmailAdapter()
+                val profile = gmailAdapter.profile()
                 val ownProfile = try {
-                    gmailRequest { fresh -> withContext(Dispatchers.IO) { gmail.ownProfile(fresh) } }
+                    gmailAdapter.ownProfile()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -525,7 +528,7 @@ class MainActivity : ComponentActivity() {
                 }
                 accountEmail = profile.email
                 repo.setEmail(profile.email)
-                val labelId = gmailRequest { fresh -> withContext(Dispatchers.IO) { gmail.ensureMcLabel(fresh) } }
+                val labelId = gmailAdapter.ensureMcLabel()
                 repo.setMcLabelId(labelId)
                 authResolving = false
                 if (repo.baseline() == 0L) {
@@ -1828,7 +1831,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private suspend fun performSync(source: String, done: (String) -> Unit) {
-        val quotaWaitMs = gmail.quotaCooldownRemainingMs()
+        val t = token ?: run { done("Нет подключения Gmail"); return }
+        val gmailAdapter = activeGmailAdapter()
+        val quotaWaitMs = gmailAdapter.quotaCooldownRemainingMs()
         if (quotaWaitMs > 0L) {
             val seconds = (quotaWaitMs + 999L) / 1000L
             val message = "Синхронизация Gmail приостановлена из-за лимита API. Повтор через $seconds сек."
@@ -1836,7 +1841,6 @@ class MainActivity : ComponentActivity() {
             done(message)
             return
         }
-        val t = token ?: run { done("Нет подключения Gmail"); return }
         val lockOwner = UUID.randomUUID().toString()
         var lockAcquired = false
         var lockHeartbeatJob: Job? = null
@@ -1875,17 +1879,16 @@ class MainActivity : ComponentActivity() {
             val since = repo.baseline().coerceAtLeast(1L)
             logger.info("Начата $source проверка почты. Точка синхронизации: " + repo.historyId().ifBlank { since.toString() })
                 val labelId = repo.mcLabelId().ifBlank {
-                    gmailRequest { fresh -> withContext(Dispatchers.IO) { gmail.ensureMcLabel(fresh) } }.also(repo::setMcLabelId)
+                    gmailAdapter.ensureMcLabel().also(repo::setMcLabelId)
                 }
                 logger.add("Получение изменений Gmail через History API")
-                val historyIncoming = gmailRequest { fresh ->
-                    withContext(Dispatchers.IO) {
+                val historyIncoming = withContext(Dispatchers.IO) {
                         val completedPending = repo.pendingHistoryIds().filter(repo::isProcessed)
                         repo.removePendingHistoryIds(completedPending)
                         val cursor = repo.historyId()
                         if (cursor.isNotBlank()) {
                             try {
-                                val changes = gmail.history(fresh, cursor)
+                                val changes = gmailAdapter.history(cursor)
                                 nextHistoryId = changes.historyId
                                 val plan = GmailHistorySyncPolicy.plan(changes.messageIds, changes.deletedMessageIds)
                                 plan.deletedIds.forEach { id ->
@@ -1922,7 +1925,7 @@ class MainActivity : ComponentActivity() {
                                         "в очереди всего=${allPending.size}; ожидают повтора=$waitingRetry; " +
                                         "к загрузке сейчас=${pendingIds.size}"
                                 )
-                                val fetched = gmail.getMessages(fresh, pendingIds)
+                                val fetched = gmailAdapter.getMessages(pendingIds)
                                 val fetchedIds = fetched.map { it.id }.toSet()
                                 val disappeared = GmailHistorySyncPolicy.confirmedNotFoundIds(pendingIds, fetchedIds)
                                 disappeared.forEach { id ->
@@ -1945,18 +1948,18 @@ class MainActivity : ComponentActivity() {
                                     repo.removeDeferredUtTransportMessages(trashedIds)
                                 }
                                 fetched.filterNot { it.trashed }
-                            } catch (e: GmailTransport.GmailApiException) {
+                            } catch (e: GmailAdapterException) {
                                 if (e.statusCode != 404) throw e
                                 logger.error("Gmail historyId устарел; выполняется восстановительная синхронизация")
-                                nextHistoryId = gmail.profile(fresh).historyId
-                                val recovered = gmail.list(fresh, "after:$since {in:inbox in:spam}", 50, repo.processedIds())
+                                nextHistoryId = gmailAdapter.profile().historyId
+                                val recovered = gmailAdapter.list("after:$since {in:inbox in:spam}", 50, repo.processedIds())
                                 repo.addPendingHistoryIds(recovered.map { it.id })
                                 recovered
                             }
                         } else {
                             logger.info("Для этого аккаунта ещё нет History cursor; выполняется первичная выборка после контрольной даты")
-                            nextHistoryId = gmail.profile(fresh).historyId
-                            val recovered = gmail.list(fresh, "after:$since {in:inbox in:spam}", 50, repo.processedIds())
+                            nextHistoryId = gmailAdapter.profile().historyId
+                            val recovered = gmailAdapter.list("after:$since {in:inbox in:spam}", 50, repo.processedIds())
                             repo.addPendingHistoryIds(recovered.map { it.id })
                             recovered
                         }
@@ -1964,16 +1967,11 @@ class MainActivity : ComponentActivity() {
                 }
                 val recoveryIncoming = if (!repo.dsnRecoveryCompleted()) {
                     logger.info("Выполняется однократное восстановление уведомлений Gmail о недоставке за последние 30 дней")
-                    gmailRequest { fresh ->
-                        withContext(Dispatchers.IO) {
-                            gmail.list(
-                                fresh,
-                                "newer_than:30d {from:mailer-daemon from:postmaster}",
-                                50,
-                                emptySet()
-                            )
-                        }
-                    }.also {
+                    gmailAdapter.list(
+                        "newer_than:30d {from:mailer-daemon from:postmaster}",
+                        50,
+                        emptySet()
+                    ).also {
                         repo.markDsnRecoveryCompleted()
                         logger.info("Однократная выборка уведомлений о недоставке завершена; найдено писем: ${it.size}")
                     }
@@ -1981,10 +1979,8 @@ class MainActivity : ComponentActivity() {
                 val incoming = (historyIncoming + recoveryIncoming).distinctBy { it.id }
                 suspend fun labelIncomingOrAcceptDeletion(messageId: String): String? {
                     return try {
-                        withContext(Dispatchers.IO) {
-                            gmailRequest { fresh -> gmail.labelIncoming(fresh, messageId, labelId) }
-                        }
-                    } catch (e: GmailTransport.GmailApiException) {
+                        gmailAdapter.labelIncoming(messageId, labelId)
+                    } catch (e: GmailAdapterException) {
                         if (!GmailHistorySyncPolicy.isConfirmedDeletionStatus(e.statusCode)) throw e
                         logger.debug("Gmail: письмо удалено до установки метки MC; локальная копия сохранена; ID=$messageId")
                         null
@@ -4471,7 +4467,7 @@ class MainActivity : ComponentActivity() {
             var lastCheckStartedAt = 0L
             while (isActive && appForeground) {
                 val now = System.currentTimeMillis()
-                val quotaWaitMs = gmail.quotaCooldownRemainingMs(now)
+                val quotaWaitMs = GmailAdapter.globalQuotaCooldownRemainingMs(now)
                 if (quotaWaitMs > 0L) {
                     if (repo.fastPollIntervalSeconds(now) != null) {
                         logger.warn("FAST_POLL_PAUSED reason=GMAIL_QUOTA_COOLDOWN remainingSeconds=${(quotaWaitMs + 999L) / 1000L}")
