@@ -579,7 +579,10 @@ class MainActivity : ComponentActivity() {
             IpP2pAdapter.ADAPTER_ID
         } else {
             McUtRuntimeComposition.registerGmailPeer(applicationContext, peerEmail, profileContext)
-                ?: return false
+                ?: run {
+                    if (encryptionEnabled) throw SecurityException("Не удалось зарегистрировать Gmail UT-маршрут. Открытая отправка запрещена.")
+                    return false
+                }
             GmailAdapter.ADAPTER_ID
         }
         val sender = (accountEmail.ifBlank { repo.myEmail() }).trim().lowercase(Locale.ROOT)
@@ -3013,7 +3016,7 @@ class MainActivity : ComponentActivity() {
                             if (encryptionEnabled)
                                 "Текст шифруется в MC до передачи в UT. В Gmail будет только служебное описание и зашифрованный пакет. Если ключ собеседника отсутствует или изменился, отправка блокируется без открытого fallback."
                             else
-                                "Шифрование выключено: текст остаётся читаемым в MC и в теле Gmail-письма. Публичные ключи MC обмениваются в подписанных конвертах.",
+                                "Шифрование выключено: текст остаётся читаемым в MC и в теле Gmail-письма. Для первого обмена ключами оба устройства должны отправить друг другу хотя бы по одному сообщению с выключенным E2E.",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
