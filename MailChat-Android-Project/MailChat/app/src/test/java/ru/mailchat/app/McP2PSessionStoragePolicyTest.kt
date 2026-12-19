@@ -37,6 +37,18 @@ class McP2PSessionStoragePolicyTest {
     }
 
     @Test
+    fun namespaceIsStableForTheSameProfileId() {
+        val id = ProfileId.create()
+        val first = ProfileContext(ProfileRecord(id, "ut-a", "A", createdAt = 100L, updatedAt = 100L))
+        val sameId = ProfileContext(ProfileRecord(id, "ut-b", "B", createdAt = 200L, updatedAt = 200L))
+
+        assertEquals(
+            McP2PSessionStoragePolicy.preferencesName(first),
+            McP2PSessionStoragePolicy.preferencesName(sameId)
+        )
+    }
+
+    @Test
     fun preProfileWorkKeepsLegacySessionLedger() {
         assertEquals("mc_p2p_sessions", McP2PSessionStoragePolicy.preferencesName(null))
     }
