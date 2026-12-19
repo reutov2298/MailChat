@@ -19,6 +19,7 @@
 - [Требования к поиску и оценке транспортов](transports/discovery-requirements.md)
 - [Реализация Gmail и прямого P2P адаптеров v1](transports/gmail-p2p-adapters-v1.md)
 - [Интеграция MC ↔ UT v1](architecture/mc-ut-integration-v1.md)
+- [Шифрование MC, UT-пакеты и MIME-представление Gmail](architecture/mc-encryption-ut-gmail-envelope.md)
 
 Спецификации конкретных транспортов должны добавляться в `docs/transports/` с указанием статуса, API/механизма, ограничений, угроз, плана PoC и измеримых критериев приёмки.
 
