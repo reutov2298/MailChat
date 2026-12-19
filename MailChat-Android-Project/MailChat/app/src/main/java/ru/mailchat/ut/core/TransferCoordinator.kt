@@ -450,6 +450,7 @@ class TransferCoordinator(
 
             val completed = record.copy(
                 state = TransferState.COMPLETED,
+                selectedAdapterId = adapterId,
                 updatedAtMs = nowMs(),
                 nextAttemptAtMs = null,
                 lastError = null
@@ -560,7 +561,8 @@ class TransferCoordinator(
                 transferId = record.request.transferId,
                 state = record.state,
                 timestampMs = record.updatedAtMs,
-                detail = detail
+                detail = detail,
+                adapterId = record.selectedAdapterId ?: record.acceptedAdapterIds.firstOrNull()
             )
         )
     }

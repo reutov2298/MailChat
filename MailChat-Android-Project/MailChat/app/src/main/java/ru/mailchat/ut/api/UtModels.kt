@@ -111,7 +111,8 @@ sealed interface TransferEvent {
         val transferId: TransferId,
         val state: TransferState,
         val timestampMs: Long,
-        val detail: String? = null
+        val detail: String? = null,
+        val adapterId: String? = null
     ) : TransferEvent
 }
 

@@ -2,7 +2,7 @@ package ru.mailchat.app
 
 import java.util.UUID
 
-enum class DeliveryState { QUEUED, SENT_TO_GMAIL, DELIVERED, FAILED }
+enum class DeliveryState { QUEUED, SENT_TO_GMAIL, PEER_UT_RECEIVED, DELIVERED, FAILED }
 
 data class McMessage(
     val id: String = UUID.randomUUID().toString(),

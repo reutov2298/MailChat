@@ -45,7 +45,8 @@ data class UtRuntimeDiagnostic(
     val code: String,
     val adapterId: String? = null,
     val transferId: TransferId? = null,
-    val detail: String? = null
+    val detail: String? = null,
+    val attributes: Map<String, String> = emptyMap()
 )
 
 /**
@@ -103,16 +104,30 @@ class UtRuntime(
                                         handleIncomingFrame(adapterId, event.endpoint, event.frame)
                                     is AdapterEvent.ReceiptObserved -> {
                                         val accepted = coordinator.handleReceipt(adapterId, event.frameId, event.level)
+                                        runtimeDiagnostics.emit(
+                                            UtRuntimeDiagnostic(
+                                                "peer_receipt_observed", adapterId,
+                                                transferIdFromReceiptFrame(event.frameId),
+                                                attributes = mapOf("frameId" to event.frameId, "level" to event.level.name, "accepted" to accepted.toString())
+                                            )
+                                        )
                                         if (accepted) transferIdFromReceiptFrame(event.frameId)?.let { cancelScheduledTransfer(it) }
                                     }
                                     is AdapterEvent.AvailabilityChanged ->
                                         runtimeDiagnostics.emit(
                                             UtRuntimeDiagnostic("adapter_availability_changed", adapterId)
                                         )
-                                    is AdapterEvent.Diagnostic ->
-                                        // Do not copy arbitrary adapter attributes into runtime diagnostics:
-                                        // providers may accidentally include addresses or credentials.
-                                        runtimeDiagnostics.emit(UtRuntimeDiagnostic(event.code, adapterId))
+                                    is AdapterEvent.Diagnostic -> {
+                                        // Only non-secret correlation fields are allowed into diagnostics.
+                                        val safeKeys = setOf("transferId", "frameId", "sessionId", "chunkIndex", "chunkCount", "bytes", "result", "reason", "level")
+                                        runtimeDiagnostics.emit(
+                                            UtRuntimeDiagnostic(
+                                                event.code, adapterId,
+                                                event.attributes["transferId"]?.let { runCatching { TransferId(it) }.getOrNull() },
+                                                attributes = event.attributes.filterKeys { it in safeKeys }
+                                            )
+                                        )
+                                    }
                                 }
                             }
                             runtimeDiagnostics.emit(UtRuntimeDiagnostic("adapter_event_stream_completed", adapterId))
@@ -314,6 +329,17 @@ class UtRuntime(
         endpoint: AdapterEndpoint,
         frame: UtFrame
     ): InboundResult {
+        runtimeDiagnostics.emit(
+            UtRuntimeDiagnostic(
+                "inbound_frame_received", adapterId, frame.transferId,
+                attributes = mapOf(
+                    "frameId" to frame.frameId,
+                    "chunkIndex" to frame.chunkIndex.toString(),
+                    "chunkCount" to frame.chunkCount.toString(),
+                    "bytes" to frame.payload.size.toString()
+                )
+            )
+        )
         val adapter = registry.get(adapterId)
             ?: return reject("unknown_adapter", adapterId, frame.transferId)
         if (endpoint.adapterId != adapterId || !adapter.descriptor.capabilities.canReceive) {
@@ -344,6 +370,9 @@ class UtRuntime(
         }
 
         if (result is InboundResult.Persisted) {
+            runtimeDiagnostics.emit(
+                UtRuntimeDiagnostic("inbox_committed", adapterId, frame.transferId, attributes = mapOf("durable" to "true"))
+            )
             // Re-emission is intentional: MC ingestion must be idempotent and can
             // recover after a process death between Inbox commit and MC commit.
             incoming.emit(result.transfer.copy(payload = result.transfer.payload.copyOf()))

@@ -238,6 +238,7 @@ class MainActivity : ComponentActivity() {
     private var autoSyncJob: Job? = null
     private var utInboxJob: Job? = null
     private var utEventsJob: Job? = null
+    private var utDiagnosticsJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -563,6 +564,20 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            if (utDiagnosticsJob?.isActive != true) {
+                utDiagnosticsJob = launch {
+                    runtime.diagnostics().collect { diagnostic ->
+                        val attributes = diagnostic.attributes.toSortedMap().entries.joinToString(",") {
+                            "${it.key}=${it.value}"
+                        }
+                        logger.info(
+                            "MC_UT_DIAGNOSTIC code=${diagnostic.code} adapter=${diagnostic.adapterId ?: "none"} " +
+                                "transferId=${diagnostic.transferId ?: "none"} detail=${diagnostic.detail ?: "none"} attributes={$attributes}"
+                        )
+                    }
+                }
+            }
+
             if (utEventsJob?.isActive != true) {
                 utEventsJob = launch {
                     runtime.transferEvents().collect { event ->
@@ -572,23 +587,25 @@ class MainActivity : ComponentActivity() {
                                 !item.incoming && McUtApplicationCodec.transferIdFor(item) == event.transferId
                             }?.let { chat.email to it }
                         } ?: return@collect
-                        val nextState = when (event.state) {
-                            TransferState.COMPLETED -> DeliveryState.SENT_TO_GMAIL
-                            TransferState.FAILED, TransferState.EXPIRED -> DeliveryState.FAILED
+                        val nextState = McUtDeliveryStatePolicy.toDeliveryState(event.state, event.adapterId)
+                            ?: return@collect
+                        val transport = when (event.adapterId) {
+                            McUtDeliveryStatePolicy.P2P_ADAPTER_ID -> "p2p"
+                            McUtDeliveryStatePolicy.GMAIL_ADAPTER_ID -> "gmail"
                             else -> null
-                        } ?: return@collect
+                        }
                         val updated = repo.chats().map { chat ->
                             if (!chat.email.equals(target.first, true)) chat else chat.copy(
                                 messages = chat.messages.map { item ->
                                     if (item.protocolMessageId == target.second.protocolMessageId &&
                                         item.version == target.second.version && item.transport == "ut"
-                                    ) item.copy(state = nextState) else item
+                                    ) item.copy(state = nextState, transport = transport ?: item.transport) else item
                                 }
                             )
                         }
                         repo.save(updated)
                         runOnUiThread { chats = repo.chats() }
-                        logger.info("MC_UT_TRANSFER_STATE transferId=${event.transferId} state=${event.state}")
+                        logger.info("MC_UT_TRANSFER_STATE transferId=${event.transferId} state=${event.state} adapter=${event.adapterId ?: "unknown"} transport=${transport ?: "unknown"}")
                     }
                 }
             }
@@ -3629,7 +3646,7 @@ class MainActivity : ComponentActivity() {
                                 .pointerInput(message.id, message.deleted, message.incoming) {
                                     detectTapGestures(onLongPress = { localPoint ->
                                         val canOpen = !message.deleted && !message.isProcessingError && (message.incoming ||
-                                            message.state in setOf(DeliveryState.SENT_TO_GMAIL, DeliveryState.DELIVERED))
+                                            message.state in setOf(DeliveryState.SENT_TO_GMAIL, DeliveryState.PEER_UT_RECEIVED, DeliveryState.DELIVERED))
                                         if (canOpen) {
                                             actionMenuPosition = messageCoordinates?.localToWindow(localPoint)?.round() ?: IntOffset.Zero
                                             actionMessage = message
@@ -3724,8 +3741,12 @@ class MainActivity : ComponentActivity() {
                                                     Icons.Filled.Check, contentDescription = "Принято Gmail",
                                                     modifier = statusIconModifier, tint = statusColor
                                                 )
+                                                DeliveryState.PEER_UT_RECEIVED -> Icon(
+                                                    Icons.Filled.DoneAll, contentDescription = "Получено транспортом на устройстве",
+                                                    modifier = statusIconModifier, tint = statusColor
+                                                )
                                                 DeliveryState.DELIVERED -> Icon(
-                                                    Icons.Filled.DoneAll, contentDescription = "Доставлено",
+                                                    Icons.Filled.DoneAll, contentDescription = "Доставлено в MC",
                                                     modifier = statusIconModifier, tint = statusColor
                                                 )
                                                 DeliveryState.FAILED -> Icon(

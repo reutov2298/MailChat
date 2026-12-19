@@ -159,17 +159,28 @@ class IpP2pAdapter(
         if (frame.payload.size > MAX_UT_FRAME_PAYLOAD_BYTES) return AdapterSendResult.Rejected(
             TransportError(TransportErrorCode.TOO_LARGE, "P2P UT frame exceeds UDP adapter limit")
         )
+        val trace = mapOf(
+            "transferId" to frame.transferId.value, "frameId" to frame.frameId,
+            "sessionId" to session.sessionId, "chunkIndex" to frame.chunkIndex.toString(),
+            "chunkCount" to frame.chunkCount.toString(), "bytes" to frame.payload.size.toString()
+        )
+        events.emit(AdapterEvent.Diagnostic("p2p_ut_frame_send_started", trace))
         return try {
             val sent = bridge.send(
                 session.sessionId, KIND_FRAME, stableMessageId(frame.frameId), UtFrameWireCodec.encode(frame)
             )
+            events.emit(AdapterEvent.Diagnostic(
+                if (sent) "p2p_ut_frame_send_acked" else "p2p_ut_frame_send_rejected",
+                trace + ("result" to if (sent) "ACKED" else "NOT_ACKED")
+            ))
             if (sent) AdapterSendResult.Accepted(frame.frameId)
             else AdapterSendResult.Rejected(
                 TransportError(TransportErrorCode.TEMPORARY, "P2P frame was not acknowledged by peer adapter")
             )
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            events.emit(AdapterEvent.Diagnostic("p2p_ut_frame_send_failed", trace + ("reason" to error.javaClass.simpleName)))
             AdapterSendResult.Rejected(
                 TransportError(TransportErrorCode.TEMPORARY, "P2P direct send failed")
             )
@@ -194,13 +205,28 @@ class IpP2pAdapter(
             addProperty("senderNodeId", localNodeId)
             addProperty("recipientNodeId", session.peerNodeId)
         }.let(Gson()::toJson).toByteArray(Charsets.UTF_8)
+        events.emit(AdapterEvent.Diagnostic(
+            "p2p_ut_receipt_send_started",
+            mapOf("frameId" to frameId, "sessionId" to session.sessionId, "level" to level.name)
+        ))
         return try {
-            bridge.send(
+            val sent = bridge.send(
                 session.sessionId, KIND_RECEIPT, stableMessageId("receipt:$frameId:$level"), payload
             )
+            events.emit(AdapterEvent.Diagnostic(
+                if (sent) "p2p_ut_receipt_send_acked" else "p2p_ut_receipt_send_failed",
+                mapOf("frameId" to frameId, "sessionId" to session.sessionId, "level" to level.name,
+                    "result" to if (sent) "ACKED" else "NOT_ACKED")
+            ))
+            sent
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            events.emit(AdapterEvent.Diagnostic(
+                "p2p_ut_receipt_send_failed",
+                mapOf("frameId" to frameId, "sessionId" to session.sessionId, "level" to level.name,
+                    "reason" to error.javaClass.simpleName)
+            ))
             false
         }
     }
@@ -228,6 +254,15 @@ class IpP2pAdapter(
                 ) {
                     return false
                 }
+                events.emit(AdapterEvent.Diagnostic(
+                    "p2p_ut_frame_received",
+                    mapOf(
+                        "transferId" to frame.transferId.value, "frameId" to frame.frameId,
+                        "sessionId" to session.sessionId, "chunkIndex" to frame.chunkIndex.toString(),
+                        "chunkCount" to frame.chunkCount.toString(), "bytes" to frame.payload.size.toString(),
+                        "result" to "VALIDATED"
+                    )
+                ))
                 events.emit(
                     AdapterEvent.IncomingFrame(
                         AdapterEndpoint(ADAPTER_ID, session.sessionId, session.peerAddress),
@@ -249,6 +284,10 @@ class IpP2pAdapter(
                     level != AdapterAcknowledgementLevel.PEER_UT_RECEIVED ||
                     messageId != stableMessageId("receipt:$frameId:$level")
                 ) return false
+                events.emit(AdapterEvent.Diagnostic(
+                    "p2p_ut_receipt_received",
+                    mapOf("frameId" to frameId, "sessionId" to session.sessionId, "level" to level.name)
+                ))
                 events.emit(AdapterEvent.ReceiptObserved(frameId, level))
                 true
             }
