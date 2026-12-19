@@ -5,17 +5,24 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import org.json.JSONArray
 import org.json.JSONObject
+import ru.mailchat.app.ProfileContext
+import ru.mailchat.app.UtProfileStoragePolicy
 import ru.mailchat.ut.api.AdapterEndpoint
 import ru.mailchat.ut.core.UtEndpointDirectory
 
 /** Encrypted provider address book owned by UT, separate from MC chat storage. */
-class EncryptedUtEndpointDirectory(context: Context) : UtEndpointDirectory {
+class EncryptedUtEndpointDirectory(
+    context: Context,
+    private val profileContext: ProfileContext? = null
+) : UtEndpointDirectory {
     private val lock = Any()
     private val preferences by lazy {
         val app = context.applicationContext
-        val key = MasterKey.Builder(app).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
+        val alias = UtProfileStoragePolicy.endpointMasterKeyAlias(profileContext)
+        val builder = if (alias == null) MasterKey.Builder(app) else MasterKey.Builder(app, alias)
+        val key = builder.setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
         EncryptedSharedPreferences.create(
-            app, "ut_endpoint_directory", key,
+            app, UtProfileStoragePolicy.endpointPreferencesName(profileContext), key,
             EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
         )
