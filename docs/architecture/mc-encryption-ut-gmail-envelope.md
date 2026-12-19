@@ -57,22 +57,23 @@ The actual machine payload must be in a dedicated MIME part, not appended as a B
 
 The Gmail receive path must parse MIME recursively and extract the typed part. It must support Gmail API inline `body.data` and `body.attachmentId`; when attachmentId is present, fetch the attachment bytes through Gmail's attachment endpoint. Validate decoded size, type, message type and envelope before passing bytes to UT. The explanatory text is for humans only and must never be passed to the UT frame decoder.
 
-## 3.1. Initial implementation status
+## 3.1. Implementation status (integration branch)
 
-The first code slice is now present in `GmailTransport`:
+The following Gmail adapter changes are implemented in code:
 
-- `ut_frame` and `ut_receipt` emails show a Russian human-readable purpose at the start of the visible text body.
-- Ordinary `text` message bodies are passed through unchanged.
-- The signed transport payload is still retained in the existing `X-MC-Text-Base64` header so the current MC signature verification and UT import path continue to work.
-- Unit tests cover the service descriptions and unchanged ordinary text.
+- `ut_frame` and `ut_receipt` emails start with a Russian human-readable explanation.
+- The UT wire frame/receipt is carried in a dedicated typed MIME attachment (`application/vnd.mc.ut-frame` or `application/vnd.mc.ut-receipt`), not in the visible text body.
+- The receive path recursively locates the expected typed MIME part, supports inline Gmail `body.data` and `attachmentId`, fetches attachment bytes when needed, rejects missing/duplicate typed parts and reconstructs the signed UT wire text for the existing importer.
+- For an unencrypted user message, the first Gmail UT frame includes a readable presentation copy after the service explanation. This is presentation metadata only; it is not decoded as the UT payload.
+- For an encrypted user message, no plaintext presentation copy is attached to the UT frame.
 
-This is an intermediate compatibility step, **not** the final MIME contract: the UT machine payload has not yet been moved into a dedicated typed MIME part/attachment, and the receiver does not yet extract such a part. The new tests have been committed but are not yet reported as CI-passing.
+CI/device status must be read from the current branch run and two-device acceptance, not inferred from the presence of the code.
 
 ## 4. Encryption design requirements
 
-**Current implementation finding:** `McUtApplicationCodec` currently creates an Ed25519-signed envelope with `textBase64`; its own source comment explicitly states that it does not provide payload confidentiality. `McCrypto` currently exposes Ed25519 identity/sign/verify only. The existing peer trust store pins Ed25519 public keys; Ed25519 keys must not be treated as encryption keys.
+**Current implementation:** MC retains Ed25519 for identity and signatures and uses a separate profile-scoped X25519 key pair for key agreement. The current E2E v1 code derives an AES-256-GCM key using HKDF-SHA256 and creates a fresh ephemeral X25519 key for each encrypted message. The signed envelope has explicit `plaintext` and `e2e-v1` modes; encrypted envelopes omit `textBase64`, bind the recipient X25519 key, and are decrypted only by MC before import. The first peer X25519 key is accepted only from an Ed25519-authenticated envelope belonging to an already trusted MC peer; changed keys are rejected.
 
-Therefore E2E encryption is a distinct implementation stage, not a cosmetic change to Base64 or MIME.
+This is a first E2E implementation slice, not yet production security certification. It uses ephemeral-static X25519 rather than a ratcheting protocol, so it does not provide post-compromise security or forward secrecy against later compromise of the recipient's long-term X25519 private key. Key rotation/recovery and independent cryptographic review remain required.
 
 Before enabling encryption in production, implement and review:
 
@@ -130,9 +131,9 @@ Implement dedicated typed send/receive methods rather than overloading the gener
 ## 8. Implementation stages
 
 - **Stage A — contract and tests:** typed MIME format, service descriptions, fixtures and compatibility matrix.
-- **Stage B — Gmail adapter:** dedicated UT service MIME send/receive, attachment retrieval, parser validation.
-- **Stage C — MC encryption:** authenticated key agreement, AEAD envelope, profile-scoped key storage, settings and fail-closed behavior.
-- **Stage D — readable unencrypted user mail:** explicit unencrypted application format mapped to ordinary readable Gmail body without changing UT ownership.
+- **Stage B — Gmail adapter:** implemented in code; CI and two-device acceptance tracked separately.
+- **Stage C — MC encryption:** X25519/HKDF/AES-256-GCM envelope, profile-scoped key storage, setting and fail-closed outgoing behavior implemented in code; CI, two-device exchange and security review remain.
+- **Stage D — readable unencrypted user mail:** implemented through first-frame presentation metadata and the Gmail UT service body; CI and Gmail-client acceptance remain.
 - **Stage E — legacy removal:** only after parity and acceptance; remove direct MC Gmail send/import and related obsolete branches.
 - **Stage F — release validation:** unit tests, CI build/signature checks, Test Release and two-device Gmail tests.
 
