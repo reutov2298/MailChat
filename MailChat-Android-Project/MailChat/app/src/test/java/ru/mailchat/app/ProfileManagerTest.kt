@@ -1,0 +1,163 @@
+package ru.mailchat.app
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class ProfileManagerTest {
+    private class MemoryProfileStore(
+        private var snapshot: ProfileStoreSnapshot = ProfileStoreSnapshot(emptyList(), null)
+    ) : ProfileStore {
+        override fun read(): ProfileStoreSnapshot = snapshot
+        override fun write(snapshot: ProfileStoreSnapshot): Boolean {
+            this.snapshot = snapshot
+            return true
+        }
+    }
+
+    @Test fun profileByIdResolvesCapturedOwnerEvenAfterActiveProfileChanges() {
+        val manager = ProfileManager(MemoryProfileStore(), clock = { 100L })
+        val first = manager.createProfile("Первый")
+        val second = manager.createProfile("Второй")
+        manager.activate(second.profileId)
+        assertEquals(first.profileId, manager.profileById(first.profileId)?.profileId)
+        assertEquals(second.profileId, manager.activeProfile()?.profileId)
+    }
+
+    @Test fun firstProfileBecomesActiveAndOwnsLegacyIdentity() {
+        val manager = ProfileManager(MemoryProfileStore(), clock = { 100L })
+        val first = manager.createProfile("Первый")
+        val second = manager.createProfile("Второй")
+        assertEquals(first.profileId, manager.activeProfile()?.profileId)
+        assertTrue(first.usesLegacyIdentityStorage)
+        assertFalse(second.usesLegacyIdentityStorage)
+        assertNotEquals(first.profileId, second.profileId)
+        assertNotEquals(first.utNamespace, second.utNamespace)
+        assertEquals(2, manager.profiles().size)
+    }
+
+    @Test fun activationChangesOnlyCatalogSelection() {
+        val manager = ProfileManager(MemoryProfileStore(), clock = { 100L })
+        val first = manager.createProfile("Первый")
+        val second = manager.createProfile("Второй")
+        assertEquals(second.profileId, manager.activate(second.profileId).profileId)
+        assertEquals(second.profileId, manager.activeProfile()?.profileId)
+        assertEquals(first.profileId, manager.profiles().first().id)
+        assertTrue(manager.profiles().first().usesLegacyIdentityStorage)
+    }
+
+    @Test fun renamePreservesStableIdsAndCreationTime() {
+        val manager = ProfileManager(MemoryProfileStore(), clock = { 100L })
+        val created = manager.createProfile("Старое имя")
+        val renamed = manager.rename(created.profileId, "Новое имя")
+        assertEquals("Новое имя", renamed.displayName)
+        assertEquals(created.profileId, renamed.id)
+        assertEquals(created.utNamespace, renamed.utNamespace)
+        assertEquals(100L, renamed.createdAt)
+        assertTrue(renamed.usesLegacyIdentityStorage)
+    }
+
+    @Test fun activeProfileCannotBeDeletedUntilDeactivated() {
+        val manager = ProfileManager(MemoryProfileStore(), clock = { 100L })
+        val legacyOwner = manager.createProfile("Старый профиль")
+        val other = manager.createProfile("Другой профиль")
+        try {
+            manager.delete(legacyOwner.profileId)
+            fail("Expected active profile deletion to be rejected")
+        } catch (_: IllegalArgumentException) { }
+        manager.deactivate()
+        try {
+            manager.delete(legacyOwner.profileId)
+            fail("Expected legacy identity owner deletion to be rejected")
+        } catch (_: IllegalArgumentException) { }
+        manager.delete(other.profileId)
+        assertEquals(listOf(legacyOwner.profileId), manager.profiles().map { it.id })
+        assertNull(manager.activeProfile())
+    }
+
+    @Test fun deletingProfileRunsCancellationHookBeforeCatalogRemoval() {
+        val store = MemoryProfileStore()
+        var cancelledProfile: ProfileId? = null
+        var profileStillExistsDuringCancellation = false
+        val manager = ProfileManager(
+            store,
+            beforeDelete = { context ->
+                cancelledProfile = context.profileId
+                profileStillExistsDuringCancellation = store.read().profiles.any { it.id == context.profileId }
+            },
+            clock = { 100L }
+        )
+        val owner = manager.createProfile("Владелец")
+        val removable = manager.createProfile("Удаляемый")
+        manager.activate(owner.profileId)
+        manager.delete(removable.profileId)
+        assertEquals(removable.profileId, cancelledProfile)
+        assertTrue(profileStillExistsDuringCancellation)
+        assertNull(manager.profileById(removable.profileId))
+    }
+
+    @Test fun blankNamesAreRejected() {
+        val manager = ProfileManager(MemoryProfileStore())
+        try {
+            manager.createProfile("   ")
+            fail("Expected blank name to be rejected")
+        } catch (_: IllegalArgumentException) { }
+    }
+
+    @Test fun invalidActiveProfileSnapshotIsRejected() {
+        try {
+            ProfileStoreSnapshot(emptyList(), ProfileId.create())
+            fail("Expected invalid snapshot to be rejected")
+        } catch (_: IllegalArgumentException) { }
+    }
+
+    @Test fun duplicateLegacyIdentityOwnersAreRejected() {
+        val first = ProfileRecord(ProfileId.create(), "ut-a", "A", createdAt = 1L, updatedAt = 1L, usesLegacyIdentityStorage = true)
+        val second = ProfileRecord(ProfileId.create(), "ut-b", "B", createdAt = 1L, updatedAt = 1L, usesLegacyIdentityStorage = true)
+        try {
+            ProfileStoreSnapshot(listOf(first, second), null)
+            fail("Expected duplicate legacy identity owners to be rejected")
+        } catch (_: IllegalArgumentException) { }
+    }
+
+    @Test fun startupCreatesOneActiveLegacyOwnerAndIsIdempotent() {
+        val manager = ProfileManager(MemoryProfileStore(), clock = { 100L })
+        val first = manager.ensureActiveProfile()
+        val secondCall = manager.ensureActiveProfile()
+        assertEquals(first.profileId, secondCall.profileId)
+        assertTrue(first.usesLegacyIdentityStorage)
+        assertEquals("Основной профиль", first.profile.displayName)
+        assertEquals(1, manager.profiles().size)
+        assertEquals(first.profileId, manager.activeProfile()?.profileId)
+    }
+
+    @Test fun startupKeepsAnAlreadySelectedProfile() {
+        val manager = ProfileManager(MemoryProfileStore(), clock = { 100L })
+        val legacy = manager.createProfile("Основной")
+        val selected = manager.createProfile("Рабочий")
+        manager.activate(selected.profileId)
+        val startup = manager.ensureActiveProfile()
+        assertEquals(selected.profileId, startup.profileId)
+        assertEquals(2, manager.profiles().size)
+        assertTrue(manager.profiles().first().usesLegacyIdentityStorage)
+    }
+
+    @Test fun startupRestoresLegacyOwnerWhenCatalogHasNoActiveSelection() {
+        val manager = ProfileManager(MemoryProfileStore(), clock = { 100L })
+        val legacy = manager.createProfile("Основной")
+        manager.createProfile("Второй")
+        manager.deactivate()
+        val startup = manager.ensureActiveProfile()
+        assertEquals(legacy.profileId, startup.profileId)
+        assertTrue(startup.usesLegacyIdentityStorage)
+        assertEquals(legacy.profileId, manager.activeProfile()?.profileId)
+    }
+
+    @Test fun profileIdsMustBeCanonicalUuids() {
+        val id = ProfileId.create()
+        assertEquals(id, ProfileId.parse(id.value))
+        try {
+            ProfileId.parse("not-a-uuid")
+            fail("Expected malformed ID to be rejected")
+        } catch (_: IllegalArgumentException) { }
+    }
+}
