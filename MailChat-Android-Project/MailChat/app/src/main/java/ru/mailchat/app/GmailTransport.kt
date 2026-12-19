@@ -172,7 +172,7 @@ class GmailTransport {
                 !it.contains('\r') && !it.contains('\n') && !it.any { ch -> ch.code < 32 || ch.code == 127 }
         }
         val mime = buildString {
-            append("From: $from\r\nTo: $to\r\nSubject: [MC] Message\r\n")
+            append("From: $from\r\nTo: $to\r\nSubject: " + (if (isUtControl) "[MC] UT service message" else "[MC] Message") + "\r\n")
             append("Message-ID: " + rfcMessageId + "\r\n")
             if (replyReference != null) {
                 append("In-Reply-To: " + replyReference + "\r\n")
@@ -180,7 +180,6 @@ class GmailTransport {
             }
             append("MIME-Version: 1.0\r\n")
             if (isUtControl) {
-                append("Subject: [MC] UT service message\r\n")
                 append("Content-Type: multipart/mixed; boundary=\"").append(mimeBoundary).append("\"\r\n")
             } else {
                 append("Content-Type: text/plain; charset=UTF-8\r\n")
@@ -205,7 +204,7 @@ class GmailTransport {
                 append(visibleBody.replace("\n", "\r\n"))
                 append("\r\n")
             }
-            if (showTechnicalInfo) {
+            if (showTechnicalInfo && !isUtControl) {
                 append("-----BEGIN MC DATA-----\r\n")
                 dataTechnical.forEach { append(it).append("\r\n") }
                 append("-----END MC DATA-----\r\n")
