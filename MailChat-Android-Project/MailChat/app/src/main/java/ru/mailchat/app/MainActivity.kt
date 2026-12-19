@@ -240,8 +240,16 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = false
         }
         Security.setProperty("crypto.policy", "unlimited")
-        profileManager = ProfileManager(SharedPreferencesProfileStore(this))
-        profileContext = profileManager.activeProfile()
+        profileManager = ProfileManager(
+            SharedPreferencesProfileStore(this),
+            beforeDelete = { McSyncScheduler.cancelProfile(this, it) }
+        )
+        val notificationProfileId = intent.getStringExtra(McSyncWorker.KEY_PROFILE_ID)
+        profileContext = notificationProfileId?.let { value ->
+            runCatching { ProfileId.parse(value) }.getOrNull()?.let { id ->
+                runCatching { profileManager.activate(id) }.getOrNull()
+            }
+        } ?: profileManager.activeProfile()
         auth = McAuth(this, profileContext); repo = McRepository(this, profileContext); logger = McLogger(this)
         identity = profileContext?.let { McIdentity(this, it) } ?: McIdentity(this)
         diagnostics = McDiagnostics(this); networkDiagnostics = McNetworkDiagnostics(this); p2pDiagnostics = McP2PRuntime.diagnostics(profileContext) { logger.info(it) }; updateManager = McUpdateManager(this)
@@ -281,6 +289,21 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.action == "ru.mailchat.app.OPEN_FROM_NOTIFICATION") {
+            val notificationProfileId = intent.getStringExtra(McSyncWorker.KEY_PROFILE_ID)
+            if (!notificationProfileId.isNullOrBlank() &&
+                profileContext?.profileId?.value != notificationProfileId
+            ) {
+                val requested = runCatching { ProfileId.parse(notificationProfileId) }.getOrNull()
+                    ?.let { profileManager.profileById(it) }
+                if (requested != null) {
+                    profileManager.activate(requested.profileId)
+                    logger.info("NOTIFICATION_PROFILE_ACTIVATED profileId=$notificationProfileId; recreating activity with isolated context")
+                    recreate()
+                } else {
+                    logger.warn("NOTIFICATION_OPEN_REJECTED reason=PROFILE_MISSING profileId=${notificationProfileId.take(80)}")
+                }
+                return
+            }
             syncNow(source = "после нажатия уведомления")
         }
         if (intent.action == McUpdateManager.ACTION_OPEN_UPDATE) {
@@ -3589,7 +3612,7 @@ class MainActivity : ComponentActivity() {
         if (::repo.isInitialized) {
             restoreP2PUiState(repo.lastChat())
             repo.setAppForeground(true)
-            McSyncScheduler.cancelBackground(this)
+            McSyncScheduler.cancelBackground(this, profileContext)
             chats = repo.chats()
         }
         restartAutoSyncLoop()
