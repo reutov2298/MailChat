@@ -9,6 +9,11 @@ class ProfileManager(
     @Synchronized
     fun profiles(): List<ProfileRecord> = store.read().profiles
 
+    /** Resolve an operation's captured owner; never substitutes the currently active profile. */
+    @Synchronized
+    fun profileById(profileId: ProfileId): ProfileContext? =
+        store.read().profiles.singleOrNull { it.id == profileId }?.let(::ProfileContext)
+
     @Synchronized
     fun activeProfile(): ProfileContext? {
         val snapshot = store.read()
