@@ -85,4 +85,30 @@ class GmailTransportServicePresentationTest {
             body
         )
     }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun directGmailTransportRejectsUtFrameEmails() {
+        GmailTransport().send(
+            token = "unused",
+            from = "a@example.com",
+            to = "b@example.com",
+            text = "frame",
+            chatId = "chat",
+            publicKey = "key",
+            messageType = "ut_frame"
+        ) { "signature" }
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun directGmailTransportRejectsPeerReceiptEmails() {
+        GmailTransport().send(
+            token = "unused",
+            from = "a@example.com",
+            to = "b@example.com",
+            text = "receipt",
+            chatId = "chat",
+            publicKey = "key",
+            messageType = "ut_receipt"
+        ) { "signature" }
+    }
 }
