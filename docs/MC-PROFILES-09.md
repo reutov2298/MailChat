@@ -338,3 +338,22 @@ UT изолирует по этому контексту:
 - Диагностические логи/installation diagnostics и updater остаются installation-wide, не переносятся в профильный repository.
 - Уведомления и WorkManager lifecycle будут отдельно сверены на 9.7.
 - Gradle-компиляция и тесты не запускались/не подтверждены; APK не собирался.
+
+
+### 9.5 — разделение Google OAuth и Gmail по профилям
+
+**Статус:** профильное OAuth-хранилище и привязка foreground/background авторизации реализованы; требуется проверка компиляцией и тестами.
+
+- `McAuth` принимает неизменяемый `ProfileContext`. Legacy-профиль продолжает использовать прежнее зашифрованное SharedPreferences-хранилище `mc_auth` и прежний default MasterKey alias без переноса или повторного входа.
+- Каждый профиль без legacy ownership использует отдельный namespace `mc_auth_profile_<ProfileId>` и отдельный Android Keystore MasterKey alias `mc_auth_master_<ProfileId>`.
+- `MainActivity` и `McSyncWorker` создают `McAuth` с тем же ProfileContext, который был захвачен для foreground/background операции. Worker с отсутствующим Profile ID сохраняет прежний legacy-путь; worker с неверным или отсутствующим в каталоге Profile ID завершается до создания auth, без active-profile fallback.
+- Координация обновления OAuth-токена разделена по auth namespace. Foreground и background экземпляры одного профиля используют общий refresh coordinator; разные профили не получают общие callbacks и не ожидают обновления токена друг друга.
+- OAuth PendingIntent содержит ID профиля, который начал авторизацию. При возврате callback `McAuth` сверяет этот ID с собственным неизменяемым контекстом; несовпадающий callback отклоняется и не сохраняется в хранилище другого профиля.
+- Добавлен `McAuthStoragePolicyTest`: проверяет legacy namespace/alias, уникальность и стабильность хранилища и MasterKey alias для отдельных Profile ID.
+
+**Границы и проверка:**
+- GmailTransport получает OAuth access token явным параметром; он не читает общий OAuth storage самостоятельно. Поэтому разделение токенов обеспечивается тем, что MainActivity и Worker запрашивают их у McAuth своего ProfileContext.
+- Общий Gmail request pacing в GmailTransport оставлен общим: это только ограничитель частоты HTTP-запросов, он не содержит OAuth state, refresh token или account identity.
+- Google account email и профильные данные уже сохраняются через профильный McRepository из этапа 9.4.
+- Этот этап не реализует переключение профиля внутри живого Activity и не меняет поведение lifecycle; переключение/отмена операций остаются в 9.7–9.8.
+- Unit-тесты добавлены, но Gradle-компиляция и тесты не запускались/не подтверждены; APK и Test Release не создавались.
