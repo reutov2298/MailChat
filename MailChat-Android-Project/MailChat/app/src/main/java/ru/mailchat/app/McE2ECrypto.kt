@@ -45,7 +45,7 @@ internal object McE2ECrypto {
         recipientPublicKey: String,
         associatedData: ByteArray
     ): EncryptedPayload {
-        require(plaintext.isNotEmpty() && plaintext.size <= MAX_PLAINTEXT_BYTES)
+        require(plaintext.size <= MAX_PLAINTEXT_BYTES)
         require(associatedData.size <= 16_384)
         val recipient = decodePublicKey(recipientPublicKey)
         val ephemeral = generateKeyPair()
@@ -83,7 +83,7 @@ internal object McE2ECrypto {
         val nonce = Base64.getDecoder().decode(payload.nonce)
         val ciphertext = Base64.getDecoder().decode(payload.ciphertext)
         require(salt.size == SALT_BYTES && nonce.size == NONCE_BYTES)
-        require(ciphertext.size in 17..(MAX_PLAINTEXT_BYTES + 16))
+        require(ciphertext.size in 16..(MAX_PLAINTEXT_BYTES + 16))
         val sharedSecret = agree(recipientPrivateKey, ephemeralPublic)
         var key: ByteArray? = null
         try {
