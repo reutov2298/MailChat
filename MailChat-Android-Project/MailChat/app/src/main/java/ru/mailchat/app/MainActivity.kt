@@ -686,6 +686,17 @@ class MainActivity : ComponentActivity() {
         logger.info("message_status_sync_completed source=UT_OUTBOX_RECOVERY inspected=$inspected recovered=$recovered")
     }
 
+    private suspend fun handleP2PControlEvent(parsed: McProtocol.Parsed) {
+        when (parsed.messageType) {
+            "p2p_report_request" -> handleP2PReportRequest(parsed)
+            "p2p_report_response" -> handleP2PReportResponse(parsed)
+            "p2p_disconnect" -> handleP2PDisconnect(parsed)
+            "p2p_handshake_offer" -> handleP2PHandshakeOffer(parsed)
+            "p2p_handshake_response" -> handleP2PHandshakeResponse(parsed)
+            else -> throw IllegalArgumentException("Unsupported P2P control event")
+        }
+    }
+
     private suspend fun sendUtImportReceipt(
         runtime: ru.mailchat.ut.core.UtRuntime,
         incoming: ru.mailchat.ut.api.IncomingTransfer,
@@ -788,7 +799,16 @@ class MainActivity : ComponentActivity() {
                                 throw SecurityException("MC peer X25519 key changed or could not be pinned")
                             }
                             val transport = if (transfer.adapterId == GmailAdapter.ADAPTER_ID) "gmail" else "p2p"
-                            if (parsed.messageType == "receipt") {
+                            if (parsed.messageType in setOf(
+                                    "p2p_report_request", "p2p_report_response", "p2p_disconnect",
+                                    "p2p_handshake_offer", "p2p_handshake_response"
+                                )
+                            ) {
+                                handleP2PControlEvent(parsed)
+                                val committed = runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+                                if (!committed) logger.warn("MC_UT_INBOX_MARK_DELIVERED_NOT_CHANGED transferId=${transfer.transferId}")
+                                logger.info("MC_UT_P2P_CONTROL_ACCEPTED type=${parsed.messageType} transferId=${transfer.transferId} adapter=${transfer.adapterId}")
+                            } else if (parsed.messageType == "receipt") {
                                 val receipt = JSONObject(parsed.text)
                                 val originalMessageId = receipt.getString("messageId")
                                 val originalVersion = receipt.getLong("messageVersion")
@@ -913,161 +933,81 @@ class MainActivity : ComponentActivity() {
             if (!McP2PConnectionStatePolicy.shouldSendDirect(p2pUiStage, channelReady)) {
                 logger.warn("P2P_CHAT_MESSAGE_BLOCKED messageId=" + message.protocolMessageId +
                     " session=" + p2pUiSessionId + " stage=" + p2pUiStage + " dataChannelReady=" + channelReady)
-                done("P2P ещё устанавливает защищённый канал. Сообщение не отправлено; Gmail не использовался.")
+                done("P2P ещё устанавливает защищённый канал. Сообщение не отправлено.")
                 return
             }
-            logger.info("P2P_CHAT_MESSAGE_SEND_STARTED messageId=" + message.protocolMessageId +
-                " session=" + p2pUiSessionId + " peer=" + to)
-            lifecycleScope.launch {
-                try {
-                    if (submitMessageViaUt(to, message, p2pSessionActive)) {
-                        done(null)
-                        return@launch
-                    }
-                    val payload = JSONObject()
-                        .put("protocol", "MC-P2P-MESSAGE")
-                        .put("version", 1)
-                        .put("messageId", message.protocolMessageId)
-                        .put("text", message.text)
-                        .put("timestamp", message.timestamp)
-                        .put("messageSequence", message.sequence)
-                        .put("messageVersion", message.version)
-                    val delivered = p2pDiagnostics.sendDirectDataFrame(
-                        p2pUiSessionId, "message", message.protocolMessageId, payload.toString().toByteArray(Charsets.UTF_8)
-                    )
-                    if (!delivered) throw IllegalStateException("Нет подтверждения доставки от второго устройства")
-                    logger.info("P2P_CHAT_MESSAGE_ACK_RECEIVED messageId=" + message.protocolMessageId +
-                        " session=" + p2pUiSessionId + " peer=" + to)
-                    val legacyResult = repo.applyDeliveryState(
-                        chatEmail = to,
-                        protocolMessageId = message.protocolMessageId,
-                        messageVersion = message.version,
-                        nextState = DeliveryState.DELIVERED,
-                        transport = "p2p",
-                        eventTimeMs = System.currentTimeMillis(),
-                        source = "LEGACY_P2P_ACK"
-                    )
-                    if (legacyResult != DeliveryStateUpdateResult.APPLIED) {
-                        logger.warn("message_status_transition_rejected messageId=${message.protocolMessageId} source=LEGACY_P2P_ACK result=$legacyResult")
-                    }
-                    chats = repo.chats()
-                    logger.info("P2P_CHAT_MESSAGE_DELIVERED messageId=" + message.protocolMessageId + " peer=" + to)
-                    done(null)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    logger.error("P2P_CHAT_MESSAGE_SEND_FAILED messageId=" + message.protocolMessageId + " reason=" + e.javaClass.simpleName)
-                    done("Прямая P2P-доставка не подтверждена: " + (e.message ?: e.javaClass.simpleName))
-                }
-            }
-            return
         }
         lifecycleScope.launch {
             try {
-                if (submitMessageViaUt(to, message, false)) {
-                    done(null)
-                    return@launch
-                }
-                if (token == null) {
-                    done("Сначала подключите Gmail")
-                    return@launch
-                }
-                if (identity.isEncryptionEnabled()) {
-                    done("Gmail сейчас работает как обычный почтовый транспорт без E2E. Отключите E2E в этом профиле или используйте активное P2P-соединение.")
-                    return@launch
-                }
-                logger.add("Начата отправка события $messageType получателю: $to")
-                val account = accountEmail.ifBlank { repo.myEmail() }
-                val sent = gmailRequest { fresh ->
-                    withContext(Dispatchers.IO) {
-                        val pair = identity.keyPair()
-                        gmail.send(
-                            fresh, account, to, message.text,                            message.chatId, identity.publicKey(),
-                            messageId = message.protocolMessageId, sequence = message.sequence,
-                            messageVersion = message.version, messageType = messageType,
-                            messageTimestamp = message.timestamp,
-                            senderName = repo.ownProfileName(),
-                            senderAvatarUrl = repo.ownProfileAvatar(),
-                            threadId = repo.gmailThreadId(account, to),
-                            previousRfcMessageId = repo.gmailLastMessageId(account, to),
-                            showTechnicalInfo = repo.showTechnicalInfoEnabled()
-                        ) { bytes -> McCrypto.sign(pair, bytes) }
-                    }
-                }
-                // Persist the successful send before the independent label request. A label failure
-                // must never cause gmailRequest to resend the already delivered message.
-                repo.saveGmailThread(account, to, sent.threadId, sent.rfcMessageId)
-                repo.saveOutgoingRfcMessageReference(
-                    chatEmail = to,
-                    messageId = message.protocolMessageId,
-                    version = message.version,
-                    recipient = to,
-                    rfcMessageId = sent.rfcMessageId
-                )
-                if (to.trim().equals(account.trim(), true)) {
-                    repo.markSelfSentGmailId(sent.id)
-                    logger.info("SELF_CHAT_SEND gmailId=${sent.id}; protocolMessageId=${message.protocolMessageId}")
-                }
-                repo.markProcessed(sent.id)
-                if (messageType == "text") {
-                    val wasFastPolling = repo.startFastPolling()
-                    if (wasFastPolling) logger.info("FAST_POLL_RESET reason=OUTGOING_TEXT messageId=${message.protocolMessageId}")
-                    else logger.info("FAST_POLL_STARTED reason=OUTGOING_TEXT messageId=${message.protocolMessageId} durationSeconds=180")
-                    if (repo.recordFastPollInterval(5)) logger.info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=5 source=SEND")
-                    restartAutoSyncLoop()
-                    McSyncScheduler.scheduleNext(applicationContext, profileContext, replace = true)
-                }
-                runCatching {
-                    gmailRequest { fresh ->
-                        withContext(Dispatchers.IO) {
-                            val labelId = repo.mcLabelId().ifBlank { gmail.ensureMcLabel(fresh).also(repo::setMcLabelId) }
-                            gmail.labelSent(fresh, sent.id, labelId)
-                        }
-                    }
-                }.onSuccess(repo::setMcLabelId)
-                    .onFailure { logger.error("Сообщение отправлено, но не удалось добавить метку MC: ${it.javaClass.simpleName}") }
-                logger.add("Событие MC отправлено в Gmail: ${sent.id}; messageId=${message.id}; sequence=${message.sequence}; version=${message.version}")
+                submitMessageViaUt(to, message, p2pSessionActive)
                 done(null)
-            } catch (e: CancellationException) {
-                logger.info("Отправка события $messageType отменена штатно")
-                throw e
-            } catch (e: Exception) {
-                logger.error("Ошибка отправки: ${e.javaClass.simpleName}: ${e.message.orEmpty().take(200)}")
-                done(e.message ?: "Ошибка отправки")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                logger.error("MC_UT_MESSAGE_SEND_FAILED messageId=${message.protocolMessageId} type=${error.javaClass.simpleName}")
+                done(error.message ?: "Ошибка отправки через UT")
             }
         }
     }
 
     private suspend fun sendP2PEvent(to: String, payload: String, type: String) {
-        val account = accountEmail.ifBlank { repo.myEmail() }
-        require(account.isNotBlank()) { "Не определён аккаунт Gmail отправителя" }
-        val sent = gmailRequest { fresh ->
-            withContext(Dispatchers.IO) {
-                val pair = identity.keyPair()
-                gmail.send(
-                    fresh, account, to, payload, to.trim().lowercase(), identity.publicKey(),
-                    messageId = UUID.randomUUID().toString(),
-                    sequence = repo.nextSequence(to.trim().lowercase(), account),
-                    messageVersion = 2L,
-                    messageType = type,
-                    messageTimestamp = System.currentTimeMillis() / 1000L,
-                    senderName = repo.ownProfileName(),
-                    senderAvatarUrl = repo.ownProfileAvatar(),
-                    showTechnicalInfo = false
-                ) { bytes -> McCrypto.sign(pair, bytes) }
-            }
+        require(type in setOf(
+            "p2p_report_request", "p2p_report_response", "p2p_disconnect",
+            "p2p_handshake_offer", "p2p_handshake_response"
+        )) { "Unsupported P2P control event type" }
+        if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
+            throw IllegalStateException("UT выключен; P2P control message не отправлено")
         }
-        repo.saveGmailThread(account, to, sent.threadId, sent.rfcMessageId)
-        repo.markProcessed(sent.id)
-        runCatching {
-            gmailRequest { fresh ->
-                withContext(Dispatchers.IO) {
-                    val labelId = repo.mcLabelId().ifBlank { gmail.ensureMcLabel(fresh).also(repo::setMcLabelId) }
-                    gmail.labelSent(fresh, sent.id, labelId)
-                }
-            }.also(repo::setMcLabelId)
-        }.onFailure { logger.warn("P2P-событие отправлено, но не удалось установить метку MC: " + it.javaClass.simpleName) }
-        logger.info("P2P_EVENT_SENT type=" + type + " to=" + to + " gmailId=" + sent.id)
+        val account = (accountEmail.ifBlank { repo.myEmail() }).trim().lowercase(Locale.ROOT)
+        val peer = to.trim().lowercase(Locale.ROOT)
+        require(account.isNotBlank()) { "Не определён аккаунт MC отправителя" }
+        val recipientKey = identity.trustedPeerPublicKey(peer) ?: identity.peerKeyCandidate(peer)
+        val recipientNodeId = recipientKey?.let(McUtNodeIdentity::fromPublicKey)
+            ?: McUtNodeIdentity.forGmailAddress(peer)
+        val app = application as? McApplication
+            ?: throw IllegalStateException("UT Runtime недоступен")
+        val runtime = app.ensureUtRuntimeStarted(profileContext)
+            ?: throw IllegalStateException("Не удалось запустить UT Runtime")
+        ru.mailchat.ut.work.EncryptedUtEndpointDirectory(applicationContext, profileContext)
+            .put(recipientNodeId, AdapterEndpoint(GmailAdapter.ADAPTER_ID, recipientNodeId, peer))
+
+        val messageId = UUID.randomUUID().toString()
+        val message = McMessage(
+            id = messageId,
+            chatId = peer,
+            sender = account,
+            recipient = peer,
+            text = payload,
+            timestamp = System.currentTimeMillis() / 1000L,
+            incoming = false,
+            sequence = repo.nextSequence(peer, account),
+            version = 2L,
+            protocolMessageId = messageId
+        )
+        val encoded = McUtApplicationCodec.encode(
+            message = message,
+            sender = account,
+            recipient = peer,
+            senderPublicKey = identity.publicKey(),
+            senderId = "android-${Build.MODEL}",
+            senderName = repo.ownProfileName(),
+            senderAvatarUrl = repo.ownProfileAvatar(),
+            messageTypeOverride = type,
+            senderEncryptionPublicKey = identity.encryptionPublicKey(),
+            sign = { bytes -> McCrypto.sign(identity.keyPair(), bytes) }
+        )
+        val transferId = McUtApplicationCodec.transferIdFor(message, type)
+        runtime.submit(
+            OutboundTransfer(
+                transferId = transferId,
+                recipientNodeId = recipientNodeId,
+                payload = encoded,
+                priority = TransferPriority.HIGH,
+                policy = DeliveryPolicy.SINGLE,
+                preferredAdapterId = GmailAdapter.ADAPTER_ID
+            )
+        )
+        logger.info("P2P_CONTROL_UT_QUEUED type=$type to=$peer transferId=$transferId")
     }
 
     private fun ensureP2PPeerTrusted(peer: String): Boolean {
