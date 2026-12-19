@@ -355,7 +355,7 @@ class McSyncWorker(
             val notificationsToPost = pendingIds - alreadyImported.toSet()
             if (notificationsToPost.isNotEmpty()) {
                 logger.info("NOTIFICATION_POST_ATTEMPT pendingCount=${notificationsToPost.size}")
-                if (showIncomingNotification(notificationsToPost.size, logger)) {
+                if (showIncomingNotification(notificationsToPost.size, logger, profileContext)) {
                     // Reusing the stable summary ID makes a retry update the same card, not create a duplicate.
                     if (notificationsToPost.any(repo::isSelfSentGmailId)) {
                         logger.info("SELF_CHAT_NOTIFICATION_POSTED count=${notificationsToPost.size}")
