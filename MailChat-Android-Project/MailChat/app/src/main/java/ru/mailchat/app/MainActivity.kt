@@ -264,6 +264,8 @@ class MainActivity : ComponentActivity() {
             recreate()
             null
         } catch (e: Exception) {
+            if (current != null) runCatching { profileManager.activate(current.profileId) }
+            else runCatching { profileManager.deactivate() }
             appForeground = true
             repo.setAppForeground(true)
             restartAutoSyncLoop()
@@ -2981,16 +2983,31 @@ class MainActivity : ComponentActivity() {
                     TextButton(onClick = {
                         try {
                             if (profileDialog == "create") {
-                                profileManager.createProfile(profileNameInput)
-                                logger.info("PROFILE_CREATED name=${profileNameInput.trim()}")
+                                val created = profileManager.createProfile(profileNameInput)
+                                logger.info("PROFILE_CREATED profileId=${created.profileId.value} name=${profileNameInput.trim()}")
+                                profileCatalog = profileManager.profiles()
+                                profileDialog = "none"
+                                profileError = ""
+                                // On a clean install the first catalog profile must become this Activity's immutable context.
+                                if (profileContext == null) {
+                                    profileSwitching = true
+                                    val failure = switchProfile(created.profileId)
+                                    if (failure != null) {
+                                        profileError = failure
+                                        profileSwitching = false
+                                    }
+                                }
                             } else {
                                 val target = profileDialogTarget ?: throw IllegalStateException("Не выбран профиль")
                                 profileManager.rename(target, profileNameInput)
+                                if (profileContext?.profileId == target) {
+                                    profileContext = profileManager.profileById(target)
+                                }
                                 logger.info("PROFILE_RENAMED profileId=${target.value}")
+                                profileCatalog = profileManager.profiles()
+                                profileDialog = "none"
+                                profileError = ""
                             }
-                            profileCatalog = profileManager.profiles()
-                            profileDialog = "none"
-                            profileError = ""
                         } catch (e: Exception) {
                             profileError = e.message ?: "Не удалось сохранить профиль"
                         }
