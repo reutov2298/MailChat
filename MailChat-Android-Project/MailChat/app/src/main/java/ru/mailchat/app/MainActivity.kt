@@ -1993,8 +1993,7 @@ class MainActivity : ComponentActivity() {
 
                 logger.add("Gmail: получено новых сообщений для проверки: ${incoming.size}")
 
-                var accepted = 0
-                var acceptedReplies = 0
+                var utPayloadsQueued = 0
                 var skipped = 0
                 // Submit every Gmail fragment in this History batch before waiting
                 // for a transfer-level durable Inbox receipt.
@@ -2118,177 +2117,25 @@ class MainActivity : ComponentActivity() {
                         }
                         utPersistenceWaiters[senderNodeId to transferId.value] =
                             Triple(gmailAdapter, senderNodeId, transferId)
+                        utPayloadsQueued++
                         logger.info("UT_GMAIL_FRAME_ACCEPTED gmailId=${mail.id} transferId=${transferId.value} senderNodeId=$senderNodeId")
                         continue
                     }
 
-                    if (identity.isEncryptionEnabled() && parsed.messageType in setOf("text", "edit", "delete")) {
-                        repo.recordRejectedIncoming(
-                            parsed.sender,
-                            mail.id,
-                            "MC_E2E_REQUIRED",
-                            "Для этого профиля включено E2E; открытое входящее сообщение отклонено.",
-                            "Legacy direct Gmail import is disabled for user content while MC E2E is enabled."
-                        )
-                        repo.markProcessed(mail.id)
-                        repo.removePendingHistoryIds(listOf(mail.id))
-                        skipped++
-                        logger.error("MC_E2E_PLAINTEXT_INCOMING_REJECTED messageId=${parsed.messageId} gmailId=${mail.id}")
-                        continue
-                    }
-
-                    if (parsed.messageType == "ut_frame" || parsed.messageType == "ut_receipt") {
-                        // Gmail no longer carries UT frames or peer receipts. Consume legacy
-                        // service messages without importing, reassembling, or replying to them.
-                        repo.markProcessed(mail.id)
-                        repo.removePendingHistoryIds(listOf(mail.id))
-                        repo.removeDeferredUtTransportMessages(listOf(mail.id))
-                        val ownAccount = (accountEmail.ifBlank { repo.myEmail() }).trim()
-                        if (parsed.sender.trim().equals(ownAccount, true)) {
-                            repo.markSelfSentImported(mail.id)
-                        }
-                        logger.info("LEGACY_GMAIL_UT_SERVICE_MESSAGE_IGNORED type=${parsed.messageType} gmailId=${mail.id}")
-                        skipped++
-                        continue
-                    }
-
-                    if (parsed.messageType in setOf("p2p_report_request", "p2p_report_response", "p2p_disconnect", "p2p_handshake_offer", "p2p_handshake_response")) {
-                        try {
-                            when (parsed.messageType) {
-                                "p2p_report_request" -> handleP2PReportRequest(parsed)
-                                "p2p_report_response" -> handleP2PReportResponse(parsed)
-                                "p2p_disconnect" -> handleP2PDisconnect(parsed)
-                                "p2p_handshake_offer" -> handleP2PHandshakeOffer(parsed)
-                                "p2p_handshake_response" -> handleP2PHandshakeResponse(parsed)
-                            }
-                        } catch (e: Exception) {
-                            val failedSessionId = runCatching { JSONObject(parsed.text).optString("sessionId") }.getOrDefault("")
-                            if (parsed.messageType == "p2p_report_request") {
-                                McP2PSessionStore(this, profileContext).releaseRequest(failedSessionId)
-                                p2pDiagnostics.traceLifecycle(failedSessionId, "P2P_SESSION_FAILED", "responder", diagnostics.installationId, "request_failed", e.message)
-                            }
-                            if (parsed.messageType == "p2p_report_response") {
-                                McP2PSessionStore(this, profileContext).releaseResponse(failedSessionId)
-                                p2pDiagnostics.traceLifecycle(failedSessionId, "P2P_SESSION_FAILED", "initiator", diagnostics.installationId, "response_failed", e.message)
-                            }
-                            logger.error("P2P_EVENT_REJECTED type=" + parsed.messageType + " id=" + parsed.messageId + ": " + e.javaClass.simpleName + ": " + e.message.orEmpty().take(220))
-                            if (parsed.messageType == "p2p_report_response" ||
-                                parsed.messageType == "p2p_handshake_offer" ||
-                                parsed.messageType == "p2p_handshake_response") {
-                                if (parsed.messageType == "p2p_handshake_response") pendingP2PHandshakes.remove(failedSessionId)
-                                p2pDiagnostics.clearDirectDataChannel(failedSessionId)
-                                activeP2PTest = null
-                                p2pUiStage = "failed"
-                                p2pUiStatus = "P2P handshake отклонён: " + (e.message ?: "ошибка проверки")
-                                persistP2PUiState()
-                                p2pStatus = p2pUiStatus
-                            }
-                        }
-                        labelIncomingOrAcceptDeletion(mail.id)?.let(repo::setMcLabelId)
-                        repo.markProcessed(mail.id)
-                        repo.removePendingHistoryIds(listOf(mail.id))
-                        skipped++
-                        continue
-                    }
-
-                    val current = repo.chats().toMutableList()
-                    val ownEmail = (accountEmail.ifBlank { repo.myEmail() }).trim().lowercase()
-                    val isSelfSend = parsed.sender.trim().equals(ownEmail, true) &&
-                        parsed.recipient.trim().equals(ownEmail, true)
-                    val chatEmail = if (isSelfSend) ownEmail else parsed.sender
-                    if (isSelfSend) {
-                        logger.info("SELF_CHAT_HISTORY_DETECTED protocolMessageId=${parsed.messageId}")
-                        logger.info("SELF_CHAT_SIGNATURE_VERIFIED protocolMessageId=${parsed.messageId}")
-                    }
-                    val index = current.indexOfFirst { it.email.equals(chatEmail, true) }
-                    val incomingLocalId = if (isSelfSend) "self-copy:${mail.id}" else parsed.messageId
-                    val message = McMessage(
-                        id = incomingLocalId,
-                        chatId = chatEmail.lowercase(),
-                        sender = parsed.sender,
-                        recipient = parsed.recipient,
-                        text = if (parsed.messageType == "delete") "" else parsed.text,
-                        timestamp = parsed.timestamp,
-                        incoming = true,
-                        state = DeliveryState.DELIVERED,
-                        recoveredFromSpam = mail.spam,
-                        sequence = parsed.sequence,
-                        version = parsed.messageVersion,
-                        deleted = parsed.messageType == "delete",
-                        gmailId = mail.id,
-                        protocolMessageId = parsed.messageId,
-                        transport = "gmail",
-                        senderPublicKey = parsed.senderPublicKey
-                    )
-                    var addIncomingCopy = index < 0
-                    if (index >= 0) {
-                        val linked = current[index].messages.filter { it.protocolMessageId == parsed.messageId }
-                        val incomingCopy = linked.firstOrNull { it.incoming }
-                        if (isSelfSend && incomingCopy != null && parsed.messageVersion <= incomingCopy.version) {
-                            repo.saveGmailThread(accountEmail.ifBlank { repo.myEmail() }, chatEmail, mail.threadId, mail.headers["message-id"])
-                            labelIncomingOrAcceptDeletion(mail.id)?.let(repo::setMcLabelId)
-                            repo.markProcessed(mail.id)
-                            repo.markSelfSentImported(mail.id)
-                            repo.removePendingHistoryIds(listOf(mail.id))
-                            skipped++
-                            logger.info("SELF_CHAT_DUPLICATE_SKIPPED protocolMessageId=${parsed.messageId}")
-                            continue
-                        }
-                        if (!isSelfSend && linked.isNotEmpty() && parsed.messageVersion <= linked.maxOf { it.version }) {
-                            repo.saveGmailThread(accountEmail.ifBlank { repo.myEmail() }, chatEmail, mail.threadId, mail.headers["message-id"])
-                            labelIncomingOrAcceptDeletion(mail.id)?.let(repo::setMcLabelId)
-                            repo.markProcessed(mail.id)
-                            repo.removePendingHistoryIds(listOf(mail.id))
-                            skipped++
-                            continue
-                        }
-                        val updatedMessages = current[index].messages.map { existing ->
-                            if (existing.protocolMessageId == parsed.messageId && parsed.messageVersion > existing.version) {
-                                existing.copy(
-                                    text = message.text,
-                                    timestamp = if (parsed.messageType == "edit") System.currentTimeMillis() / 1000L else existing.timestamp,
-                                    version = parsed.messageVersion,
-                                    sequence = parsed.sequence,
-                                    deleted = message.deleted,
-                                    state = if (existing.incoming) DeliveryState.DELIVERED else existing.state
-                                )
-                            } else existing
-                        }.toMutableList()
-                        addIncomingCopy = if (isSelfSend) incomingCopy == null else linked.isEmpty()
-                        if (addIncomingCopy) {
-                            updatedMessages.add(message)
-                        }
-                        current[index] = current[index].copy(messages = repo.orderedMessages(updatedMessages))
-                    }
-
-                    val incomingName = parsed.senderName.trim().takeIf { it.isNotBlank() }
-                    val incomingAvatar = parsed.senderAvatarUrl.trim().takeIf { it.startsWith("https://") }
-                    if (index >= 0) {
-                        val existing = current[index]
-                        current[index] = existing.copy(
-                            title = if (!existing.nameManuallySet && incomingName != null) incomingName else existing.title,
-                            senderName = incomingName ?: existing.senderName,
-                            avatarUrl = incomingAvatar ?: existing.avatarUrl,
-                            messages = existing.messages
-                        )
-                    } else {
-                        current.add(McChat(chatEmail, title = incomingName ?: chatEmail,
-                            messages = listOf(message), senderName = incomingName,
-                            avatarUrl = incomingAvatar))
-                    }
-
-                    repo.save(current)
-                    repo.saveGmailThread(accountEmail.ifBlank { repo.myEmail() }, parsed.sender, mail.threadId, mail.headers["message-id"])
+                    // All current MC user and control messages arrive as UT payloads.
+                    // Old direct Gmail messages and old receipt/control envelopes are
+                    // consumed for mailbox progress but never imported outside UT.
                     labelIncomingOrAcceptDeletion(mail.id)?.let(repo::setMcLabelId)
                     repo.markProcessed(mail.id)
-                    if (isSelfSend) {
-                        repo.markSelfSentImported(mail.id)
-                        logger.info("SELF_CHAT_IMPORTED protocolMessageId=${parsed.messageId}; gmailId=${mail.id}")
-                    }
                     repo.removePendingHistoryIds(listOf(mail.id))
-                    accepted++
-                    if (!isSelfSend) acceptedReplies++
-                    logger.info(if (isSelfSend) "SELF_CHAT_IMPORTED: входящая копия сохранена; protocolMessageId=${parsed.messageId}" else "Новое сообщение MC сохранено в локальном чате")
+                    repo.removeDeferredUtTransportMessages(listOf(mail.id))
+                    val ownAccount = (accountEmail.ifBlank { repo.myEmail() }).trim()
+                    if (parsed.sender.trim().equals(ownAccount, true)) {
+                        repo.markSelfSentImported(mail.id)
+                    }
+                    logger.info("LEGACY_GMAIL_DIRECT_MESSAGE_IGNORED type=${parsed.messageType} gmailId=${mail.id}")
+                    skipped++
+                    continue
                 }
 
                 utPersistenceWaiters.forEach { (transferKey, waiter) ->
@@ -2313,12 +2160,9 @@ class MainActivity : ComponentActivity() {
                 if (nextHistoryId.isNotBlank()) repo.setHistoryId(nextHistoryId)
                 chats = repo.chats()
                 logger.info("Синхронизация завершена. History cursor сохранён; обработка повторных Gmail ID исключена")
-                if (acceptedReplies > 0 && repo.fastPollIntervalSeconds() != null) {
-                    logger.info("FAST_POLL_REPLY_RECEIVED source=FOREGROUND count=${acceptedReplies}")
-                }
-                if (accepted > 0) playIncomingSound()
-                logger.add("Проверка Gmail завершена. Получено: $accepted; пропущено: $skipped; всего проверено: ${incoming.size}")
-                result = "Проверка завершена. Новых сообщений: $accepted"
+                logger.info("GMAIL_UT_PAYLOADS_SUBMITTED count=$utPayloadsQueued")
+                logger.add("Проверка Gmail завершена. Передано в UT: $utPayloadsQueued; пропущено: $skipped; всего проверено: ${incoming.size}")
+                result = "Проверка завершена. Передано в UT: $utPayloadsQueued"
             } catch (e: CancellationException) {
                 result = "Проверка отменена"
                 logger.info("Проверка почты отменена")
