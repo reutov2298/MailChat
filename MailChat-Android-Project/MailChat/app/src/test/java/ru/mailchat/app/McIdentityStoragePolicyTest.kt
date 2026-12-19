@@ -54,6 +54,6 @@ class McIdentityStoragePolicyTest {
     fun legacyOwnerUsesExactHistoricalIdentityStorage() {
         val owner = context("Первый", legacy = true)
         assertEquals("mc_identity", McIdentityStoragePolicy.preferencesName(owner))
-        assertEquals(null, McIdentityStoragePolicy.masterKeyAliasOrNull(owner))
+        assertEquals(null, McIdentityStoragePolicy.masterKeyAlias(owner))
     }
 }
