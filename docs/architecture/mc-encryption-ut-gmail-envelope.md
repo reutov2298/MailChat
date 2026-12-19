@@ -61,9 +61,12 @@ The Gmail receive path must parse MIME recursively and extract the typed part. I
 
 The following Gmail adapter changes are implemented in code:
 
-- `ut_frame` and `ut_receipt` emails start with a Russian human-readable explanation.
+- UT application payload messages (`ut_payload`) are carried in the typed frame MIME part `application/vnd.mc.ut-frame`; legacy `ut_frame` messages use the same MIME type for compatibility.
+- `ut_receipt` emails use `application/vnd.mc.ut-receipt`.
+- UT service emails start with a Russian human-readable explanation.
 - The UT wire frame/receipt is carried in a dedicated typed MIME attachment (`application/vnd.mc.ut-frame` or `application/vnd.mc.ut-receipt`), not in the visible text body.
-- The receive path recursively locates the expected typed MIME part, supports inline Gmail `body.data` and `attachmentId`, fetches attachment bytes when needed, rejects missing/duplicate typed parts and reconstructs the signed UT wire text for the existing importer.
+- The receive path recursively locates the expected typed MIME part, supports inline Gmail `body.data` and `attachmentId`, fetches attachment bytes when needed, rejects duplicate parts and reconstructs the signed UT wire text for the existing importer.
+- For compatibility with already-sent legacy messages, a missing typed MIME part may be recovered from the signed `X-MC-Text-Base64` header; MC signature verification remains mandatory.
 - For an unencrypted user message, the first Gmail UT frame includes a readable presentation copy after the service explanation. This is presentation metadata only; it is not decoded as the UT payload.
 - For an encrypted user message, no plaintext presentation copy is attached to the UT frame.
 
