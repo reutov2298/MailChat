@@ -309,17 +309,20 @@
 
 **База интеграции:** `fix/upd-04-release-prefilter`, MC 1.1.78 build 111.  
 **Рабочая ветка:** `integration/mc-profiles-on-build111`, PR #45 Draft.  
-**Статус:** 9.1–9.7.3 реализованы и CI-проверены; 9.8.1 внесён и ожидает CI. В `main` не сливать.
+**Статус:** реализация 9.1–9.9.4 внесена; последний CI run `50506759284` — success. Физическая приёмка 9.10 ещё не выполнена.
 
 - [x] 9.1 Доменная модель ProfileId/ProfileRecord/ProfileContext и ProfileManager.
-- [x] 9.2 Каталог профилей и миграция schema v1 → v2 с безопасным назначением legacy owner.
-- [x] 9.3 Раздельные OAuth-хранилища, MasterKey aliases и Ed25519 identity/trust stores.
-- [x] 9.4 Profile-aware McRepository: legacy owner остаётся на прежнем `mc_local`; дополнительные профили получают `mc_local_profile_<UUID>`. Чаты, сообщения, настройки, Gmail cursors, dedup/retry/notification queues, read markers, fast-poll и sync locks разделены по хранилищу.
-- [x] 9.5 Подключить единый ProfileContext к MainActivity, McRepository, McAuth и McIdentity; сбрасывать Compose remember-state по ProfileId, подготовить безопасный внутренний switch/recreate и показывать имя активного профиля.
-- [x] 9.6 Разделить Gmail WorkManager jobs, scheduler и уведомления по ProfileId: ProfileId в input/output, отдельные unique work names, legacy jobs без ID привязаны к legacy owner, ProfileContext передаётся в Worker, notifications/channels/PendingIntent изолированы, удаление профиля отменяет только его sync work/notification. CI и физическая проверка этапа ожидаются.
-- [ ] 9.7 Разделить P2P/UT runtime, peer trust, Inbox/Outbox и transfer state. 9.7.1: profile-scoped P2P engine/monitor jobs и `mc_p2p_sessions_profile_<UUID>`; CI success на commit `1d8fe714714d68fe7bb8085e9a2bdc0b87bb785c`, физическая проверка ещё нужна. 9.7.2: profile-scoped durable UT Inbox/Outbox/Dedup и encrypted endpoint directory; CI run `50497393746` success. 9.7.3: ProfileId в UT dispatch/recovery jobs, profile-specific unique names/tags, runtime map по ProfileId, legacy jobs без ID направляются только legacy owner; CI run `50498109429` success.
-- [ ] 9.8 Проверить миграцию и совместимость старых данных/jobs. 9.8.1: добавлены регрессионные тесты legacy storage namespaces, owner migration и deterministic tie-break; ожидает CI.
-- [ ] 9.9 Реализовать управление профилями в UI.
-- [ ] 9.10 Провести полную приёмку на двух физических устройствах.
+- [x] 9.2 Каталог профилей, миграция schema v1 → v2, резервная копия и безопасное восстановление повреждённого каталога (CI run `50503796679`).
+- [x] 9.3 Изоляция OAuth-хранилищ, MasterKey aliases, Ed25519 identity и peer trust.
+- [x] 9.4 Profile-aware McRepository: legacy owner остаётся на прежнем `mc_local`; дополнительные профили получают `mc_local_profile_<UUID>`.
+- [x] 9.5 MainActivity использует единый захваченный ProfileContext; Compose remember-state пересоздаётся по ProfileId.
+- [x] 9.6 Gmail WorkManager jobs, scheduler и уведомления разделены по ProfileId; старые jobs без ID принадлежат только legacy owner.
+- [x] 9.7 P2P/UT runtime, session/replay state, endpoint directory, Inbox/Outbox/Dedup и dispatch/recovery jobs изолированы по профилю; 9.7.4 добавляет fail-closed replay ledger и тесты durable storage isolation (CI runs `50504245956`, `50504589748`).
+- [x] 9.8 Совместимость и восстановление: тест старой установки без каталога, восстановление legacy jobs, резервная копия каталога и fail-closed при повреждении обеих копий.
+- [x] 9.9.1 Экран списка профилей; CI run `50505701204`.
+- [x] 9.9.2 Создание дополнительного профиля без автоматического переключения; тесты active ProfileId/legacy owner.
+- [x] 9.9.3 Механизм ProfileManager.activate + Activity recreate и адресная активация из уведомлений; ручная кнопка в UI остаётся выключенной до физической проверки изоляции на двух телефонах.
+- [x] 9.9.4 Переименование и безопасное удаление неактивного дополнительного профиля; отмена его jobs/уведомлений, остановка runtime, очистка только его SharedPreferences, UT-файлов и Keystore aliases.
+- [ ] 9.10 Полная приёмка на двух физических устройствах: upgrade поверх build 111, разные Google accounts, Gmail/P2P/UT, изоляция фоновых задач и уведомлений, переключение и удаление дополнительного профиля.
 
-**Ограничение:** Gmail background Worker и уведомления уже получают ProfileContext на этапе 9.6. Updater/installation diagnostics остаются глобальными по проектному правилу. P2P runtime/session storage частично переведены на ProfileId в 9.7.1; UT endpoint directory, Inbox/Outbox/Dedup изолированы в 9.7.2; UT WorkManager dispatch/recovery изоляция реализована в 9.7.3 и CI-проверена. Пользовательский переключатель не включать до завершения 9.7 и UI этапа 9.9. Не повышать versionCode/versionName, не собирать APK и не публиковать Test Release без отдельного согласования.
+**Ограничения:** не включать ручное переключение до завершения 9.10. Updater, installation ID и загрузка диагностических логов остаются глобальными по проектному правилу. Не менять versionName/versionCode, не публиковать APK/Test Release и не сливать PR #45 в `main` без отдельного согласования.
