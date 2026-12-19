@@ -87,8 +87,17 @@ class SharedPreferencesProfileStore(context: Context) : ProfileStore {
         // the oldest profile adopts the historical stores in place, without copying secrets.
         val migratedProfiles = ProfileCatalogMigrationPolicy.ensureLegacyOwner(snapshot.profiles)
         val migrated = ProfileStoreSnapshot(migratedProfiles, snapshot.activeProfileId)
-        if ((sourceVersion == 1 || migrated != snapshot) && !write(migrated)) {
-            throw IllegalStateException("Не удалось безопасно обновить каталог профилей MC")
+        val normalized = serializeCatalog(migrated)
+        if (sourceVersion == 1 || migrated != snapshot || raw != normalized) {
+            if (!write(migrated)) {
+                throw IllegalStateException("Не удалось безопасно обновить каталог профилей MC")
+            }
+        } else if (backupPrefs.getString(KEY_CATALOG, null) != normalized) {
+            // A valid primary catalog is authoritative. Seed a missing backup or repair a
+            // stale/damaged backup before returning, so upgraded installations gain recovery.
+            check(backupPrefs.edit().putString(KEY_CATALOG, normalized).commit()) {
+                "Не удалось создать или обновить резервную копию каталога профилей MC"
+            }
         }
         return migrated
     }
