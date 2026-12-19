@@ -101,8 +101,11 @@ class McAuth private constructor(
         service.performTokenRequest(response.createTokenExchangeRequest()) { tokenResponse, tokenError ->
             if (tokenResponse != null) {
                 val state = AuthState(response, tokenResponse, tokenError)
-                prefs.edit().putString("auth_state", state.jsonSerializeString()).commit()
-                callback(tokenResponse.accessToken, null)
+                val saved = runCatching {
+                    prefs.edit().putString("auth_state", state.jsonSerializeString()).commit()
+                }.getOrDefault(false)
+                if (saved) callback(tokenResponse.accessToken, null)
+                else callback(null, "Не удалось надёжно сохранить авторизацию этого профиля")
             } else {
                 callback(null, tokenError?.errorDescription ?: "Не удалось получить токен")
             }
@@ -140,8 +143,9 @@ class McAuth private constructor(
             state.performActionWithFreshTokens(service) { access, _, ex ->
                 if (access != null) {
                     // Persist the updated refresh/access-token state before waking profile-local callers.
-                    prefs.edit().putString("auth_state", state.jsonSerializeString()).commit()
-                    finish(access, null)
+                    val saved = prefs.edit().putString("auth_state", state.jsonSerializeString()).commit()
+                    if (saved) finish(access, null)
+                    else finish(null, "Не удалось сохранить обновлённую авторизацию профиля")
                 } else {
                     finish(null, ex?.errorDescription ?: ex?.message ?: "Не удалось обновить авторизацию")
                 }
