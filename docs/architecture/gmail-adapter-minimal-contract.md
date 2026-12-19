@@ -113,8 +113,9 @@ optional visible technical block):
 - Ordinary Gmail text/edit/delete messages bypass the Gmail UT adapter and use the
   direct `GmailTransport.send` path. Each MC event is one Gmail API
   `messages.send` request.
-- An active direct P2P session continues to use the P2P UT adapter; Gmail framing
-  is not used for that route.
+- The production UT runtime registers the P2P adapter only. Gmail is no longer
+  registered as a UT adapter. An active direct P2P session continues to use the
+  P2P UT adapter; Gmail framing is not used for that route.
 - The Gmail UT adapter no longer sends peer receipt emails. Legacy incoming Gmail
   UT frame/receipt messages are consumed as obsolete service messages and are not
   imported or answered.
