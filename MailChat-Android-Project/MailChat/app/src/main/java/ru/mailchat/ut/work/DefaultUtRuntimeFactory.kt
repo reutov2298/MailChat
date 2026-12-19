@@ -44,7 +44,7 @@ class DefaultUtRuntimeFactory(
         require(adapterFactories.isNotEmpty()) { "UT runtime requires at least one real adapter factory" }
     }
 
-    override fun create(applicationContext: Context): UtRuntime {
+    override fun create(applicationContext: Context, profileContext: ProfileContext): UtRuntime {
         val appContext = applicationContext.applicationContext
         val root = UtProfileStoragePolicy.rootDirectory(appContext.filesDir, profileContext)
         val outbox = FileUtOutboxStore(File(root, "outbox"))
@@ -69,7 +69,7 @@ class DefaultUtRuntimeFactory(
             inbox = inbox,
             dedup = deduplication
         )
-        val scheduler: UtDispatchScheduler = WorkManagerUtDispatchScheduler(appContext)
+        val scheduler: UtDispatchScheduler = WorkManagerUtDispatchScheduler(appContext, profileContext)
         return UtRuntime(
             submissionClient = submissionClient,
             coordinator = coordinator,
