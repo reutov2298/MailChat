@@ -2120,7 +2120,7 @@ class MainActivity : ComponentActivity() {
                         repo.markProcessed(mail.id)
                         repo.removePendingHistoryIds(listOf(mail.id))
                         skipped++
-                        logger.error("MC_E2E_PLAINTEXT_INCOMING_REJECTED messageId=\${parsed.messageId} gmailId=\${mail.id}")
+                        logger.error("MC_E2E_PLAINTEXT_INCOMING_REJECTED messageId=${parsed.messageId} gmailId=${mail.id}")
                         continue
                     }
 
