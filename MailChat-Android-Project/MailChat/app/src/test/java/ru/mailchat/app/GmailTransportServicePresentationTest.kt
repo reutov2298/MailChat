@@ -28,4 +28,28 @@ class GmailTransportServicePresentationTest {
         val message = "Привет!\nКак дела?"
         assertEquals(message, GmailTransport.visibleBody("text", message))
     }
+
+    @Test
+    fun utFrameMimePayloadRoundTripsAsBinaryWithoutChangingSignedWireText() {
+        val originalWireText = java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(byteArrayOf(0, 1, 2, 3, 10, 13, -1))
+        val attachment = GmailTransport.encodeUtAttachmentPayload("ut_frame", originalWireText)
+        assertTrue(!attachment.contentEquals(originalWireText.toByteArray(Charsets.UTF_8)))
+        assertEquals(
+            originalWireText,
+            GmailTransport.decodeUtAttachmentPayload("ut_frame", attachment)
+        )
+    }
+
+    @Test
+    fun utReceiptMimePayloadRoundTripsUtf8Json() {
+        val original = """{"senderNodeId":"a","recipientNodeId":"b","frameId":"f","level":"PEER_UT_RECEIVED"}"""
+        val attachment = GmailTransport.encodeUtAttachmentPayload("ut_receipt", original)
+        assertEquals(original, GmailTransport.decodeUtAttachmentPayload("ut_receipt", attachment))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun unknownUtServiceMimeTypeIsRejected() {
+        GmailTransport.encodeUtAttachmentPayload("unknown", "payload")
+    }
 }
