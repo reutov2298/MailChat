@@ -4,7 +4,8 @@ import java.util.UUID
 
 class ProfileManager(
     private val store: ProfileStore,
-    private val clock: () -> Long = System::currentTimeMillis
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val beforeDelete: (ProfileContext) -> Unit = {}
 ) {
     @Synchronized
     fun profiles(): List<ProfileRecord> = store.read().profiles
@@ -89,6 +90,8 @@ class ProfileManager(
         require(!profile.usesLegacyIdentityStorage) {
             "Профиль-владелец прежней MC-идентичности нельзя удалить до отдельной миграции"
         }
+        // Cancel queued/running profile work before removing the catalog record.
+        beforeDelete(ProfileContext(profile))
         val next = snapshot.copy(profiles = snapshot.profiles.filterNot { it.id == profileId })
         check(store.write(next)) { "Не удалось удалить профиль MC из каталога" }
     }
