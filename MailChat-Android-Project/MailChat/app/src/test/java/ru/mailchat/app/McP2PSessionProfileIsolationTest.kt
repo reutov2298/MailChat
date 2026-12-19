@@ -89,4 +89,64 @@ class McP2PSessionProfileIsolationTest {
             McP2PSessionStoragePolicy.preferencesName(first)
         )
     }
+
+    @Test
+    fun damagedSessionClaimLedgerFailsClosedWithoutAffectingAnotherProfile() {
+        val context = context()
+        val damaged = profile()
+        val healthy = profile()
+        val prefsName = McP2PSessionStoragePolicy.preferencesName(damaged)
+        context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+            .edit().putString("session_states_v2", "broken-ledger").commit()
+
+        var rejected = false
+        try {
+            McP2PSessionStore(context, damaged).claimRequest(UUID.randomUUID().toString(), "worker")
+        } catch (_: IllegalStateException) {
+            rejected = true
+        }
+
+        assertTrue(rejected)
+        assertEquals(
+            "broken-ledger",
+            context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+                .getString("session_states_v2", null)
+        )
+        assertTrue(
+            McP2PSessionStore(context, healthy).claimRequest(UUID.randomUUID().toString(), "worker")
+        )
+    }
+
+    @Test
+    fun damagedHandshakeReplayLedgerFailsClosedOnlyForItsOwningProfile() {
+        val context = context()
+        val damaged = profile()
+        val healthy = profile()
+        val prefsName = McP2PSessionStoragePolicy.preferencesName(damaged)
+        context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+            .edit().putString("consumed_handshake_offers_v1", "broken-ledger").commit()
+        val sessionId = UUID.randomUUID().toString()
+        val nonce = Base64.encodeToString(ByteArray(32) { it.toByte() }, Base64.NO_WRAP)
+
+        var rejected = false
+        try {
+            McP2PSessionStore(context, damaged).claimHandshakeOffer(
+                sessionId, "peer@example.com", nonce
+            )
+        } catch (_: IllegalStateException) {
+            rejected = true
+        }
+
+        assertTrue(rejected)
+        assertEquals(
+            "broken-ledger",
+            context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+                .getString("consumed_handshake_offers_v1", null)
+        )
+        assertTrue(
+            McP2PSessionStore(context, healthy).claimHandshakeOffer(
+                sessionId, "peer@example.com", nonce
+            )
+        )
+    }
 }
