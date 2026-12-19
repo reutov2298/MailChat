@@ -106,7 +106,7 @@ jobs:
           gh release upload "$TAG" "$COMPAT" --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: Prepare update manifest
-        if: (github.ref == 'refs/heads/test/p2p-diagnostics-v2' || github.ref == 'refs/heads/feature/ut-inbound-pipeline-v1' || github.ref == 'refs/heads/fix/upd-04-release-prefilter' || github.ref == 'refs/heads/integration/mc-profiles-on-build111') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        if: false
         run: |
           set -euo pipefail
           APK="app/build/outputs/apk/debug/app-debug.apk"
