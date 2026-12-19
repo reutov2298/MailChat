@@ -4,10 +4,6 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
-/**
- * Stores only the profile catalog (IDs, display metadata and active selection).
- * Secrets and profile payloads must be stored by dedicated encrypted stores.
- */
 class SharedPreferencesProfileStore(context: Context) : ProfileStore {
     private val prefs = context.applicationContext.getSharedPreferences(
         PREFS_NAME,
@@ -20,7 +16,9 @@ class SharedPreferencesProfileStore(context: Context) : ProfileStore {
             ?: return ProfileStoreSnapshot(emptyList(), null)
         val root = JSONObject(raw)
         val version = root.optInt("schemaVersion", 0)
-        require(version == SCHEMA_VERSION) { "Unsupported MC profile catalog schema: $version" }
+        require(version == 1 || version == SCHEMA_VERSION) {
+            "Unsupported MC profile catalog schema: $version"
+        }
 
         val profilesJson = root.optJSONArray("profiles") ?: JSONArray()
         val profiles = buildList {
@@ -33,19 +31,40 @@ class SharedPreferencesProfileStore(context: Context) : ProfileStore {
                         displayName = item.getString("displayName"),
                         avatarUri = if (item.isNull("avatarUri")) null else item.getString("avatarUri").takeIf { it.isNotBlank() },
                         createdAt = item.getLong("createdAt"),
-                        updatedAt = item.getLong("updatedAt")
+                        updatedAt = item.getLong("updatedAt"),
+                        usesLegacyIdentityStorage = if (version >= 2) {
+                            item.optBoolean("usesLegacyIdentityStorage", false)
+                        } else {
+                            false
+                        }
                     )
                 )
             }
         }
         val active = if (root.isNull("activeProfileId")) null
             else root.getString("activeProfileId").takeIf { it.isNotBlank() }?.let(ProfileId::parse)
-        return ProfileStoreSnapshot(profiles, active)
+
+        // Schema v1 predates the explicit owner flag. Preserve the existing identity by
+        // assigning it to the oldest existing profile, then atomically persist schema v2.
+        val snapshot = if (version == 1 && profiles.isNotEmpty()) {
+            val ownerIndex = profiles.indices.minBy { profiles[it].createdAt }
+            ProfileStoreSnapshot(
+                profiles = profiles.mapIndexed { index, profile ->
+                    profile.copy(usesLegacyIdentityStorage = index == ownerIndex)
+                },
+                activeProfileId = active
+            )
+        } else {
+            ProfileStoreSnapshot(profiles, active)
+        }
+        if (version == 1 && !write(snapshot)) {
+            throw IllegalStateException("Не удалось безопасно обновить каталог профилей MC")
+        }
+        return snapshot
     }
 
     @Synchronized
     override fun write(snapshot: ProfileStoreSnapshot): Boolean {
-        // Construct and validate the complete replacement before touching persisted state.
         val profilesJson = JSONArray()
         snapshot.profiles.forEach { profile ->
             profilesJson.put(
@@ -56,6 +75,7 @@ class SharedPreferencesProfileStore(context: Context) : ProfileStore {
                     .put("avatarUri", profile.avatarUri ?: JSONObject.NULL)
                     .put("createdAt", profile.createdAt)
                     .put("updatedAt", profile.updatedAt)
+                    .put("usesLegacyIdentityStorage", profile.usesLegacyIdentityStorage)
             )
         }
         val root = JSONObject()
@@ -69,6 +89,6 @@ class SharedPreferencesProfileStore(context: Context) : ProfileStore {
     companion object {
         private const val PREFS_NAME = "mc_profile_catalog"
         private const val KEY_CATALOG = "catalog_v1"
-        private const val SCHEMA_VERSION = 1
+        private const val SCHEMA_VERSION = 2
     }
 }
