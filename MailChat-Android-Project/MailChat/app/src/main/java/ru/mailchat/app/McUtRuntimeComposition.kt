@@ -26,7 +26,7 @@ object McUtRuntimeComposition {
         } ?: return null
         val nodeId = McUtNodeIdentity.fromPublicKey(publicKey)
         if (McUtFeatureFlags.isRuntimeEnabled(app)) {
-            EncryptedUtEndpointDirectory(app).put(
+            EncryptedUtEndpointDirectory(app, profileContext).put(
                 nodeId,
                 AdapterEndpoint(GmailAdapter.ADAPTER_ID, nodeId, normalized)
             )
@@ -46,7 +46,7 @@ object McUtRuntimeComposition {
             ?: mcIdentityForProfile(app, profileContext).trustedPeerPublicKey(normalized)
             ?: return false
         val nodeId = McUtNodeIdentity.fromPublicKey(publicKey)
-        return EncryptedUtEndpointDirectory(app).remove(nodeId, GmailAdapter.ADAPTER_ID, nodeId)
+        return EncryptedUtEndpointDirectory(app, profileContext).remove(nodeId, GmailAdapter.ADAPTER_ID, nodeId)
     }
 
     fun install(context: Context) {
@@ -81,7 +81,8 @@ object McUtRuntimeComposition {
                 localNodeId = localNodeId,
                 authenticator = authenticator,
                 adapterFactories = factories,
-                endpointDirectoryFactory = { EncryptedUtEndpointDirectory(it) }
+                endpointDirectoryFactory = { EncryptedUtEndpointDirectory(it, profile) },
+                profileContext = profile
             )
         )
     }
