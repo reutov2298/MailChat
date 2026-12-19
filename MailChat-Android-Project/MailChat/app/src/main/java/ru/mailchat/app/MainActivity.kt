@@ -104,7 +104,6 @@ import ru.mailchat.ut.api.AdapterAcknowledgementLevel
 import ru.mailchat.ut.api.AdapterEndpoint
 import ru.mailchat.ut.adapters.UtFrameWireCodec
 import ru.mailchat.ut.adapters.gmail.GmailAdapter
-import ru.mailchat.ut.adapters.gmail.GmailTransportUtGateway
 import kotlinx.coroutines.flow.collect
 import ru.mailchat.ut.api.DeliveryPolicy
 import ru.mailchat.ut.api.OutboundTransfer
