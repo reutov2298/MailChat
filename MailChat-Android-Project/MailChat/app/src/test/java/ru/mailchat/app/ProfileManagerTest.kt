@@ -14,12 +14,14 @@ class ProfileManagerTest {
         }
     }
 
-    @Test fun firstProfileBecomesActiveAndGetsIndependentIds() {
+    @Test fun firstProfileBecomesActiveAndOwnsLegacyIdentity() {
         val manager = ProfileManager(MemoryProfileStore()) { 100L }
         val first = manager.createProfile("Первый")
         val second = manager.createProfile("Второй")
 
         assertEquals(first.profileId, manager.activeProfile()?.profileId)
+        assertTrue(first.usesLegacyIdentityStorage)
+        assertFalse(second.usesLegacyIdentityStorage)
         assertNotEquals(first.profileId, second.profileId)
         assertNotEquals(first.utNamespace, second.utNamespace)
         assertEquals(2, manager.profiles().size)
@@ -33,6 +35,7 @@ class ProfileManagerTest {
         assertEquals(second.profileId, manager.activate(second.profileId).profileId)
         assertEquals(second.profileId, manager.activeProfile()?.profileId)
         assertEquals(first.profileId, manager.profiles().first().id)
+        assertTrue(manager.profiles().first().usesLegacyIdentityStorage)
     }
 
     @Test fun renamePreservesStableIdsAndCreationTime() {
@@ -44,22 +47,31 @@ class ProfileManagerTest {
         assertEquals(created.profileId, renamed.id)
         assertEquals(created.utNamespace, renamed.utNamespace)
         assertEquals(100L, renamed.createdAt)
+        assertTrue(renamed.usesLegacyIdentityStorage)
     }
 
     @Test fun activeProfileCannotBeDeletedUntilDeactivated() {
         val manager = ProfileManager(MemoryProfileStore()) { 100L }
-        val profile = manager.createProfile("Профиль")
+        val legacyOwner = manager.createProfile("Старый профиль")
+        val other = manager.createProfile("Другой профиль")
 
         try {
-            manager.delete(profile.profileId)
+            manager.delete(legacyOwner.profileId)
             fail("Expected active profile deletion to be rejected")
         } catch (_: IllegalArgumentException) {
-            // Expected: active profile lifecycle is not yet wired to background workers.
+            // Expected.
         }
 
         manager.deactivate()
-        manager.delete(profile.profileId)
-        assertTrue(manager.profiles().isEmpty())
+        try {
+            manager.delete(legacyOwner.profileId)
+            fail("Expected legacy identity owner deletion to be rejected")
+        } catch (_: IllegalArgumentException) {
+            // The legacy keypair must remain reachable until an explicit migration.
+        }
+
+        manager.delete(other.profileId)
+        assertEquals(listOf(legacyOwner.profileId), manager.profiles().map { it.id })
         assertNull(manager.activeProfile())
     }
 
@@ -78,6 +90,17 @@ class ProfileManagerTest {
         try {
             ProfileStoreSnapshot(emptyList(), id)
             fail("Expected invalid snapshot to be rejected")
+        } catch (_: IllegalArgumentException) {
+            // Expected.
+        }
+    }
+
+    @Test fun duplicateLegacyIdentityOwnersAreRejected() {
+        val first = ProfileRecord(ProfileId.create(), "ut-a", "A", createdAt = 1L, updatedAt = 1L, usesLegacyIdentityStorage = true)
+        val second = ProfileRecord(ProfileId.create(), "ut-b", "B", createdAt = 1L, updatedAt = 1L, usesLegacyIdentityStorage = true)
+        try {
+            ProfileStoreSnapshot(listOf(first, second), null)
+            fail("Expected duplicate legacy identity owners to be rejected")
         } catch (_: IllegalArgumentException) {
             // Expected.
         }
