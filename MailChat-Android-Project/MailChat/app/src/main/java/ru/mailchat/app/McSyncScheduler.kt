@@ -35,15 +35,34 @@ object McSyncScheduler {
             cancelLegacyWork(context)
             return
         }
-        cancelProfile(context, profileContext)
+        cancelProfileWork(context, profileContext, removeNotifications = false)
     }
 
+    /** Profile deletion also removes already-posted notifications and its private channel. */
     fun cancelProfile(context: Context, profileContext: ProfileContext) {
-        val workManager = WorkManager.getInstance(context.applicationContext)
+        cancelProfileWork(context, profileContext, removeNotifications = true)
+    }
+
+    private fun cancelProfileWork(
+        context: Context,
+        profileContext: ProfileContext,
+        removeNotifications: Boolean
+    ) {
+        val app = context.applicationContext
+        val workManager = WorkManager.getInstance(app)
         workManager.cancelUniqueWork(McProfileWorkPolicy.syncWorkName(profileContext.profileId.value))
         workManager.cancelAllWorkByTag(McProfileWorkPolicy.syncWorkTag(profileContext.profileId.value))
-        if (profileContext.usesLegacyIdentityStorage) cancelLegacyWork(context)
-        McLogger(context).info("WORK_PROFILE_CANCELLED profileId=${profileContext.profileId.value}")
+        if (profileContext.usesLegacyIdentityStorage) cancelLegacyWork(app)
+        if (removeNotifications) {
+            val notifications = app.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+            notifications.cancel(McProfileWorkPolicy.incomingNotificationId(profileContext.profileId.value))
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                notifications.deleteNotificationChannel(
+                    McProfileWorkPolicy.incomingNotificationChannelId(profileContext.profileId.value)
+                )
+            }
+        }
+        McLogger(app).info("WORK_PROFILE_CANCELLED profileId=${profileContext.profileId.value} notificationsRemoved=$removeNotifications")
     }
 
     private fun cancelLegacyWork(context: Context) {
