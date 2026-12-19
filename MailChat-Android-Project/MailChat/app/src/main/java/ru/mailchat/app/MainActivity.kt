@@ -104,7 +104,6 @@ import ru.mailchat.ut.api.AdapterAcknowledgementLevel
 import ru.mailchat.ut.api.AdapterEndpoint
 import ru.mailchat.ut.api.TransferId
 import ru.mailchat.ut.api.UtFrame
-import ru.mailchat.ut.api.AdapterEndpoint
 import ru.mailchat.ut.adapters.UtFrameWireCodec
 import ru.mailchat.ut.adapters.gmail.GmailAdapter
 import kotlinx.coroutines.flow.collect
@@ -2071,12 +2070,12 @@ class MainActivity : ComponentActivity() {
                         }
                         val peerKey = identity.trustedPeerPublicKey(parsed.sender)
                             ?: identity.peerKeyCandidate(parsed.sender)
-                            ?: parsed.publicKey.also { candidate ->
+                            ?: parsed.senderPublicKey.also { candidate ->
                                 require(identity.rememberPeerKeyCandidate(parsed.sender, candidate)) {
                                     "Unable to retain verified Gmail peer key candidate"
                                 }
                             }
-                        require(peerKey == parsed.publicKey) { "Gmail UT sender key differs from MC identity" }
+                        require(peerKey == parsed.senderPublicKey) { "Gmail UT sender key differs from MC identity" }
                         val senderNodeId = McUtNodeIdentity.fromPublicKey(peerKey)
                         val localNodeId = McUtNodeIdentity.local(this@MainActivity, profileContext)
                         val transferId = TransferId(parsed.messageId)
