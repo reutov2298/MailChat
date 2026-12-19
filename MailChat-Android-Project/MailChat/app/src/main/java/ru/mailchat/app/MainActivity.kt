@@ -551,14 +551,13 @@ class MainActivity : ComponentActivity() {
         to: String,
         message: McMessage,
         p2pSessionActive: Boolean
-    ): Boolean
+    ): Boolean {
         // Ordinary mail is deliberately kept outside UT: one MC message becomes one Gmail email.
         // UT remains available for an already active direct P2P session.
         if (!p2pSessionActive) {
             logger.info("MC_GMAIL_DIRECT_PATH messageId=${message.protocolMessageId}")
             return false
         }
- {
         val encryptionEnabled = identity.isEncryptionEnabled()
         if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
             if (encryptionEnabled) throw SecurityException("E2E включено, но транспорт UT выключен. Открытая отправка запрещена.")
