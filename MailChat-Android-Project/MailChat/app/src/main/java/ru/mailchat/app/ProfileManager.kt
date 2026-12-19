@@ -4,8 +4,8 @@ import java.util.UUID
 
 class ProfileManager(
     private val store: ProfileStore,
-    private val clock: () -> Long = System::currentTimeMillis,
-    private val beforeDelete: (ProfileContext) -> Unit = {}
+    private val beforeDelete: (ProfileContext) -> Unit = {},
+    private val clock: () -> Long = System::currentTimeMillis
 ) {
     @Synchronized
     fun profiles(): List<ProfileRecord> = store.read().profiles
