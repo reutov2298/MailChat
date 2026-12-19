@@ -188,6 +188,8 @@ private fun HeaderAvatar(
 }
 
 class MainActivity : ComponentActivity() {
+    private lateinit var profileManager: ProfileManager
+    private lateinit var profileContext: ProfileContext
     private lateinit var auth: McAuth
     private lateinit var repo: McRepository
     private lateinit var logger: McLogger
@@ -251,7 +253,17 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = false
         }
         Security.setProperty("crypto.policy", "unlimited")
-        auth = McAuth(this); repo = McRepository(this); logger = McLogger(this); identity = McIdentity(this); diagnostics = McDiagnostics(this); networkDiagnostics = McNetworkDiagnostics(this); p2pDiagnostics = McP2PRuntime.diagnostics { logger.info(it) }; updateManager = McUpdateManager(this)
+        profileManager = ProfileManager(SharedPreferencesProfileStore(applicationContext))
+        profileContext = profileManager.ensureActiveProfile()
+        logger = McLogger(this)
+        logger.info("MC_PROFILE_SESSION_START profileId=${profileContext.profileId.value} legacyOwner=${profileContext.usesLegacyIdentityStorage}")
+        auth = McAuth(this, profileContext)
+        repo = McRepository(this, profileContext)
+        identity = McIdentity(this, profileContext)
+        diagnostics = McDiagnostics(this)
+        networkDiagnostics = McNetworkDiagnostics(this)
+        p2pDiagnostics = McP2PRuntime.diagnostics { logger.info(it) }
+        updateManager = McUpdateManager(this)
         updateManager.recordInstallOutcomeOnAppStart()
         if (intent.action == McUpdateManager.ACTION_OPEN_UPDATE) {
             logger.info("MC_UPDATE_NOTIFICATION_OPENED pendingBuild=" + (updateManager.pendingUpdate()?.latestVersionCode ?: 0))
@@ -278,7 +290,10 @@ class MainActivity : ComponentActivity() {
         logger.add("Приложение запущено. Восстановлено чатов: ${chats.size}")
         McDiagnosticsScheduler.scheduleImmediate(this, 60)
         if (!handleAuthIntent(intent) && auth.isConnected()) refreshToken()
-        setContent { McApp() }
+        setContent {
+            // All remember/saveable UI state is owned by the captured profile session.
+            key(profileContext.profileId.value) { McApp() }
+        }
         startUtIntegration()
         if (updateManager.automaticEnabled()) checkForMcUpdate(source = "startup")
         restartAutoSyncLoop()
@@ -2422,7 +2437,12 @@ class MainActivity : ComponentActivity() {
                             )
                             val subtitle = if (selectedChat != null) {
                                 selectedChat.email.takeIf { !selectedChat.title.equals(selectedChat.email, true) }.orEmpty()
-                            } else if (token != null) accountEmail.ifBlank { repo.myEmail() } else "Мессенджер на Gmail"
+                            } else {
+                                listOf(
+                                    profileContext.profile.displayName,
+                                    (accountEmail.ifBlank { repo.myEmail() }).takeIf { token != null || it.isNotBlank() }
+                                ).filterNotNull().filter { it.isNotBlank() }.distinct().joinToString(" · ")
+                            }
                             if (subtitle.isNotBlank()) Text(
                                 subtitle,
                                 fontSize = 12.sp,
@@ -4165,5 +4185,30 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onDestroy() { autoSyncJob?.cancel(); if (::networkDiagnostics.isInitialized) networkDiagnostics.close(); super.onDestroy(); if (::auth.isInitialized) auth.close() }
+    /**
+     * Profile changes are committed by ProfileManager before recreating the activity.
+     * Recreation discards every Compose remember state and rebuilds all profile-bound
+     * dependencies from the newly persisted active ProfileContext.
+     */
+    private fun activateProfileAndRecreate(profileId: ProfileId) {
+        if (!::profileManager.isInitialized || !::profileContext.isInitialized) return
+        if (profileContext.profileId == profileId) return
+        profileManager.activate(profileId)
+        autoSyncJob?.cancel()
+        utInboxJob?.cancel()
+        utEventsJob?.cancel()
+        utDiagnosticsJob?.cancel()
+        logger.info("MC_PROFILE_SWITCH_REQUEST from=${profileContext.profileId.value} to=${profileId.value}")
+        recreate()
+    }
+
+    override fun onDestroy() {
+        autoSyncJob?.cancel()
+        utInboxJob?.cancel()
+        utEventsJob?.cancel()
+        utDiagnosticsJob?.cancel()
+        if (::networkDiagnostics.isInitialized) networkDiagnostics.close()
+        if (::auth.isInitialized) auth.close()
+        super.onDestroy()
+    }
 }
