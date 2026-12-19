@@ -2301,6 +2301,8 @@ class MainActivity : ComponentActivity() {
             mutableStateOf(repo.lastChat().takeIf { saved -> saved.isNotBlank() && chats.any { it.email.equals(saved, true) } })
         }
         var settings by remember { mutableStateOf(false) }
+        var profileManagement by remember { mutableStateOf(false) }
+        var profileRecords by remember { mutableStateOf(profileManager.profiles()) }
         var networkSettings by remember { mutableStateOf(false) }
         val networkSnapshot by networkDiagnostics.state.collectAsState()
         var chatAppearanceSettings by remember { mutableStateOf(false) }
@@ -2382,9 +2384,10 @@ class MainActivity : ComponentActivity() {
             getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
         }
         val refresh = authChanged
-        BackHandler(enabled = settings || logs || chatAppearanceSettings || networkSettings || selected != null) {
+        BackHandler(enabled = settings || profileManagement || logs || chatAppearanceSettings || networkSettings || selected != null) {
             when {
                 networkSettings -> { networkSettings = false; settings = true }
+                profileManagement -> { profileManagement = false; settings = true }
                 chatAppearanceSettings -> chatAppearanceSettings = false
                 logs -> logs = false
                 settings -> { applySyncSettings(); settings = false }
@@ -2395,7 +2398,7 @@ class MainActivity : ComponentActivity() {
             Scaffold(
                 modifier = Modifier,
                 floatingActionButton = {
-                    if (!settings && !logs && !chatAppearanceSettings && !networkSettings && selected == null) {
+                    if (!settings && !profileManagement && !logs && !chatAppearanceSettings && !networkSettings && selected == null) {
                         FloatingActionButton(onClick = { showNew = true }, shape = CircleShape) {
                             Icon(Icons.Default.Add, contentDescription = "Новый чат")
                         }
@@ -2428,7 +2431,7 @@ class MainActivity : ComponentActivity() {
                 Column {
                 TopAppBar(title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (!logs && !settings && !chatAppearanceSettings && !networkSettings) {
+                        if (!logs && !settings && !profileManagement && !chatAppearanceSettings && !networkSettings) {
                             if (selectedChat != null) {
                                 HeaderAvatar(
                                     selectedChat.avatarUrl,
@@ -2449,6 +2452,7 @@ class MainActivity : ComponentActivity() {
                                 when {
                                     logs -> "Логирование"
                                     networkSettings -> "Сетевые параметры"
+                                    profileManagement -> "Профили"
                                     chatAppearanceSettings -> "Настройка чата"
                                     settings -> "Настройки"
                                     authResolving -> "Подключение..."
@@ -2479,9 +2483,10 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }, navigationIcon = {
-                    if (selected != null || settings || logs || chatAppearanceSettings || networkSettings) IconButton(onClick = {
+                    if (selected != null || settings || profileManagement || logs || chatAppearanceSettings || networkSettings) IconButton(onClick = {
                         when {
                             networkSettings -> { networkSettings = false; settings = true }
+                            profileManagement -> { profileManagement = false; settings = true }
                             chatAppearanceSettings -> chatAppearanceSettings = false
                                         logs -> logs = false
                             settings -> { applySyncSettings(); settings = false }
@@ -2489,7 +2494,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }) { Icon(Icons.Default.ArrowBack, "Назад") }
                 }, actions = {
-                    if (!settings && !logs && !chatAppearanceSettings && !networkSettings && selected == null) {
+                    if (!settings && !profileManagement && !logs && !chatAppearanceSettings && !networkSettings && selected == null) {
                         IconButton(onClick = { settings = true }) { Icon(Icons.Default.Settings, "Настройки") }
                     } else if (!settings && !logs && !networkSettings && selectedChat != null) {
                         IconButton(onClick = {
@@ -2498,7 +2503,7 @@ class MainActivity : ComponentActivity() {
                         }) { Icon(Icons.Default.Edit, "Профиль собеседника") }
                     }
                 }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Navy))
-                if (!logs && !settings && !chatAppearanceSettings && !networkSettings &&
+                if (!logs && !settings && !profileManagement && !chatAppearanceSettings && !networkSettings &&
                     selectedChat != null && p2pUiSessionId.isNotBlank() &&
                     p2pUiPeer.equals(selectedChat.email, true)
                 ) {
@@ -2645,7 +2650,82 @@ class MainActivity : ComponentActivity() {
                         }, valueRange = 0f..100f, steps = 99)
                         Text("Изменения применяются сразу и сохраняются автоматически.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    profileManagement -> Column(
+                        Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            "Профили этого приложения",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp
+                        )
+                        Text(
+                            "Каждый профиль хранит свои аккаунт Google, переписки, ключи и сетевые состояния отдельно.",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        profileRecords.forEach { profile ->
+                            val isActive = profile.id == profileContext.profileId
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant
+                            ) {
+                                Column(
+                                    Modifier.fillMaxWidth().padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            profile.displayName,
+                                            modifier = Modifier.weight(1f),
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 16.sp
+                                        )
+                                        if (isActive) Text(
+                                            "Активен",
+                                            color = Color(0xFF35C98A),
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                    if (profile.usesLegacyIdentityStorage) {
+                                        Text(
+                                            "Основной профиль прежней установки",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (isActive) {
+                                        Text(
+                                            accountEmail.ifBlank { repo.myEmail() }.ifBlank { "Google не подключён" },
+                                            fontSize = 13.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Text(
+                            "На этом этапе доступен только просмотр. Создание, переключение и удаление будут добавлены после проверки изоляции на устройствах.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     settings -> Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                profileRecords = profileManager.profiles()
+                                profileManagement = true
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Управление профилями")
+                                Spacer(Modifier.weight(1f))
+                                Icon(Icons.Default.ArrowBack, contentDescription = null, modifier = Modifier.graphicsLayer(rotationZ = 180f))
+                            }
+                        }
                         MainSettingsLayoutPolicy.primarySectionOrder.forEach { section ->
                             when (section) {
                                 MainSettingsSection.GOOGLE_ACCOUNT -> {
