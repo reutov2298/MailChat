@@ -4,6 +4,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import ru.mailchat.app.GmailTransport
 import ru.mailchat.ut.api.AdapterAvailability
@@ -65,6 +67,41 @@ class GmailAdapter(
     init {
         require(localNodeId.isNotBlank() && localNodeId.length <= 256)
     }
+
+    private suspend fun <T> withGmailToken(block: (String) -> T): T {
+        val token = tokenProvider.accessToken()
+        return try {
+            withContext(Dispatchers.IO) { block(token) }
+        } catch (error: GmailTransport.GmailApiException) {
+            if (error.statusCode != 401) throw error
+            val refreshed = tokenProvider.accessToken(forceRefresh = true)
+            withContext(Dispatchers.IO) { block(refreshed) }
+        }
+    }
+
+    suspend fun profile(): GmailTransport.Profile = withGmailToken(gateway::profile)
+    suspend fun ownProfile(): GmailTransport.OwnProfile = withGmailToken(gateway::ownProfile)
+    suspend fun ensureMcLabel(): String = withGmailToken(gateway::ensureMcLabel)
+    suspend fun history(startHistoryId: String): GmailTransport.HistoryChanges =
+        withGmailToken { gateway.history(it, startHistoryId) }
+    suspend fun getMessages(ids: List<String>): List<GmailTransport.RemoteMessage> =
+        withGmailToken { gateway.getMessages(it, ids) }
+    suspend fun list(
+        query: String,
+        max: Int = 50,
+        excludeIds: Set<String> = emptySet()
+    ): List<GmailTransport.RemoteMessage> =
+        withGmailToken { gateway.list(it, query, max, excludeIds) }
+    suspend fun labelIncoming(messageId: String, labelId: String): String =
+        withGmailToken { gateway.labelIncoming(it, messageId, labelId) }
+
+    fun configureDiagnostics(
+        onRequestStarted: () -> Unit,
+        onServerRequest: (String) -> Unit,
+        onDiagnostic: (String) -> Unit
+    ) = gateway.configureDiagnostics(onRequestStarted, onServerRequest, onDiagnostic)
+
+    fun quotaCooldownRemainingMs(): Long = gateway.quotaCooldownRemainingMs()
 
     override suspend fun initialize(context: AdapterContext) = Unit
     override suspend fun startReceiving() = Unit
