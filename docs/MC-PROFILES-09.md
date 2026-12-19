@@ -67,14 +67,18 @@
 - [x] В главном списке отображается имя активного профиля.
 - [ ] Проверить полный CI на итоговом commit этапа 9.5.
 
-**Ограничение 9.5:** пользовательский экран управления/переключения профилей пока не добавлен — это этап 9.9. WorkManager и глобальный P2P/UT runtime ещё не profile-aware (9.6–9.7); до их реализации переключение профилей не должно быть доступно пользователю.
+**Ограничение 9.5:** пользовательский экран управления/переключения профилей пока не добавлен — это этап 9.9. До завершения 9.6–9.7 пользовательское переключение не включать.
 
 #### 9.6 — фоновые операции и уведомления
-- [ ] Добавить ProfileId в WorkManager input/output и уникальные work names.
-- [ ] Старые jobs без ProfileId однозначно привязать к legacy owner.
-- [ ] Передавать ProfileContext в Worker и scheduler.
-- [ ] Изолировать sync locks, notifications, notification IDs/channels и retry chains по профилю.
-- [ ] При удалении профиля отменять только его jobs и уведомления.
+- [x] Добавить ProfileId в WorkManager input/output и уникальные work names для фоновой Gmail-проверки.
+- [x] Старые jobs без ProfileId однозначно привязать к legacy owner; неизвестный/повреждённый ProfileId не переключать на активный профиль.
+- [x] Передавать неизменяемый ProfileContext в Worker и scheduler; Worker создаёт McAuth, McRepository и McIdentity только для указанного профиля.
+- [x] Изолировать sync locks (через profile-scoped mc_local), notification tags/IDs/channels и retry chains по профилю.
+- [x] При удалении профиля до удаления записи каталога отменять только его sync job и уведомление.
+- [x] Уведомление содержит ProfileId в PendingIntent; открытие уведомления восстанавливает/активирует именно его профиль.
+- [ ] Проверить полный CI на итоговом commit этапа 9.6 и проверить поведение на двух физических профилях.
+
+**Границы:** updater, installation ID и загрузка диагностических логов остаются глобальными согласно архитектурному правилу №8. UT WorkManager dispatch/recovery и P2P session/runtime state ещё не изолированы — это этап 9.7. Старые Gmail sync jobs без ProfileId обслуживаются только legacy owner.
 
 #### 9.7 — P2P и UT runtime
 - [ ] Изолировать P2P sessions, peer identity/trust, discovery, handshake и runtime state по профилю.
