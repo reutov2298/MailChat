@@ -15,18 +15,13 @@ class McAuth private constructor(
     private val masterKeyAlias: String?,
     private val profileMarker: String
 ) {
-    constructor(context: Context) : this(
-        context.applicationContext,
-        McAuthStoragePolicy.preferencesName(null),
-        null,
-        LEGACY_PROFILE_MARKER
-    )
+    constructor(context: Context) : this(context, null)
 
-    constructor(context: Context, profileContext: ProfileContext) : this(
+    constructor(context: Context, profileContext: ProfileContext?) : this(
         context.applicationContext,
         McAuthStoragePolicy.preferencesName(profileContext),
         McAuthStoragePolicy.masterKeyAlias(profileContext),
-        profileContext.profileId.value
+        profileContext?.profileId?.value ?: LEGACY_PROFILE_MARKER
     )
 
     companion object {
