@@ -390,7 +390,16 @@ class McSyncWorker(
             lockHeartbeatJob?.cancel()
             if (lockAcquired) repo.releaseSyncLock(lockOwner)
             auth.close()
-            McSyncScheduler.scheduleNext(applicationContext, profileContext = profileContext)
+            // A pre-migration worker may have started before MainActivity created the
+            // default profile. Resolve the owner again before chaining its next run so
+            // it cannot leave a new legacy-only queue behind after migration.
+            val schedulingProfileContext = profileContext ?: runCatching {
+                ProfileManager(SharedPreferencesProfileStore(applicationContext))
+                    .profiles()
+                    .singleOrNull { it.usesLegacyIdentityStorage }
+                    ?.let(::ProfileContext)
+            }.getOrNull()
+            McSyncScheduler.scheduleNext(applicationContext, profileContext = schedulingProfileContext)
         }
     }
 
