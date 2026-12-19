@@ -95,7 +95,17 @@
 - [ ] Проверить unit tests и полный CI на итоговом commit 9.7.1 (последнее исправление вызова `McIdentity` через `mcIdentityForProfile` внесено; проверка ожидается).
 - [ ] Проверить P2P между двумя физическими устройствами для legacy и дополнительного профиля.
 
-**Важно:** UT endpoint directory, durable Inbox/Outbox/Dedup и UT WorkManager пока не изолированы; это следующие подэтапы 9.7. Не включать пользовательское переключение профилей до завершения всего этапа 9.7 и этапа 9.9.
+**Подэтап 9.7.2 — durable UT storage и endpoint directory (реализация внесена; ожидает CI):**
+- [x] Добавить единый `UtProfileStoragePolicy` для namespace durable UT данных.
+- [x] Legacy owner и вызовы без ProfileContext сохраняют прежний каталог `filesDir/ut` и прежний encrypted preferences file `ut_endpoint_directory`.
+- [x] Дополнительные профили получают отдельный каталог `filesDir/ut_profile_<UUID>`; внутри него раздельно размещаются FileUtOutboxStore, FileUtInboxStore и FileDeduplicationStore.
+- [x] Endpoint directory использует отдельный EncryptedSharedPreferences file и отдельный MasterKey alias для каждого дополнительного профиля.
+- [x] McUtRuntimeComposition передаёт один захваченный ProfileContext в endpoint registration/removal и DefaultUtRuntimeFactory.
+- [x] Добавлены unit tests для legacy compatibility, независимости namespace и alias.
+- [ ] Проверить unit tests, signed APK build и identity/signature verification на актуальном CI commit.
+- [ ] Отдельно проверить отсутствие перекрёстного чтения/записи между двумя профилями.
+
+**Следующий подэтап 9.7.3:** ProfileId в UT WorkManager dispatch/recovery jobs, unique work names, worker runtime resolution и отмена jobs при удалении профиля. До него UT WorkManager остаётся глобальным и не должен обслуживать параллельные профили. Не включать пользовательское переключение профилей до завершения всего этапа 9.7 и этапа 9.9.
 - [ ] Сохранить совместимость текущих Gmail и direct P2P путей.
 
 #### 9.8 — миграция и совместимость
