@@ -319,7 +319,7 @@ class McSyncWorker(
                     (senderFromHeader in knownContacts || senderFromHeader == ownEmail) &&
                     hasSignature && hasPublicKey
 
-                if (isMcCandidate && messageType in setOf("ut_frame", "ut_receipt")) {
+                if (isMcCandidate && messageType in setOf("ut_frame", "ut_payload", "ut_receipt")) {
                     // UT envelopes are transport control, not user chat notifications.
                     // The normal MC History importer hands them to GmailAdapter.
                     repo.markNotificationSeen(gmailId)
