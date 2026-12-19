@@ -657,7 +657,7 @@ class MainActivity : ComponentActivity() {
         val app = application as? McApplication ?: return
         lifecycleScope.launch {
             val runtime = try {
-                app.ensureUtRuntimeStarted()
+                app.ensureUtRuntimeStarted(profileContext)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
