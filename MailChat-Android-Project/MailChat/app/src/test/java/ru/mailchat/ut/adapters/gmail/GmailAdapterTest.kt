@@ -7,6 +7,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
+import ru.mailchat.app.GmailTransport
 import ru.mailchat.ut.api.*
 
 class GmailAdapterTest {
