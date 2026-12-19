@@ -304,7 +304,7 @@ class GmailAdapter(
         // is exactly 2,100,000 bytes and therefore remains a single Gmail email.
         const val MAX_FRAME_BYTES = 2_100_512
         const val MAX_TRANSFER_BYTES = 2_100_512L
-        private val EMAIL_PATTERN = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\\\.[A-Za-z]{2,}")
+        private val EMAIL_PATTERN = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
         fun expectedMcMessageId(frameId: String): String =
             java.util.UUID.nameUUIDFromBytes(frameId.toByteArray(Charsets.UTF_8)).toString()
         private val FRAME_ID_PATTERN = Regex("[A-Za-z0-9._:-]{1,256}")
