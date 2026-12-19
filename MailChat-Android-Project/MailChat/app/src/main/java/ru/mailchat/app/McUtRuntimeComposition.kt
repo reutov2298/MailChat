@@ -6,8 +6,10 @@ import ru.mailchat.ut.adapters.gmail.GmailAdapter
 import ru.mailchat.ut.adapters.gmail.McAuthGmailAccessTokenProvider
 import ru.mailchat.ut.adapters.p2p.IpP2pAdapter
 import ru.mailchat.ut.adapters.p2p.McP2pDiagnosticsBridge
+import ru.mailchat.ut.core.UtRuntime
 import ru.mailchat.ut.work.DefaultUtRuntimeFactory
 import ru.mailchat.ut.work.EncryptedUtEndpointDirectory
+import ru.mailchat.ut.work.UtRuntimeFactory
 import ru.mailchat.ut.work.UtRuntimeFactoryRegistry
 import ru.mailchat.ut.work.UtTransportAdapterFactory
 
@@ -49,11 +51,15 @@ object McUtRuntimeComposition {
         return EncryptedUtEndpointDirectory(app, profileContext).remove(nodeId, GmailAdapter.ADAPTER_ID, nodeId)
     }
 
+    /** Installs a stateless builder; every call receives the immutable profile owner. */
     fun install(context: Context) {
         val app = context.applicationContext
-        val profile = ProfileManager(SharedPreferencesProfileStore(app)).ensureActiveProfile()
-        // Restore explicit Gmail routes for contacts whose Ed25519 keys were
-        // pinned before UT was introduced. Unpinned addresses never become routes.
+        UtRuntimeFactoryRegistry.install(UtRuntimeFactory { _, profile ->
+            createRuntime(app, profile)
+        })
+    }
+
+    private fun createRuntime(app: Context, profile: ProfileContext): UtRuntime {
         McRepository(app, profile).chats().forEach { chat -> registerGmailPeer(app, chat.email, profile) }
         val localNodeId = McUtNodeIdentity.local(app, profile)
         val authenticator = McUtInboundAuthenticator(app)
@@ -76,14 +82,11 @@ object McUtRuntimeComposition {
                 IpP2pAdapter(localNodeId, McP2pDiagnosticsBridge(diagnostics))
             }
         )
-        UtRuntimeFactoryRegistry.install(
-            DefaultUtRuntimeFactory(
-                localNodeId = localNodeId,
-                authenticator = authenticator,
-                adapterFactories = factories,
-                endpointDirectoryFactory = { EncryptedUtEndpointDirectory(it, profile) },
-                profileContext = profile
-            )
-        )
+        return DefaultUtRuntimeFactory(
+            localNodeId = localNodeId,
+            authenticator = authenticator,
+            adapterFactories = factories,
+            endpointDirectoryFactory = { EncryptedUtEndpointDirectory(it, profile) }
+        ).create(app, profile)
     }
 }
