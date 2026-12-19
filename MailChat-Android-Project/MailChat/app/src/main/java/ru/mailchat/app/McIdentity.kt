@@ -118,6 +118,14 @@ class McIdentity private constructor(
     fun encryptionPublicKey(): String =
         Base64.getEncoder().encodeToString(encryptionKeyPair().public.encoded)
 
+    /** Encryption preference is isolated with the active MC profile's identity store. */
+    @Synchronized
+    fun isEncryptionEnabled(): Boolean = prefs.getBoolean("e2e_encryption_enabled", false)
+
+    @Synchronized
+    fun setEncryptionEnabled(enabled: Boolean): Boolean =
+        prefs.edit().putBoolean("e2e_encryption_enabled", enabled).commit()
+
     /** X25519 key is trusted only after it arrives inside an Ed25519-authenticated MC envelope. */
     @Synchronized
     fun trustedPeerEncryptionPublicKey(email: String): String? {
