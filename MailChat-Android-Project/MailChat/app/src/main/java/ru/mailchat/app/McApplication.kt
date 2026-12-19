@@ -27,11 +27,22 @@ class McApplication : Application(), UtRuntimeProvider {
             WorkManagerUtDispatchScheduler.cancelPending(applicationContext)
             return
         }
-        val profile = ProfileManager(SharedPreferencesProfileStore(applicationContext)).ensureActiveProfile()
+        val profileManager = ProfileManager(SharedPreferencesProfileStore(applicationContext))
+        val activeProfile = profileManager.ensureActiveProfile()
+        val recoveryProfiles = UtRecoveryProfilePolicy.profilesToRecover(
+            activeProfile,
+            profileManager.legacyOwner()
+        )
         applicationScope.launch {
             try {
-                if (ensureUtRuntimeStarted(profile) != null) {
-                    WorkManagerUtDispatchScheduler.enqueueRecovery(applicationContext, profile)
+                if (ensureUtRuntimeStarted(activeProfile) != null) {
+                    recoveryProfiles.forEach { recoveryProfile ->
+                        WorkManagerUtDispatchScheduler.enqueueRecovery(applicationContext, recoveryProfile)
+                        McLogger(applicationContext).info(
+                            "UT_OUTBOX_RECOVERY_ENQUEUED profileId=${recoveryProfile.profileId.value} " +
+                                "legacyOwner=${recoveryProfile.usesLegacyIdentityStorage} activeProfile=${recoveryProfile.profileId == activeProfile.profileId}"
+                        )
+                    }
                 }
             } catch (error: Exception) {
                 McUtFeatureFlags.setRuntimeEnabled(applicationContext, false)
