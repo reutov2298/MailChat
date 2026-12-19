@@ -27,6 +27,7 @@ object McSyncScheduler {
     fun cancelProfile(context: Context, profile: ProfileContext) {
         WorkManager.getInstance(context.applicationContext)
             .cancelUniqueWork(McProfileWorkPolicy.syncWorkName(profile))
+            .result.get(30, TimeUnit.SECONDS)
         McProfileNotifications.cancel(context, profile)
         McLogger(context).info("MC_PROFILE_BACKGROUND_CANCELLED profileId=${profile.profileId.value}")
     }
