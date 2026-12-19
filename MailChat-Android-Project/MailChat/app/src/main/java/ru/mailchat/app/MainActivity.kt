@@ -484,7 +484,7 @@ class MainActivity : ComponentActivity() {
             if (!chat.email.equals(peerEmail, true)) chat else chat.copy(
                 messages = chat.messages.map { item ->
                     if (item.protocolMessageId == message.protocolMessageId && item.version == message.version)
-                        item.copy(state = DeliveryState.QUEUED, transport = "ut", statusUpdatedAtMs = System.currentTimeMillis())
+                        item.copy(state = DeliveryState.QUEUED, transport = "ut", statusUpdatedAtMs = 0L)
                     else item
                 }
             )
