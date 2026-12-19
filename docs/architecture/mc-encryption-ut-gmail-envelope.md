@@ -1,6 +1,6 @@
 # MC encryption, UT payloads and Gmail message presentation
 
-**Status:** approved target architecture; implementation in progress.
+**Status:** approved target architecture; initial UT service-body presentation code and unit tests committed; full MIME payload separation and E2E encryption remain in progress.
 **Scope:** MC application payload protection, UT opacity, Gmail adapter MIME mapping and operator-readable service messages.
 **Branch:** `integration/mc-profiles-on-build111`.
 **Last inspected branch HEAD:** `18c5c5d5438eea59397b1610f197bc63751c6a89` (MC 1.1.85, build 118).
@@ -56,6 +56,17 @@ Examples (wording must be localized and precise):
 The actual machine payload must be in a dedicated MIME part, not appended as a Base64 string to the explanatory text. Suggested media type: `application/vnd.mc.ut-frame` for frame payloads and a distinct typed part for receipts. Use a deterministic, versioned MIME contract; never rely on the first arbitrary `text/plain` part to recover a frame.
 
 The Gmail receive path must parse MIME recursively and extract the typed part. It must support Gmail API inline `body.data` and `body.attachmentId`; when attachmentId is present, fetch the attachment bytes through Gmail's attachment endpoint. Validate decoded size, type, message type and envelope before passing bytes to UT. The explanatory text is for humans only and must never be passed to the UT frame decoder.
+
+## 3.1. Initial implementation status
+
+The first code slice is now present in `GmailTransport`:
+
+- `ut_frame` and `ut_receipt` emails show a Russian human-readable purpose at the start of the visible text body.
+- Ordinary `text` message bodies are passed through unchanged.
+- The signed transport payload is still retained in the existing `X-MC-Text-Base64` header so the current MC signature verification and UT import path continue to work.
+- Unit tests cover the service descriptions and unchanged ordinary text.
+
+This is an intermediate compatibility step, **not** the final MIME contract: the UT machine payload has not yet been moved into a dedicated typed MIME part/attachment, and the receiver does not yet extract such a part. The new tests have been committed but are not yet reported as CI-passing.
 
 ## 4. Encryption design requirements
 
