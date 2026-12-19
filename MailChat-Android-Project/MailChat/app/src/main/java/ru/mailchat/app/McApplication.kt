@@ -110,11 +110,9 @@ class McApplication : Application(), UtRuntimeProvider {
         WorkManagerUtDispatchScheduler.cancelProfile(applicationContext, profile)
         val previous = synchronized(runtimeLock) { runtimes.remove(profile.profileId) }
         if (previous != null) {
-            applicationScope.launch {
-                try { previous.stop() } catch (error: Exception) {
-                    android.util.Log.w("MC_UT", "Failed to stop removed profile runtime", error)
-                }
-            }
+            // Profile deletion calls this from Dispatchers.IO and waits for sockets/runtime to stop
+            // before any durable profile storage is erased.
+            kotlinx.coroutines.runBlocking(Dispatchers.IO) { previous.stop() }
         }
     }
 
