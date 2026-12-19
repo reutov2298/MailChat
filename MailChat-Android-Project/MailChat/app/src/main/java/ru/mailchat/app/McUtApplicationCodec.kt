@@ -131,6 +131,7 @@ object McUtApplicationCodec {
         require(schema == SCHEMA || schema == LEGACY_SCHEMA) { "Unsupported MC UT envelope schema" }
         require(required("protocol") == PROTOCOL) { "Unsupported MC UT protocol" }
         val senderEncryptionPublicKey = if (schema == SCHEMA) required("encryptionPublicKey") else ""
+        if (schema == SCHEMA) require(senderEncryptionPublicKey.isNotBlank()) { "MC UT encryption identity is missing" }
         if (senderEncryptionPublicKey.isNotBlank()) {
             KeyFactory.getInstance("X25519", McCrypto.provider).generatePublic(
                 X509EncodedKeySpec(Base64.getDecoder().decode(senderEncryptionPublicKey))
