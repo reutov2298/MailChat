@@ -726,7 +726,9 @@ class MainActivity : ComponentActivity() {
                         val transport = when (event.adapterId) {
                             McUtDeliveryStatePolicy.P2P_ADAPTER_ID -> "p2p"
                             McUtDeliveryStatePolicy.GMAIL_ADAPTER_ID -> "gmail"
-                            else -> null
+                            else -> if (event.state == TransferState.FAILED || event.state == TransferState.EXPIRED) {
+                                target.second.transport.ifBlank { "ut" }
+                            } else null
                         }
                         val nextState = McUtDeliveryStatePolicy.toDeliveryState(event.state, event.adapterId)
                         if (nextState == null || transport == null) {
