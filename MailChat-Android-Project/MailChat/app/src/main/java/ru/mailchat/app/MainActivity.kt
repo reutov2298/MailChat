@@ -466,11 +466,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-        audioPermissionGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-    }
-
     private fun handleAuthIntent(intent: Intent): Boolean {
         authResolving = true
         val handled = auth.handle(intent) { access, error ->
@@ -4647,6 +4642,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        audioPermissionGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         appForeground = true
         if (::networkDiagnostics.isInitialized) networkDiagnostics.start()
         if (::repo.isInitialized) {
