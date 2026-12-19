@@ -152,4 +152,98 @@ class McUtApplicationCodecTest {
             McUtApplicationCodec.decode(json.toString().toByteArray(Charsets.UTF_8), recipient, publicKey)
         }
     }
+
+    @Test
+    fun e2eEnvelopeContainsNoPlaintextAndDecryptsOnlyForTheIntendedRecipient() {
+        val senderEncryption = McE2ECrypto.generateKeyPair()
+        val recipientEncryption = McE2ECrypto.generateKeyPair()
+        val source = message("Это секретное сообщение MC")
+        val payload = McUtApplicationCodec.encode(
+            message = source,
+            sender = sender,
+            recipient = recipient,
+            senderPublicKey = publicKey,
+            senderId = "android-test",
+            senderName = "Sender",
+            senderAvatarUrl = "",
+            senderEncryptionPublicKey = McE2ECrypto.publicKey(senderEncryption),
+            encryptContent = true,
+            recipientEncryptionPublicKey = McE2ECrypto.publicKey(recipientEncryption)
+        ) { bytes -> McCrypto.sign(pair, bytes) }
+
+        val encoded = String(payload, Charsets.UTF_8)
+        val json = JsonParser.parseString(encoded).asJsonObject
+        assertEquals("e2e-v1", json.get("contentMode").asString)
+        org.junit.Assert.assertTrue(json.get("textBase64") == null)
+        org.junit.Assert.assertFalse(encoded.contains(source.text))
+        val decoded = McUtApplicationCodec.decode(
+            payload,
+            recipient,
+            publicKey,
+            recipientEncryptionPrivateKey = recipientEncryption.private,
+            ownEncryptionPublicKey = McE2ECrypto.publicKey(recipientEncryption)
+        )
+        assertEquals(source.text, decoded.text)
+        org.junit.Assert.assertTrue(decoded.isEncrypted)
+    }
+
+    @Test
+    fun e2eEnvelopeRejectsDifferentRecipientEncryptionKey() {
+        val senderEncryption = McE2ECrypto.generateKeyPair()
+        val intendedRecipient = McE2ECrypto.generateKeyPair()
+        val otherRecipient = McE2ECrypto.generateKeyPair()
+        val payload = McUtApplicationCodec.encode(
+            message = message("private"),
+            sender = sender,
+            recipient = recipient,
+            senderPublicKey = publicKey,
+            senderId = "android-test",
+            senderName = "Sender",
+            senderAvatarUrl = "",
+            senderEncryptionPublicKey = McE2ECrypto.publicKey(senderEncryption),
+            encryptContent = true,
+            recipientEncryptionPublicKey = McE2ECrypto.publicKey(intendedRecipient)
+        ) { bytes -> McCrypto.sign(pair, bytes) }
+        assertThrows(IllegalArgumentException::class.java) {
+            McUtApplicationCodec.decode(
+                payload,
+                recipient,
+                publicKey,
+                recipientEncryptionPrivateKey = otherRecipient.private,
+                ownEncryptionPublicKey = McE2ECrypto.publicKey(otherRecipient)
+            )
+        }
+    }
+
+    @Test
+    fun encryptedEnvelopeRejectsCiphertextTampering() {
+        val senderEncryption = McE2ECrypto.generateKeyPair()
+        val recipientEncryption = McE2ECrypto.generateKeyPair()
+        val payload = McUtApplicationCodec.encode(
+            message = message("tamper test"),
+            sender = sender,
+            recipient = recipient,
+            senderPublicKey = publicKey,
+            senderId = "android-test",
+            senderName = "Sender",
+            senderAvatarUrl = "",
+            senderEncryptionPublicKey = McE2ECrypto.publicKey(senderEncryption),
+            encryptContent = true,
+            recipientEncryptionPublicKey = McE2ECrypto.publicKey(recipientEncryption)
+        ) { bytes -> McCrypto.sign(pair, bytes) }
+        val json = JsonParser.parseString(String(payload, Charsets.UTF_8)).asJsonObject
+        val encrypted = json.getAsJsonObject("encryptedContent")
+        val ciphertext = Base64.getDecoder().decode(encrypted.get("ciphertext").asString)
+        ciphertext[0] = (ciphertext[0].toInt() xor 1).toByte()
+        encrypted.addProperty("ciphertext", Base64.getEncoder().encodeToString(ciphertext))
+        assertThrows(javax.crypto.AEADBadTagException::class.java) {
+            McUtApplicationCodec.decode(
+                json.toString().toByteArray(Charsets.UTF_8),
+                recipient,
+                publicKey,
+                recipientEncryptionPrivateKey = recipientEncryption.private,
+                ownEncryptionPublicKey = McE2ECrypto.publicKey(recipientEncryption)
+            )
+        }
+    }
 }
