@@ -10,6 +10,7 @@ class ChatAppearanceSettingsPolicyTest {
         assertEquals(
             listOf(
                 MainSettingsSection.GOOGLE_ACCOUNT,
+                MainSettingsSection.UT,
                 MainSettingsSection.INTERFACE,
                 MainSettingsSection.LOGGING
             ),
