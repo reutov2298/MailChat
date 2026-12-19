@@ -165,6 +165,9 @@ class GmailTransport {
         val id = messageId
         val ts = messageTimestamp ?: System.currentTimeMillis() / 1000
         val normalizedText = McProtocol.normalizeText(text)
+        require(messageType != "ut_frame" && messageType != "ut_receipt") {
+            "Gmail direct adapter does not send UT frames or peer receipts"
+        }
         // UT control envelopes are machine payloads. Keep their signed payload in
         // X-MC-Text-Base64, but show a human-readable explanation in Gmail's body.
         // User message bodies remain unchanged and readable when MC encryption is off.
