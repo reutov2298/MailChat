@@ -58,7 +58,7 @@ class GmailTransport {
         }
 
         internal fun visibleBody(messageType: String, normalizedText: String, presentationText: String? = null): String = when (messageType) {
-            "ut_frame" -> {
+            "ut_frame", "ut_payload" -> {
                 val description = "MC / UT — СЛУЖЕБНОЕ ПИСЬМО\n" +
                     "Тип: кадр передачи данных.\n" +
                     "Назначение: передать транспортный пакет устройству-получателю MC. " +

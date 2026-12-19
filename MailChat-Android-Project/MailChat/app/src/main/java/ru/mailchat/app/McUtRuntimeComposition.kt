@@ -1,6 +1,11 @@
 package ru.mailchat.app
 
 import android.content.Context
+import ru.mailchat.ut.adapters.gmail.GmailAdapter
+import ru.mailchat.ut.adapters.gmail.GmailMessageLifecycle
+import ru.mailchat.ut.adapters.gmail.GmailTransportUtGateway
+import ru.mailchat.ut.adapters.gmail.GmailUtEnvelopeSigner
+import ru.mailchat.ut.adapters.gmail.McAuthGmailAccessTokenProvider
 import ru.mailchat.ut.adapters.p2p.IpP2pAdapter
 import ru.mailchat.ut.adapters.p2p.McP2pDiagnosticsBridge
 import ru.mailchat.ut.core.UtRuntime
@@ -24,7 +29,36 @@ object McUtRuntimeComposition {
         val localNodeId = McUtNodeIdentity.local(app, profile)
         val authenticator = McUtInboundAuthenticator(app, profile)
         val logger = McLogger(app)
+        val identity = mcIdentityForProfile(app, profile)
+        val repository = McRepository(app, profile)
+        val gmailTransport = GmailTransport()
+        val gmailSigner = object : GmailUtEnvelopeSigner {
+            override fun senderEmail(): String = repository.myEmail()
+            override fun publicKey(): String = identity.publicKey()
+            override fun sign(canonicalPayload: ByteArray): String =
+                McCrypto.sign(identity.keyPair(), canonicalPayload)
+            override fun showTechnicalInfo(): Boolean = repository.showTechnicalInfoEnabled()
+        }
+        val gmailLifecycle = object : GmailMessageLifecycle {
+            override suspend fun onPersisted(accessToken: String, gmailMessageIds: List<String>) {
+                gmailMessageIds.forEach(repository::markProcessed)
+                repository.removePendingHistoryIds(gmailMessageIds)
+                repository.removeDeferredUtTransportMessages(gmailMessageIds)
+            }
+            override suspend fun onSent(accessToken: String, gmailMessageId: String) {
+                repository.markProcessed(gmailMessageId)
+            }
+        }
         val factories = listOf(
+            UtTransportAdapterFactory { _ ->
+                GmailAdapter(
+                    localNodeId = localNodeId,
+                    tokenProvider = McAuthGmailAccessTokenProvider(app, profile),
+                    gateway = GmailTransportUtGateway(gmailTransport, gmailSigner),
+                    peerIdentityResolver = authenticator,
+                    messageLifecycle = gmailLifecycle
+                )
+            },
             UtTransportAdapterFactory { _ ->
                 val diagnostics = McP2PRuntime.diagnostics(profile) { logger.info(it) }
                 IpP2pAdapter(localNodeId, McP2pDiagnosticsBridge(diagnostics))

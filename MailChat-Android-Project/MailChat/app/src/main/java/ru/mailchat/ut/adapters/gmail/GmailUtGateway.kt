@@ -3,11 +3,9 @@ package ru.mailchat.ut.adapters.gmail
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import ru.mailchat.app.GmailTransport
-import ru.mailchat.ut.adapters.UtFrameWireCodec
 import ru.mailchat.ut.api.AdapterAcknowledgementLevel
 import ru.mailchat.ut.api.UtFrame
 import java.nio.charset.StandardCharsets
-import java.util.Base64
 import java.util.UUID
 
 fun interface GmailPeerIdentityResolver {
@@ -19,6 +17,7 @@ interface GmailUtEnvelopeSigner {
     fun senderEmail(): String
     fun publicKey(): String
     fun sign(canonicalPayload: ByteArray): String
+    fun showTechnicalInfo(): Boolean = false
 }
 
 /** Called only after UT has durably persisted the incoming frame in its Inbox. */
@@ -51,18 +50,22 @@ class GmailTransportUtGateway(
     private val signer: GmailUtEnvelopeSigner
 ) : GmailUtGateway {
     override fun sendFrame(token: String, to: String, frame: UtFrame): String {
-        val wireText = Base64.getUrlEncoder().withoutPadding()
-            .encodeToString(UtFrameWireCodec.encode(frame))
-        val stableMessageId = UUID.nameUUIDFromBytes(frame.frameId.toByteArray(StandardCharsets.UTF_8)).toString()
+        require(frame.chunkCount == 1 && frame.chunkIndex == 0) {
+            "Gmail accepts one complete MC message per email; UT fragmentation is disabled"
+        }
+        val payloadText = String(frame.payload, StandardCharsets.UTF_8)
+        require(payloadText.toByteArray(StandardCharsets.UTF_8).contentEquals(frame.payload)) {
+            "Gmail UT payload must be valid UTF-8 MC envelope data"
+        }
         return sendEnvelope(
             token = token,
             to = to,
-            text = wireText,
+            text = payloadText,
             presentationText = frame.presentationText,
-            messageId = stableMessageId,
+            messageId = frame.transferId.value,
             sequence = frame.createdAtMs,
             timestampSeconds = frame.createdAtMs / 1000L,
-            messageType = MESSAGE_TYPE_FRAME
+            messageType = MESSAGE_TYPE_PAYLOAD
         )
     }
 
@@ -118,7 +121,7 @@ class GmailTransportUtGateway(
             messageVersion = 2L,
             messageType = messageType,
             messageTimestamp = timestampSeconds,
-            showTechnicalInfo = false,
+            showTechnicalInfo = signer.showTechnicalInfo(),
             presentationText = presentationText,
             sign = signer::sign
         )
@@ -131,6 +134,7 @@ class GmailTransportUtGateway(
     }
 
     companion object {
+        const val MESSAGE_TYPE_PAYLOAD = "ut_payload"
         const val MESSAGE_TYPE_FRAME = "ut_frame"
         const val MESSAGE_TYPE_RECEIPT = "ut_receipt"
 

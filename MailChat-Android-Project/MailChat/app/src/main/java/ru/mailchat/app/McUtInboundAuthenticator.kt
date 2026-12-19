@@ -14,7 +14,9 @@ class McUtInboundAuthenticator(
     private val identity = mcIdentityForProfile(context.applicationContext, profileContext)
 
     override fun nodeIdForAddress(emailAddress: String): String? {
-        val pinned = identity.trustedPeerPublicKey(emailAddress) ?: return null
+        val pinned = identity.trustedPeerPublicKey(emailAddress)
+            ?: identity.peerKeyCandidate(emailAddress)
+            ?: return null
         return runCatching { McUtNodeIdentity.fromPublicKey(pinned) }.getOrNull()
     }
 
