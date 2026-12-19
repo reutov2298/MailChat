@@ -1,0 +1,42 @@
+package ru.mailchat.ut.adapters.audio
+
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class MorsePulseCodecTest {
+    @Test
+    fun binaryPayloadRoundTripsThroughDotDashPulses() {
+        val payload = byteArrayOf(0, 1, 2, 0x55, 0x7F, 0x80.toByte(), 0xFF.toByte())
+        val decoded = MorsePulseCodec.decode(MorsePulseCodec.encode(payload).toList())
+        assertArrayEquals(payload, decoded)
+    }
+
+    @Test
+    fun emptyPayloadRoundTrips() {
+        val decoded = MorsePulseCodec.decode(MorsePulseCodec.encode(byteArrayOf()).toList())
+        assertArrayEquals(byteArrayOf(), decoded)
+    }
+
+    @Test
+    fun corruptedPulseIsRejectedByCrc() {
+        val pulses = MorsePulseCodec.encode(byteArrayOf(1, 2, 3)).toMutableList()
+        pulses[pulses.lastIndex] = !pulses.last()
+        assertNull(MorsePulseCodec.decode(pulses))
+    }
+
+    @Test
+    fun settingsClampValuesToSupportedHardwareRanges() {
+        val settings = AudioAdapterSettings(
+            frequencyHz = 10,
+            dotDurationMs = 900,
+            transmitVolumePercent = 0,
+            receiveThreshold = 100
+        ).normalized()
+        assertEquals(AudioAdapterSettings.MIN_FREQUENCY_HZ, settings.frequencyHz)
+        assertEquals(AudioAdapterSettings.MAX_DOT_DURATION_MS, settings.dotDurationMs)
+        assertEquals(AudioAdapterSettings.MIN_VOLUME_PERCENT, settings.transmitVolumePercent)
+        assertEquals(AudioAdapterSettings.MAX_RECEIVE_THRESHOLD, settings.receiveThreshold)
+    }
+}
