@@ -15,7 +15,8 @@ import java.util.Base64
  *
  * The one-argument constructor is the legacy store and deliberately keeps the exact
  * historical namespace/master-key alias. The ProfileContext constructor creates a
- * cryptographically separate store for that immutable profile.
+ * cryptographically separate store for that immutable profile. Its namespace and key alias
+ * are deterministic functions of the profile ID and never depend on the active profile.
  *
  * No automatic migration is performed here: migration must be an explicit, verified,
  * idempotent operation so an existing identity can never be silently replaced.
