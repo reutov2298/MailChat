@@ -15,7 +15,7 @@ import ru.mailchat.ut.work.UtRuntimeFactory
 import ru.mailchat.ut.work.UtRuntimeFactoryRegistry
 import ru.mailchat.ut.work.UtTransportAdapterFactory
 
-/** Production UT composition. Gmail remains on the direct MC mail path, not inside UT. */
+/** Production UT composition. Every transport, including Gmail, is registered inside UT. */
 object McUtRuntimeComposition {
     /** Installs a stateless builder; every call receives the immutable profile owner. */
     fun install(context: Context) {
