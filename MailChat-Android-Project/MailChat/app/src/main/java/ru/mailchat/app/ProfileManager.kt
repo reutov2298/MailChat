@@ -6,7 +6,7 @@ class ProfileManager(
     private val store: ProfileStore,
     private val beforeDelete: (ProfileContext) -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
-    private val afterDelete: (ProfileContext) -> Unit = {}
+    private val afterDelete: (ProfileContext) -> List<String> = { emptyList() }
 ) {
     @Synchronized
     fun profiles(): List<ProfileRecord> = store.read().profiles
@@ -108,7 +108,7 @@ class ProfileManager(
     }
 
     @Synchronized
-    fun delete(profileId: ProfileId) {
+    fun delete(profileId: ProfileId): List<String> {
         val snapshot = store.read()
         require(snapshot.activeProfileId != profileId) {
             "Сначала деактивируйте профиль MC перед удалением"
@@ -123,7 +123,7 @@ class ProfileManager(
         val next = snapshot.copy(profiles = snapshot.profiles.filterNot { it.id == profileId })
         check(store.write(next)) { "Не удалось удалить профиль MC из каталога" }
         // Destructive storage cleanup runs only after the catalog no longer exposes this profile.
-        afterDelete(ProfileContext(profile))
+        return afterDelete(ProfileContext(profile))
     }
 
     @Synchronized
