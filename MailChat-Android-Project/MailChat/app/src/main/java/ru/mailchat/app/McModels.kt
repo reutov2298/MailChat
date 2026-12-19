@@ -2,7 +2,9 @@ package ru.mailchat.app
 
 import java.util.UUID
 
-enum class DeliveryState { QUEUED, SENT_TO_GMAIL, DELIVERED, FAILED }
+enum class DeliveryState { QUEUED, SENT_TO_GMAIL, PEER_UT_RECEIVED, DELIVERED, FAILED }
+
+enum class DeliveryStateUpdateResult { APPLIED, STALE, REJECTED, NOT_FOUND }
 
 data class McMessage(
     val id: String = UUID.randomUUID().toString(),
@@ -29,7 +31,9 @@ data class McMessage(
     // Actual transport used for this specific message version; empty means legacy/unknown.
     val transport: String = "",
     // Public key observed in a verified inbound MC message; untrusted until explicitly confirmed.
-    val senderPublicKey: String = ""
+    val senderPublicKey: String = "",
+    // Last accepted delivery-state event time; prevents delayed events rolling status backwards.
+    val statusUpdatedAtMs: Long = 0L
 ) {
     fun supportDiagnosticText(): String = buildList {
         add("MC: ошибка обработки входящего сообщения")

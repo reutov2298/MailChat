@@ -213,7 +213,7 @@ class McSyncWorker(
                     sessionStore.releaseRequest(sessionId)
                     p2p.traceLifecycle(sessionId, "P2P_SESSION_FAILED", "background_responder", diagnostics.installationId, "response_failed", e.message)
                     logger.error("P2P_SESSION_FAILED session=" + sessionId + " role=background_responder class=" + e.javaClass.simpleName + " reason=" + e.message.orEmpty().take(200))
-                    p2p.close()
+                    p2p.clearDirectDataChannel(sessionId)
                     throw e
                 } finally {
                     network.close()
@@ -252,6 +252,7 @@ class McSyncWorker(
             var skippedAlreadyProcessed = 0
             var skippedAlreadyScanned = 0
             var skippedNotMc = 0
+            var skippedTransportControl = 0
             var missingBeforeMetadata = 0
             val distinctIds = changes.messageIds.distinct()
             val knownContacts = repo.chats().map { it.email.trim().lowercase() }.toSet()
@@ -306,6 +307,14 @@ class McSyncWorker(
                     (senderFromHeader in knownContacts || senderFromHeader == ownEmail) &&
                     hasSignature && hasPublicKey
 
+                if (isMcCandidate && messageType in setOf("ut_frame", "ut_receipt")) {
+                    // UT envelopes are transport control, not user chat notifications.
+                    // The normal MC History importer hands them to GmailAdapter.
+                    repo.markNotificationSeen(gmailId)
+                    skippedTransportControl++
+                    continue
+                }
+
                 if (isMcCandidate && messageType == "p2p_report_request") {
                     // P2P signaling is the only background event for which the worker
                     // downloads the full body; ordinary chat content remains metadata-only.
@@ -349,7 +358,8 @@ class McSyncWorker(
             logger.info(
                 "Лёгкая проверка завершена: в окне History=${distinctIds.size}; уже проверено=$skippedAlreadyScanned; " +
                     "уже импортировано полной синхронизацией=$skippedAlreadyProcessed; " +
-                    "не MC/корзина=$skippedNotMc; исчезло до metadata (404)=$missingBeforeMetadata; " +
+                    "не MC/корзина=$skippedNotMc; UT transport control=$skippedTransportControl; " +
+                    "исчезло до metadata (404)=$missingBeforeMetadata; " +
                     "новых кандидатов MC=$notificationCount; тело писем не загружалось"
             )
             logger.info("WORK_COMPLETED worker=McSyncWorker durationMs=${System.currentTimeMillis() - workStartedAt}")

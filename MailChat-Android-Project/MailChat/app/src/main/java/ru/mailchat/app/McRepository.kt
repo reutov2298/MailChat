@@ -5,7 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class McRepository(context: Context) {
-    companion object { private val syncLock = Any(); private val notificationQueueLock = Any(); private val fastPollLock = Any() }
+    companion object { private val syncLock = Any(); private val notificationQueueLock = Any(); private val fastPollLock = Any(); private val deferredUtLock = Any() }
     private val prefs = context.getSharedPreferences("mc_local", Context.MODE_PRIVATE)
 
     init {
@@ -201,6 +201,45 @@ class McRepository(context: Context) {
         ids.forEach(retryState::remove)
         check(prefs.edit().putStringSet(pendingKey, pending).putString(retryKey, retryState.toString()).commit()) {
             "Не удалось очистить состояние обработки Gmail ID"
+        }
+    }
+
+    /**
+     * UT transport mail is not chat content. When the runtime is disabled, retain
+     * Gmail IDs in a separate durable queue so normal History sync can advance
+     * without losing the envelopes; replay them when UT is enabled.
+     */
+    fun pendingDeferredUtTransportIds(): Set<String> =
+        prefs.getStringSet(mailboxKey("deferred_ut_transport_ids"), emptySet())?.toSet().orEmpty()
+
+    fun isDeferredUtTransportMessage(gmailMessageId: String): Boolean =
+        gmailMessageId in pendingDeferredUtTransportIds()
+
+    fun deferUtTransportMessage(gmailMessageId: String) {
+        if (gmailMessageId.isBlank()) return
+        synchronized(deferredUtLock) {
+            val key = mailboxKey("deferred_ut_transport_ids")
+            val pending = prefs.getStringSet(key, emptySet())?.toMutableSet() ?: mutableSetOf()
+            if (pending.add(gmailMessageId)) {
+                check(prefs.edit().putStringSet(key, pending).commit()) {
+                    "Не удалось сохранить отложенное UT Gmail сообщение"
+                }
+            }
+        }
+        markProcessed(gmailMessageId)
+        removePendingHistoryIds(listOf(gmailMessageId))
+    }
+
+    fun removeDeferredUtTransportMessages(gmailMessageIds: Collection<String>) {
+        if (gmailMessageIds.isEmpty()) return
+        synchronized(deferredUtLock) {
+            val key = mailboxKey("deferred_ut_transport_ids")
+            val pending = prefs.getStringSet(key, emptySet())?.toMutableSet() ?: mutableSetOf()
+            if (pending.removeAll(gmailMessageIds.toSet())) {
+                check(prefs.edit().putStringSet(key, pending).commit()) {
+                    "Не удалось очистить очередь отложенных UT Gmail сообщений"
+                }
+            }
         }
     }
 
@@ -537,6 +576,7 @@ class McRepository(context: Context) {
         }
         markProcessed(gmailId)
         removePendingHistoryIds(listOf(gmailId))
+        removeDeferredUtTransportMessages(listOf(gmailId))
         return true
     }
 
@@ -570,7 +610,8 @@ class McRepository(context: Context) {
                     m.optString("gmailId"),
                     m.optString("protocolMessageId").ifBlank { m.optString("id") },
                     m.optString("transport"),
-                    m.optString("senderPublicKey")
+                    m.optString("senderPublicKey"),
+                    m.optLong("statusUpdatedAtMs", 0L)
                 )
             }
             val email = j.optString("email")
@@ -588,6 +629,120 @@ class McRepository(context: Context) {
             McChat(email, displayTitle, parsed, manuallyNamed, senderName, j.optString("avatarUrl").takeIf { it.isNotBlank() })
         }.map { chat -> chat.copy(messages = orderedMessages(chat.messages)) }
             .sortedByDescending { it.messages.maxOfOrNull(McMessage::timestamp) ?: 0L }
+    }
+
+    /**
+     * Idempotently applies a verified MC application message received through UT.
+     * The caller marks the durable UT Inbox item delivered only after this commit succeeds.
+     */
+    fun importUtMessage(parsed: McProtocol.Parsed, transport: String): Boolean = synchronized(syncLock) {
+        require(transport in setOf("gmail", "p2p")) { "Unknown UT ingress transport" }
+        require(parsed.sender.isNotBlank() && parsed.messageId.isNotBlank())
+        require(parsed.messageType in setOf("text", "edit", "delete"))
+        val current = chats().toMutableList()
+        val sender = parsed.sender.trim().lowercase(java.util.Locale.ROOT)
+        val index = current.indexOfFirst { it.email.equals(sender, true) }
+        val existingChat = if (index >= 0) current[index] else McChat(sender)
+        val linked = existingChat.messages.filter { it.protocolMessageId == parsed.messageId }
+        if (linked.isNotEmpty()) {
+            val currentMaxVersion = linked.maxOf { it.version }
+            if (parsed.messageVersion < currentMaxVersion) return@synchronized false
+            if (parsed.messageVersion == currentMaxVersion) {
+                val expectedText = if (parsed.messageType == "delete") "" else parsed.text
+                val matchingVersion = linked.filter { it.version == parsed.messageVersion }
+                val identical = matchingVersion.isNotEmpty() && matchingVersion.all { existing ->
+                    existing.text == expectedText &&
+                        existing.deleted == (parsed.messageType == "delete") &&
+                        existing.sequence == parsed.sequence &&
+                        existing.senderPublicKey == parsed.senderPublicKey
+                }
+                if (!identical) throw SecurityException("MC protocol message ID/version collision")
+                return@synchronized false
+            }
+        }
+
+        val updatedMessages = if (linked.isNotEmpty()) {
+            existingChat.messages.map { existing ->
+                if (existing.protocolMessageId == parsed.messageId) existing.copy(
+                    text = if (parsed.messageType == "delete") "" else parsed.text,
+                    timestamp = if (parsed.messageType == "edit") System.currentTimeMillis() / 1000L else existing.timestamp,
+                    version = parsed.messageVersion,
+                    sequence = parsed.sequence,
+                    deleted = parsed.messageType == "delete",
+                    state = if (existing.incoming) DeliveryState.DELIVERED else existing.state,
+                    transport = transport,
+                    senderPublicKey = parsed.senderPublicKey
+                ) else existing
+            }
+        } else {
+            existingChat.messages + McMessage(
+                id = parsed.messageId,
+                chatId = sender,
+                sender = parsed.sender,
+                recipient = parsed.recipient,
+                text = if (parsed.messageType == "delete") "" else parsed.text,
+                timestamp = parsed.timestamp,
+                incoming = true,
+                state = DeliveryState.DELIVERED,
+                sequence = parsed.sequence,
+                version = parsed.messageVersion,
+                deleted = parsed.messageType == "delete",
+                protocolMessageId = parsed.messageId,
+                transport = transport,
+                senderPublicKey = parsed.senderPublicKey
+            )
+        }
+        val incomingName = parsed.senderName.trim().takeIf { it.isNotBlank() }
+        val incomingAvatar = parsed.senderAvatarUrl.trim().takeIf { it.startsWith("https://") }
+        val updatedChat = existingChat.copy(
+            title = if (!existingChat.nameManuallySet && incomingName != null) incomingName else existingChat.title,
+            senderName = incomingName ?: existingChat.senderName,
+            avatarUrl = incomingAvatar ?: existingChat.avatarUrl,
+            messages = orderedMessages(updatedMessages)
+        )
+        if (index >= 0) current[index] = updatedChat else current.add(updatedChat)
+        save(current)
+        true
+    }
+
+    /**
+     * Atomically applies an outbound delivery-state event to the exact MC message version.
+     * UT transport receipts and MC application receipts are deliberately distinct.
+     */
+    fun applyDeliveryState(
+        chatEmail: String,
+        protocolMessageId: String,
+        messageVersion: Long,
+        nextState: DeliveryState,
+        transport: String,
+        eventTimeMs: Long,
+        source: String
+    ): DeliveryStateUpdateResult = synchronized(syncLock) {
+        val current = chats().toMutableList()
+        val chatIndex = current.indexOfFirst { it.email.equals(chatEmail, true) }
+        if (chatIndex < 0) return@synchronized DeliveryStateUpdateResult.NOT_FOUND
+        val chat = current[chatIndex]
+        val messageIndex = chat.messages.indexOfFirst {
+            !it.incoming && it.protocolMessageId == protocolMessageId && it.version == messageVersion
+        }
+        if (messageIndex < 0) return@synchronized DeliveryStateUpdateResult.NOT_FOUND
+        val message = chat.messages[messageIndex]
+        if (eventTimeMs <= message.statusUpdatedAtMs) return@synchronized DeliveryStateUpdateResult.STALE
+        if (message.transport.isNotBlank() && message.transport != "ut" && message.transport != transport) {
+            return@synchronized DeliveryStateUpdateResult.REJECTED
+        }
+        if (!McUtDeliveryStatePolicy.allowsTransition(message.state, nextState, source)) {
+            return@synchronized DeliveryStateUpdateResult.REJECTED
+        }
+        val updatedMessages = chat.messages.toMutableList()
+        updatedMessages[messageIndex] = message.copy(
+            state = nextState,
+            transport = transport,
+            statusUpdatedAtMs = eventTimeMs
+        )
+        current[chatIndex] = chat.copy(messages = updatedMessages)
+        save(current)
+        DeliveryStateUpdateResult.APPLIED
     }
 
     fun save(chats: List<McChat>) {
@@ -608,6 +763,7 @@ class McRepository(context: Context) {
                         .put("protocolMessageId", m.protocolMessageId)
                         .put("transport", m.transport)
                         .put("senderPublicKey", m.senderPublicKey)
+                        .put("statusUpdatedAtMs", m.statusUpdatedAtMs)
                 )
             }
             root.put(JSONObject().put("email", c.email).put("title", c.title).put("nameManuallySet", c.nameManuallySet).put("senderName", c.senderName).put("avatarUrl", c.avatarUrl).put("messages", messages))

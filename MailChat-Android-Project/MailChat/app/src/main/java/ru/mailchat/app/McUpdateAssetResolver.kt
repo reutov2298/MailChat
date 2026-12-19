@@ -16,6 +16,11 @@ internal object McUpdateAssetResolver {
 }
 
 internal object McUpdateVersionPolicy {
+    private val releaseBuildPattern = Regex("(?:^|[-_])build([0-9]+)(?:[-_]|$)", RegexOption.IGNORE_CASE)
+
+    fun buildCodeFromReleaseTag(tag: String): Int? =
+        releaseBuildPattern.find(tag)?.groupValues?.getOrNull(1)?.toIntOrNull()
+
     fun isNewerThan(installedVersionCode: Int, candidateVersionCode: Int): Boolean =
         candidateVersionCode > installedVersionCode
 }

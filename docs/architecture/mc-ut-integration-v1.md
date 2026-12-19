@@ -1,0 +1,67 @@
+# MC ↔ UT integration v1
+
+**Status:** implemented and CI-verified on `feature/ut-inbound-pipeline-v1`; two-device acceptance of the latest status-receipt flow is pending.
+**Current tested release:** MC 1.1.77 build 110 — [GitHub Test Release](https://github.com/reutov2298/MailChat/releases/tag/mc-v1.1.77-build110-test).
+**Current code HEAD:** `1b0b7851c07555549a1469e42a5f30d307f97929`.
+
+## Ownership boundary
+
+- MC owns chats, message/protocol IDs, message versions, contacts, pinned Ed25519 identities, application signature verification, local message persistence, UI and notifications.
+- UT owns opaque transfer payloads, Outbox/Inbox, routing, adapters, transport attempts, retries and transport-level `PEER_UT_RECEIVED` receipts.
+- Gmail and direct P2P are reached through registered UT adapters for opted-in chat messages. P2P session establishment/signalling remains on the existing MC signalling path during this migration.
+- No relay or server infrastructure is added.
+
+## Outbound path
+
+1. MC persists the composed/updated message locally.
+2. With UT enabled and a pinned peer key, MC builds a signed application envelope using canonical MC protocol-v3 fields and Ed25519.
+3. MC submits the envelope as opaque bytes through `UtRuntime.submit(OutboundTransfer)`; UT does not parse or mutate the MC payload.
+4. An authenticated active direct P2P session selects `p2p.ip`; otherwise the pinned Gmail endpoint selects `gmail`. Current migration uses SINGLE, not AUTO/REDUNDANT. UT Gmail text send retains the accelerated Gmail polling window.
+5. Transfer IDs are deterministic for protocol message ID + version + operation; retries reuse the same durable identity.
+6. UT transfer completion means the peer UT Inbox durably committed the transfer. It is not, by itself, MC application delivery.
+
+## Inbound path
+
+1. Gmail frames enter through the existing MC Gmail History importer; P2P frames arrive from the authenticated direct-session adapter.
+2. UT authenticates the transport peer and commits the complete transfer to durable Inbox before sending `PEER_UT_RECEIVED`.
+3. MC consumes `incomingTransfers()`, including durable replay and live delivery.
+4. MC checks pinned sender key, Ed25519 signature, node-ID binding, recipient and protocol constraints.
+5. MC applies text/edit/delete via `McRepository.importUtMessage`, preserving protocol IDs and version-based idempotency.
+6. Only after the MC repository commit does the receiver mark the UT transfer as MC-imported and queue a signed MC application-level `receipt` control envelope.
+7. The sender validates the signed receipt against the pinned peer key and message/transfer identity before changing the message to `DELIVERED`.
+
+## Delivery status semantics
+
+- `QUEUED`: accepted into the local durable dispatch queue.
+- `SENT`: adapter accepted the outbound attempt; not proof of peer persistence.
+- `PEER_UT_RECEIVED`: the receiver durably committed the complete transfer into UT Inbox.
+- `DELIVERED`: the receiver committed the message into MC and the sender verified the receiver's signed MC application receipt.
+
+Status transitions are monotonic and checked against message version, transport and event-time watermark. Stale or invalid events are rejected and diagnosed. Startup reconciliation uses durable UT Outbox state. Late send callbacks must not overwrite a newer confirmed receipt/status.
+
+## Feature flag and rollback
+
+- UT remains default-off.
+- Settings expose an explicit experimental UT switch.
+- Disabling UT stops runtime and cancels tagged dispatch/recovery work while retaining durable Outbox/Inbox.
+- Legacy Gmail/P2P sender paths remain as rollback paths until regression acceptance and explicit migration approval.
+- An ambiguous error after UT submission must not silently trigger a second legacy send.
+
+## Security statement
+
+The application envelope is **signed, not encrypted**. Ed25519 provides authenticity/integrity, not confidentiality. Do not claim E2E encryption. E2E remains a separate security stage requiring authenticated key agreement, KDF, AEAD, nonce/replay protection and key lifecycle.
+
+## Verification
+
+- Unit tests cover signed envelope round-trip, tampering, pinned-key mismatch, stable transfer identity, idempotent import and status transition/receipt rules.
+- Current HEAD `1b0b7851c07555549a1469e42a5f30d307f97929`: push run 1473 and PR run 1472 succeeded; signed APK build and package/version/signature verification passed.
+- Test Release 1.1.77 build 110 contains `app-debug.apk` and `mc-update.json`.
+- Build 109 two-device tests confirmed direct P2P handshake, bidirectional UT frames, durable Inbox commits and peer receipts. Build 110 introduces the application-level MC receipt and status corrections; two-device acceptance of `PEER_UT_RECEIVED → DELIVERED` is still required.
+
+## Explicit remaining boundaries
+
+- E2E encryption is not implemented.
+- Incomplete inbound fragment assembly is in-memory; process death before full Inbox persistence requires sender retry.
+- No exactly-once guarantee; delivery is at-least-once with deduplication.
+- Legacy transport paths have not yet been removed.
+- P2P signalling/handshake remains on the existing MC signalling path.

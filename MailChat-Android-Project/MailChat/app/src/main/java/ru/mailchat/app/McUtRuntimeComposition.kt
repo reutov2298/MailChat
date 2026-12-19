@@ -1,0 +1,86 @@
+package ru.mailchat.app
+
+import android.content.Context
+import ru.mailchat.ut.api.AdapterEndpoint
+import ru.mailchat.ut.adapters.gmail.GmailAdapter
+import ru.mailchat.ut.adapters.gmail.McAuthGmailAccessTokenProvider
+import ru.mailchat.ut.adapters.p2p.IpP2pAdapter
+import ru.mailchat.ut.adapters.p2p.McP2pDiagnosticsBridge
+import ru.mailchat.ut.work.DefaultUtRuntimeFactory
+import ru.mailchat.ut.work.EncryptedUtEndpointDirectory
+import ru.mailchat.ut.work.UtRuntimeFactoryRegistry
+import ru.mailchat.ut.work.UtTransportAdapterFactory
+
+/** Production composition for the two existing, non-relay transport paths. */
+object McUtRuntimeComposition {
+    /** Called when MC has explicitly pinned a peer key; Gmail address is then bound to that node ID. */
+    fun registerGmailPeer(context: Context, peerEmail: String): String? {
+        val app = context.applicationContext
+        val normalized = peerEmail.trim().lowercase(java.util.Locale.ROOT)
+        val publicKey = try {
+            McIdentity(app).trustedPeerPublicKey(normalized)
+        } catch (error: IllegalArgumentException) {
+            // Old chat records may contain non-address placeholders; they are not UT peers.
+            android.util.Log.w("MC_UT", "Skipping saved chat with invalid peer address during route restore")
+            null
+        } ?: return null
+        val nodeId = McUtNodeIdentity.fromPublicKey(publicKey)
+        if (McUtFeatureFlags.isRuntimeEnabled(app)) {
+            EncryptedUtEndpointDirectory(app).put(
+                nodeId,
+                AdapterEndpoint(GmailAdapter.ADAPTER_ID, nodeId, normalized)
+            )
+        }
+        return nodeId
+    }
+
+    fun removeGmailPeer(
+        context: Context,
+        peerEmail: String,
+        previouslyPinnedPublicKey: String? = null
+    ): Boolean {
+        val app = context.applicationContext
+        val normalized = peerEmail.trim().lowercase(java.util.Locale.ROOT)
+        val publicKey = previouslyPinnedPublicKey
+            ?: McIdentity(app).trustedPeerPublicKey(normalized)
+            ?: return false
+        val nodeId = McUtNodeIdentity.fromPublicKey(publicKey)
+        return EncryptedUtEndpointDirectory(app).remove(nodeId, GmailAdapter.ADAPTER_ID, nodeId)
+    }
+
+    fun install(context: Context) {
+        val app = context.applicationContext
+        // Restore explicit Gmail routes for contacts whose Ed25519 keys were
+        // pinned before UT was introduced. Unpinned addresses never become routes.
+        McRepository(app).chats().forEach { chat -> registerGmailPeer(app, chat.email) }
+        val localNodeId = McUtNodeIdentity.local(app)
+        val authenticator = McUtInboundAuthenticator(app)
+        val gmailTransport = GmailTransport()
+        val gmailSigner = McGmailUtEnvelopeSigner(app)
+        val gmailLifecycle = McGmailUtMessageLifecycle(app, gmailTransport)
+        val logger = McLogger(app)
+        val factories = listOf(
+            UtTransportAdapterFactory { appContext ->
+                GmailAdapter(
+                    localNodeId = localNodeId,
+                    tokenProvider = McAuthGmailAccessTokenProvider(appContext),
+                    gateway = ru.mailchat.ut.adapters.gmail.GmailTransportUtGateway(gmailTransport, gmailSigner),
+                    peerIdentityResolver = authenticator,
+                    messageLifecycle = gmailLifecycle
+                )
+            },
+            UtTransportAdapterFactory { _ ->
+                val diagnostics = McP2PRuntime.diagnostics { logger.info(it) }
+                IpP2pAdapter(localNodeId, McP2pDiagnosticsBridge(diagnostics))
+            }
+        )
+        UtRuntimeFactoryRegistry.install(
+            DefaultUtRuntimeFactory(
+                localNodeId = localNodeId,
+                authenticator = authenticator,
+                adapterFactories = factories,
+                endpointDirectoryFactory = { EncryptedUtEndpointDirectory(it) }
+            )
+        )
+    }
+}

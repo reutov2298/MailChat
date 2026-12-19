@@ -52,6 +52,31 @@ class McUpdateAssetResolverTest {
     }
 
     @Test
+    fun extractsBuildNumberFromTestReleaseTag() {
+        assertEquals(110, McUpdateVersionPolicy.buildCodeFromReleaseTag("mc-v1.1.77-build110-test"))
+        assertEquals(88, McUpdateVersionPolicy.buildCodeFromReleaseTag("mc-v1.1.55-build88-test"))
+        assertEquals(123, McUpdateVersionPolicy.buildCodeFromReleaseTag("release_build123"))
+    }
+
+    @Test
+    fun rejectsReleaseTagsWithoutAValidBuildNumber() {
+        assertNull(McUpdateVersionPolicy.buildCodeFromReleaseTag("mc-v1.1.77-test"))
+        assertNull(McUpdateVersionPolicy.buildCodeFromReleaseTag("mc-v1.1.77-buildX-test"))
+        assertNull(McUpdateVersionPolicy.buildCodeFromReleaseTag("mc-v1.1.77-build999999999999-test"))
+    }
+
+    @Test
+    fun oldOrCurrentReleaseTagsCanBeFilteredWithoutReadingManifest() {
+        val installedBuild = 110
+        val oldBuild = McUpdateVersionPolicy.buildCodeFromReleaseTag("mc-v1.1.55-build88-test")!!
+        val currentBuild = McUpdateVersionPolicy.buildCodeFromReleaseTag("mc-v1.1.77-build110-test")!!
+        val nextBuild = McUpdateVersionPolicy.buildCodeFromReleaseTag("mc-v1.1.78-build111-test")!!
+        assertTrue(!McUpdateVersionPolicy.isNewerThan(installedBuild, oldBuild))
+        assertTrue(!McUpdateVersionPolicy.isNewerThan(installedBuild, currentBuild))
+        assertTrue(McUpdateVersionPolicy.isNewerThan(installedBuild, nextBuild))
+    }
+
+    @Test
     fun build73CanSeeBuild74AndBuild74CanSeeBuild75() {
         assertTrue(McUpdateVersionPolicy.isNewerThan(73, 74))
         assertTrue(McUpdateVersionPolicy.isNewerThan(74, 75))
