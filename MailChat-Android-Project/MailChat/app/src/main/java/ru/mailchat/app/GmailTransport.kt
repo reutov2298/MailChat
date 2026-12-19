@@ -164,8 +164,15 @@ class GmailTransport {
         val utMimeType = if (messageType == "ut_frame") "application/vnd.mc.ut-frame" else "application/vnd.mc.ut-receipt"
         val utFileName = if (messageType == "ut_frame") "mc-ut-frame.bin" else "mc-ut-receipt.json"
         val mimeBoundary = "mc_ut_" + UUID.randomUUID().toString().replace("-", "")
+        // Frame payload is stored as its original binary wire bytes. The receiver
+        // recreates the URL-safe text representation used by the existing MC signature.
+        val attachmentBytes = if (messageType == "ut_frame") {
+            java.util.Base64.getUrlDecoder().decode(normalizedText)
+        } else {
+            normalizedText.toByteArray(StandardCharsets.UTF_8)
+        }
         val attachmentBase64 = java.util.Base64.getMimeEncoder(76, "\r\n".toByteArray(StandardCharsets.US_ASCII))
-            .encodeToString(normalizedText.toByteArray(StandardCharsets.UTF_8))
+            .encodeToString(attachmentBytes)
         val rfcMessageId = "<" + UUID.randomUUID().toString() + "@mc.local>"
         val replyReference = previousRfcMessageId?.trim()?.takeIf {
             it.length in 3..998 && it.startsWith("<") && it.endsWith(">") &&
@@ -481,8 +488,18 @@ class GmailTransport {
                             require(payloadBytes.isNotEmpty() && payloadBytes.size <= 2_100_000) {
                                 "Gmail UT MIME payload size is invalid"
                             }
+                            val signedTransportText = when (mcMessageType) {
+                                "ut_frame" -> java.util.Base64.getUrlEncoder().withoutPadding()
+                                    .encodeToString(payloadBytes)
+                                "ut_receipt" -> String(payloadBytes, StandardCharsets.UTF_8).also { receiptText ->
+                                    require(receiptText.toByteArray(StandardCharsets.UTF_8).contentEquals(payloadBytes)) {
+                                        "Gmail UT receipt is not valid UTF-8"
+                                    }
+                                }
+                                else -> error("Unexpected UT MIME type")
+                            }
                             headerMap["x-mc-text-base64"] = java.util.Base64.getUrlEncoder()
-                                .withoutPadding().encodeToString(payloadBytes)
+                                .withoutPadding().encodeToString(signedTransportText.toByteArray(StandardCharsets.UTF_8))
                         }
                         val labels = j.optJSONArray("labelIds")
                         val labelIds = (0 until (labels?.length() ?: 0)).map { labels!!.optString(it) }
