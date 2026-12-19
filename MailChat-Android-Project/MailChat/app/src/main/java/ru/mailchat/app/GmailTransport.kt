@@ -36,7 +36,7 @@ class GmailTransport {
         internal fun decodeLegacyUtPayloadFromHeader(headerValue: String): String {
             val compact = headerValue.replace(Regex("\\s+"), "")
             require(compact.isNotBlank()) { "Legacy Gmail UT payload header is empty" }
-            val bytes = Base64.decode(compact, Base64.URL_SAFE or Base64.NO_WRAP)
+            val bytes = java.util.Base64.getUrlDecoder().decode(compact)
             return String(bytes, StandardCharsets.UTF_8).also { decoded ->
                 require(decoded.toByteArray(StandardCharsets.UTF_8).contentEquals(bytes)) {
                     "Legacy Gmail UT payload header is not valid UTF-8"
