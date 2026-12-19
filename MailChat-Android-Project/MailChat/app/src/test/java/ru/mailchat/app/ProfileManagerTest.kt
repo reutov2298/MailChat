@@ -14,6 +14,17 @@ class ProfileManagerTest {
         }
     }
 
+    @Test fun profileByIdResolvesCapturedOwnerEvenAfterActiveProfileChanges() {
+        val manager = ProfileManager(MemoryProfileStore()) { 100L }
+        val first = manager.createProfile("Первый")
+        val second = manager.createProfile("Второй")
+
+        manager.activate(second.profileId)
+
+        assertEquals(first.profileId, manager.profileById(first.profileId)?.profileId)
+        assertEquals(second.profileId, manager.activeProfile()?.profileId)
+    }
+
     @Test fun firstProfileBecomesActiveAndOwnsLegacyIdentity() {
         val manager = ProfileManager(MemoryProfileStore()) { 100L }
         val first = manager.createProfile("Первый")
