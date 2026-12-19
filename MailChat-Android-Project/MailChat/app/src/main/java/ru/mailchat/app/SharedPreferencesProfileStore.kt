@@ -31,16 +31,15 @@ class SharedPreferencesProfileStore(context: Context) : ProfileStore {
                         id = ProfileId.parse(item.getString("id")),
                         utNamespace = item.getString("utNamespace"),
                         displayName = item.getString("displayName"),
-                        avatarUri = item.optString("avatarUri").takeIf { it.isNotBlank() },
+                        avatarUri = if (item.isNull("avatarUri")) null else item.getString("avatarUri").takeIf { it.isNotBlank() },
                         createdAt = item.getLong("createdAt"),
                         updatedAt = item.getLong("updatedAt")
                     )
                 )
             }
         }
-        val active = root.optString("activeProfileId")
-            .takeIf { it.isNotBlank() }
-            ?.let(ProfileId::parse)
+        val active = if (root.isNull("activeProfileId")) null
+            else root.getString("activeProfileId").takeIf { it.isNotBlank() }?.let(ProfileId::parse)
         return ProfileStoreSnapshot(profiles, active)
     }
 
