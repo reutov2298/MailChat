@@ -10,6 +10,7 @@ import ru.mailchat.ut.core.UtRuntime
 import ru.mailchat.ut.work.UtRuntimeFactoryRegistry
 import ru.mailchat.ut.work.UtRuntimeProvider
 import ru.mailchat.ut.work.WorkManagerUtDispatchScheduler
+import ru.mailchat.ut.work.UtRecoveryProfilePolicy
 import java.util.concurrent.ConcurrentHashMap
 
 /**
