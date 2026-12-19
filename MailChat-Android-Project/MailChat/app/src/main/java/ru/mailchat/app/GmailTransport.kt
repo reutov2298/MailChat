@@ -43,6 +43,20 @@ class GmailTransport {
             }
         }
 
+        internal fun directMessageBody(
+            normalizedText: String,
+            technicalLines: List<String>,
+            showTechnicalInfo: Boolean
+        ): String = buildString {
+            append(normalizedText.replace("\\n", "\\r\\n"))
+            append("\\r\\n")
+            if (showTechnicalInfo) {
+                append("-----BEGIN MC DATA-----\\r\\n")
+                technicalLines.forEach { append(it).append("\\r\\n") }
+                append("-----END MC DATA-----\\r\\n")
+            }
+        }
+
         internal fun visibleBody(messageType: String, normalizedText: String, presentationText: String? = null): String = when (messageType) {
             "ut_frame" -> {
                 val description = "MC / UT — СЛУЖЕБНОЕ ПИСЬМО\n" +
@@ -230,13 +244,7 @@ class GmailTransport {
                 append(attachmentBase64).append("\r\n")
                 append("--").append(mimeBoundary).append("--\r\n")
             } else {
-                append(visibleBody.replace("\n", "\r\n"))
-                append("\r\n")
-            }
-            if (showTechnicalInfo && !isUtControl) {
-                append("-----BEGIN MC DATA-----\r\n")
-                dataTechnical.forEach { append(it).append("\r\n") }
-                append("-----END MC DATA-----\r\n")
+                append(directMessageBody(normalizedText, dataTechnical, showTechnicalInfo))
             }
         }
         val encoded = Base64.encodeToString(mime.toByteArray(StandardCharsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
