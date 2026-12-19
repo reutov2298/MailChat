@@ -1,0 +1,94 @@
+package ru.mailchat.ut.adapters.audio
+
+import android.content.Context
+import ru.mailchat.app.ProfileContext
+
+/**
+ * User-owned defaults for the Audio adapter. Negotiated session values are kept
+ * separately by the adapter and never overwrite these preferences.
+ */
+data class AudioAdapterSettings(
+    val enabled: Boolean = false,
+    val automaticTuning: Boolean = true,
+    val frequencyHz: Int = DEFAULT_FREQUENCY_HZ,
+    val dotDurationMs: Int = DEFAULT_DOT_DURATION_MS,
+    val transmitVolumePercent: Int = DEFAULT_TRANSMIT_VOLUME_PERCENT,
+    val receiveThreshold: Int = DEFAULT_RECEIVE_THRESHOLD
+) {
+    fun normalized(): AudioAdapterSettings = copy(
+        frequencyHz = frequencyHz.coerceIn(MIN_FREQUENCY_HZ, MAX_FREQUENCY_HZ),
+        dotDurationMs = dotDurationMs.coerceIn(MIN_DOT_DURATION_MS, MAX_DOT_DURATION_MS),
+        transmitVolumePercent = transmitVolumePercent.coerceIn(MIN_VOLUME_PERCENT, MAX_VOLUME_PERCENT),
+        receiveThreshold = receiveThreshold.coerceIn(MIN_RECEIVE_THRESHOLD, MAX_RECEIVE_THRESHOLD)
+    )
+
+    companion object {
+        const val DEFAULT_FREQUENCY_HZ = 1_200
+        const val MIN_FREQUENCY_HZ = 500
+        const val MAX_FREQUENCY_HZ = 3_500
+        const val DEFAULT_DOT_DURATION_MS = 60
+        const val MIN_DOT_DURATION_MS = 30
+        const val MAX_DOT_DURATION_MS = 300
+        const val DEFAULT_TRANSMIT_VOLUME_PERCENT = 65
+        const val MIN_VOLUME_PERCENT = 10
+        const val MAX_VOLUME_PERCENT = 100
+        const val DEFAULT_RECEIVE_THRESHOLD = 8
+        const val MIN_RECEIVE_THRESHOLD = 1
+        const val MAX_RECEIVE_THRESHOLD = 30
+    }
+}
+
+/** Settings are isolated by MC profile; the legacy owner retains its own stable store. */
+class AudioAdapterSettingsStore(
+    context: Context,
+    profileContext: ProfileContext
+) {
+    private val preferences = context.applicationContext.getSharedPreferences(
+        if (profileContext.usesLegacyIdentityStorage) {
+            LEGACY_PREFERENCES
+        } else {
+            "${PROFILE_PREFERENCES_PREFIX}${profileContext.profileId.value}"
+        },
+        Context.MODE_PRIVATE
+    )
+
+    @Synchronized
+    fun load(): AudioAdapterSettings = AudioAdapterSettings(
+        enabled = preferences.getBoolean(KEY_ENABLED, false),
+        automaticTuning = preferences.getBoolean(KEY_AUTOMATIC_TUNING, true),
+        frequencyHz = preferences.getInt(KEY_FREQUENCY_HZ, AudioAdapterSettings.DEFAULT_FREQUENCY_HZ),
+        dotDurationMs = preferences.getInt(KEY_DOT_DURATION_MS, AudioAdapterSettings.DEFAULT_DOT_DURATION_MS),
+        transmitVolumePercent = preferences.getInt(
+            KEY_TRANSMIT_VOLUME,
+            AudioAdapterSettings.DEFAULT_TRANSMIT_VOLUME_PERCENT
+        ),
+        receiveThreshold = preferences.getInt(
+            KEY_RECEIVE_THRESHOLD,
+            AudioAdapterSettings.DEFAULT_RECEIVE_THRESHOLD
+        )
+    ).normalized()
+
+    @Synchronized
+    fun save(settings: AudioAdapterSettings): Boolean {
+        val value = settings.normalized()
+        return preferences.edit()
+            .putBoolean(KEY_ENABLED, value.enabled)
+            .putBoolean(KEY_AUTOMATIC_TUNING, value.automaticTuning)
+            .putInt(KEY_FREQUENCY_HZ, value.frequencyHz)
+            .putInt(KEY_DOT_DURATION_MS, value.dotDurationMs)
+            .putInt(KEY_TRANSMIT_VOLUME, value.transmitVolumePercent)
+            .putInt(KEY_RECEIVE_THRESHOLD, value.receiveThreshold)
+            .commit()
+    }
+
+    companion object {
+        private const val LEGACY_PREFERENCES = "ut_audio_adapter_settings"
+        private const val PROFILE_PREFERENCES_PREFIX = "ut_audio_adapter_settings_profile_"
+        private const val KEY_ENABLED = "enabled"
+        private const val KEY_AUTOMATIC_TUNING = "automatic_tuning"
+        private const val KEY_FREQUENCY_HZ = "frequency_hz"
+        private const val KEY_DOT_DURATION_MS = "dot_duration_ms"
+        private const val KEY_TRANSMIT_VOLUME = "transmit_volume_percent"
+        private const val KEY_RECEIVE_THRESHOLD = "receive_threshold"
+    }
+}
