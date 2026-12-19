@@ -551,7 +551,14 @@ class MainActivity : ComponentActivity() {
         to: String,
         message: McMessage,
         p2pSessionActive: Boolean
-    ): Boolean {
+    ): Boolean
+        // Ordinary mail is deliberately kept outside UT: one MC message becomes one Gmail email.
+        // UT remains available for an already active direct P2P session.
+        if (!p2pSessionActive) {
+            logger.info("MC_GMAIL_DIRECT_PATH messageId=${message.protocolMessageId}")
+            return false
+        }
+ {
         val encryptionEnabled = identity.isEncryptionEnabled()
         if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
             if (encryptionEnabled) throw SecurityException("E2E включено, но транспорт UT выключен. Открытая отправка запрещена.")
@@ -963,6 +970,10 @@ class MainActivity : ComponentActivity() {
                 }
                 if (token == null) {
                     done("Сначала подключите Gmail")
+                    return@launch
+                }
+                if (identity.isEncryptionEnabled()) {
+                    done("Gmail сейчас работает как обычный почтовый транспорт без E2E. Отключите E2E в этом профиле или используйте активное P2P-соединение.")
                     return@launch
                 }
                 logger.add("Начата отправка события $messageType получателю: $to")
@@ -2125,101 +2136,16 @@ class MainActivity : ComponentActivity() {
                     }
 
                     if (parsed.messageType == "ut_frame" || parsed.messageType == "ut_receipt") {
-                        val currentAccount = (accountEmail.ifBlank { repo.myEmail() }).trim()
-                        if (parsed.sender.trim().equals(currentAccount, true)) {
-                            repo.markProcessed(mail.id)
+                        // Gmail no longer carries UT frames or peer receipts. Consume legacy
+                        // service messages without importing, reassembling, or replying to them.
+                        repo.markProcessed(mail.id)
+                        repo.removePendingHistoryIds(listOf(mail.id))
+                        repo.removeDeferredUtTransportMessages(listOf(mail.id))
+                        val ownAccount = (accountEmail.ifBlank { repo.myEmail() }).trim()
+                        if (parsed.sender.trim().equals(ownAccount, true)) {
                             repo.markSelfSentImported(mail.id)
-                            repo.removePendingHistoryIds(listOf(mail.id))
-                            repo.removeDeferredUtTransportMessages(listOf(mail.id))
-                            skipped++
-                            logger.info("UT_GMAIL_SELF_SENT_SKIPPED messageId=${parsed.messageId}; gmailId=${mail.id}")
-                            continue
                         }
-                        if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
-                            repo.deferUtTransportMessage(mail.id)
-                            logger.info("UT envelope отложен до включения Runtime; gmailId=${mail.id}")
-                            skipped++
-                            continue
-                        }
-                        val peerEmail = parsed.sender.trim().lowercase(Locale.ROOT)
-                        val pinnedPublicKey = identity.trustedPeerPublicKey(peerEmail)
-                        if (pinnedPublicKey == null || pinnedPublicKey != parsed.senderPublicKey) {
-                            repo.deferUtTransportMessage(mail.id)
-                            logger.warn("UT envelope отложен до подтверждения ключа отправителя; gmailId=${mail.id}")
-                            skipped++
-                            continue
-                        }
-                        val peerNodeId = McUtNodeIdentity.fromPublicKey(pinnedPublicKey)
-                        val localNodeId = McUtNodeIdentity.local(applicationContext, profileContext)
-                        val activeRuntime = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
-                        if (activeRuntime == null) {
-                            repo.deferUtTransportMessage(mail.id)
-                            logger.error("UT envelope отложен: UT Runtime не удалось запустить; gmailId=${mail.id}")
-                            skipped++
-                            continue
-                        }
-                        val gmailAdapter = activeRuntime.adapter(GmailAdapter.ADAPTER_ID) as? GmailAdapter
-                        if (gmailAdapter == null) {
-                            repo.deferUtTransportMessage(mail.id)
-                            logger.error("UT envelope отложен: Gmail UT adapter не зарегистрирован; gmailId=${mail.id}")
-                            skipped++
-                            continue
-                        }
-                        val endpoint = AdapterEndpoint(GmailAdapter.ADAPTER_ID, peerNodeId, peerEmail)
-
-                        when (parsed.messageType) {
-                            "ut_frame" -> {
-                                val frame = UtFrameWireCodec.decode(Base64.getUrlDecoder().decode(parsed.text))
-                                require(parsed.messageId == GmailAdapter.expectedMcMessageId(frame.frameId)) {
-                                    "UT frame Gmail message ID не соответствует frameId"
-                                }
-                                require(parsed.timestamp == frame.createdAtMs / 1000L &&
-                                    parsed.sequence == frame.createdAtMs
-                                ) {
-                                    "UT frame timestamp/sequence не соответствует подписанному MC envelope"
-                                }
-                                require(frame.senderNodeId == peerNodeId && frame.recipientNodeId == localNodeId) {
-                                    "UT frame sender/recipient identity mismatch"
-                                }
-                                require(gmailAdapter.acceptIncomingFrame(endpoint, frame, mail.id)) {
-                                    "Gmail UT adapter отклонил входящий кадр"
-                                }
-                                utPersistenceWaiters.putIfAbsent(
-                                    frame.senderNodeId to frame.transferId.value,
-                                    Triple(gmailAdapter, frame.senderNodeId, frame.frameId)
-                                )
-                                logger.info("UT_GMAIL_FRAME_QUEUED transferId=${frame.transferId}; frameId=${frame.frameId}; gmailId=${mail.id}")
-                            }
-                            "ut_receipt" -> {
-                                val receipt = JSONObject(parsed.text)
-                                val senderNodeId = receipt.getString("senderNodeId")
-                                val recipientNodeId = receipt.getString("recipientNodeId")
-                                val frameId = receipt.getString("frameId")
-                                val level = AdapterAcknowledgementLevel.valueOf(receipt.getString("level"))
-                                val receiptCreatedAtMs = receipt.getLong("createdAtMs")
-                                require(receiptCreatedAtMs > 0L &&
-                                    parsed.timestamp == receiptCreatedAtMs / 1000L &&
-                                    parsed.sequence == receiptCreatedAtMs
-                                ) { "UT receipt timestamp/sequence mismatch" }
-                                require(level == AdapterAcknowledgementLevel.PEER_UT_RECEIVED) {
-                                    "UT receipt имеет неподдерживаемый уровень подтверждения"
-                                }
-                                require(parsed.messageId == GmailTransportUtGateway.expectedReceiptMessageId(
-                                    senderNodeId, recipientNodeId, frameId, level
-                                )) { "UT receipt Gmail message ID не соответствует receipt payload" }
-                                require(senderNodeId == peerNodeId && recipientNodeId == localNodeId) {
-                                    "UT receipt sender/recipient identity mismatch"
-                                }
-                                require(gmailAdapter.acceptReceipt(
-                                    endpoint, senderNodeId, recipientNodeId, frameId, level
-                                )) { "Gmail UT adapter отклонил receipt" }
-                                labelIncomingOrAcceptDeletion(mail.id)?.let(repo::setMcLabelId)
-                                repo.markProcessed(mail.id)
-                                repo.removePendingHistoryIds(listOf(mail.id))
-                                repo.removeDeferredUtTransportMessages(listOf(mail.id))
-                                logger.info("UT_GMAIL_RECEIPT_ACCEPTED frameId=$frameId; level=$level")
-                            }
-                        }
+                        logger.info("LEGACY_GMAIL_UT_SERVICE_MESSAGE_IGNORED type=${parsed.messageType} gmailId=${mail.id}")
                         skipped++
                         continue
                     }
@@ -3077,7 +3003,7 @@ class MainActivity : ComponentActivity() {
                         Text("Отправка сообщений", fontWeight = FontWeight.Bold)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = showTechnicalInfo, onCheckedChange = { showTechnicalInfo = it })
-                            Text("Показывать техническую информацию в письме", fontSize = 14.sp)                        }
+                            Text("Показывать техническую информацию в теле письма", fontSize = 14.sp)                        }
                         Text("Если флажок снят, в теле письма будет только текст сообщения. Служебные данные MC всё равно передаются в MIME-заголовках и используются для проверки и синхронизации.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         HorizontalDivider()
                         Text("Автоматическая проверка почты", fontWeight = FontWeight.Bold)
