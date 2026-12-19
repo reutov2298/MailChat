@@ -27,6 +27,17 @@ class ProfileCatalogMigrationPolicyTest {
     }
 
     @Test
+    fun equalCreationTimesUseStableProfileIdTieBreaker() {
+        val higherId = profile("00000000-0000-0000-0000-000000000002", 10L)
+        val lowerId = profile("00000000-0000-0000-0000-000000000001", 10L)
+
+        val migrated = ProfileCatalogMigrationPolicy.ensureLegacyOwner(listOf(higherId, lowerId))
+
+        assertFalse(migrated[0].usesLegacyIdentityStorage)
+        assertTrue(migrated[1].usesLegacyIdentityStorage)
+    }
+
+    @Test
     fun existingLegacyOwnerIsPreserved() {
         val owner = profile("00000000-0000-0000-0000-000000000001", 20L, legacy = true)
         val olderNonOwner = profile("00000000-0000-0000-0000-000000000002", 10L)
