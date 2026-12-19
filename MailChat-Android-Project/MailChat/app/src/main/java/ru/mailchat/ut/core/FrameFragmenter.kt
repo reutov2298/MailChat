@@ -29,7 +29,8 @@ class FrameFragmenter(
                 expiresAtMs = transfer.expiresAtMs,
                 chunkIndex = index,
                 chunkCount = count,
-                payload = transfer.payload.copyOfRange(start, end)
+                payload = transfer.payload.copyOfRange(start, end),
+                presentationText = if (index == 0) transfer.presentationText else null
             )
         }
     }
