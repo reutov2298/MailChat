@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEmotions
@@ -3006,108 +3007,170 @@ class MainActivity : ComponentActivity() {
                             Checkbox(checked = diagnosticClick, onCheckedChange = { diagnosticClick = it })
                             Text("Звук при каждом обращении к серверу", fontSize = 14.sp)
                         }
-                        Text("Обновление MC", fontWeight = FontWeight.Bold)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(
-                                checked = automaticUpdates,
-                                onCheckedChange = {
-                                    automaticUpdates = it
-                                    updateManager.setAutomaticEnabled(it)
-                                }
-                            )
-                            Text("Проверять при запуске и в фоне", fontSize = 14.sp)
-                        }
-                        Row(
+                        Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            color = Color(0xFF171B25),
+                            shape = RoundedCornerShape(18.dp)
                         ) {
-                            Text("Интервал проверки", fontSize = 14.sp)
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedTextField(
-                                    value = updateIntervalMinutes,
-                                    onValueChange = { value ->
-                                        updateIntervalMinutes = value.filter(Char::isDigit).take(6)
-                                        val parsed = updateIntervalMinutes.toIntOrNull()
-                                        if (parsed != null && parsed in 15..525600) {
-                                            updateManager.setAutoUpdateIntervalMinutes(parsed)
-                                            updateStatus = "Интервал сохранён: $parsed мин."
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Text(
+                                    "Обновление MC",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.sp
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        "Проверять обновления автоматически",
+                                        color = Color.White,
+                                        fontSize = 14.sp
+                                    )
+                                    Switch(
+                                        checked = automaticUpdates,
+                                        onCheckedChange = {
+                                            automaticUpdates = it
+                                            updateManager.setAutomaticEnabled(it)
+                                        },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = Color.White,
+                                            checkedTrackColor = Color(0xFF2878E8),
+                                            uncheckedThumbColor = Color(0xFFB8C1CE),
+                                            uncheckedTrackColor = Color(0xFF394252)
+                                        )
+                                    )
+                                }
+                                HorizontalDivider(color = Color(0xFF343B49))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Интервал проверки", color = Color.White, fontSize = 14.sp)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        OutlinedTextField(
+                                            value = updateIntervalMinutes,
+                                            onValueChange = { value ->
+                                                updateIntervalMinutes = value.filter(Char::isDigit).take(6)
+                                                val parsed = updateIntervalMinutes.toIntOrNull()
+                                                if (parsed != null && parsed in 15..525600) {
+                                                    updateManager.setAutoUpdateIntervalMinutes(parsed)
+                                                    updateStatus = "Интервал сохранён: $parsed мин."
+                                                }
+                                            },
+                                            singleLine = true,
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            modifier = Modifier.width(76.dp).height(52.dp),
+                                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                                color = Color.White,
+                                                textAlign = TextAlign.Center
+                                            ),
+                                            colors = OutlinedTextFieldDefaults.colors(
+                                                focusedBorderColor = Color(0xFF64748B),
+                                                unfocusedBorderColor = Color(0xFF465064),
+                                                focusedContainerColor = Color(0xFF252C3A),
+                                                unfocusedContainerColor = Color(0xFF252C3A),
+                                                focusedTextColor = Color.White,
+                                                unfocusedTextColor = Color.White
+                                            )
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("мин.", color = Color(0xFFAAB3C2), fontSize = 14.sp)
+                                    }
+                                }
+                                Button(
+                                    onClick = {
+                                        if (updateDownloadReady && updateManager.pendingUpdate() != null) {
+                                            val pending = updateManager.pendingUpdate()
+                                            logger.info("MC_UPDATE_INSTALL_BUTTON_CLICK build=" + pending?.latestVersionCode)
+                                            val message = updateManager.installPending(this@MainActivity)
+                                            if (message == null) {
+                                                updateNotice = null
+                                                updateStatus = "Обновление передано системному установщику Android."
+                                            } else {
+                                                updateStatus = message
+                                            }
+                                        } else {
+                                            updateDownloadReady = false
+                                            checkForMcUpdate(source = "manual")
                                         }
                                     },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    modifier = Modifier.width(104.dp),
-                                    textStyle = MaterialTheme.typography.bodyMedium
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text("мин.", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                        Text(
-                            "Минимум 15 минут. Android может запускать фоновую проверку позже из-за энергосбережения.",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        HorizontalDivider()
-                                    Button(
-                                        onClick = {
-                                            if (updateDownloadReady && updateManager.pendingUpdate() != null) {
-                                                val pending = updateManager.pendingUpdate()
-                                                logger.info("MC_UPDATE_INSTALL_BUTTON_CLICK build=" + pending?.latestVersionCode)
-                                                val message = updateManager.installPending(this@MainActivity)
-                                                if (message == null) {
-                                                    updateNotice = null
-                                                    updateStatus = "Обновление передано системному установщику Android."
-                                                } else {
-                                                    updateStatus = message
-                                                }
-                                            } else {
-                                                updateDownloadReady = false
-                                                checkForMcUpdate(source = "manual")
-                                            }
-                                        },
-                                        enabled = !updateCheckInProgress,
-                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)),
-                                        shape = RoundedCornerShape(12.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = if (updateCheckInProgress) MaterialTheme.colorScheme.surfaceVariant else Color(0xFF1976D2),
-                                            contentColor = if (updateCheckInProgress && !updateDownloadHasTotal) MaterialTheme.colorScheme.onSurface else Color.White,
-                                            disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                            disabledContentColor = MaterialTheme.colorScheme.onSurface
-                                        ),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                                    enabled = !updateCheckInProgress,
+                                    modifier = Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(12.dp)),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (updateCheckInProgress) Color(0xFF394252) else Color(0xFF2878E8),
+                                        contentColor = Color.White,
+                                        disabledContainerColor = if (updateCheckInProgress) Color(0xFF394252) else Color(0xFF2878E8),
+                                        disabledContentColor = Color.White
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                                ) {
+                                    Box(
+                                        Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)),
+                                        contentAlignment = Alignment.Center
                                     ) {
-                                        Box(Modifier.fillMaxWidth().height(24.dp)) {
-                                            if (updateCheckInProgress && updateDownloadHasTotal) {
-                                                Box(
-                                                    Modifier
-                                                        .fillMaxHeight()
-                                                        .fillMaxWidth(updateDownloadProgress.coerceIn(0f, 1f))
-                                                        .background(Color(0xFF1976D2))
-                                                        .align(Alignment.CenterStart)
-                                                )
-                                            }
-                                            val buttonText = when {
-                                                updateDownloadReady -> "Установить обновление"
-                                                updateCheckInProgress && updateDownloadHasTotal ->
-                                                    "Загрузка обновления — ${mcUpdateProgressPercent((updateDownloadProgress * 10000).toLong(), 10000)}%"
-                                                updateCheckInProgress && updateDownloadStarted -> "Загружаем обновление…"
-                                                updateCheckInProgress -> "Проверяем обновления…"
-                                                else -> "Проверить обновления"
-                                            }
-                                            Text(
-                                                buttonText,
-                                                modifier = Modifier.align(Alignment.Center),
-                                                color = if (updateCheckInProgress && !updateDownloadHasTotal) MaterialTheme.colorScheme.onSurface else Color.White
+                                        if (updateCheckInProgress && updateDownloadHasTotal) {
+                                            Box(
+                                                Modifier
+                                                    .fillMaxHeight()
+                                                    .fillMaxWidth(updateDownloadProgress.coerceIn(0f, 1f))
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(Color(0xFF5A9BFA))
+                                                    .align(Alignment.CenterStart)
                                             )
                                         }
+                                        val buttonText = when {
+                                            updateDownloadReady -> "Установить обновление"
+                                            updateCheckInProgress && updateDownloadHasTotal ->
+                                                "Загрузка обновления — ${mcUpdateProgressPercent((updateDownloadProgress * 10000).toLong(), 10000)}%"
+                                            updateCheckInProgress && updateDownloadStarted -> "Загружаем обновление…"
+                                            updateCheckInProgress -> "Проверяем обновления…"
+                                            else -> "Проверить обновления"
+                                        }
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            if (!updateCheckInProgress && !updateDownloadReady) {
+                                                Icon(
+                                                    Icons.Filled.Refresh,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                            }
+                                            Text(buttonText, color = Color.White)
+                                        }
                                     }
-                        if (updateStatus.isNotBlank()) {
-                            Text(updateStatus, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (updateStatus.isNotBlank()) {
+                                    Text(updateStatus, fontSize = 12.sp, color = Color(0xFFAAB3C2))
+                                }
+                                HorizontalDivider(color = Color(0xFF343B49))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Версия MC", fontSize = 12.sp, color = Color(0xFFAAB3C2))
+                                    Text(BuildConfig.VERSION_NAME, fontSize = 12.sp, color = Color.White)
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Номер сборки", fontSize = 12.sp, color = Color(0xFFAAB3C2))
+                                    Text(BuildConfig.VERSION_CODE.toString(), fontSize = 12.sp, color = Color.White)
+                                }
+                            }
                         }
-                        HorizontalDivider()
-                        Text("Версия: ${BuildConfig.VERSION_NAME}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("Номер сборки: ${BuildConfig.VERSION_CODE}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (errorText.isNotBlank()) Text(errorText, color = MaterialTheme.colorScheme.error)
                         if (status.isNotBlank()) Text(status)
                     }
