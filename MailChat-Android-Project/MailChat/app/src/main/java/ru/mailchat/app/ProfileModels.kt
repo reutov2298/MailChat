@@ -62,6 +62,23 @@ data class ProfileStoreSnapshot(
     }
 }
 
+/**
+ * Repairs catalogs written before the legacy-owner marker existed, or a catalog
+ * missing that marker. The oldest profile deterministically adopts the old stores
+ * in place; no secrets or user data are copied.
+ */
+internal object ProfileCatalogMigrationPolicy {
+    fun ensureLegacyOwner(profiles: List<ProfileRecord>): List<ProfileRecord> {
+        if (profiles.isEmpty() || profiles.any { it.usesLegacyIdentityStorage }) return profiles
+        val ownerId = profiles.minWith(
+            compareBy<ProfileRecord>({ it.createdAt }, { it.id.value })
+        ).id
+        return profiles.map { profile ->
+            profile.copy(usesLegacyIdentityStorage = profile.id == ownerId)
+        }
+    }
+}
+
 interface ProfileStore {
     fun read(): ProfileStoreSnapshot
     fun write(snapshot: ProfileStoreSnapshot): Boolean
