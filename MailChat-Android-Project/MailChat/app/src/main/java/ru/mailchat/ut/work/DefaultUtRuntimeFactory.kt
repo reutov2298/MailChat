@@ -1,6 +1,8 @@
 package ru.mailchat.ut.work
 
 import android.content.Context
+import ru.mailchat.app.ProfileContext
+import ru.mailchat.app.UtProfileStoragePolicy
 import ru.mailchat.ut.api.UtTransportAdapter
 import ru.mailchat.ut.core.DefaultUtClient
 import ru.mailchat.ut.core.FileDeduplicationStore
@@ -34,7 +36,8 @@ class DefaultUtRuntimeFactory(
     private val authenticator: UtInboundAuthenticator,
     private val adapterFactories: List<UtTransportAdapterFactory>,
     private val endpointDirectoryFactory: (Context) -> UtEndpointDirectory,
-    private val metricsProvider: UtRouteMetricsProvider = NoUtRouteMetrics
+    private val metricsProvider: UtRouteMetricsProvider = NoUtRouteMetrics,
+    private val profileContext: ProfileContext? = null
 ) : UtRuntimeFactory {
     init {
         require(localNodeId.isNotBlank() && localNodeId.length <= 256)
@@ -43,7 +46,7 @@ class DefaultUtRuntimeFactory(
 
     override fun create(applicationContext: Context): UtRuntime {
         val appContext = applicationContext.applicationContext
-        val root = File(appContext.filesDir, "ut")
+        val root = UtProfileStoragePolicy.rootDirectory(appContext.filesDir, profileContext)
         val outbox = FileUtOutboxStore(File(root, "outbox"))
         val inbox = FileUtInboxStore(File(root, "inbox"))
         val deduplication = FileDeduplicationStore(File(root, "dedup"))
