@@ -50,10 +50,11 @@ object McUtRuntimeComposition {
 
     fun install(context: Context) {
         val app = context.applicationContext
+        val profile = ProfileManager(SharedPreferencesProfileStore(app)).ensureActiveProfile()
         // Restore explicit Gmail routes for contacts whose Ed25519 keys were
         // pinned before UT was introduced. Unpinned addresses never become routes.
-        McRepository(app).chats().forEach { chat -> registerGmailPeer(app, chat.email) }
-        val localNodeId = McUtNodeIdentity.local(app)
+        McRepository(app, profile).chats().forEach { chat -> registerGmailPeer(app, chat.email) }
+        val localNodeId = McUtNodeIdentity.local(app, profile)
         val authenticator = McUtInboundAuthenticator(app)
         val gmailTransport = GmailTransport()
         val gmailSigner = McGmailUtEnvelopeSigner(app)
@@ -70,7 +71,7 @@ object McUtRuntimeComposition {
                 )
             },
             UtTransportAdapterFactory { _ ->
-                val diagnostics = McP2PRuntime.diagnostics { logger.info(it) }
+                val diagnostics = McP2PRuntime.diagnostics(profile) { logger.info(it) }
                 IpP2pAdapter(localNodeId, McP2pDiagnosticsBridge(diagnostics))
             }
         )
