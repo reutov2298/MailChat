@@ -141,4 +141,44 @@ class ProfileManagerTest {
             // Expected.
         }
     }
+
+    @Test fun startupCreatesOneActiveLegacyOwnerAndIsIdempotent() {
+        val manager = ProfileManager(MemoryProfileStore()) { 100L }
+
+        val first = manager.ensureActiveProfile()
+        val secondCall = manager.ensureActiveProfile()
+
+        assertEquals(first.profileId, secondCall.profileId)
+        assertTrue(first.usesLegacyIdentityStorage)
+        assertEquals("Основной профиль", first.profile.displayName)
+        assertEquals(1, manager.profiles().size)
+        assertEquals(first.profileId, manager.activeProfile()?.profileId)
+    }
+
+    @Test fun startupKeepsAnAlreadySelectedProfile() {
+        val manager = ProfileManager(MemoryProfileStore()) { 100L }
+        val legacy = manager.createProfile("Основной")
+        val selected = manager.createProfile("Рабочий")
+        manager.activate(selected.profileId)
+
+        val startup = manager.ensureActiveProfile()
+
+        assertEquals(selected.profileId, startup.profileId)
+        assertEquals(2, manager.profiles().size)
+        assertTrue(manager.profiles().first().usesLegacyIdentityStorage)
+    }
+
+    @Test fun startupRestoresLegacyOwnerWhenCatalogHasNoActiveSelection() {
+        val manager = ProfileManager(MemoryProfileStore()) { 100L }
+        val legacy = manager.createProfile("Основной")
+        manager.createProfile("Второй")
+        manager.deactivate()
+
+        val startup = manager.ensureActiveProfile()
+
+        assertEquals(legacy.profileId, startup.profileId)
+        assertTrue(startup.usesLegacyIdentityStorage)
+        assertEquals(legacy.profileId, manager.activeProfile()?.profileId)
+    }
+
 }
