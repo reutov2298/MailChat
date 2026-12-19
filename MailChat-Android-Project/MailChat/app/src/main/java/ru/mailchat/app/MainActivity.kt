@@ -571,7 +571,8 @@ class MainActivity : ComponentActivity() {
             senderPublicKey = identity.publicKey(),
             senderId = "android-${Build.MODEL}",
             senderName = repo.ownProfileName(),
-            senderAvatarUrl = repo.ownProfileAvatar()
+            senderAvatarUrl = repo.ownProfileAvatar(),
+            senderEncryptionPublicKey = identity.encryptionPublicKey()
         ) { bytes -> McCrypto.sign(identity.keyPair(), bytes) }
         val transferId = McUtApplicationCodec.transferIdFor(message)
         // Persist the UT ownership marker before dispatch: a fast peer receipt may arrive
@@ -691,8 +692,9 @@ class MainActivity : ComponentActivity() {
             senderId = "android-${Build.MODEL}",
             senderName = repo.ownProfileName(),
             senderAvatarUrl = repo.ownProfileAvatar(),
-            sign = { bytes -> McCrypto.sign(identity.keyPair(), bytes) },
-            messageTypeOverride = "receipt"
+            messageTypeOverride = "receipt",
+            senderEncryptionPublicKey = identity.encryptionPublicKey(),
+            sign = { bytes -> McCrypto.sign(identity.keyPair(), bytes) }
         )
         val receiptTransferId = McUtApplicationCodec.transferIdFor(receiptMessage, "receipt")
         runtime.submit(
@@ -741,6 +743,11 @@ class MainActivity : ComponentActivity() {
                                 accountEmail.ifBlank { repo.myEmail() },
                                 pinned
                             )
+                            if (parsed.senderEncryptionPublicKey.isNotBlank() &&
+                                !identity.pinPeerEncryptionPublicKey(parsed.sender, parsed.senderEncryptionPublicKey)
+                            ) {
+                                throw SecurityException("MC peer X25519 key changed or could not be pinned")
+                            }
                             val transport = if (transfer.adapterId == GmailAdapter.ADAPTER_ID) "gmail" else "p2p"
                             if (parsed.messageType == "receipt") {
                                 val receipt = JSONObject(parsed.text)
