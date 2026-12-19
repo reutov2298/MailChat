@@ -297,7 +297,7 @@ class MainActivity : ComponentActivity() {
             runCatching { ProfileId.parse(value) }.getOrNull()?.let { id ->
                 runCatching { profileManager.activate(id) }.getOrNull()
             }
-        } ?: profileManager.activeProfile()
+        } ?: profileManager.ensureActiveProfile()
         auth = McAuth(this, profileContext); repo = McRepository(this, profileContext); logger = McLogger(this)
         identity = profileContext?.let { McIdentity(this, it) } ?: McIdentity(this)
         diagnostics = McDiagnostics(this); networkDiagnostics = McNetworkDiagnostics(this); p2pDiagnostics = McP2PRuntime.diagnostics(profileContext) { logger.info(it) }; updateManager = McUpdateManager(this)
