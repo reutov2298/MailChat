@@ -3039,9 +3039,6 @@ class MainActivity : ComponentActivity() {
                                                                     )
                                                                 }
                                                             }
-                                                            if (updateStatus.isNotBlank()) {
-                                                                Text(updateStatus, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                            }
                         if (updateStatus.isNotBlank()) {
                             Text(updateStatus, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
