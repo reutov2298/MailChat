@@ -167,20 +167,10 @@ class GmailAdapter(
         }
         persistenceWaiters[transferKey]?.complete(finalized)
 
-        return try {
-            val id = gateway.sendReceipt(
-                token, endpoint.opaqueAddress, localNodeId, endpoint.endpointId, frameId, level, createdAtMs
-            )
-            if (id.isBlank()) false else {
-                finalizeSentMessage(token, id)
-                true
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            events.emit(AdapterEvent.Diagnostic("gmail_receipt_send_failed", mapOf("error" to error.javaClass.simpleName)))
-            false
-        }
+        // Gmail is a one-message mail transport, not a peer-acknowledgement protocol.
+        // Finalize local mailbox bookkeeping, but never send a receipt email.
+        events.emit(AdapterEvent.Diagnostic("gmail_peer_receipt_disabled"))
+        return false
     }
 
     /** Called by MC History only after the signed MC envelope has been verified and decoded. */
