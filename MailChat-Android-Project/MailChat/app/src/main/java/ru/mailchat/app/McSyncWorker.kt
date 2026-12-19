@@ -396,7 +396,7 @@ class McSyncWorker(
         return (bracketed ?: value).trim().trim('"', 39.toChar()).substringBefore(',').trim()
     }
 
-    private fun showIncomingNotification(count: Int, logger: McLogger): Boolean {
+    private fun showIncomingNotification(count: Int, logger: McLogger, profileContext: ProfileContext): Boolean {
         val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channelId = McProfileNotifications.channelId(profileContext.profileId)
         val notificationTag = McProfileNotifications.tag(profileContext.profileId)
