@@ -24,6 +24,29 @@ class ProfileManager(
         return ProfileContext(profile)
     }
 
+    /**
+     * Ensures startup always binds to a catalog profile. On an installation without a
+     * catalog, the first profile adopts the historical stores in place as legacy owner.
+     * Repeated calls are idempotent and never create a second default profile.
+     */
+    @Synchronized
+    fun ensureActiveProfile(defaultName: String = "Основной профиль"): ProfileContext {
+        val snapshot = store.read()
+        if (snapshot.profiles.isEmpty()) return createProfile(defaultName)
+
+        snapshot.activeProfileId?.let { activeId ->
+            val active = snapshot.profiles.singleOrNull { it.id == activeId }
+                ?: error("Active MC profile is missing from catalog")
+            return ProfileContext(active)
+        }
+
+        // A catalog with profiles but no active selection must not fall back to global
+        // legacy constructors. Prefer the explicit legacy owner, otherwise oldest profile.
+        val selected = snapshot.profiles.singleOrNull { it.usesLegacyIdentityStorage }
+            ?: snapshot.profiles.minWith(compareBy<ProfileRecord>({ it.createdAt }, { it.id.value }))
+        return activate(selected.id)
+    }
+
     @Synchronized
     fun createProfile(displayName: String, avatarUri: String? = null): ProfileContext {
         val name = normalizeName(displayName)
@@ -37,9 +60,8 @@ class ProfileManager(
             avatarUri = avatarUri?.trim()?.takeIf { it.isNotEmpty() },
             createdAt = now,
             updatedAt = now,
-            // The first catalog profile adopts the old identity in place; no key copy occurs.
-            usesLegacyIdentityStorage = snapshot.profiles.none { it.usesLegacyIdentityStorage }
-                && snapshot.profiles.isEmpty()
+            // The first catalog profile adopts the old stores in place; no key/data copy occurs.
+            usesLegacyIdentityStorage = snapshot.profiles.isEmpty()
         )
         val next = ProfileStoreSnapshot(
             profiles = snapshot.profiles + profile,
