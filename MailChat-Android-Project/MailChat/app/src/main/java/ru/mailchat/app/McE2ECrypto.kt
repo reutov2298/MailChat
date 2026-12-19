@@ -54,9 +54,10 @@ internal object McE2ECrypto {
         try {
             val salt = ByteArray(SALT_BYTES).also(random::nextBytes)
             val nonce = ByteArray(NONCE_BYTES).also(random::nextBytes)
-            key = hkdfSha256(sharedSecret, salt, "MC-E2E-v1".toByteArray(Charsets.UTF_8), AES_KEY_BYTES)
+            val derivedKey = hkdfSha256(sharedSecret, salt, "MC-E2E-v1".toByteArray(Charsets.UTF_8), AES_KEY_BYTES)
+            key = derivedKey
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(derivedKey, "AES"), GCMParameterSpec(128, nonce))
             cipher.updateAAD(associatedData)
             val ciphertext = cipher.doFinal(plaintext)
             return EncryptedPayload(
@@ -86,9 +87,10 @@ internal object McE2ECrypto {
         val sharedSecret = agree(recipientPrivateKey, ephemeralPublic)
         var key: ByteArray? = null
         try {
-            key = hkdfSha256(sharedSecret, salt, "MC-E2E-v1".toByteArray(Charsets.UTF_8), AES_KEY_BYTES)
+            val derivedKey = hkdfSha256(sharedSecret, salt, "MC-E2E-v1".toByteArray(Charsets.UTF_8), AES_KEY_BYTES)
+            key = derivedKey
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(derivedKey, "AES"), GCMParameterSpec(128, nonce))
             cipher.updateAAD(associatedData)
             val plaintext = cipher.doFinal(ciphertext)
             require(plaintext.size <= MAX_PLAINTEXT_BYTES)
