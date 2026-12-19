@@ -2321,6 +2321,7 @@ class MainActivity : ComponentActivity() {
         var profileToDelete by remember { mutableStateOf<ProfileRecord?>(null) }
         var profileNameInput by remember { mutableStateOf("") }
         var profileManagementStatus by remember { mutableStateOf("") }
+        var deletingProfileId by remember { mutableStateOf<ProfileId?>(null) }
         var networkSettings by remember { mutableStateOf(false) }
         val networkSnapshot by networkDiagnostics.state.collectAsState()
         var chatAppearanceSettings by remember { mutableStateOf(false) }
@@ -2745,12 +2746,12 @@ class MainActivity : ComponentActivity() {
                                         }) { Text("Переименовать") }
                                         if (!profile.usesLegacyIdentityStorage) {
                                             TextButton(
-                                                enabled = !isActive,
+                                                enabled = !isActive && deletingProfileId == null,
                                                 onClick = {
                                                     profileToDelete = profile
                                                     profileManagementStatus = ""
                                                 }
-                                            ) { Text("Удалить") }
+                                            ) { Text(if (deletingProfileId == profile.id) "Удаление…" else "Удалить") }
                                         }
                                         if (!isActive) {
                                             TextButton(
@@ -3383,20 +3384,30 @@ class MainActivity : ComponentActivity() {
                     },
                     confirmButton = {
                         TextButton(
+                            enabled = deletingProfileId == null,
                             onClick = {
-                                try {
-                                    val failures = profileManager.delete(profile.id)
-                                    profileRecords = profileManager.profiles()
-                                    profileToDelete = null
-                                    profileManagementStatus = if (failures.isEmpty()) {
-                                        "Профиль удалён, его хранилища очищены."
-                                    } else {
-                                        "Профиль удалён из списка, но очистка части данных не удалась. Проверьте журнал диагностики."
+                                val target = profile
+                                profileToDelete = null
+                                deletingProfileId = target.id
+                                lifecycleScope.launch {
+                                    try {
+                                        val failures = withContext(Dispatchers.IO) {
+                                            profileManager.delete(target.id)
+                                        }
+                                        profileRecords = profileManager.profiles()
+                                        profileManagementStatus = if (failures.isEmpty()) {
+                                            "Профиль удалён, его хранилища очищены."
+                                        } else {
+                                            "Профиль удалён из списка, но очистка части данных не удалась. Проверьте журнал диагностики."
+                                        }
+                                        logger.info("MC_PROFILE_DELETE_COMPLETED profileId=${target.id.value} cleanupFailures=${failures.size}")
+                                    } catch (error: Exception) {
+                                        profileManagementStatus = error.message ?: "Не удалось удалить профиль"
+                                        logger.error("MC_PROFILE_DELETE_FAILED profileId=${target.id.value} reason=${profileManagementStatus.take(160)}")
+                                    } finally {
+                                        deletingProfileId = null
+                                        profileRecords = profileManager.profiles()
                                     }
-                                    logger.info("MC_PROFILE_DELETE_COMPLETED profileId=${profile.id.value} cleanupFailures=${failures.size}")
-                                } catch (error: Exception) {
-                                    profileManagementStatus = error.message ?: "Не удалось удалить профиль"
-                                    logger.error("MC_PROFILE_DELETE_FAILED profileId=${profile.id.value} reason=${profileManagementStatus.take(160)}")
                                 }
                             }
                         ) { Text("Удалить навсегда") }
