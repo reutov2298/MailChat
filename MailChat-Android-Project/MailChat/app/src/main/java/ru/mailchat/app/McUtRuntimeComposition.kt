@@ -62,16 +62,16 @@ object McUtRuntimeComposition {
     private fun createRuntime(app: Context, profile: ProfileContext): UtRuntime {
         McRepository(app, profile).chats().forEach { chat -> registerGmailPeer(app, chat.email, profile) }
         val localNodeId = McUtNodeIdentity.local(app, profile)
-        val authenticator = McUtInboundAuthenticator(app)
+        val authenticator = McUtInboundAuthenticator(app, profile)
         val gmailTransport = GmailTransport()
-        val gmailSigner = McGmailUtEnvelopeSigner(app)
-        val gmailLifecycle = McGmailUtMessageLifecycle(app, gmailTransport)
+        val gmailSigner = McGmailUtEnvelopeSigner(app, profile)
+        val gmailLifecycle = McGmailUtMessageLifecycle(app, gmailTransport, profile)
         val logger = McLogger(app)
         val factories = listOf(
             UtTransportAdapterFactory { appContext ->
                 GmailAdapter(
                     localNodeId = localNodeId,
-                    tokenProvider = McAuthGmailAccessTokenProvider(appContext),
+                    tokenProvider = McAuthGmailAccessTokenProvider(appContext, profile),
                     gateway = ru.mailchat.ut.adapters.gmail.GmailTransportUtGateway(gmailTransport, gmailSigner),
                     peerIdentityResolver = authenticator,
                     messageLifecycle = gmailLifecycle
