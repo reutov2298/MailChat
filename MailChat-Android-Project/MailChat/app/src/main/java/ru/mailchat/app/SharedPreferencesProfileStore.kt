@@ -22,6 +22,7 @@ class SharedPreferencesProfileStore(context: Context) : ProfileStore {
         val raw = prefs.getString(KEY_CATALOG, null)
             ?: return ProfileStoreSnapshot(emptyList(), null)
 
+        val sourceVersion = JSONObject(raw).optInt("schemaVersion", 0)
         val snapshot = try {
             parseCatalog(raw)
         } catch (error: UnsupportedProfileCatalogSchemaException) {
@@ -33,7 +34,7 @@ class SharedPreferencesProfileStore(context: Context) : ProfileStore {
                     "Каталог профилей MC повреждён, резервная копия отсутствует; данные не изменены",
                     error
                 )
-            val recovered = try {
+            val recoveredRaw = try {
                 parseCatalog(backupRaw)
             } catch (backupError: Exception) {
                 throw IllegalStateException(
@@ -41,8 +42,16 @@ class SharedPreferencesProfileStore(context: Context) : ProfileStore {
                     backupError
                 )
             }
-            check(prefs.edit().putString(KEY_CATALOG, backupRaw).commit()) {
+            val recovered = ProfileStoreSnapshot(
+                ProfileCatalogMigrationPolicy.ensureLegacyOwner(recoveredRaw.profiles),
+                recoveredRaw.activeProfileId
+            )
+            val normalized = serializeCatalog(recovered)
+            check(prefs.edit().putString(KEY_CATALOG, normalized).commit()) {
                 "Не удалось восстановить каталог профилей MC из резервной копии"
+            }
+            check(backupPrefs.edit().putString(KEY_CATALOG, normalized).commit()) {
+                "Не удалось обновить резервную копию каталога профилей MC"
             }
             return recovered
         }
@@ -51,7 +60,7 @@ class SharedPreferencesProfileStore(context: Context) : ProfileStore {
         // the oldest profile adopts the historical stores in place, without copying secrets.
         val migratedProfiles = ProfileCatalogMigrationPolicy.ensureLegacyOwner(snapshot.profiles)
         val migrated = ProfileStoreSnapshot(migratedProfiles, snapshot.activeProfileId)
-        if (migrated != snapshot && !write(migrated)) {
+        if ((sourceVersion == 1 || migrated != snapshot) && !write(migrated)) {
             throw IllegalStateException("Не удалось безопасно обновить каталог профилей MC")
         }
         return migrated
@@ -103,10 +112,7 @@ class SharedPreferencesProfileStore(context: Context) : ProfileStore {
         }
         val active = if (root.isNull("activeProfileId")) null
             else root.getString("activeProfileId").takeIf { it.isNotBlank() }?.let(ProfileId::parse)
-        return ProfileStoreSnapshot(
-            ProfileCatalogMigrationPolicy.ensureLegacyOwner(profiles),
-            active
-        )
+        return ProfileStoreSnapshot(profiles, active)
     }
 
     private fun serializeCatalog(snapshot: ProfileStoreSnapshot): String {
