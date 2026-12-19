@@ -84,7 +84,7 @@ class ProfileManager(
         require(!profile.usesLegacyIdentityStorage) {
             "Профиль-владелец прежней MC-идентичности нельзя удалить до отдельной миграции"
         }
-        val next = snapshot.copy(profiles = snapshot.profiles.filterNot { it.id != profileId })
+        val next = snapshot.copy(profiles = snapshot.profiles.filterNot { it.id == profileId })
         check(store.write(next)) { "Не удалось удалить профиль MC из каталога" }
     }
 
