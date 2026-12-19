@@ -1,0 +1,41 @@
+name: MC Profile Migration Tests
+
+on:
+  push:
+    branches:
+      - "feature/mc-profiles-section-9"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mc-profile-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  profile-migration-tests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: MailChat-Android-Project/MailChat
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Run all JVM unit and Robolectric tests
+        run: gradle testDebugUnitTest
