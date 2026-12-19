@@ -44,20 +44,11 @@ class SharedPreferencesProfileStore(context: Context) : ProfileStore {
         val active = if (root.isNull("activeProfileId")) null
             else root.getString("activeProfileId").takeIf { it.isNotBlank() }?.let(ProfileId::parse)
 
-        // Schema v1 predates the explicit owner flag. Preserve the existing identity by
-        // assigning it to the oldest existing profile, then atomically persist schema v2.
-        val snapshot = if (version == 1 && profiles.isNotEmpty()) {
-            val ownerIndex = profiles.indices.minBy { profiles[it].createdAt }
-            ProfileStoreSnapshot(
-                profiles = profiles.mapIndexed { index, profile ->
-                    profile.copy(usesLegacyIdentityStorage = index == ownerIndex)
-                },
-                activeProfileId = active
-            )
-        } else {
-            ProfileStoreSnapshot(profiles, active)
-        }
-        if (version == 1 && !write(snapshot)) {
+        // v1 predates the owner marker. Also repair a v2 catalog that has profiles but
+        // no owner: without this, old encrypted identity/auth and local data become orphaned.
+        val migratedProfiles = ProfileCatalogMigrationPolicy.ensureLegacyOwner(profiles)
+        val snapshot = ProfileStoreSnapshot(migratedProfiles, active)
+        if ((version == 1 || migratedProfiles != profiles) && !write(snapshot)) {
             throw IllegalStateException("Не удалось безопасно обновить каталог профилей MC")
         }
         return snapshot
