@@ -118,6 +118,37 @@ class GmailAdapter(
 
     override suspend fun cancel(frameId: String): Boolean = false
 
+    /**
+     * Converts one already signature-verified MC Gmail envelope into the UT
+     * frame contract. Gmail owns its one-email/one-transfer framing here.
+     */
+    suspend fun acceptVerifiedIncomingPayload(
+        senderAddress: String,
+        senderNodeId: String,
+        transferId: TransferId,
+        createdAtMs: Long,
+        payload: ByteArray,
+        gmailMessageId: String
+    ): Boolean {
+        if (senderAddress.isBlank() || senderNodeId.isBlank() || createdAtMs <= 0L ||
+            payload.isEmpty() || payload.size > MAX_FRAME_BYTES
+        ) return false
+        val frame = UtFrame(
+            protocolVersion = 1,
+            transferId = transferId,
+            frameId = "${transferId.value}-0000",
+            senderNodeId = senderNodeId,
+            recipientNodeId = localNodeId,
+            createdAtMs = createdAtMs,
+            expiresAtMs = maxOf(createdAtMs + 24L * 60L * 60L * 1000L, System.currentTimeMillis() + 60_000L),
+            chunkIndex = 0,
+            chunkCount = 1,
+            payload = payload
+        )
+        val endpoint = AdapterEndpoint(ADAPTER_ID, senderNodeId, senderAddress)
+        return acceptIncomingFrame(endpoint, frame, gmailMessageId)
+    }
+
     /** Called by MC History only after the signed MC envelope has been verified and decoded. */
     suspend fun acceptIncomingFrame(
         endpoint: AdapterEndpoint,
@@ -187,17 +218,14 @@ class GmailAdapter(
     }
 
     /**
-     * Waits for the complete transfer's Inbox commit and MC mailbox handoff.
-     * Call once per transfer after all UT fragments in the current History batch
-     * have been submitted to the adapter.
+     * Waits for MC's durable import and local Gmail History finalization.
      */
     suspend fun awaitDurablePersistence(
         senderNodeId: String,
-        frameId: String,
+        transferId: TransferId,
         timeoutMs: Long = 10_000L
     ): Boolean {
-        val transferId = transferIdFromFrameId(frameId) ?: return false
-        val transferKey = transferKey(senderNodeId, transferId)
+        val transferKey = transferKey(senderNodeId, transferId.value)
         val waiter = persistenceWaiters[transferKey] ?: return false
         return try {
             withTimeoutOrNull(timeoutMs) { waiter.await() } ?: false
@@ -235,11 +263,6 @@ class GmailAdapter(
     private fun trustedNodeForAddress(address: String): String? =
         runCatching { peerIdentityResolver.nodeIdForAddress(address) }.getOrNull()
 
-    private fun transferIdFromFrameId(frameId: String): String? {
-        val match = TRANSFER_FRAME_PATTERN.matchEntire(frameId) ?: return null
-        return match.groupValues[1].takeIf { it.isNotBlank() }
-    }
-
     private fun transferKey(senderNodeId: String, transferId: String): String =
         "$senderNodeId\u0000$transferId"
 
@@ -274,7 +297,5 @@ class GmailAdapter(
         private val EMAIL_PATTERN = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
         fun expectedMcMessageId(frameId: String): String =
             java.util.UUID.nameUUIDFromBytes(frameId.toByteArray(Charsets.UTF_8)).toString()
-        private val FRAME_ID_PATTERN = Regex("[A-Za-z0-9._:-]{1,256}")
-        private val TRANSFER_FRAME_PATTERN = Regex("^(.+)-[0-9]{4}$")
     }
 }
