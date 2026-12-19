@@ -10,9 +10,9 @@ import java.util.Base64
 import java.util.Locale
 
 /**
- * MC-owned signed application envelope carried opaquely by UT.
- * This preserves the current MC Ed25519 integrity/authenticity contract.
- * It does NOT provide payload confidentiality; UT never interprets this envelope.
+ * MC-owned application envelope carried opaquely by UT.
+ * Ed25519 authenticates the envelope; the explicit e2e-v1 mode adds
+ * X25519/HKDF/AES-GCM confidentiality. UT never interprets this envelope.
  */
 object McUtApplicationCodec {
     private const val SCHEMA = "mc-ut-message-v1"
