@@ -134,7 +134,7 @@ class GmailAdapterTest {
 
         assertTrue(adapter.acceptIncomingFrame(endpoint, incomingFrame, "gmail-history-race"))
         assertTrue(adapter.markIncomingPersisted(peerNode, incomingFrame.transferId))
-        assertTrue(adapter.awaitDurablePersistence(peerNode, incomingFrame.frameId))
+        assertTrue(adapter.awaitDurablePersistence(peerNode, incomingFrame.transferId))
         adapter.shutdown()
     }
 
@@ -190,8 +190,8 @@ class GmailAdapterTest {
         assertTrue(adapter.acceptIncomingFrame(secondEndpoint, secondFrame, "gmail-peer-two"))
         assertTrue(adapter.markIncomingPersisted(peerNode, firstFrame.transferId))
         assertTrue(adapter.markIncomingPersisted(secondPeer, secondFrame.transferId))
-        assertTrue(adapter.awaitDurablePersistence(peerNode, firstFrame.frameId))
-        assertTrue(adapter.awaitDurablePersistence(secondPeer, secondFrame.frameId))
+        assertTrue(adapter.awaitDurablePersistence(peerNode, firstFrame.transferId))
+        assertTrue(adapter.awaitDurablePersistence(secondPeer, secondFrame.transferId))
         assertEquals(setOf("gmail-peer-one", "gmail-peer-two"), lifecycle.finalized.toSet())
         adapter.shutdown()
     }
@@ -221,8 +221,8 @@ class GmailAdapterTest {
         assertTrue(adapter.acceptIncomingFrame(secondEndpoint, second, "gmail-peer2-frame"))
         assertTrue(adapter.markIncomingPersisted(peerNode, first.transferId))
         assertTrue(adapter.markIncomingPersisted(secondPeer, second.transferId))
-        assertTrue(adapter.awaitDurablePersistence(peerNode, first.frameId))
-        assertTrue(adapter.awaitDurablePersistence(secondPeer, second.frameId))
+        assertTrue(adapter.awaitDurablePersistence(peerNode, first.transferId))
+        assertTrue(adapter.awaitDurablePersistence(secondPeer, second.transferId))
         assertEquals(setOf("gmail-peer1-frame", "gmail-peer2-frame"), lifecycle.finalized.toSet())
         adapter.shutdown()
     }
