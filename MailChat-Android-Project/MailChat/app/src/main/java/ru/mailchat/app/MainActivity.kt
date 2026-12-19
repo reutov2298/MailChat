@@ -2662,7 +2662,7 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onRequestMicrophonePermission = {
-                            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), AUDIO_PERMISSION_REQUEST_CODE)
+                            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 4103)
                         },
                         modifier = Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState())
                     )
