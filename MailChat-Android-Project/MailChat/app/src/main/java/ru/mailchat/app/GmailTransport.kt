@@ -43,11 +43,17 @@ class GmailTransport {
             }
         }
 
-        internal fun visibleBody(messageType: String, normalizedText: String): String = when (messageType) {
-            "ut_frame" -> "MC / UT — СЛУЖЕБНОЕ ПИСЬМО\n" +
-                "Тип: кадр передачи данных.\n" +
-                "Назначение: передать транспортный пакет устройству-получателю MC. " +
-                "Это письмо участвует в доставке сообщения."
+        internal fun visibleBody(messageType: String, normalizedText: String, presentationText: String? = null): String = when (messageType) {
+            "ut_frame" -> {
+                val description = "MC / UT — СЛУЖЕБНОЕ ПИСЬМО\n" +
+                    "Тип: кадр передачи данных.\n" +
+                    "Назначение: передать транспортный пакет устройству-получателю MC. " +
+                    "Это письмо участвует в доставке сообщения."
+                val readable = presentationText?.takeIf { it.isNotBlank() }?.let {
+                    "\n\nСодержимое сообщения (шифрование MC выключено):\n" + McProtocol.normalizeText(it)
+                }.orEmpty()
+                description + readable
+            }
             "ut_receipt" -> "MC / UT — СЛУЖЕБНОЕ ПИСЬМО\n" +
                 "Тип: подтверждение получения.\n" +
                 "Назначение: сообщить отправителю, что принимающая сторона получила " +
@@ -139,6 +145,7 @@ class GmailTransport {
         messageTimestamp: Long? = null, senderName: String? = null, senderAvatarUrl: String? = null,
         threadId: String? = null, previousRfcMessageId: String? = null,
         showTechnicalInfo: Boolean = false,
+        presentationText: String? = null,
         sign: (ByteArray) -> String
     ): SendResult {
         val id = messageId
@@ -147,7 +154,7 @@ class GmailTransport {
         // UT control envelopes are machine payloads. Keep their signed payload in
         // X-MC-Text-Base64, but show a human-readable explanation in Gmail's body.
         // User message bodies remain unchanged and readable when MC encryption is off.
-        val visibleBody = visibleBody(messageType, normalizedText)
+        val visibleBody = visibleBody(messageType, normalizedText, presentationText)
         val senderId = "android-${android.os.Build.MODEL}"
         val version = "1.0.0-prototype"
         val sequenceValue = sequence.toString()
