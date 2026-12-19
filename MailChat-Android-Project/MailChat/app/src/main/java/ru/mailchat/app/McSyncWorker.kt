@@ -34,13 +34,24 @@ class McSyncWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        val auth = McAuth(applicationContext)
-        val repo = McRepository(applicationContext)
         val logger = McLogger(applicationContext)
+        val profileManager = ProfileManager(SharedPreferencesProfileStore(applicationContext))
+        val requestedProfileId = inputData.getString(McProfileWorkPolicy.INPUT_PROFILE_ID)
+        val resolvedRecord = McProfileWorkPolicy.resolveProfile(profileManager.profiles(), requestedProfileId)
+        val profileContext = resolvedRecord?.let { profileManager.profileById(it.id) }
+            ?: if (requestedProfileId.isNullOrBlank() && profileManager.profiles().isEmpty()) {
+                runCatching { profileManager.ensureActiveProfile() }.getOrNull()
+            } else null
+        if (profileContext == null) {
+            logger.error("WORK_REJECTED worker=McSyncWorker reason=PROFILE_NOT_FOUND requestedProfileId=${requestedProfileId ?: "legacy_missing"}")
+            return Result.failure()
+        }
+        val auth = McAuth(applicationContext, profileContext)
+        val repo = McRepository(applicationContext, profileContext)
         val diagnostics = McDiagnostics(applicationContext)
         logger.onErrorLogged = { McDiagnosticsScheduler.scheduleImmediate(applicationContext) }
         val workStartedAt = System.currentTimeMillis()
-        logger.info("WORK_STARTED worker=McSyncWorker attempt=$runAttemptCount id=$id")
+        logger.info("WORK_STARTED worker=McSyncWorker attempt=$runAttemptCount id=$id profileId=${profileContext.profileId.value}")
         repo.fastPollIntervalSeconds()?.let { logger.info("FAST_POLL_CHECK source=BACKGROUND intervalSeconds=$it") }
         val lockOwner = UUID.randomUUID().toString()
         var lockAcquired = false
@@ -123,7 +134,7 @@ class McSyncWorker(
                     repo.markNotificationSeen(gmailId)
                     return true
                 }
-                val identity = McIdentity(applicationContext)
+                val identity = McIdentity(applicationContext, profileContext)
                 if (parsed.senderPublicKey.isBlank() || !identity.rememberPeerKeyCandidate(parsed.sender, parsed.senderPublicKey)) {
                     logger.warn("BACKGROUND_P2P_REJECTED gmailId=" + gmailId + " reason=invalid_or_unpersisted_peer_key")
                     repo.markProcessed(gmailId)
@@ -165,7 +176,7 @@ class McSyncWorker(
                         .put("report", localReport)
                         .put("candidates", candidates.toJson())
                     logger.info("P2P_REPORT_RESPONSE_PREPARED session=${sessionId} peer=${parsed.sender} reportChars=${localReport.length} candidates=${candidates.toJson()}")
-                    val identity = McIdentity(applicationContext)
+                    val identity = McIdentity(applicationContext, profileContext)
                     val sent = gmailCall { fresh ->
                         withContext(Dispatchers.IO) {
                             val pair = identity.keyPair()
@@ -376,7 +387,7 @@ class McSyncWorker(
             lockHeartbeatJob?.cancel()
             if (lockAcquired) repo.releaseSyncLock(lockOwner)
             auth.close()
-            McSyncScheduler.scheduleNext(applicationContext)
+            McSyncScheduler.scheduleNext(applicationContext, profileContext)
         }
     }
 
@@ -387,14 +398,15 @@ class McSyncWorker(
 
     private fun showIncomingNotification(count: Int, logger: McLogger): Boolean {
         val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val channelId = "mc_incoming"
+        val channelId = McProfileNotifications.channelId(profileContext.profileId)
+        val notificationTag = McProfileNotifications.tag(profileContext.profileId)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 channelId,
-                "Входящие сообщения MC",
+                "Входящие сообщения MC · ${profileContext.profile.displayName}",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "Уведомления о новых сообщениях MC"
+                description = "Уведомления профиля MC ${profileContext.profile.displayName}"
             }
             manager.createNotificationChannel(channel)
             if (manager.getNotificationChannel(channelId)?.importance == NotificationManager.IMPORTANCE_NONE) {
@@ -414,25 +426,27 @@ class McSyncWorker(
         }
 
         val openApp = Intent(applicationContext, MainActivity::class.java).apply {
-            action = "ru.mailchat.app.OPEN_FROM_NOTIFICATION"
+            action = McProfileNotifications.OPEN_FROM_NOTIFICATION_ACTION
+            putExtra(McProfileNotifications.EXTRA_PROFILE_ID, profileContext.profileId.value)
+            data = android.net.Uri.parse("mc://profile/${profileContext.profileId.value}/incoming")
             addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
         val pendingIntent = PendingIntent.getActivity(
             applicationContext,
-            1001,
+            profileContext.profileId.value.hashCode(),
             openApp,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = android.app.Notification.Builder(applicationContext, channelId)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
-            .setContentTitle("MC")
+            .setContentTitle("MC · ${profileContext.profile.displayName}")
             .setContentText(if (count == 1) "Новое сообщение" else "Новых сообщений: $count")
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
             .build()
         return try {
-            manager.notify(1001, notification)
-            logger.info("NOTIFICATION_POSTED channel=$channelId pendingCount=$count notificationId=1001")
+            manager.notify(notificationTag, McProfileNotifications.NOTIFICATION_ID, notification)
+            logger.info("NOTIFICATION_POSTED channel=$channelId tag=$notificationTag profileId=${profileContext.profileId.value} pendingCount=$count notificationId=${McProfileNotifications.NOTIFICATION_ID}")
             true
         } catch (e: SecurityException) {
             logger.warn("NOTIFICATION_FAILED class=${e.javaClass.simpleName} reason=${e.message.orEmpty().take(160)}")
