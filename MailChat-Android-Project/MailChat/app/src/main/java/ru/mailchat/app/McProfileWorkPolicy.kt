@@ -26,7 +26,9 @@ internal object McProfileWorkPolicy {
 
 /** Notifications use Android's (tag, id) identity pair, unique per MC profile. */
 internal object McProfileNotifications {
-    private const val NOTIFICATION_ID = 1001
+    const val NOTIFICATION_ID = 1001
+    const val EXTRA_PROFILE_ID = "ru.mailchat.app.extra.PROFILE_ID"
+    const val OPEN_FROM_NOTIFICATION_ACTION = "ru.mailchat.app.OPEN_FROM_NOTIFICATION"
     private const val CHANNEL_PREFIX = "mc_incoming_"
     private const val TAG_PREFIX = "mc_profile_"
 
