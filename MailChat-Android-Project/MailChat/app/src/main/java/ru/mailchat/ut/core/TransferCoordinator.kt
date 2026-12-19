@@ -86,6 +86,9 @@ class TransferCoordinator(
 
     fun events(): Flow<TransferEvent> = eventFlow
 
+    /** Durable snapshot for MC-level status reconciliation after process restart. */
+    fun transferSnapshot(transferId: TransferId): StoredTransfer? = outbox.get(transferId)
+
     /**
      * Starts adapter receipt observers. Call once from the UT application scope
      * after the static adapter registry has been populated.

@@ -77,7 +77,7 @@ class UtRuntime(
 
     /** Durable Outbox snapshot used by MC to reconcile message status after process restart. */
     fun transferSnapshot(transferId: TransferId): ru.mailchat.ut.api.StoredTransfer? =
-        outbox.get(transferId)
+        coordinator.transferSnapshot(transferId)
 
     /** Adapter lookup for the owning application composition/history bridge only. */
     fun adapter(adapterId: String): ru.mailchat.ut.api.UtTransportAdapter? = registry.get(adapterId)
