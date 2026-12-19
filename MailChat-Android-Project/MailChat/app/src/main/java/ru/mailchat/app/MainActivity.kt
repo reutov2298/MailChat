@@ -902,7 +902,7 @@ class MainActivity : ComponentActivity() {
                     else logger.info("FAST_POLL_STARTED reason=OUTGOING_TEXT messageId=${message.protocolMessageId} durationSeconds=180")
                     if (repo.recordFastPollInterval(5)) logger.info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=5 source=SEND")
                     restartAutoSyncLoop()
-                    McSyncScheduler.scheduleNext(applicationContext, replace = true)
+                    McSyncScheduler.scheduleNext(applicationContext, profileContext, replace = true)
                 }
                 runCatching {
                     gmailRequest { fresh ->
@@ -1299,7 +1299,7 @@ class MainActivity : ComponentActivity() {
                 p2pUiStatus = "Запрос отправлен. Часто проверяем Gmail и ожидаем ответ абонента."
                 persistP2PUiState()
                 restartAutoSyncLoop()
-                McSyncScheduler.scheduleNext(applicationContext, replace = true)
+                McSyncScheduler.scheduleNext(applicationContext, profileContext, replace = true)
                 p2pStatus = "Запрос отправлен. Ожидаем автоматический ответ второго телефона..."
                 lifecycleScope.launch {
                     // A request may take up to 5 minutes to reach the peer, and its
@@ -2370,7 +2370,7 @@ class MainActivity : ComponentActivity() {
                 showTechnicalInfo,
                 showMailCheckIndicator
             )
-            McSyncScheduler.schedule(this@MainActivity, repo.closedIntervalSeconds())
+            McSyncScheduler.schedule(this@MainActivity, repo.closedIntervalSeconds(), profileContext)
             restartAutoSyncLoop()
             logger.add("Настройки интервалов синхронизации применены")
         }
