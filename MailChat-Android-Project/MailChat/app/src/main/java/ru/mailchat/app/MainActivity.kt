@@ -1828,6 +1828,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private suspend fun performSync(source: String, done: (String) -> Unit) {
+        val quotaWaitMs = gmail.quotaCooldownRemainingMs()
+        if (quotaWaitMs > 0L) {
+            val seconds = (quotaWaitMs + 999L) / 1000L
+            val message = "Синхронизация Gmail приостановлена из-за лимита API. Повтор через $seconds сек."
+            logger.warn("GMAIL_QUOTA_SYNC_SKIPPED source=$source retryAfterSeconds=$seconds")
+            done(message)
+            return
+        }
         val t = token ?: run { done("Нет подключения Gmail"); return }
         val lockOwner = UUID.randomUUID().toString()
         var lockAcquired = false
@@ -4626,6 +4634,14 @@ class MainActivity : ComponentActivity() {
             var lastCheckStartedAt = 0L
             while (isActive && appForeground) {
                 val now = System.currentTimeMillis()
+                val quotaWaitMs = gmail.quotaCooldownRemainingMs(now)
+                if (quotaWaitMs > 0L) {
+                    if (repo.fastPollIntervalSeconds(now) != null) {
+                        logger.warn("FAST_POLL_PAUSED reason=GMAIL_QUOTA_COOLDOWN remainingSeconds=${(quotaWaitMs + 999L) / 1000L}")
+                    }
+                    delay(quotaWaitMs)
+                    continue
+                }
                 val fastInterval = repo.fastPollIntervalSeconds(now)
                 if (fastInterval == null && repo.finishFastPollingIfExpired(now)) logger.info("FAST_POLL_FINISHED source=FOREGROUND")
                 val intervalSeconds = fastInterval ?: repo.openIntervalSeconds().coerceAtLeast(60)
