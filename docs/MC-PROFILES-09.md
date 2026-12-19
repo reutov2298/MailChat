@@ -357,3 +357,20 @@ UT изолирует по этому контексту:
 - Google account email и профильные данные уже сохраняются через профильный McRepository из этапа 9.4.
 - Этот этап не реализует переключение профиля внутри живого Activity и не меняет поведение lifecycle; переключение/отмена операций остаются в 9.7–9.8.
 - Unit-тесты добавлены, но Gradle-компиляция и тесты не запускались/не подтверждены; APK и Test Release не создавались.
+
+
+### 9.6 — изоляция UT/P2P-контекстов по профилям
+
+**Статус:** профильные P2P runtime и durable session ledger проверены; общий lock session ledger разделён по namespace профиля.
+
+- `McP2PRuntime` адресует runtime по immutable Profile ID (отдельный legacy key). Для каждого профиля создаётся собственный `McP2PDiagnostics`, в котором находятся TCP/UDP listener sockets, direct data channel, pending ACK, keep-alive, sequence counters, candidate/network state и listener jobs.
+- P2P monitor хранится в отдельной записи runtime каждого профиля. Запуск и отмена проверяют session ID внутри того же профиля; операция другого профиля не должна отменять monitor.
+- `McP2PSessionStore` использует профильный SharedPreferences namespace. Ранее все его экземпляры дополнительно синхронизировались одним process-wide LOCK. Теперь lock registry индексирован тем же storage namespace: экземпляры одного профиля и legacy-вызовы синхронизируются между собой, разные профили имеют независимые locks.
+- `MainActivity` и `McSyncWorker` передают один и тот же захваченный ProfileContext в session store и P2P runtime. Worker не переключается на активный профиль.
+- `McNetworkDiagnostics` создаётся отдельно для Activity/фоновой операции; Android Network snapshot и callbacks не хранят OAuth или пользовательские данные и не используют общее профильное хранилище.
+- Добавлены проверки, что session ledger lock стабилен для одного namespace, различается между профилями и сохраняет общий lock для legacy owner и старых вызовов.
+
+**Границы и оставшаяся проверка:**
+- P2P runtime разделён по профилям, но внутри одного профиля foreground и background намеренно используют общий runtime/listener context, чтобы фоновый ответчик мог оставить сокеты доступными для инициатора. Это не является изоляцией одновременных нескольких P2P-сессий одного профиля.
+- Диагностические логи и installation ID остаются installation-wide; профильные P2P trace lines содержат Profile ID.
+- Проверки добавлены, но Gradle-компиляция и тесты не запускались/не подтверждены. Двухтелефонная проверка не проводилась.
