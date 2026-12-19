@@ -2037,7 +2037,12 @@ class MainActivity : ComponentActivity() {
                             )
                             val subtitle = if (selectedChat != null) {
                                 selectedChat.email.takeIf { !selectedChat.title.equals(selectedChat.email, true) }.orEmpty()
-                            } else if (token != null) accountEmail.ifBlank { repo.myEmail() } else "Мессенджер на Gmail"
+                            } else {
+                                listOfNotNull(
+                                    profileContext?.profile?.displayName,
+                                    (if (token != null) accountEmail.ifBlank { repo.myEmail() } else "Мессенджер на Gmail").takeIf { it.isNotBlank() }
+                                ).joinToString(" · ")
+                            }
                             if (subtitle.isNotBlank()) Text(
                                 subtitle,
                                 fontSize = 12.sp,
@@ -2092,7 +2097,7 @@ class MainActivity : ComponentActivity() {
                         Text("Активный профиль", fontWeight = FontWeight.Bold)
                         Text(profileContext?.profile?.displayName ?: "Профиль не выбран", fontSize = 18.sp)
                         Text(
-                            "У каждого профиля свои Google-аккаунт, чаты, ключи и сетевое состояние UT. Переключение перезапускает экран MC.",
+                            "У каждого профиля свои Google-аккаунт, чаты, ключи и сетевое состояние UT. Переключение перезапускает экран MC. Активный P2P-канал на этом устройстве будет закрыт; собеседник может увидеть потерю связи после тайм-аута.",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
