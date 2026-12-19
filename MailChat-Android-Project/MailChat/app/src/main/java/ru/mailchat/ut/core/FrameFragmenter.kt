@@ -13,6 +13,11 @@ class FrameFragmenter(
         require(senderNodeId.isNotBlank() && senderNodeId.length <= 256)
         require(maxFrameBytes > overheadReserveBytes) { "Adapter frame limit is too small" }
         require(transfer.payload.isNotEmpty() && transfer.payload.size <= UtLimits.MAX_OUTBOUND_PAYLOAD_BYTES)
+        transfer.presentationText?.let {
+            require(it.toByteArray(Charsets.UTF_8).size <= 1_500_000) {
+                "UT presentation text exceeds MC message limit"
+            }
+        }
         val chunkSize = maxFrameBytes - overheadReserveBytes
         val count = (transfer.payload.size + chunkSize - 1) / chunkSize
         require(count in 1..maxFragments) { "Transfer requires too many fragments" }
