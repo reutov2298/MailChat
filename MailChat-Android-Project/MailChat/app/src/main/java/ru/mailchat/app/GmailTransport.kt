@@ -440,6 +440,50 @@ class GmailTransport {
                             headerMap[name.lowercase()] = value
                             when (name.lowercase()) { "from" -> from = value; "to" -> to = value; "subject" -> subject = value }
                         }
+                        // UT machine payloads live in a typed MIME attachment. Rehydrate the
+                        // virtual signed-text header consumed by McProtocol without exposing
+                        // the binary payload in the visible text/plain body.
+                        val mcMessageType = headerMap["x-mc-message-type"].orEmpty()
+                        val expectedUtMime = when (mcMessageType) {
+                            "ut_frame" -> "application/vnd.mc.ut-frame"
+                            "ut_receipt" -> "application/vnd.mc.ut-receipt"
+                            else -> ""
+                        }
+                        if (expectedUtMime.isNotBlank()) {
+                            val matchingParts = mutableListOf<JSONObject>()
+                            fun collectUtParts(part: JSONObject?) {
+                                if (part == null) return
+                                if (part.optString("mimeType").equals(expectedUtMime, true)) matchingParts.add(part)
+                                val nested = part.optJSONArray("parts") ?: return
+                                for (partIndex in 0 until nested.length()) collectUtParts(nested.optJSONObject(partIndex))
+                            }
+                            collectUtParts(payload)
+                            require(matchingParts.size == 1) {
+                                "Gmail UT MIME payload missing or duplicated for $mcMessageType"
+                            }
+                            val partBody = matchingParts.single().optJSONObject("body")
+                                ?: throw IllegalStateException("Gmail UT MIME part has no body")
+                            val inlineData = partBody.optString("data").takeIf { it.isNotBlank() }
+                            val payloadBytes = if (inlineData != null) {
+                                Base64.decode(inlineData, Base64.URL_SAFE or Base64.NO_WRAP)
+                            } else {
+                                val attachmentId = partBody.optString("attachmentId").takeIf { it.isNotBlank() }
+                                    ?: throw IllegalStateException("Gmail UT MIME part has neither data nor attachmentId")
+                                val attachmentJson = JSONObject(request(
+                                    GmailConfig.GMAIL_API + "/messages/" + j.optString("id") +
+                                        "/attachments/" + URLEncoder.encode(attachmentId, "UTF-8"),
+                                    token
+                                ))
+                                val attachmentData = attachmentJson.optString("data").takeIf { it.isNotBlank() }
+                                    ?: throw IllegalStateException("Gmail UT attachment returned no data")
+                                Base64.decode(attachmentData, Base64.URL_SAFE or Base64.NO_WRAP)
+                            }
+                            require(payloadBytes.isNotEmpty() && payloadBytes.size <= 2_100_000) {
+                                "Gmail UT MIME payload size is invalid"
+                            }
+                            headerMap["x-mc-text-base64"] = java.util.Base64.getUrlEncoder()
+                                .withoutPadding().encodeToString(payloadBytes)
+                        }
                         val labels = j.optJSONArray("labelIds")
                         val labelIds = (0 until (labels?.length() ?: 0)).map { labels!!.optString(it) }
                         val spam = "SPAM" in labelIds
