@@ -24,17 +24,27 @@ class GmailTransport {
         private var lastRequestStartedAt = 0L
         private const val MIN_REQUEST_GAP_MS = 500L
 
-        internal fun encodeUtAttachmentPayload(messageType: String, signedTransportText: String): ByteArray = when (messageType) {
-            "ut_frame" -> java.util.Base64.getUrlDecoder().decode(signedTransportText)
-            "ut_receipt" -> signedTransportText.toByteArray(StandardCharsets.UTF_8)
+        internal fun isUtFrameMessageType(messageType: String): Boolean =
+            messageType == "ut_frame" || messageType == "ut_payload"
+
+        internal fun expectedUtMimeType(messageType: String): String = when {
+            isUtFrameMessageType(messageType) -> "application/vnd.mc.ut-frame"
+            messageType == "ut_receipt" -> "application/vnd.mc.ut-receipt"
+            else -> ""
+        }
+
+        internal fun encodeUtAttachmentPayload(messageType: String, signedTransportText: String): ByteArray = when {
+            isUtFrameMessageType(messageType) -> java.util.Base64.getUrlDecoder().decode(signedTransportText)
+            messageType == "ut_receipt" -> signedTransportText.toByteArray(StandardCharsets.UTF_8)
             else -> throw IllegalArgumentException("Unsupported UT service message type")
         }.also { require(it.isNotEmpty() && it.size <= 2_100_000) { "UT MIME payload size is invalid" } }
 
         internal fun decodeUtAttachmentPayload(messageType: String, payloadBytes: ByteArray): String {
             require(payloadBytes.isNotEmpty() && payloadBytes.size <= 2_100_000) { "UT MIME payload size is invalid" }
-            return when (messageType) {
-                "ut_frame" -> java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(payloadBytes)
-                "ut_receipt" -> String(payloadBytes, StandardCharsets.UTF_8).also { text ->
+            return when {
+                isUtFrameMessageType(messageType) ->
+                    java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(payloadBytes)
+                messageType == "ut_receipt" -> String(payloadBytes, StandardCharsets.UTF_8).also { text ->
                     require(text.toByteArray(StandardCharsets.UTF_8).contentEquals(payloadBytes)) {
                         "Gmail UT receipt is not valid UTF-8"
                     }
@@ -203,9 +213,9 @@ class GmailTransport {
             .encodeToString(normalizedText.toByteArray(StandardCharsets.UTF_8))
         val dataTechnical = technical.toMutableList()
         dataTechnical.add("X-MC-Text-Base64: " + textBase64.chunked(72).joinToString("\r\n "))
-        val isUtControl = messageType == "ut_frame" || messageType == "ut_receipt"
-        val utMimeType = if (messageType == "ut_frame") "application/vnd.mc.ut-frame" else "application/vnd.mc.ut-receipt"
-        val utFileName = if (messageType == "ut_frame") "mc-ut-frame.bin" else "mc-ut-receipt.json"
+        val isUtControl = isUtFrameMessageType(messageType) || messageType == "ut_receipt"
+        val utMimeType = expectedUtMimeType(messageType)
+        val utFileName = if (isUtFrameMessageType(messageType)) "mc-ut-frame.bin" else "mc-ut-receipt.json"
         val mimeBoundary = "mc_ut_" + UUID.randomUUID().toString().replace("-", "")
         // Store binary frame bytes in MIME; preserve the signed textual representation on receive.
         val attachmentBytes = if (isUtControl) encodeUtAttachmentPayload(messageType, normalizedText)
@@ -484,11 +494,7 @@ class GmailTransport {
                         // virtual signed-text header consumed by McProtocol without exposing
                         // the binary payload in the visible text/plain body.
                         val mcMessageType = headerMap["x-mc-message-type"].orEmpty()
-                        val expectedUtMime = when (mcMessageType) {
-                            "ut_frame" -> "application/vnd.mc.ut-frame"
-                            "ut_receipt" -> "application/vnd.mc.ut-receipt"
-                            else -> ""
-                        }
+                        val expectedUtMime = expectedUtMimeType(mcMessageType)
                         if (expectedUtMime.isNotBlank()) {
                             val matchingParts = mutableListOf<JSONObject>()
                             fun collectUtParts(part: JSONObject?) {
@@ -498,30 +504,45 @@ class GmailTransport {
                                 for (partIndex in 0 until nested.length()) collectUtParts(nested.optJSONObject(partIndex))
                             }
                             collectUtParts(payload)
-                            require(matchingParts.size == 1) {
-                                "Gmail UT MIME payload missing or duplicated for $mcMessageType"
+                            require(matchingParts.size <= 1) {
+                                "Gmail UT MIME payload duplicated for $mcMessageType"
                             }
-                            val partBody = matchingParts.single().optJSONObject("body")
-                                ?: throw IllegalStateException("Gmail UT MIME part has no body")
-                            val inlineData = partBody.optString("data").takeIf { it.isNotBlank() }
-                            val payloadBytes = if (inlineData != null) {
-                                Base64.decode(inlineData, Base64.URL_SAFE or Base64.NO_WRAP)
+                            val signedTransportText = if (matchingParts.isEmpty()) {
+                                // Compatibility with already-sent legacy UT mail: older MC builds
+                                // stored the signed wire text in X-MC-Text-Base64 instead of a
+                                // typed MIME part. Signature verification still runs in MC.
+                                val legacyBase64 = headerMap["x-mc-text-base64"].orEmpty()
+                                    .replace(Regex("\\s+"), "")
+                                require(legacyBase64.isNotBlank()) {
+                                    "Gmail UT MIME payload missing for $mcMessageType; legacy signed payload absent"
+                                }
+                                String(
+                                    Base64.decode(legacyBase64, Base64.URL_SAFE or Base64.NO_WRAP),
+                                    StandardCharsets.UTF_8
+                                )
                             } else {
-                                val attachmentId = partBody.optString("attachmentId").takeIf { it.isNotBlank() }
-                                    ?: throw IllegalStateException("Gmail UT MIME part has neither data nor attachmentId")
-                                val attachmentJson = JSONObject(request(
-                                    GmailConfig.GMAIL_API + "/messages/" + j.optString("id") +
-                                        "/attachments/" + URLEncoder.encode(attachmentId, "UTF-8"),
-                                    token
-                                ))
-                                val attachmentData = attachmentJson.optString("data").takeIf { it.isNotBlank() }
-                                    ?: throw IllegalStateException("Gmail UT attachment returned no data")
-                                Base64.decode(attachmentData, Base64.URL_SAFE or Base64.NO_WRAP)
+                                val partBody = matchingParts.single().optJSONObject("body")
+                                    ?: throw IllegalStateException("Gmail UT MIME part has no body")
+                                val inlineData = partBody.optString("data").takeIf { it.isNotBlank() }
+                                val payloadBytes = if (inlineData != null) {
+                                    Base64.decode(inlineData, Base64.URL_SAFE or Base64.NO_WRAP)
+                                } else {
+                                    val attachmentId = partBody.optString("attachmentId").takeIf { it.isNotBlank() }
+                                        ?: throw IllegalStateException("Gmail UT MIME part has neither data nor attachmentId")
+                                    val attachmentJson = JSONObject(request(
+                                        GmailConfig.GMAIL_API + "/messages/" + j.optString("id") +
+                                            "/attachments/" + URLEncoder.encode(attachmentId, "UTF-8"),
+                                        token
+                                    ))
+                                    val attachmentData = attachmentJson.optString("data").takeIf { it.isNotBlank() }
+                                        ?: throw IllegalStateException("Gmail UT attachment returned no data")
+                                    Base64.decode(attachmentData, Base64.URL_SAFE or Base64.NO_WRAP)
+                                }
+                                require(payloadBytes.isNotEmpty() && payloadBytes.size <= 2_100_000) {
+                                    "Gmail UT MIME payload size is invalid"
+                                }
+                                decodeUtAttachmentPayload(mcMessageType, payloadBytes)
                             }
-                            require(payloadBytes.isNotEmpty() && payloadBytes.size <= 2_100_000) {
-                                "Gmail UT MIME payload size is invalid"
-                            }
-                            val signedTransportText = decodeUtAttachmentPayload(mcMessageType, payloadBytes)
                             headerMap["x-mc-text-base64"] = java.util.Base64.getUrlEncoder()
                                 .withoutPadding().encodeToString(signedTransportText.toByteArray(StandardCharsets.UTF_8))
                         }
