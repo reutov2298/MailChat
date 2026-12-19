@@ -127,7 +127,7 @@ class McProtocolVerificationTest {
         val payload = """{"kind":"request","sessionId":"00000000-0000-0000-0000-000000000001","createdAt":1}"""
         for (type in listOf(
             "p2p_report_request", "p2p_report_response", "p2p_disconnect",
-            "p2p_handshake_offer", "p2p_handshake_response", "ut_frame", "ut_receipt"
+            "p2p_handshake_offer", "p2p_handshake_response", "ut_frame", "ut_receipt", "ut_payload"
         )) {
             val input = McProtocol.CanonicalInput(
                 messageId = "p2p-" + type,
@@ -174,7 +174,7 @@ class McProtocolVerificationTest {
                 threadId = null,
                 from = sender,
                 to = recipient,
-                subject = "[MC] Message",
+                subject = if (type == "ut_payload") "[MC] UT service message" else "[MC] Message",
                 body = payload,
                 internalDate = System.currentTimeMillis(),
                 spam = false,
