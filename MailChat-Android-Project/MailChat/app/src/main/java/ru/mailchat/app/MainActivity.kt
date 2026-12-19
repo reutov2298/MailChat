@@ -2317,6 +2317,10 @@ class MainActivity : ComponentActivity() {
         var showCreateProfile by remember { mutableStateOf(false) }
         var newProfileName by remember { mutableStateOf("") }
         var profileCreationError by remember { mutableStateOf("") }
+        var profileToRename by remember { mutableStateOf<ProfileRecord?>(null) }
+        var profileToDelete by remember { mutableStateOf<ProfileRecord?>(null) }
+        var profileNameInput by remember { mutableStateOf("") }
+        var profileManagementStatus by remember { mutableStateOf("") }
         var networkSettings by remember { mutableStateOf(false) }
         val networkSnapshot by networkDiagnostics.state.collectAsState()
         var chatAppearanceSettings by remember { mutableStateOf(false) }
@@ -2680,6 +2684,7 @@ class MainActivity : ComponentActivity() {
                         )
                         OutlinedButton(
                             onClick = {
+                                profileManagementStatus = ""
                                 newProfileName = ""
                                 profileCreationError = ""
                                 showCreateProfile = true
@@ -2717,7 +2722,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                     if (profile.usesLegacyIdentityStorage) {
                                         Text(
-                                            "Основной профиль прежней установки",
+                                            "Основной профиль прежней установки — удаление запрещено",
                                             fontSize = 12.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -2729,11 +2734,43 @@ class MainActivity : ComponentActivity() {
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        TextButton(onClick = {
+                                            profileNameInput = profile.displayName
+                                            profileToRename = profile
+                                            profileManagementStatus = ""
+                                        }) { Text("Переименовать") }
+                                        if (!profile.usesLegacyIdentityStorage) {
+                                            TextButton(
+                                                enabled = !isActive,
+                                                onClick = {
+                                                    profileToDelete = profile
+                                                    profileManagementStatus = ""
+                                                }
+                                            ) { Text("Удалить") }
+                                        }
+                                        if (!isActive) {
+                                            TextButton(
+                                                enabled = McProfileUiPolicy.MANUAL_SWITCHING_ENABLED,
+                                                onClick = { activateProfileAndRecreate(profile.id) }
+                                            ) { Text("Переключить") }
+                                        }
+                                    }
                                 }
                             }
                         }
+                        if (profileManagementStatus.isNotBlank()) {
+                            Text(
+                                profileManagementStatus,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         Text(
-                            "Новый профиль создаётся отдельно и не становится активным автоматически. Переключение и удаление останутся закрыты до проверки изоляции на устройствах.",
+                            "Новый профиль создаётся отдельно и не становится активным автоматически. Переключение пока заблокировано до физической проверки изоляции на двух устройствах.",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -3299,6 +3336,75 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+            }
+            profileToRename?.let { profile ->
+                AlertDialog(
+                    onDismissRequest = { profileToRename = null },
+                    title = { Text("Переименовать профиль") },
+                    text = {
+                        OutlinedTextField(
+                            value = profileNameInput,
+                            onValueChange = { value -> if (value.length <= 64) profileNameInput = value },
+                            label = { Text("Название профиля") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            enabled = profileNameInput.trim().isNotEmpty(),
+                            onClick = {
+                                try {
+                                    profileManager.rename(profile.id, profileNameInput)
+                                    profileRecords = profileManager.profiles()
+                                    profileToRename = null
+                                    profileManagementStatus = "Название профиля обновлено."
+                                    logger.info("MC_PROFILE_RENAMED profileId=${profile.id.value}")
+                                } catch (error: Exception) {
+                                    profileManagementStatus = error.message ?: "Не удалось переименовать профиль"
+                                    logger.error("MC_PROFILE_RENAME_FAILED profileId=${profile.id.value} reason=${profileManagementStatus.take(160)}")
+                                }
+                            }
+                        ) { Text("Сохранить") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { profileToRename = null }) { Text("Отмена") }
+                    }
+                )
+            }
+            profileToDelete?.let { profile ->
+                AlertDialog(
+                    onDismissRequest = { profileToDelete = null },
+                    title = { Text("Удалить профиль «${profile.displayName}»?") },
+                    text = {
+                        Text(
+                            "Действие необратимо. Будут удалены переписки и локальные настройки этого профиля, OAuth-данные Google, ключи и доверенные контакты, P2P-состояние и файлы UT. Задания и уведомления профиля будут отменены. Основной профиль прежней установки защищён и не удаляется."
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                try {
+                                    val failures = profileManager.delete(profile.id)
+                                    profileRecords = profileManager.profiles()
+                                    profileToDelete = null
+                                    profileManagementStatus = if (failures.isEmpty()) {
+                                        "Профиль удалён, его хранилища очищены."
+                                    } else {
+                                        "Профиль удалён из списка, но очистка части данных не удалась. Проверьте журнал диагностики."
+                                    }
+                                    logger.info("MC_PROFILE_DELETE_COMPLETED profileId=${profile.id.value} cleanupFailures=${failures.size}")
+                                } catch (error: Exception) {
+                                    profileManagementStatus = error.message ?: "Не удалось удалить профиль"
+                                    logger.error("MC_PROFILE_DELETE_FAILED profileId=${profile.id.value} reason=${profileManagementStatus.take(160)}")
+                                }
+                            }
+                        ) { Text("Удалить навсегда") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { profileToDelete = null }) { Text("Отмена") }
+                    }
+                )
             }
             if (showCreateProfile) {
                 AlertDialog(
