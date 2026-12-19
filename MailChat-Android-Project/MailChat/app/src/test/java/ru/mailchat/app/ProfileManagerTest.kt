@@ -120,6 +120,27 @@ class ProfileManagerTest {
         assertNull(manager.profileById(removable.profileId))
     }
 
+    @Test fun afterDeleteCleanupRunsOnlyAfterCatalogEntryIsRemoved() {
+        val store = MemoryProfileStore()
+        var cleanupSawProfilePresent = true
+        var cleanedProfile: ProfileId? = null
+        val manager = ProfileManager(
+            store,
+            clock = { 100L },
+            afterDelete = { context ->
+                cleanedProfile = context.profileId
+                cleanupSawProfilePresent = store.read().profiles.any { it.id == context.profileId }
+            }
+        )
+        val owner = manager.createProfile("Владелец")
+        val removable = manager.createProfile("Удаляемый")
+        manager.delete(removable.profileId)
+
+        assertEquals(removable.profileId, cleanedProfile)
+        assertFalse(cleanupSawProfilePresent)
+        assertEquals(listOf(owner.profileId), manager.profiles().map { it.id })
+    }
+
     @Test fun migratedCatalogKeepsSelectedProfileAndLegacyOwnerSeparate() {
         val oldestId = ProfileId.parse("00000000-0000-0000-0000-000000000001")
         val selectedId = ProfileId.parse("00000000-0000-0000-0000-000000000002")
