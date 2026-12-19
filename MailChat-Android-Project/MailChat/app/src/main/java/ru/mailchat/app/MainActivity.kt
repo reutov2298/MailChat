@@ -3061,7 +3061,7 @@ class MainActivity : ComponentActivity() {
                                         modifier = Modifier.fillMaxWidth(),
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = if (updateCheckInProgress) MaterialTheme.colorScheme.surfaceVariant else Color(0xFF1976D2),
-                                            contentColor = if (updateDownloadReady || updateDownloadHasTotal) Color.White else MaterialTheme.colorScheme.onSurface,
+                                            contentColor = if (updateCheckInProgress && !updateDownloadHasTotal) MaterialTheme.colorScheme.onSurface else Color.White,
                                             disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
                                             disabledContentColor = MaterialTheme.colorScheme.onSurface
                                         ),
@@ -3088,7 +3088,7 @@ class MainActivity : ComponentActivity() {
                                             Text(
                                                 buttonText,
                                                 modifier = Modifier.align(Alignment.Center),
-                                                color = if (updateDownloadReady || (updateCheckInProgress && updateDownloadHasTotal)) Color.White else MaterialTheme.colorScheme.onSurface
+                                                color = if (updateCheckInProgress && !updateDownloadHasTotal) MaterialTheme.colorScheme.onSurface else Color.White
                                             )
                                         }
                                     }
