@@ -87,6 +87,66 @@ class McIdentity private constructor(
 
     fun publicKey(): String = Base64.getEncoder().encodeToString(keyPair().public.encoded)
 
+    /**
+     * Separate X25519 key agreement identity, stored in the same profile-scoped
+     * encrypted preferences as the Ed25519 signing identity.
+     */
+    @Synchronized
+    fun encryptionKeyPair(): KeyPair {
+        val factory = KeyFactory.getInstance("X25519", McCrypto.provider)
+        val privateEncoded = prefs.getString("x25519_private", null)
+        val publicEncoded = prefs.getString("x25519_public", null)
+        if (privateEncoded != null && publicEncoded != null) {
+            return KeyPair(
+                factory.generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(publicEncoded))),
+                factory.generatePrivate(PKCS8EncodedKeySpec(Base64.getDecoder().decode(privateEncoded)))
+            )
+        }
+        require(privateEncoded == null && publicEncoded == null) {
+            "MC encryption keypair is incomplete; refusing to replace existing key"
+        }
+        val pair = KeyPairGenerator.getInstance("X25519", McCrypto.provider).generateKeyPair()
+        check(
+            prefs.edit()
+                .putString("x25519_private", Base64.getEncoder().encodeToString(pair.private.encoded))
+                .putString("x25519_public", Base64.getEncoder().encodeToString(pair.public.encoded))
+                .commit()
+        ) { "Не удалось сохранить ключ шифрования MC" }
+        return pair
+    }
+
+    fun encryptionPublicKey(): String =
+        Base64.getEncoder().encodeToString(encryptionKeyPair().public.encoded)
+
+    /** X25519 key is trusted only after it arrives inside an Ed25519-authenticated MC envelope. */
+    @Synchronized
+    fun trustedPeerEncryptionPublicKey(email: String): String? {
+        val normalized = normalizePeerEmail(email)
+        if (prefs.getString(peerKeyPreference(normalized), null).isNullOrBlank()) return null
+        return prefs.getString(peerEncryptionKeyPreference(normalized), null)
+    }
+
+    /**
+     * First X25519 key may be pinned only for an already trusted Ed25519 peer.
+     * A changed key is rejected and requires a separate explicit rotation flow.
+     */
+    @Synchronized
+    fun pinPeerEncryptionPublicKey(email: String, candidatePublicKey: String): Boolean {
+        val normalized = normalizePeerEmail(email)
+        if (prefs.getString(peerKeyPreference(normalized), null).isNullOrBlank()) return false
+        val normalizedCandidate = candidatePublicKey.trim()
+        val decoded = runCatching {
+            KeyFactory.getInstance("X25519", McCrypto.provider).generatePublic(
+                X509EncodedKeySpec(Base64.getDecoder().decode(normalizedCandidate))
+            )
+        }.getOrNull() ?: return false
+        if (!decoded.encoded.contentEquals(Base64.getDecoder().decode(normalizedCandidate))) return false
+        val preference = peerEncryptionKeyPreference(normalized)
+        val current = prefs.getString(preference, null)
+        if (current != null) return current == normalizedCandidate
+        return prefs.edit().putString(preference, normalizedCandidate).commit()
+    }
+
     /** Returns the locally pinned Ed25519 key for a peer, if one was explicitly trusted. */
     @Synchronized
     fun trustedPeerPublicKey(email: String): String? {
@@ -141,6 +201,7 @@ class McIdentity private constructor(
 
     private fun peerKeyPreference(email: String) = "trusted_peer_ed25519:" + email
     private fun peerCandidatePreference(email: String) = "candidate_peer_ed25519:" + email
+    private fun peerEncryptionKeyPreference(email: String) = "trusted_peer_x25519:" + email
 
     private fun normalizePeerEmail(email: String): String =
         email.trim().lowercase(java.util.Locale.ROOT).also {
