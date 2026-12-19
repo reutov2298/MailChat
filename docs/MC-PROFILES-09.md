@@ -84,6 +84,18 @@
 - [ ] Изолировать P2P sessions, peer identity/trust, discovery, handshake и runtime state по профилю.
 - [ ] Изолировать UT endpoint directory, inbox/outbox, deduplication и transfer jobs по профилю.
 - [ ] Запретить доставку/ACK операции от имени другого профиля.
+
+**Подэтап 9.7.1 — P2P runtime и durable session state (реализация начата):**
+- [x] `McP2PRuntime` хранит отдельный `McP2PDiagnostics` engine и monitor jobs по ProfileId.
+- [x] `McP2PSessionStore` сохраняет handshake replay guard, request/response claims и monitor state в profile-scoped preferences.
+- [x] Legacy owner сохраняет прежний файл `mc_p2p_sessions`; дополнительные профили используют `mc_p2p_sessions_profile_<UUID>`.
+- [x] MainActivity передаёт один захваченный ProfileContext во все P2P session operations.
+- [x] P2P peer trust lookup и UT P2P bridge используют identity/engine выбранного профиля.
+- [x] При удалении дополнительного профиля его P2P monitor jobs и engine останавливаются.
+- [ ] Проверить unit tests и полный CI на итоговом commit 9.7.1.
+- [ ] Проверить P2P между двумя физическими устройствами для legacy и дополнительного профиля.
+
+**Важно:** UT endpoint directory, durable Inbox/Outbox/Dedup и UT WorkManager пока не изолированы; это следующие подэтапы 9.7. Не включать пользовательское переключение профилей до завершения всего этапа 9.7 и этапа 9.9.
 - [ ] Сохранить совместимость текущих Gmail и direct P2P путей.
 
 #### 9.8 — миграция и совместимость
