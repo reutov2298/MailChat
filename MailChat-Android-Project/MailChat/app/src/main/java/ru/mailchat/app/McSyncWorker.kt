@@ -60,7 +60,7 @@ class McSyncWorker(
         val diagnostics = McDiagnostics(applicationContext)
         logger.onErrorLogged = { McDiagnosticsScheduler.scheduleImmediate(applicationContext) }
         val workStartedAt = System.currentTimeMillis()
-        logger.info("WORK_STARTED worker=McSyncWorker attempt=$runAttemptCount id=$id")
+        logger.info("WORK_STARTED worker=McSyncWorker attempt=$runAttemptCount id=$id profileId=${profileContext?.profileId?.value ?: "legacy"}")
         repo.fastPollIntervalSeconds()?.let { logger.info("FAST_POLL_CHECK source=BACKGROUND intervalSeconds=$it") }
         val lockOwner = UUID.randomUUID().toString()
         var lockAcquired = false
@@ -165,7 +165,7 @@ class McSyncWorker(
                     "Получен входящий P2P-запрос. Фоновый обработчик подготавливает ответ и P2P-сокеты.",
                     System.currentTimeMillis()
                 )
-                logger.info("P2P_SESSION_BEGIN role=background_responder session=${sessionId} peer=${parsed.sender} installation=${diagnostics.installationId} requestAgeMs=${System.currentTimeMillis() - createdAt} requestReportChars=${requestReport.length}")
+                logger.info("P2P_SESSION_BEGIN role=background_responder profileId=${profileContext?.profileId?.value ?: "legacy"} session=${sessionId} peer=${parsed.sender} installation=${diagnostics.installationId} requestAgeMs=${System.currentTimeMillis() - createdAt} requestReportChars=${requestReport.length}")
                 logger.info("P2P_REMOTE_REPORT_BEGIN session=${sessionId} source=initiator chars=${requestReport.length}\n${requestReport}\nP2P_REMOTE_REPORT_END session=${sessionId}")
                 val network = McNetworkDiagnostics(applicationContext)
                 val p2p = McP2PRuntime.diagnostics { logger.info(it) }
