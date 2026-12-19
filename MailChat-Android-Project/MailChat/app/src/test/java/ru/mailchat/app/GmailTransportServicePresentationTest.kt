@@ -62,10 +62,7 @@ class GmailTransportServicePresentationTest {
         // compatibility path; this test protects the shared frame wire encoding.
         val wireText = java.util.Base64.getUrlEncoder().withoutPadding()
             .encodeToString("signed-ut-wire".toByteArray(Charsets.UTF_8))
-        val recovered = String(
-            java.util.Base64.getUrlDecoder().decode(wireText.toByteArray(Charsets.US_ASCII)),
-            Charsets.UTF_8
-        )
+        val recovered = GmailTransport.decodeLegacyUtPayloadFromHeader(wireText)
         assertEquals("signed-ut-wire", recovered)
         assertEquals("application/vnd.mc.ut-frame", GmailTransport.expectedUtMimeType("ut_frame"))
     }
