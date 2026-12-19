@@ -137,8 +137,33 @@ class McUpdateManager(context: Context) {
 
         logger.info("MC_UPDATE_RELEASES_FETCHED source=" + source + " releases=" + releases.size + " pages=" + page)
         val currentCode = BuildConfig.VERSION_CODE
-        val parsed = releases.mapNotNull { release ->
-            val assets = release.optJSONArray("assets") ?: return@mapNotNull null
+        // Release tags carry the build number, so discard old releases before touching their assets.
+        // This avoids downloading manifests for every historical Test Release.
+        val candidateReleases = releases.mapNotNull { release ->
+            val tag = release.optString("tag_name")
+            val tagBuild = McUpdateVersionPolicy.buildCodeFromReleaseTag(tag)
+            if (tagBuild == null) {
+                logger.warn("MC_UPDATE_RELEASE_SKIPPED tag=" + tag + " reason=unparseable_build_tag")
+                return@mapNotNull null
+            }
+            if (!McUpdateVersionPolicy.isNewerThan(currentCode, tagBuild)) {
+                logger.info("MC_UPDATE_RELEASE_SKIPPED tag=" + tag + " tagBuild=" + tagBuild +
+                    " installedBuild=" + currentCode + " reason=not_newer")
+                return@mapNotNull null
+            }
+            logger.info("MC_UPDATE_RELEASE_CANDIDATE tag=" + tag + " tagBuild=" + tagBuild)
+            release to tagBuild
+        }.sortedBy { it.second }
+
+        logger.info("MC_UPDATE_RELEASE_CANDIDATES source=" + source + " count=" + candidateReleases.size +
+            " installedBuild=" + currentCode)
+        val parsed = candidateReleases.mapNotNull { (release, tagBuild) ->
+            val tag = release.optString("tag_name")
+            val assets = release.optJSONArray("assets")
+            if (assets == null) {
+                logger.warn("MC_UPDATE_RELEASE_SKIPPED tag=" + tag + " reason=assets_missing")
+                return@mapNotNull null
+            }
             var manifestAsset: JSONObject? = null
             for (i in 0 until assets.length()) {
                 val asset = assets.getJSONObject(i)
@@ -146,19 +171,30 @@ class McUpdateManager(context: Context) {
                     "mc-update.json" -> manifestAsset = asset
                 }
             }
-            val manifest = manifestAsset ?: return@mapNotNull null
+            val manifest = manifestAsset
+            if (manifest == null) {
+                logger.warn("MC_UPDATE_RELEASE_SKIPPED tag=" + tag + " tagBuild=" + tagBuild +
+                    " reason=manifest_missing")
+                return@mapNotNull null
+            }
+            logger.info("MC_UPDATE_MANIFEST_FETCH_START tag=" + tag + " tagBuild=" + tagBuild)
             val manifestText = try {
                 downloadAssetText(manifest, token)
             } catch (e: Exception) {
-                throw IOException("Этап: чтение манифеста релиза " + release.optString("tag_name") + ": " + e.message, e)
+                throw IOException("Этап: чтение манифеста релиза " + tag + ": " + e.message, e)
             }
             val json = try {
                 JSONObject(manifestText)
             } catch (e: Exception) {
-                throw IOException("Этап: разбор манифеста релиза " + release.optString("tag_name") + ": некорректный JSON", e)
+                throw IOException("Этап: разбор манифеста релиза " + tag + ": некорректный JSON", e)
             }
             val code = json.optInt("versionCode", -1)
-            logger.info("MC_UPDATE_RELEASE_MANIFEST tag=" + release.optString("tag_name") + " build=" + code)
+            logger.info("MC_UPDATE_RELEASE_MANIFEST tag=" + tag + " tagBuild=" + tagBuild + " manifestBuild=" + code)
+            if (code != tagBuild) {
+                logger.warn("MC_UPDATE_RELEASE_SKIPPED tag=" + tag + " tagBuild=" + tagBuild +
+                    " manifestBuild=" + code + " reason=tag_manifest_build_mismatch")
+                return@mapNotNull null
+            }
             if (!McUpdateVersionPolicy.isNewerThan(currentCode, code)) return@mapNotNull null
             val apkName = json.optString("apkAsset").trim()
             val releaseAssets = (0 until assets.length()).map { i ->
