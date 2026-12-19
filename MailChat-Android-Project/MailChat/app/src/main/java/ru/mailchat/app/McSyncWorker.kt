@@ -402,8 +402,9 @@ class McSyncWorker(
     private fun showIncomingNotification(count: Int, logger: McLogger, profileContext: ProfileContext?): Boolean {
         val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val profileId = profileContext?.profileId?.value
-        val notificationId = McProfileWorkPolicy.incomingNotificationId(profileId)
-        val channelId = McProfileWorkPolicy.incomingNotificationChannelId(profileId)
+        val legacyOwner = profileContext?.usesLegacyIdentityStorage == true
+        val notificationId = McProfileWorkPolicy.incomingNotificationId(profileId, legacyOwner)
+        val channelId = McProfileWorkPolicy.incomingNotificationChannelId(profileId, legacyOwner)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 channelId,
