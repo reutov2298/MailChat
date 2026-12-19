@@ -79,6 +79,41 @@ class SharedPreferencesProfileStoreRecoveryTest {
     }
 
     @Test
+    fun validPrimaryCatalogSeedsMissingBackupOnRead() {
+        val context = context()
+        val manager = ProfileManager(SharedPreferencesProfileStore(context), clock = { 100L })
+        val original = manager.ensureActiveProfile()
+        val primaryPrefs = context.getSharedPreferences("mc_profile_catalog", Context.MODE_PRIVATE)
+        val backupPrefs = context.getSharedPreferences("mc_profile_catalog_backup", Context.MODE_PRIVATE)
+        backupPrefs.edit().remove("catalog_v1").commit()
+
+        val restored = ProfileManager(SharedPreferencesProfileStore(context)).activeProfile()
+
+        assertEquals(original.profileId, restored?.profileId)
+        assertEquals(primaryPrefs.getString("catalog_v1", null), backupPrefs.getString("catalog_v1", null))
+    }
+
+    @Test
+    fun validPrimaryCatalogRefreshesStaleBackupOnRead() {
+        val context = context()
+        val manager = ProfileManager(SharedPreferencesProfileStore(context), clock = { 100L })
+        val first = manager.ensureActiveProfile()
+        val backupPrefs = context.getSharedPreferences("mc_profile_catalog_backup", Context.MODE_PRIVATE)
+        val staleBackup = backupPrefs.getString("catalog_v1", null)
+        manager.createProfile("Второй профиль")
+        val primaryPrefs = context.getSharedPreferences("mc_profile_catalog", Context.MODE_PRIVATE)
+        val currentPrimary = primaryPrefs.getString("catalog_v1", null)
+        assertTrue(staleBackup != currentPrimary)
+
+        backupPrefs.edit().putString("catalog_v1", staleBackup).commit()
+        val refreshed = ProfileManager(SharedPreferencesProfileStore(context)).profiles()
+
+        assertEquals(2, refreshed.size)
+        assertEquals(currentPrimary, backupPrefs.getString("catalog_v1", null))
+        assertTrue(refreshed.any { it.profileId == first.profileId })
+    }
+
+    @Test
     fun newerUnknownSchemaIsNotRolledBackToBackup() {
         val context = context()
         ProfileManager(SharedPreferencesProfileStore(context), clock = { 100L }).ensureActiveProfile()
