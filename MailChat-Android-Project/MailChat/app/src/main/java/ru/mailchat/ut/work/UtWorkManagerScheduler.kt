@@ -10,6 +10,15 @@ import ru.mailchat.ut.api.TransferId
 import ru.mailchat.ut.core.UtDispatchScheduler
 import java.util.concurrent.TimeUnit
 
+/** Selects both the active profile and the legacy owner for startup outbox recovery. */
+internal object UtRecoveryProfilePolicy {
+    fun profilesToRecover(active: ProfileContext, legacyOwner: ProfileContext?): List<ProfileContext> =
+        buildList {
+            add(active)
+            if (legacyOwner != null && legacyOwner.profileId != active.profileId) add(legacyOwner)
+        }
+}
+
 /** WorkManager-backed dispatch queue. Each transfer belongs to one profile namespace. */
 class WorkManagerUtDispatchScheduler(
     context: Context,
