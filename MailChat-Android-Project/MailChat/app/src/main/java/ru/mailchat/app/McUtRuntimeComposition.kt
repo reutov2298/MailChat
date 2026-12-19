@@ -43,7 +43,7 @@ object McUtRuntimeComposition {
         val app = context.applicationContext
         val normalized = peerEmail.trim().lowercase(java.util.Locale.ROOT)
         val publicKey = previouslyPinnedPublicKey
-            ?: McIdentity(app, profileContext).trustedPeerPublicKey(normalized)
+            ?: mcIdentityForProfile(app, profileContext).trustedPeerPublicKey(normalized)
             ?: return false
         val nodeId = McUtNodeIdentity.fromPublicKey(publicKey)
         return EncryptedUtEndpointDirectory(app).remove(nodeId, GmailAdapter.ADAPTER_ID, nodeId)
