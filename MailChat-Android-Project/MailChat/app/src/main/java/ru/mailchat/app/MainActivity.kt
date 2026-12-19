@@ -581,16 +581,7 @@ class MainActivity : ComponentActivity() {
             return false
         }
         val recipientNodeId = McUtNodeIdentity.fromPublicKey(pinnedPublicKey)
-        val adapterId = if (p2pSessionActive) {
-            IpP2pAdapter.ADAPTER_ID
-        } else {
-            McUtRuntimeComposition.registerGmailPeer(applicationContext, peerEmail, profileContext)
-                ?: run {
-                    if (encryptionEnabled) throw SecurityException("Не удалось зарегистрировать Gmail UT-маршрут. Открытая отправка запрещена.")
-                    return false
-                }
-            GmailAdapter.ADAPTER_ID
-        }
+        val adapterId = IpP2pAdapter.ADAPTER_ID
         val sender = (accountEmail.ifBlank { repo.myEmail() }).trim().lowercase(Locale.ROOT)
         require(sender.isNotBlank()) { "Не определён аккаунт MC отправителя" }
         val payload = McUtApplicationCodec.encode(
@@ -3762,21 +3753,6 @@ class MainActivity : ComponentActivity() {
                         )
                         pendingPeerTrust = null
                         if (saved) {
-                            if (isRotation) {
-                                McUtRuntimeComposition.removeGmailPeer(
-                                    applicationContext, pending.peerEmail, pending.previousPublicKey, profileContext
-                                )
-                            }
-                            val gmailNodeId = McUtRuntimeComposition.registerGmailPeer(
-                                applicationContext, pending.peerEmail, profileContext
-                            )
-                            if (gmailNodeId != null && McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
-                                logger.info("UT_GMAIL_PEER_ROUTE_REGISTERED peer=${pending.peerEmail} nodeId=$gmailNodeId")
-                            } else if (gmailNodeId != null) {
-                                logger.info("UT_GMAIL_PEER_ROUTE_DEFERRED peer=${pending.peerEmail}; route will be restored when UT Runtime is enabled")
-                            } else {
-                                logger.warn("UT_GMAIL_PEER_ROUTE_NOT_REGISTERED peer=${pending.peerEmail} reason=trusted_key_missing")
-                            }
                             logger.info("P2P_PEER_KEY_PINNED peer=${pending.peerEmail} fingerprint=${McPeerTrustPolicy.fingerprint(pending.publicKey)} rotation=$isRotation")
                             startP2PTest(pending.peerEmail)
                         } else {
