@@ -3082,7 +3082,8 @@ class MainActivity : ComponentActivity() {
                                                 updateCheckInProgress && updateDownloadHasTotal ->
                                                     "Загрузка обновления — ${mcUpdateProgressPercent((updateDownloadProgress * 10000).toLong(), 10000)}%"
                                                 updateCheckInProgress && updateDownloadStarted -> "Загружаем обновление…"
-                                                else -> "Проверка обновлений"
+                                                updateCheckInProgress -> "Проверяем обновления…"
+                                                else -> "Проверить обновления"
                                             }
                                             Text(
                                                 buttonText,
