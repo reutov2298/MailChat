@@ -12,3 +12,15 @@ internal object McAuthStoragePolicy {
         if (profileContext == null || profileContext.usesLegacyIdentityStorage) null
         else "mc_auth_master_" + profileContext.profileId.value
 }
+
+
+/** Accepts pre-profile OAuth PendingIntents only for the profile that owns legacy auth. */
+internal object McAuthCallbackProfilePolicy {
+    fun accepts(
+        expectedProfileMarker: String,
+        callbackProfileMarker: String?,
+        allowUnmarkedLegacyCallback: Boolean
+    ): Boolean =
+        callbackProfileMarker == expectedProfileMarker ||
+            (callbackProfileMarker == null && allowUnmarkedLegacyCallback)
+}
