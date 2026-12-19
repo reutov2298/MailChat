@@ -67,7 +67,7 @@ class ProfileManager(
         if (index < 0) throw NoSuchElementException("MC profile not found")
         val updated = snapshot.profiles[index].copy(
             displayName = name,
-            updatedAt = clock().coerceAtLeast(snapshot.profiles[index].createdAt)
+            updatedAt = clock().coerceAtLeast(snapshot.profiles[index].updatedAt)
         )
         val profiles = snapshot.profiles.toMutableList().also { it[index] = updated }
         check(store.write(snapshot.copy(profiles = profiles))) {
