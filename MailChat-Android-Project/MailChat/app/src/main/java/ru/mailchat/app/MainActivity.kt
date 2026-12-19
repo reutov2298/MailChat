@@ -1991,8 +1991,8 @@ class MainActivity : ComponentActivity() {
 
                 var utPayloadsQueued = 0
                 var skipped = 0
-                // Submit every Gmail fragment in this History batch before waiting
-                // for a transfer-level durable Inbox receipt.
+                // Submit each single-email UT payload before waiting for MC import
+                // and local Gmail History finalization.
                 val utPersistenceWaiters = linkedMapOf<Pair<String, String>, Triple<GmailAdapter, String, TransferId>>()
 
                 for (mail in incoming) {
