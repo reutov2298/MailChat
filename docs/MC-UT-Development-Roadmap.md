@@ -11,7 +11,7 @@
 |---:|---|---|---|
 | 7 | Предыдущий этап UT/MC | Ранее реализованные функции и испытания | Не объявлен проваленным; повторная приёмка после профилей |
 | 8 | Предыдущий этап UT/MC | Ранее реализованные функции и испытания | Не объявлен проваленным; повторная приёмка после профилей |
-| 9 | Профили MC | Полная изоляция данных, ключей, аккаунтов и UT | ТЗ согласовано; 9.1–9.2 выполнены; 9.3 — identity/session/P2P runtime профильные; 9.4 — McRepository использует отдельный namespace для каждого профиля; 9.5 — OAuth-хранилище, MasterKey и refresh coordination разделены по профилям; 9.6 — P2P runtime и session ledger locks разделены по профилям; 9.7 — WorkManager sync queues, notification IDs/channels и notification routing разделены по профилям; installation diagnostics/updater остаются общими; Gradle-проверка не запускалась |
+| 9 | Профили MC | Полная изоляция данных, ключей, аккаунтов и UT | ТЗ согласовано; 9.1–9.2 выполнены; 9.3 — identity/session/P2P runtime профильные; 9.4 — McRepository использует отдельный namespace для каждого профиля; 9.5 — OAuth-хранилище, MasterKey и refresh coordination разделены по профилям; 9.6 — P2P runtime и session ledger locks разделены по профилям; 9.7 — WorkManager sync queues, notification IDs/channels и notification routing разделены по профилям; 9.8 — экран создания/переименования/удаления/переключения профилей с остановкой локального P2P runtime; требуется Gradle-проверка |
 | 10 | Надёжность UT | Повторы, восстановление, длительные тесты | После раздела 9 |
 | 11 | E2E-безопасность | Шифрование, обмен ключами, защита от replay | После раздела 10 |
 | 12 | Стабилизация | Миграция, совместимость и удаление legacy только после приёмки | После раздела 11 |
@@ -28,7 +28,7 @@
 5. 9.5 — разделение Google OAuth и Gmail (McAuth принимает ProfileContext; legacy сохраняет mc_auth/default MasterKey, новые профили получают отдельные encrypted namespaces и MasterKey aliases; refresh coordination и OAuth callback привязаны к профилю).
 6. 9.6 — изоляция UT/P2P контекстов (P2PRuntime, sockets/data channel/monitor и session-ledger locks keyed by immutable Profile ID; несколько одновременных P2P-сессий внутри одного профиля не входят в этот этап).
 7. 9.7 — фоновые задачи и уведомления (профильные WorkManager names/tags, настройки интервалов из профильного repository, отмена при удалении, profile-specific notification identity/channel и открытие правильного профиля по PendingIntent; diagnostics/updater installation-wide).
-8. 9.8 — интерфейс управления профилями.
+8. 9.8 — интерфейс управления профилями (создание, переименование, удаление неактивных профилей, переключение с пересозданием Activity и закрытием локального P2P runtime; физическая очистка данных отложена до миграции).
 9. 9.9 — миграция существующих установок.
 10. 9.10 — автоматические и двухтелефонные испытания.
 
