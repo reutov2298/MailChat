@@ -255,7 +255,10 @@ class MainActivity : ComponentActivity() {
         Security.setProperty("crypto.policy", "unlimited")
         profileManager = ProfileManager(
             SharedPreferencesProfileStore(applicationContext),
-            beforeDelete = { profile -> McSyncScheduler.cancelProfile(applicationContext, profile) }
+            beforeDelete = { profile ->
+                McSyncScheduler.cancelProfile(applicationContext, profile)
+                McP2PRuntime.removeProfile(profile)
+            }
         )
         val notificationProfileId = intent.getStringExtra(McProfileNotifications.EXTRA_PROFILE_ID)
         val notificationProfile = notificationProfileId
@@ -273,7 +276,7 @@ class MainActivity : ComponentActivity() {
         identity = McIdentity(this, profileContext)
         diagnostics = McDiagnostics(this)
         networkDiagnostics = McNetworkDiagnostics(this)
-        p2pDiagnostics = McP2PRuntime.diagnostics { logger.info(it) }
+        p2pDiagnostics = McP2PRuntime.diagnostics(profileContext) { logger.info(it) }
         updateManager = McUpdateManager(this)
         updateManager.recordInstallOutcomeOnAppStart()
         if (intent.action == McUpdateManager.ACTION_OPEN_UPDATE) {
@@ -1026,7 +1029,7 @@ class MainActivity : ComponentActivity() {
             val pinned = identity.trustedPeerPublicKey(frame.sender)
                 ?: throw IllegalStateException("Ключ инициатора не закреплён")
             val responder = McP2PHandshake.acceptOffer(offer, pinned, identity.keyPair())
-            if (!McP2PSessionStore(this).claimHandshakeOffer(sessionId, frame.sender, offer.nonce)) {
+            if (!McP2PSessionStore(this, profileContext).claimHandshakeOffer(sessionId, frame.sender, offer.nonce)) {
                 throw IllegalStateException("Повторный P2P handshake offer отклонён")
             }
             val responseEnvelope = JSONObject().put("sessionId", sessionId)
@@ -1076,7 +1079,7 @@ class MainActivity : ComponentActivity() {
                 require(command.optString("kind") == "disconnect" && command.optString("sessionId") == frame.sessionId)
                 lifecycleScope.launch {
                     delay(350L) // allow the encrypted ACK to leave the listener before closing it
-                    McP2PRuntime.cancelMonitor(frame.sessionId)
+                    McP2PRuntime.cancelMonitor(profileContext, frame.sessionId)
                     p2pDiagnostics.clearDirectDataChannel(frame.sessionId)
                     p2pPeerPath = null
                     p2pUiStage = "disconnected"
@@ -1345,7 +1348,7 @@ class MainActivity : ComponentActivity() {
                     sendP2PEvent(peer, payload.toString(), "p2p_disconnect")
                     logger.info("P2P_DISCONNECT_COMMAND_SENT_OVER_GMAIL_SIGNALING session=" + sessionId + " peer=" + peer)
                 }
-                McP2PRuntime.cancelMonitor(sessionId)
+                McP2PRuntime.cancelMonitor(profileContext, sessionId)
                 p2pDiagnostics.clearDirectDataChannel(sessionId)
                 pendingP2PHandshakes.remove(sessionId)
                 p2pPeerPath = null
@@ -1598,7 +1601,7 @@ class MainActivity : ComponentActivity() {
         p2pUiStage = "stability"
         p2pUiStatus = "Прямой UDP-путь подтверждён. Проверяем 20 секунд; пакет раз в секунду. Защищённый канал устанавливается отдельно."
         persistP2PUiState()
-        McP2PRuntime.launchMonitor(sessionId) {
+        McP2PRuntime.launchMonitor(profileContext, sessionId) {
             try {
                 val stability = p2pDiagnostics.monitorUdpPeer(
                     sessionId, peerCandidates, method, role, diagnostics.installationId
