@@ -23,7 +23,7 @@
 
 1. 9.1 — аудит текущего состояния (выполнен).
 2. 9.2 — ProfileManager, Profile ID и модель профиля (базовая реализация добавлена; CI не подтверждён).
-3. 9.3 — изоляция MC ID, криптографических ключей и P2P runtime (profile-scoped identity/session stores, process runtime, sockets, direct data channel и monitor; OAuth ещё общий; Gradle-проверка не подтверждена).
+3. 9.3 — изоляция MC ID, криптографических ключей и P2P runtime (profile-scoped identity/session stores, process runtime, sockets, direct data channel и monitor; OAuth был выделен на следующем этапе 9.5; Gradle-проверка не подтверждена).
 4. 9.4 — разделение локальных данных и preferences (McRepository и все хранящиеся в mc_local чаты, курсоры, очереди и настройки теперь используют namespace Profile ID; legacy owner сохраняет старый mc_local; отдельные файлы/кэши и lifecycle ещё предстоит проверить).
 5. 9.5 — разделение Google OAuth и Gmail (McAuth принимает ProfileContext; legacy сохраняет mc_auth/default MasterKey, новые профили получают отдельные encrypted namespaces и MasterKey aliases; refresh coordination и OAuth callback привязаны к профилю).
 6. 9.6 — изоляция UT/P2P контекстов.
