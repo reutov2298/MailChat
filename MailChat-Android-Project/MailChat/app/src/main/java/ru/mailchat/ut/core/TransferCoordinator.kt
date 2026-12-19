@@ -344,22 +344,40 @@ class TransferCoordinator(
 
                 if (adapterAcceptedAllFrames) {
                     acceptedAdapterIds += adapterId
-                    record = record.copy(
-                        state = TransferState.WAITING_FOR_ACK,
-                        updatedAtMs = nowMs(),
-                        selectedAdapterId = acceptedAdapterIds.first(),
-                        acceptedAdapterIds = acceptedAdapterIds.toList(),
-                        lastError = null,
-                        nextAttemptAtMs = minOf(
-                            record.request.expiresAtMs,
-                            nowMs() + acknowledgementTimeoutMs
+                    val acknowledgementLevel = adapter.descriptor.capabilities.acknowledgementLevel
+                    if (acknowledgementLevel == AdapterAcknowledgementLevel.SERVICE_ACCEPTED) {
+                        // A provider acceptance (for example Gmail messages.send) is the
+                        // strongest guarantee this adapter can provide. Do not wait for a
+                        // fictional peer receipt and do not retry an already accepted email.
+                        record = record.copy(
+                            state = TransferState.COMPLETED,
+                            updatedAtMs = nowMs(),
+                            selectedAdapterId = adapterId,
+                            acceptedAdapterIds = acceptedAdapterIds.toList(),
+                            lastError = null,
+                            nextAttemptAtMs = null
                         )
-                    )
-                    check(outbox.update(record)) { "UT Outbox transfer disappeared after adapter acceptance" }
-                    emitState(record, "All ${frames.size} frame(s) accepted by adapter; waiting for peer receipt")
-                    when (record.request.policy) {
-                        DeliveryPolicy.REDUNDANT -> continue
-                        else -> break
+                        check(outbox.update(record)) { "UT Outbox transfer disappeared after service acceptance" }
+                        emitState(record, "Transfer accepted by provider service")
+                        break
+                    } else {
+                        record = record.copy(
+                            state = TransferState.WAITING_FOR_ACK,
+                            updatedAtMs = nowMs(),
+                            selectedAdapterId = acceptedAdapterIds.first(),
+                            acceptedAdapterIds = acceptedAdapterIds.toList(),
+                            lastError = null,
+                            nextAttemptAtMs = minOf(
+                                record.request.expiresAtMs,
+                                nowMs() + acknowledgementTimeoutMs
+                            )
+                        )
+                        check(outbox.update(record)) { "UT Outbox transfer disappeared after adapter acceptance" }
+                        emitState(record, "All ${frames.size} frame(s) accepted by adapter; waiting for peer receipt")
+                        when (record.request.policy) {
+                            DeliveryPolicy.REDUNDANT -> continue
+                            else -> break
+                        }
                     }
                 } else {
                     val error = latestError ?: TransportError(
@@ -375,7 +393,9 @@ class TransferCoordinator(
                 }
             }
 
-            if (acceptedAdapterIds.isNotEmpty()) {
+            if (record.state == TransferState.COMPLETED) {
+                DispatchOutcome.Completed(transferId)
+            } else if (acceptedAdapterIds.isNotEmpty()) {
                 if (record.state != TransferState.WAITING_FOR_ACK || record.nextAttemptAtMs == null) {
                     record = record.copy(
                         state = TransferState.WAITING_FOR_ACK,

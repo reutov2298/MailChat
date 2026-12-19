@@ -80,7 +80,7 @@ class GmailAdapterTest {
         adapter.shutdown()
     }
 
-    @Test fun deliversIncomingFrameAndFinalizesGmailHistoryOnlyAfterPeerReceipt() = runBlocking {
+    @Test fun finalizesIncomingGmailHistoryWithoutSendingPeerReceipt() = runBlocking {
         val gateway = Gateway()
         val lifecycle = Lifecycle()
         val adapter = adapter(gateway, lifecycle)
@@ -95,11 +95,10 @@ class GmailAdapterTest {
         assertEquals(incomingFrame.frameId, event.frame.frameId)
         assertTrue(lifecycle.finalized.isEmpty())
 
-        assertTrue(adapter.sendReceipt(endpoint, incomingFrame.frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
+        assertFalse(adapter.sendReceipt(endpoint, incomingFrame.frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
         assertEquals(listOf("gmail-history-id-1"), lifecycle.finalized)
-        assertEquals(incomingFrame.frameId, gateway.sentReceipts.single().second)
-        assertEquals(listOf(incomingFrame.createdAtMs), gateway.receiptTimestamps)
-        assertEquals(listOf("gmail-receipt-1"), lifecycle.sent)
+        assertTrue(gateway.sentReceipts.isEmpty())
+        assertTrue(lifecycle.sent.isEmpty())
         adapter.shutdown()
     }
 
@@ -112,12 +111,12 @@ class GmailAdapterTest {
 
         assertTrue(adapter.acceptIncomingFrame(endpoint, incomingFrame, "gmail-id-a"))
         assertTrue(adapter.acceptIncomingFrame(endpoint, incomingFrame, "gmail-id-b"))
-        assertTrue(adapter.sendReceipt(endpoint, incomingFrame.frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
+        assertFalse(adapter.sendReceipt(endpoint, incomingFrame.frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
         assertEquals(setOf("gmail-id-a", "gmail-id-b"), lifecycle.finalized.toSet())
         adapter.shutdown()
     }
 
-    @Test fun finalizesPersistedInboxEvenWhenReceiptSendFailsSoPeerRetryCanBeDeduplicated() = runBlocking {
+    @Test fun finalizesPersistedInboxWithoutPeerReceiptSoDuplicateCanBeDeduplicated() = runBlocking {
         val gateway = Gateway().apply { failReceipt = true }
         val lifecycle = Lifecycle()
         val adapter = adapter(gateway, lifecycle)
@@ -147,7 +146,7 @@ class GmailAdapterTest {
         val endpoint = AdapterEndpoint(GmailAdapter.ADAPTER_ID, peerNode, "peer@example.com")
 
         assertTrue(adapter.acceptIncomingFrame(endpoint, incomingFrame, "gmail-history-race"))
-        assertTrue(adapter.sendReceipt(endpoint, incomingFrame.frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
+        assertFalse(adapter.sendReceipt(endpoint, incomingFrame.frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
         assertTrue(adapter.awaitDurablePersistence(peerNode, incomingFrame.frameId))
         adapter.shutdown()
     }
@@ -166,7 +165,7 @@ class GmailAdapterTest {
         val endpoint = AdapterEndpoint(GmailAdapter.ADAPTER_ID, peerNode, "peer@example.com")
 
         assertTrue(adapter.acceptIncomingFrame(endpoint, incomingFrame, "gmail-history-fail"))
-        assertTrue(adapter.sendReceipt(endpoint, incomingFrame.frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
+        assertFalse(adapter.sendReceipt(endpoint, incomingFrame.frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
         assertFalse(adapter.awaitDurablePersistence(peerNode, incomingFrame.frameId))
         adapter.shutdown()
     }
@@ -182,7 +181,7 @@ class GmailAdapterTest {
 
         assertTrue(adapter.acceptIncomingFrame(endpoint, first, "gmail-fragment-0"))
         assertTrue(adapter.acceptIncomingFrame(endpoint, second, "gmail-fragment-1"))
-        assertTrue(adapter.sendReceipt(endpoint, "gmail-ut-0001-0000", AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
+        assertFalse(adapter.sendReceipt(endpoint, "gmail-ut-0001-0000", AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
         assertTrue(adapter.awaitDurablePersistence(peerNode, second.frameId))
         assertEquals(setOf("gmail-fragment-0", "gmail-fragment-1"), lifecycle.finalized.toSet())
         adapter.shutdown()
@@ -237,8 +236,8 @@ class GmailAdapterTest {
 
         assertTrue(adapter.acceptIncomingFrame(firstEndpoint, firstFrame, "gmail-peer-one"))
         assertTrue(adapter.acceptIncomingFrame(secondEndpoint, secondFrame, "gmail-peer-two"))
-        assertTrue(adapter.sendReceipt(firstEndpoint, firstFrame.frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
-        assertTrue(adapter.sendReceipt(secondEndpoint, secondFrame.frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
+        assertFalse(adapter.sendReceipt(firstEndpoint, firstFrame.frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
+        assertFalse(adapter.sendReceipt(secondEndpoint, secondFrame.frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
         assertTrue(adapter.awaitDurablePersistence(peerNode, firstFrame.frameId))
         assertTrue(adapter.awaitDurablePersistence(secondPeer, secondFrame.frameId))
         assertEquals(setOf("gmail-peer-one", "gmail-peer-two"), lifecycle.finalized.toSet())
@@ -268,8 +267,8 @@ class GmailAdapterTest {
 
         assertTrue(adapter.acceptIncomingFrame(firstEndpoint, first, "gmail-peer1-frame"))
         assertTrue(adapter.acceptIncomingFrame(secondEndpoint, second, "gmail-peer2-frame"))
-        assertTrue(adapter.sendReceipt(firstEndpoint, first.frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
-        assertTrue(adapter.sendReceipt(secondEndpoint, second.frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
+        assertFalse(adapter.sendReceipt(firstEndpoint, first.frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
+        assertFalse(adapter.sendReceipt(secondEndpoint, second.frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
         assertTrue(adapter.awaitDurablePersistence(peerNode, first.frameId))
         assertTrue(adapter.awaitDurablePersistence(secondPeer, second.frameId))
         assertEquals(setOf("gmail-peer1-frame", "gmail-peer2-frame"), lifecycle.finalized.toSet())

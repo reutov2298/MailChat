@@ -23,6 +23,57 @@ class GmailTransport {
         private val requestMonitor = Any()
         private var lastRequestStartedAt = 0L
         private const val MIN_REQUEST_GAP_MS = 500L
+
+        internal fun encodeUtAttachmentPayload(messageType: String, signedTransportText: String): ByteArray = when (messageType) {
+            "ut_frame" -> java.util.Base64.getUrlDecoder().decode(signedTransportText)
+            "ut_receipt" -> signedTransportText.toByteArray(StandardCharsets.UTF_8)
+            else -> throw IllegalArgumentException("Unsupported UT service message type")
+        }.also { require(it.isNotEmpty() && it.size <= 2_100_000) { "UT MIME payload size is invalid" } }
+
+        internal fun decodeUtAttachmentPayload(messageType: String, payloadBytes: ByteArray): String {
+            require(payloadBytes.isNotEmpty() && payloadBytes.size <= 2_100_000) { "UT MIME payload size is invalid" }
+            return when (messageType) {
+                "ut_frame" -> java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(payloadBytes)
+                "ut_receipt" -> String(payloadBytes, StandardCharsets.UTF_8).also { text ->
+                    require(text.toByteArray(StandardCharsets.UTF_8).contentEquals(payloadBytes)) {
+                        "Gmail UT receipt is not valid UTF-8"
+                    }
+                }
+                else -> throw IllegalArgumentException("Unsupported UT service message type")
+            }
+        }
+
+        internal fun directMessageBody(
+            normalizedText: String,
+            technicalLines: List<String>,
+            showTechnicalInfo: Boolean
+        ): String = buildString {
+            append(normalizedText.replace("\n", "\r\n"))
+            append("\r\n")
+            if (showTechnicalInfo) {
+                append("-----BEGIN MC DATA-----\r\n")
+                technicalLines.forEach { append(it).append("\r\n") }
+                append("-----END MC DATA-----\r\n")
+            }
+        }
+
+        internal fun visibleBody(messageType: String, normalizedText: String, presentationText: String? = null): String = when (messageType) {
+            "ut_frame", "ut_payload" -> {
+                val description = "MC / UT — СЛУЖЕБНОЕ ПИСЬМО\n" +
+                    "Тип: кадр передачи данных.\n" +
+                    "Назначение: передать транспортный пакет устройству-получателю MC. " +
+                    "Это письмо участвует в доставке сообщения."
+                val readable = presentationText?.takeIf { it.isNotBlank() }?.let {
+                    "\n\nСодержимое сообщения (шифрование MC выключено):\n" + McProtocol.normalizeText(it)
+                }.orEmpty()
+                description + readable
+            }
+            "ut_receipt" -> "MC / UT — СЛУЖЕБНОЕ ПИСЬМО\n" +
+                "Тип: подтверждение получения.\n" +
+                "Назначение: сообщить отправителю, что принимающая сторона получила " +
+                "и обработала транспортные данные."
+            else -> normalizedText
+        }
     }
 
     var onRequestStarted: (() -> Unit)? = null
@@ -108,11 +159,19 @@ class GmailTransport {
         messageTimestamp: Long? = null, senderName: String? = null, senderAvatarUrl: String? = null,
         threadId: String? = null, previousRfcMessageId: String? = null,
         showTechnicalInfo: Boolean = false,
+        presentationText: String? = null,
         sign: (ByteArray) -> String
     ): SendResult {
         val id = messageId
         val ts = messageTimestamp ?: System.currentTimeMillis() / 1000
         val normalizedText = McProtocol.normalizeText(text)
+        require(messageType != "ut_frame" && messageType != "ut_receipt") {
+            "Gmail direct adapter does not send UT frames or peer receipts"
+        }
+        // UT control envelopes are machine payloads. Keep their signed payload in
+        // X-MC-Text-Base64, but show a human-readable explanation in Gmail's body.
+        // User message bodies remain unchanged and readable when MC encryption is off.
+        val visibleBody = visibleBody(messageType, normalizedText, presentationText)
         val senderId = "android-${android.os.Build.MODEL}"
         val version = "1.0.0-prototype"
         val sequenceValue = sequence.toString()
@@ -144,28 +203,51 @@ class GmailTransport {
             .encodeToString(normalizedText.toByteArray(StandardCharsets.UTF_8))
         val dataTechnical = technical.toMutableList()
         dataTechnical.add("X-MC-Text-Base64: " + textBase64.chunked(72).joinToString("\r\n "))
+        val isUtControl = messageType == "ut_frame" || messageType == "ut_receipt"
+        val utMimeType = if (messageType == "ut_frame") "application/vnd.mc.ut-frame" else "application/vnd.mc.ut-receipt"
+        val utFileName = if (messageType == "ut_frame") "mc-ut-frame.bin" else "mc-ut-receipt.json"
+        val mimeBoundary = "mc_ut_" + UUID.randomUUID().toString().replace("-", "")
+        // Store binary frame bytes in MIME; preserve the signed textual representation on receive.
+        val attachmentBytes = if (isUtControl) encodeUtAttachmentPayload(messageType, normalizedText)
+            else normalizedText.toByteArray(StandardCharsets.UTF_8)
+        val attachmentBase64 = java.util.Base64.getMimeEncoder(76, "\r\n".toByteArray(StandardCharsets.US_ASCII))
+            .encodeToString(attachmentBytes)
         val rfcMessageId = "<" + UUID.randomUUID().toString() + "@mc.local>"
         val replyReference = previousRfcMessageId?.trim()?.takeIf {
             it.length in 3..998 && it.startsWith("<") && it.endsWith(">") &&
                 !it.contains('\r') && !it.contains('\n') && !it.any { ch -> ch.code < 32 || ch.code == 127 }
         }
         val mime = buildString {
-            append("From: $from\r\nTo: $to\r\nSubject: [MC] Message\r\n")
+            append("From: $from\r\nTo: $to\r\nSubject: " + (if (isUtControl) "[MC] UT service message" else "[MC] Message") + "\r\n")
             append("Message-ID: " + rfcMessageId + "\r\n")
             if (replyReference != null) {
                 append("In-Reply-To: " + replyReference + "\r\n")
                 append("References: " + replyReference + "\r\n")
             }
-            append("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n")
+            append("MIME-Version: 1.0\r\n")
+            if (isUtControl) {
+                append("Content-Type: multipart/mixed; boundary=\"").append(mimeBoundary).append("\"\r\n")
+            } else {
+                append("Content-Type: text/plain; charset=UTF-8\r\n")
+            }
             technical.forEach { append(it).append("\r\n") }
-            append("X-MC-Text-Base64: ").append(textBase64.chunked(72).joinToString("\r\n ")).append("\r\n")
+            if (!isUtControl) {
+                append("X-MC-Text-Base64: ").append(textBase64.chunked(72).joinToString("\r\n ")).append("\r\n")
+            }
             append("\r\n")
-            append(normalizedText.replace("\n", "\r\n"))
-            append("\r\n")
-            if (showTechnicalInfo) {
-                append("-----BEGIN MC DATA-----\r\n")
-                dataTechnical.forEach { append(it).append("\r\n") }
-                append("-----END MC DATA-----\r\n")
+            if (isUtControl) {
+                append("--").append(mimeBoundary).append("\r\n")
+                append("Content-Type: text/plain; charset=UTF-8\r\n")
+                append("Content-Transfer-Encoding: 8bit\r\n\r\n")
+                append(visibleBody.replace("\n", "\r\n")).append("\r\n")
+                append("--").append(mimeBoundary).append("\r\n")
+                append("Content-Type: ").append(utMimeType).append("; name=\"").append(utFileName).append("\"\r\n")
+                append("Content-Disposition: attachment; filename=\"").append(utFileName).append("\"\r\n")
+                append("Content-Transfer-Encoding: base64\r\n\r\n")
+                append(attachmentBase64).append("\r\n")
+                append("--").append(mimeBoundary).append("--\r\n")
+            } else {
+                append(directMessageBody(normalizedText, dataTechnical, showTechnicalInfo))
             }
         }
         val encoded = Base64.encodeToString(mime.toByteArray(StandardCharsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
@@ -397,6 +479,51 @@ class GmailTransport {
                             val h = headers.getJSONObject(i); val name = h.optString("name"); val value = h.optString("value")
                             headerMap[name.lowercase()] = value
                             when (name.lowercase()) { "from" -> from = value; "to" -> to = value; "subject" -> subject = value }
+                        }
+                        // UT machine payloads live in a typed MIME attachment. Rehydrate the
+                        // virtual signed-text header consumed by McProtocol without exposing
+                        // the binary payload in the visible text/plain body.
+                        val mcMessageType = headerMap["x-mc-message-type"].orEmpty()
+                        val expectedUtMime = when (mcMessageType) {
+                            "ut_frame" -> "application/vnd.mc.ut-frame"
+                            "ut_receipt" -> "application/vnd.mc.ut-receipt"
+                            else -> ""
+                        }
+                        if (expectedUtMime.isNotBlank()) {
+                            val matchingParts = mutableListOf<JSONObject>()
+                            fun collectUtParts(part: JSONObject?) {
+                                if (part == null) return
+                                if (part.optString("mimeType").equals(expectedUtMime, true)) matchingParts.add(part)
+                                val nested = part.optJSONArray("parts") ?: return
+                                for (partIndex in 0 until nested.length()) collectUtParts(nested.optJSONObject(partIndex))
+                            }
+                            collectUtParts(payload)
+                            require(matchingParts.size == 1) {
+                                "Gmail UT MIME payload missing or duplicated for $mcMessageType"
+                            }
+                            val partBody = matchingParts.single().optJSONObject("body")
+                                ?: throw IllegalStateException("Gmail UT MIME part has no body")
+                            val inlineData = partBody.optString("data").takeIf { it.isNotBlank() }
+                            val payloadBytes = if (inlineData != null) {
+                                Base64.decode(inlineData, Base64.URL_SAFE or Base64.NO_WRAP)
+                            } else {
+                                val attachmentId = partBody.optString("attachmentId").takeIf { it.isNotBlank() }
+                                    ?: throw IllegalStateException("Gmail UT MIME part has neither data nor attachmentId")
+                                val attachmentJson = JSONObject(request(
+                                    GmailConfig.GMAIL_API + "/messages/" + j.optString("id") +
+                                        "/attachments/" + URLEncoder.encode(attachmentId, "UTF-8"),
+                                    token
+                                ))
+                                val attachmentData = attachmentJson.optString("data").takeIf { it.isNotBlank() }
+                                    ?: throw IllegalStateException("Gmail UT attachment returned no data")
+                                Base64.decode(attachmentData, Base64.URL_SAFE or Base64.NO_WRAP)
+                            }
+                            require(payloadBytes.isNotEmpty() && payloadBytes.size <= 2_100_000) {
+                                "Gmail UT MIME payload size is invalid"
+                            }
+                            val signedTransportText = decodeUtAttachmentPayload(mcMessageType, payloadBytes)
+                            headerMap["x-mc-text-base64"] = java.util.Base64.getUrlEncoder()
+                                .withoutPadding().encodeToString(signedTransportText.toByteArray(StandardCharsets.UTF_8))
                         }
                         val labels = j.optJSONArray("labelIds")
                         val labelIds = (0 until (labels?.length() ?: 0)).map { labels!!.optString(it) }

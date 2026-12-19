@@ -18,7 +18,9 @@ object McProtocol {
         val messageType: String = "text",
         val senderName: String = "",
         val senderAvatarUrl: String = "",
-        val senderPublicKey: String = ""
+        val senderPublicKey: String = "",
+        val senderEncryptionPublicKey: String = "",
+        val isEncrypted: Boolean = false
     )
 
     data class Verification(
@@ -266,7 +268,7 @@ object McProtocol {
             val chatId = values.getValue("x-mc-chat-id")
             val timestamp = values.getValue("x-mc-timestamp").toLong()
             val messageType = values.getValue("x-mc-message-type")
-            if (messageType !in setOf("text", "edit", "delete", "p2p_report_request", "p2p_report_response", "p2p_disconnect", "p2p_handshake_offer", "p2p_handshake_response", "ut_frame", "ut_receipt")) {
+            if (messageType !in setOf("text", "edit", "delete", "p2p_report_request", "p2p_report_response", "p2p_disconnect", "p2p_handshake_offer", "p2p_handshake_response", "ut_frame", "ut_receipt", "ut_payload")) {
                 return Verification(null, "Неизвестный тип события MC")
             }
             if (protocol == "1" && messageType != "text") return Verification(null, "Событие требует протокол MC 2")

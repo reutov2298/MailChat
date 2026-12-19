@@ -10,9 +10,9 @@ import java.util.Base64
 import java.util.Locale
 
 /**
- * MC-owned signed application envelope carried opaquely by UT.
- * This preserves the current MC Ed25519 integrity/authenticity contract.
- * It does NOT provide payload confidentiality; UT never interprets this envelope.
+ * MC-owned application envelope carried opaquely by UT.
+ * Ed25519 authenticates the envelope; the explicit e2e-v1 mode adds
+ * X25519/HKDF/AES-GCM confidentiality. UT never interprets this envelope.
  */
 object McUtApplicationCodec {
     private const val SCHEMA = "mc-ut-message-v1"
@@ -51,6 +51,9 @@ object McUtApplicationCodec {
         senderName: String,
         senderAvatarUrl: String,
         messageTypeOverride: String? = null,
+        senderEncryptionPublicKey: String? = null,
+        encryptContent: Boolean = false,
+        recipientEncryptionPublicKey: String? = null,
         sign: (ByteArray) -> String
     ): ByteArray {
         require(message.protocolMessageId.isNotBlank())
@@ -78,10 +81,46 @@ object McUtApplicationCodec {
             senderName = senderName.take(200),
             senderAvatarUrl = senderAvatarUrl.take(700)
         )
-        val canonical = McProtocol.canonical(input).toByteArray(Charsets.UTF_8)
-        val signature = sign(canonical)
+        val encryptionPublicKey = senderEncryptionPublicKey?.trim().orEmpty()
+        if (encryptionPublicKey.isNotBlank()) {
+            KeyFactory.getInstance("X25519", McCrypto.provider).generatePublic(
+                X509EncodedKeySpec(Base64.getDecoder().decode(encryptionPublicKey))
+            )
+        }
+        val encrypt = encryptContent
+        val recipientEncryptionKey = recipientEncryptionPublicKey?.trim().orEmpty()
+        if (encrypt) {
+            require(encryptionPublicKey.isNotBlank()) { "MC sender encryption identity is missing" }
+            require(recipientEncryptionKey.isNotBlank()) { "MC recipient encryption key is not trusted" }
+            KeyFactory.getInstance("X25519", McCrypto.provider).generatePublic(
+                X509EncodedKeySpec(Base64.getDecoder().decode(recipientEncryptionKey))
+            )
+        } else {
+            require(recipientEncryptionKey.isBlank()) { "Unexpected recipient encryption key for plaintext envelope" }
+        }
+        val encryptedContent = if (encrypt) McE2ECrypto.encrypt(
+            input.text.toByteArray(Charsets.UTF_8),
+            recipientEncryptionKey,
+            encryptionAad(input.copy(text = ""), recipientEncryptionKey)
+        ) else null
+        val canonicalText = McProtocol.canonical(input)
+        val signatureText = if (encrypt) canonicalText + "\nMC-E2E-RECIPIENT-X25519:" + recipientEncryptionKey else canonicalText
+        val signature = sign(signatureText.toByteArray(Charsets.UTF_8))
+        val encryptionPublicKeySignature = if (encryptionPublicKey.isBlank()) ""
+            else sign(("MC-X25519:" + encryptionPublicKey).toByteArray(Charsets.UTF_8))
         val json = JsonObject().apply {
             addProperty("schema", SCHEMA)
+            addProperty("contentMode", if (encrypt) "e2e-v1" else "plaintext")
+            if (encryptionPublicKey.isNotBlank()) {
+                addProperty("encryptionPublicKey", encryptionPublicKey)
+                addProperty("encryptionPublicKeySignature", encryptionPublicKeySignature)
+            }
+            if (encrypt) {
+                addProperty("recipientEncryptionPublicKey", recipientEncryptionKey)
+                add("encryptedContent", gson.toJsonTree(encryptedContent))
+            } else {
+                addProperty("textBase64", Base64.getUrlEncoder().withoutPadding().encodeToString(input.text.toByteArray(Charsets.UTF_8)))
+            }
             addProperty("messageId", input.messageId)
             addProperty("chatId", input.chatId)
             addProperty("senderId", input.senderId)
@@ -93,7 +132,6 @@ object McUtApplicationCodec {
             addProperty("sequence", input.sequence)
             addProperty("keyId", input.keyId)
             addProperty("publicKey", input.publicKey)
-            addProperty("textBase64", Base64.getUrlEncoder().withoutPadding().encodeToString(input.text.toByteArray(Charsets.UTF_8)))
             addProperty("messageVersion", input.messageVersion)
             addProperty("protocol", input.protocol)
             addProperty("senderName", input.senderName)
@@ -108,7 +146,9 @@ object McUtApplicationCodec {
         payload: ByteArray,
         ownEmail: String,
         pinnedPublicKey: String,
-        nowSeconds: Long = System.currentTimeMillis() / 1000L
+        nowSeconds: Long = System.currentTimeMillis() / 1000L,
+        recipientEncryptionPrivateKey: java.security.PrivateKey? = null,
+        ownEncryptionPublicKey: String? = null
     ): McProtocol.Parsed {
         require(payload.isNotEmpty() && payload.size <= 2_100_000) { "UT MC envelope size is invalid" }
         val json = JsonParser.parseString(String(payload, Charsets.UTF_8)).asJsonObject
@@ -117,6 +157,18 @@ object McUtApplicationCodec {
         require(required("schema") == SCHEMA) { "Unsupported MC UT envelope schema" }
         require(required("protocol") == PROTOCOL) { "Unsupported MC UT protocol" }
         require(required("signatureAlgorithm") == "Ed25519") { "Unsupported MC signature algorithm" }
+
+        val senderEncryptionPublicKey = json.get("encryptionPublicKey")?.takeUnless { it.isJsonNull }?.asString.orEmpty()
+        val encryptionPublicKeySignature = json.get("encryptionPublicKeySignature")
+            ?.takeUnless { it.isJsonNull }?.asString.orEmpty()
+        require(senderEncryptionPublicKey.isBlank() == encryptionPublicKeySignature.isBlank()) {
+            "MC UT encryption identity signature is incomplete"
+        }
+        if (senderEncryptionPublicKey.isNotBlank()) {
+            KeyFactory.getInstance("X25519", McCrypto.provider).generatePublic(
+                X509EncodedKeySpec(Base64.getDecoder().decode(senderEncryptionPublicKey))
+            )
+        }
 
         val messageId = required("messageId")
         val chatId = required("chatId")
@@ -129,17 +181,58 @@ object McUtApplicationCodec {
         val sequence = required("sequence").toLong()
         val keyId = required("keyId")
         val publicKey = required("publicKey")
-        val encodedText = required("textBase64")
-        require(encodedText.length <= 2_100_000) { "MC UT text field is too large" }
-        val textBytes = Base64.getUrlDecoder().decode(encodedText)
+        val messageVersion = required("messageVersion").toLong()
+        val senderName = json.get("senderName")?.takeUnless { it.isJsonNull }?.asString.orEmpty().take(200)
+        val senderAvatar = json.get("senderAvatarUrl")?.takeUnless { it.isJsonNull }?.asString.orEmpty().take(700)
+        val contentMode = json.get("contentMode")?.takeUnless { it.isJsonNull }?.asString ?: "plaintext"
+
+        val metadataInput = McProtocol.CanonicalInput(
+            messageId, chatId, senderId, sender, recipient, version, type,
+            timestamp.toString(), sequence.toString(), keyId, publicKey, "",
+            messageVersion.toString(), extended = true, protocol = PROTOCOL,
+            senderName = senderName, senderAvatarUrl = senderAvatar
+        )
+        val textBytes: ByteArray
+        val encrypted: Boolean
+        val recipientEncryptionPublicKey: String
+        when (contentMode) {
+            "plaintext" -> {
+                require(json.get("encryptedContent") == null && json.get("recipientEncryptionPublicKey") == null) {
+                    "Unexpected encrypted content in plaintext envelope"
+                }
+                val encodedText = required("textBase64")
+                require(encodedText.length <= 2_100_000) { "MC UT text field is too large" }
+                textBytes = Base64.getUrlDecoder().decode(encodedText)
+                encrypted = false
+                recipientEncryptionPublicKey = ""
+            }
+            "e2e-v1" -> {
+                require(json.get("textBase64") == null) { "Encrypted MC envelope must not contain plaintext text" }
+                require(senderEncryptionPublicKey.isNotBlank()) { "MC sender encryption identity is missing" }
+                recipientEncryptionPublicKey = required("recipientEncryptionPublicKey")
+                require(!ownEncryptionPublicKey.isNullOrBlank() &&
+                    recipientEncryptionPublicKey == ownEncryptionPublicKey
+                ) { "MC encrypted envelope targets a different encryption key" }
+                val privateKey = recipientEncryptionPrivateKey
+                    ?: throw SecurityException("MC recipient encryption private key is unavailable")
+                val encryptedJson = json.getAsJsonObject("encryptedContent")
+                    ?: throw IllegalArgumentException("MC encrypted content is missing")
+                val encryptedPayload = gson.fromJson(encryptedJson, McE2ECrypto.EncryptedPayload::class.java)
+                    ?: throw IllegalArgumentException("MC encrypted content is invalid")
+                textBytes = McE2ECrypto.decrypt(
+                    encryptedPayload,
+                    privateKey,
+                    encryptionAad(metadataInput, recipientEncryptionPublicKey)
+                )
+                encrypted = true
+            }
+            else -> throw IllegalArgumentException("Unsupported MC content protection mode")
+        }
         require(textBytes.size <= MAX_TEXT_BYTES) { "MC UT text field is too large" }
         val decodedText = String(textBytes, Charsets.UTF_8)
         require(decodedText.toByteArray(Charsets.UTF_8).contentEquals(textBytes)) { "MC UT text is not valid UTF-8" }
         val text = McProtocol.normalizeText(decodedText)
-        val messageVersion = required("messageVersion").toLong()
-        val senderName = json.get("senderName")?.takeUnless { it.isJsonNull }?.asString.orEmpty().take(200)
-        val senderAvatar = json.get("senderAvatarUrl")?.takeUnless { it.isJsonNull }?.asString.orEmpty().take(700)
-        val signature = required("signature")
+        require(text.toByteArray(Charsets.UTF_8).size <= MAX_TEXT_BYTES)
 
         require(messageId.isNotBlank() && chatId.isNotBlank() && senderId.isNotBlank())
         require(sender.isNotBlank() && sender == keyId.lowercase(Locale.ROOT))
@@ -148,30 +241,41 @@ object McUtApplicationCodec {
         require(messageTypeAllowed(type)) { "Unsupported MC UT message type" }
         require(sequence > 0L && messageVersion > 0L)
         require(type == "text" && messageVersion == 1L || type != "text" && messageVersion >= 2L)
-        require(text.toByteArray(Charsets.UTF_8).size <= MAX_TEXT_BYTES)
         val maxAge = if (type == "text") 30L * 24 * 60 * 60 else 3650L * 24 * 60 * 60
         require(kotlin.math.abs(nowSeconds - timestamp) <= maxAge) { "MC UT message timestamp outside allowed range" }
         require(senderAvatar.isBlank() || senderAvatar.startsWith("https://")) { "Invalid MC avatar URL" }
 
-        val input = McProtocol.CanonicalInput(
-            messageId, chatId, senderId, sender, recipient, version, type,
-            timestamp.toString(), sequence.toString(), keyId, publicKey, text,
-            messageVersion.toString(), extended = true, protocol = PROTOCOL,
-            senderName = senderName, senderAvatarUrl = senderAvatar
-        )
+        val input = metadataInput.copy(text = text)
         val key = decodePublicKey(publicKey)
-        val valid = McCrypto.verify(
-            key,
-            McProtocol.canonical(input).toByteArray(Charsets.UTF_8),
-            signature
-        )
+        val canonicalText = McProtocol.canonical(input)
+        val signedCanonical = if (encrypted) {
+            canonicalText + "\nMC-E2E-RECIPIENT-X25519:" + recipientEncryptionPublicKey
+        } else canonicalText
+        val valid = McCrypto.verify(key, signedCanonical.toByteArray(Charsets.UTF_8), required("signature"))
         require(valid) { "MC UT Ed25519 signature verification failed" }
+        if (senderEncryptionPublicKey.isNotBlank()) {
+            require(McCrypto.verify(
+                key,
+                ("MC-X25519:" + senderEncryptionPublicKey).toByteArray(Charsets.UTF_8),
+                encryptionPublicKeySignature
+            )) { "MC UT X25519 identity signature verification failed" }
+        }
 
         return McProtocol.Parsed(
             messageId, chatId, sender, recipient, text, timestamp, sequence,
-            messageVersion, type, senderName, senderAvatar, publicKey
+            messageVersion, type, senderName, senderAvatar, publicKey, senderEncryptionPublicKey, encrypted
         )
     }
+
+    private fun encryptionAad(
+        input: McProtocol.CanonicalInput,
+        recipientEncryptionPublicKey: String
+    ): ByteArray = listOf(
+        "MC-E2E-v1", input.protocol, input.messageId, input.chatId, input.senderId,
+        input.sender, input.recipient, input.version, input.messageType, input.timestamp,
+        input.sequence, input.keyId, input.publicKey, input.messageVersion,
+        input.senderName, input.senderAvatarUrl, recipientEncryptionPublicKey
+    ).joinToString("\n").toByteArray(Charsets.UTF_8)
 
     private fun decodePublicKey(encoded: String): PublicKey =
         KeyFactory.getInstance("Ed25519", McCrypto.provider).generatePublic(

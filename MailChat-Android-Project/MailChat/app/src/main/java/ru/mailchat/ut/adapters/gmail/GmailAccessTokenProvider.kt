@@ -3,6 +3,7 @@ package ru.mailchat.ut.adapters.gmail
 import android.content.Context
 import kotlinx.coroutines.suspendCancellableCoroutine
 import ru.mailchat.app.McAuth
+import ru.mailchat.app.ProfileContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -13,9 +14,12 @@ fun interface GmailAccessTokenProvider {
     suspend fun accessToken(): String = accessToken(forceRefresh = false)
 }
 
-/** Reuses the app's encrypted AppAuth state; credentials never enter adapter endpoints or logs. */
-class McAuthGmailAccessTokenProvider(context: Context) : GmailAccessTokenProvider, AutoCloseable {
-    private val auth = McAuth(context.applicationContext)
+/** Reuses the owning profile's encrypted AppAuth state; credentials never enter adapter endpoints or logs. */
+class McAuthGmailAccessTokenProvider(
+    context: Context,
+    profileContext: ProfileContext? = null
+) : GmailAccessTokenProvider, AutoCloseable {
+    private val auth = McAuth(context.applicationContext, profileContext)
 
     override suspend fun accessToken(forceRefresh: Boolean): String =
         suspendCancellableCoroutine { continuation ->

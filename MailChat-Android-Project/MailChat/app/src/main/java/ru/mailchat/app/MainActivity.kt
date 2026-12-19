@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEmotions
@@ -101,9 +102,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import ru.mailchat.ut.api.AdapterAcknowledgementLevel
 import ru.mailchat.ut.api.AdapterEndpoint
+import ru.mailchat.ut.api.TransferId
+import ru.mailchat.ut.api.UtFrame
 import ru.mailchat.ut.adapters.UtFrameWireCodec
 import ru.mailchat.ut.adapters.gmail.GmailAdapter
-import ru.mailchat.ut.adapters.gmail.GmailTransportUtGateway
 import kotlinx.coroutines.flow.collect
 import ru.mailchat.ut.api.DeliveryPolicy
 import ru.mailchat.ut.api.OutboundTransfer
@@ -111,6 +113,8 @@ import ru.mailchat.ut.api.TransferEvent
 import ru.mailchat.ut.api.TransferPriority
 import ru.mailchat.ut.api.TransferState
 import ru.mailchat.ut.adapters.p2p.IpP2pAdapter
+import ru.mailchat.ut.adapters.audio.AudioAdapterSettings
+import ru.mailchat.ut.adapters.audio.AudioAdapterSettingsStore
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import java.security.Security
@@ -188,6 +192,8 @@ private fun HeaderAvatar(
 }
 
 class MainActivity : ComponentActivity() {
+    private lateinit var profileManager: ProfileManager
+    private lateinit var profileContext: ProfileContext
     private lateinit var auth: McAuth
     private lateinit var repo: McRepository
     private lateinit var logger: McLogger
@@ -226,6 +232,11 @@ class MainActivity : ComponentActivity() {
     private var updateNotice by mutableStateOf<McUpdateResult?>(null)
     private var updateStatus by mutableStateOf("")
     private var updateCheckInProgress by mutableStateOf(false)
+    private var updateDownloadProgress by mutableFloatStateOf(0f)
+    private var updateDownloadHasTotal by mutableStateOf(false)
+    private var updateDownloadStarted by mutableStateOf(false)
+    private var updateDownloadReady by mutableStateOf(false)
+    private var audioPermissionGranted by mutableStateOf(false)
     private val gmail = GmailTransport()
     private var token: String? = null
     private var accountEmail: String = ""
@@ -251,9 +262,60 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = false
         }
         Security.setProperty("crypto.policy", "unlimited")
-        auth = McAuth(this); repo = McRepository(this); logger = McLogger(this); identity = McIdentity(this); diagnostics = McDiagnostics(this); networkDiagnostics = McNetworkDiagnostics(this); p2pDiagnostics = McP2PRuntime.diagnostics { logger.info(it) }; updateManager = McUpdateManager(this)
+        profileManager = ProfileManager(
+            SharedPreferencesProfileStore(applicationContext),
+            beforeDelete = { profile ->
+                McSyncScheduler.cancelProfile(applicationContext, profile)
+                (application as? McApplication)?.removeUtRuntime(profile)
+                McP2PRuntime.removeProfile(profile)
+            },
+            afterDelete = { profile ->
+                val failures = McProfileDataEraser.erase(applicationContext, profile)
+                if (failures.isEmpty()) {
+                    McLogger(applicationContext).info("MC_PROFILE_STORAGE_ERASED profileId=${profile.profileId.value}")
+                } else {
+                    McLogger(applicationContext).warn(
+                        "MC_PROFILE_STORAGE_ERASE_INCOMPLETE profileId=${profile.profileId.value} failures=${failures.joinToString(",")}"
+                    )
+                }
+                failures
+            }
+        )
+        // A notification target is authoritative only for an explicit profile-notification launch.
+        // Never let an old EXTRA_PROFILE_ID survive Activity.recreate() and override manual selection.
+        val launchIntent = intent
+        setIntent(Intent(this, MainActivity::class.java))
+        val notificationProfileId = McProfileLaunchIntentPolicy.notificationProfileId(
+            launchIntent.action,
+            launchIntent.getStringExtra(McProfileNotifications.EXTRA_PROFILE_ID),
+            McProfileNotifications.OPEN_FROM_NOTIFICATION_ACTION
+        )
+        val notificationProfile = notificationProfileId
+            ?.let { runCatching { ProfileId.parse(it) }.getOrNull() }
+            ?.let(profileManager::profileById)
+        profileContext = notificationProfile?.let { profileManager.activate(it.profileId) }
+            ?: profileManager.ensureActiveProfile()
+        logger = McLogger(this)
+        val persistedProfileId = profileManager.activeProfile()?.profileId
+        logger.info("MC_PROFILE_SESSION_START profileId=${profileContext.profileId.value} legacyOwner=${profileContext.usesLegacyIdentityStorage}")
+        logger.info("MC_PROFILE_ACTIVE_PROFILE_VERIFY persistedProfileId=${persistedProfileId?.value} sessionProfileId=${profileContext.profileId.value} match=${persistedProfileId == profileContext.profileId} launchAction=${launchIntent.action ?: "none"} notificationTargetApplied=${notificationProfileId != null}")
+        if (notificationProfileId != null && notificationProfileId != profileContext.profileId.value) {
+            logger.warn("MC_PROFILE_NOTIFICATION_TARGET_MISSING requestedProfileId=$notificationProfileId activeProfileId=${profileContext.profileId.value}")
+        }
+        auth = McAuth(this, profileContext)
+        repo = McRepository(this, profileContext)
+        identity = McIdentity(this, profileContext)
+        diagnostics = McDiagnostics(this)
+        networkDiagnostics = McNetworkDiagnostics(this)
+        p2pDiagnostics = McP2PRuntime.diagnostics(profileContext) { logger.info(it) }
+        updateManager = McUpdateManager(this)
+        updateManager.pendingUpdate()?.let {
+            updateDownloadReady = true
+            updateDownloadProgress = 1f
+            updateDownloadHasTotal = true
+        }
         updateManager.recordInstallOutcomeOnAppStart()
-        if (intent.action == McUpdateManager.ACTION_OPEN_UPDATE) {
+        if (launchIntent.action == McUpdateManager.ACTION_OPEN_UPDATE) {
             logger.info("MC_UPDATE_NOTIFICATION_OPENED pendingBuild=" + (updateManager.pendingUpdate()?.latestVersionCode ?: 0))
             updateNotice = updateManager.pendingUpdate()
         }
@@ -267,7 +329,7 @@ class MainActivity : ComponentActivity() {
         gmail.onRequestStarted = { if (repo.diagnosticClickEnabled()) playDiagnosticClick() }
         gmail.onServerRequest = { logger.server("Запрос Gmail API: $it") }
         gmail.onDiagnostic = { logger.debug(it) }
-        McSyncScheduler.schedule(this, repo.closedIntervalSeconds())
+        McSyncScheduler.schedule(this, repo.closedIntervalSeconds(), profileContext)
         McDiagnosticsScheduler.schedule(this)
         updateManager.schedulePeriodic()
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -277,8 +339,11 @@ class MainActivity : ComponentActivity() {
         chats = repo.chats()
         logger.add("Приложение запущено. Восстановлено чатов: ${chats.size}")
         McDiagnosticsScheduler.scheduleImmediate(this, 60)
-        if (!handleAuthIntent(intent) && auth.isConnected()) refreshToken()
-        setContent { McApp() }
+        if (!handleAuthIntent(launchIntent) && auth.isConnected()) refreshToken()
+        setContent {
+            // All remember/saveable UI state is owned by the captured profile session.
+            key(profileContext.profileId.value) { McApp() }
+        }
         startUtIntegration()
         if (updateManager.automaticEnabled()) checkForMcUpdate(source = "startup")
         restartAutoSyncLoop()
@@ -286,9 +351,21 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
-        if (intent.action == "ru.mailchat.app.OPEN_FROM_NOTIFICATION") {
-            syncNow(source = "после нажатия уведомления")
+        // Keep only a clean launch intent. Incoming notification extras are one-shot data.
+        setIntent(Intent(this, MainActivity::class.java))
+        logger.info("MC_PROFILE_INTENT_RECEIVED action=${intent.action ?: "none"} profileExtraPresent=${intent.hasExtra(McProfileNotifications.EXTRA_PROFILE_ID)}")
+        if (intent.action == McProfileNotifications.OPEN_FROM_NOTIFICATION_ACTION) {
+            val requestedId = intent.getStringExtra(McProfileNotifications.EXTRA_PROFILE_ID)
+                ?.let { runCatching { ProfileId.parse(it) }.getOrNull() }
+            if (requestedId != null && requestedId != profileContext.profileId) {
+                if (profileManager.profileById(requestedId) != null) {
+                    activateProfileAndRecreate(requestedId)
+                    return
+                }
+                logger.warn("MC_PROFILE_NOTIFICATION_TARGET_MISSING requestedProfileId=${requestedId.value}")
+                return
+            }
+            if (requestedId == profileContext.profileId) syncNow(source = "после нажатия уведомления")
         }
         if (intent.action == McUpdateManager.ACTION_OPEN_UPDATE) {
             logger.info("MC_UPDATE_NOTIFICATION_OPENED pendingBuild=" + (updateManager.pendingUpdate()?.latestVersionCode ?: 0))
@@ -346,19 +423,43 @@ class MainActivity : ComponentActivity() {
         }
         lifecycleScope.launch {
             updateCheckInProgress = true
+            updateDownloadProgress = 0f
+            updateDownloadHasTotal = false
+            updateDownloadStarted = false
             updateStatus = "Проверяем обновления MC..."
             logger.info("MC_UPDATE_UI_CHECK_REQUEST source=" + source)
             try {
-                val result = updateManager.checkAndDownload(source = source)
+                val result = updateManager.checkAndDownload(source = source) { downloadedBytes, totalBytes ->
+                    withContext(Dispatchers.Main.immediate) {
+                        updateDownloadStarted = true
+                        updateDownloadHasTotal = totalBytes > 0L
+                        updateDownloadProgress = if (totalBytes > 0L) {
+                            (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                        } else 0f
+                    }
+                }
                 if (result != null) {
+                    updateDownloadProgress = 1f
+                    updateDownloadHasTotal = true
+                    updateDownloadReady = true
                     updateNotice = result
                     updateStatus = "Загружено обновление ${result.latestVersionName} (build ${result.latestVersionCode})"
                     logger.info("MC_UPDATE_READY version=${result.latestVersionName} build=${result.latestVersionCode} history=${result.history.size}")
                 } else {
+                    updateDownloadReady = updateManager.pendingUpdate() != null
+                    if (!updateDownloadReady) {
+                        updateDownloadProgress = 0f
+                        updateDownloadHasTotal = false
+                        updateDownloadStarted = false
+                    }
                     updateStatus = "Обновлений нет. Установлена последняя доступная версия MC."
                     logger.info("MC_UPDATE_CHECK_COMPLETE no_update=true")
                 }
             } catch (e: Exception) {
+                updateDownloadReady = false
+                updateDownloadProgress = 0f
+                updateDownloadHasTotal = false
+                updateDownloadStarted = false
                 updateStatus = e.message ?: "Не удалось проверить обновления"
                 logger.error("MC_UPDATE_CHECK_FAILED: ${updateStatus.take(240)}")
             } finally {
@@ -447,23 +548,44 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun messageTypeForPresentation(message: McMessage): Boolean =
+        !message.deleted && message.text.isNotBlank()
+
     private suspend fun submitMessageViaUt(
         to: String,
         message: McMessage,
         p2pSessionActive: Boolean
     ): Boolean {
-        if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) return false
+        // Every message uses a registered UT adapter. Gmail and P2P are not
+        // invoked directly from the MC application layer.
+        val encryptionEnabled = identity.isEncryptionEnabled()
+        if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
+            throw IllegalStateException("UT выключен. Прямая отправка через Gmail/P2P запрещена.")
+        }
         val peerEmail = to.trim().lowercase(Locale.ROOT)
-        val pinnedPublicKey = identity.trustedPeerPublicKey(peerEmail) ?: return false
-        val app = application as? McApplication ?: return false
-        val runtime = app.ensureUtRuntimeStarted() ?: return false
-        val recipientNodeId = McUtNodeIdentity.fromPublicKey(pinnedPublicKey)
-        val adapterId = if (p2pSessionActive) {
-            IpP2pAdapter.ADAPTER_ID
-        } else {
-            McUtRuntimeComposition.registerGmailPeer(applicationContext, peerEmail)
-                ?: return false
-            GmailAdapter.ADAPTER_ID
+        val pinnedPublicKey = identity.trustedPeerPublicKey(peerEmail)
+        val candidatePublicKey = identity.peerKeyCandidate(peerEmail)
+        if (p2pSessionActive && pinnedPublicKey == null) {
+            throw SecurityException("Для P2P UT требуется подтверждённая идентичность собеседника.")
+        }
+        if (encryptionEnabled && pinnedPublicKey == null) {
+            throw SecurityException("Для E2E требуется подтверждённая идентичность собеседника.")
+        }
+        val recipientEncryptionPublicKey = if (encryptionEnabled) {
+            identity.trustedPeerEncryptionPublicKey(peerEmail)
+                ?: throw SecurityException("Нет подтверждённого X25519-ключа собеседника. Сначала обменяйтесь ключами MC при выключенном E2E.")
+        } else null
+        val app = application as? McApplication
+            ?: throw IllegalStateException("UT Runtime недоступен")
+        val runtime = app.ensureUtRuntimeStarted(profileContext)
+            ?: throw IllegalStateException("Не удалось запустить UT Runtime")
+        val recipientNodeId = pinnedPublicKey?.let(McUtNodeIdentity::fromPublicKey)
+            ?: candidatePublicKey?.let(McUtNodeIdentity::fromPublicKey)
+            ?: McUtNodeIdentity.forGmailAddress(peerEmail)
+        val adapterId = if (p2pSessionActive) IpP2pAdapter.ADAPTER_ID else GmailAdapter.ADAPTER_ID
+        if (adapterId == GmailAdapter.ADAPTER_ID) {
+            ru.mailchat.ut.work.EncryptedUtEndpointDirectory(applicationContext, profileContext)
+                .put(recipientNodeId, AdapterEndpoint(adapterId, recipientNodeId, peerEmail))
         }
         val sender = (accountEmail.ifBlank { repo.myEmail() }).trim().lowercase(Locale.ROOT)
         require(sender.isNotBlank()) { "Не определён аккаунт MC отправителя" }
@@ -474,7 +596,10 @@ class MainActivity : ComponentActivity() {
             senderPublicKey = identity.publicKey(),
             senderId = "android-${Build.MODEL}",
             senderName = repo.ownProfileName(),
-            senderAvatarUrl = repo.ownProfileAvatar()
+            senderAvatarUrl = repo.ownProfileAvatar(),
+            senderEncryptionPublicKey = identity.encryptionPublicKey(),
+            encryptContent = encryptionEnabled,
+            recipientEncryptionPublicKey = recipientEncryptionPublicKey
         ) { bytes -> McCrypto.sign(identity.keyPair(), bytes) }
         val transferId = McUtApplicationCodec.transferIdFor(message)
         // Persist the UT ownership marker before dispatch: a fast peer receipt may arrive
@@ -498,7 +623,8 @@ class MainActivity : ComponentActivity() {
                 payload = payload,
                 priority = TransferPriority.NORMAL,
                 policy = DeliveryPolicy.SINGLE,
-                preferredAdapterId = adapterId
+                preferredAdapterId = adapterId,
+                presentationText = if (!encryptionEnabled && messageTypeForPresentation(message)) message.text else null
             )
         )
         if (!p2pSessionActive && message.version == 1L && !message.deleted) {
@@ -507,7 +633,7 @@ class MainActivity : ComponentActivity() {
             else logger.info("FAST_POLL_STARTED reason=UT_OUTGOING_TEXT messageId=${message.protocolMessageId} durationSeconds=180")
             if (repo.recordFastPollInterval(5)) logger.info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=5 source=UT_SEND")
             restartAutoSyncLoop()
-            McSyncScheduler.scheduleNext(applicationContext, replace = true)
+            McSyncScheduler.scheduleNext(applicationContext, profileContext, replace = true)
         }
         logger.info("MC_UT_OUTBOUND_QUEUED transferId=$transferId messageId=${message.protocolMessageId} version=${message.version} adapter=$adapterId")
         return true
@@ -562,6 +688,17 @@ class MainActivity : ComponentActivity() {
         logger.info("message_status_sync_completed source=UT_OUTBOX_RECOVERY inspected=$inspected recovered=$recovered")
     }
 
+    private suspend fun handleP2PControlEvent(parsed: McProtocol.Parsed) {
+        when (parsed.messageType) {
+            "p2p_report_request" -> handleP2PReportRequest(parsed)
+            "p2p_report_response" -> handleP2PReportResponse(parsed)
+            "p2p_disconnect" -> handleP2PDisconnect(parsed)
+            "p2p_handshake_offer" -> handleP2PHandshakeOffer(parsed)
+            "p2p_handshake_response" -> handleP2PHandshakeResponse(parsed)
+            else -> throw IllegalArgumentException("Unsupported P2P control event")
+        }
+    }
+
     private suspend fun sendUtImportReceipt(
         runtime: ru.mailchat.ut.core.UtRuntime,
         incoming: ru.mailchat.ut.api.IncomingTransfer,
@@ -594,8 +731,9 @@ class MainActivity : ComponentActivity() {
             senderId = "android-${Build.MODEL}",
             senderName = repo.ownProfileName(),
             senderAvatarUrl = repo.ownProfileAvatar(),
-            sign = { bytes -> McCrypto.sign(identity.keyPair(), bytes) },
-            messageTypeOverride = "receipt"
+            messageTypeOverride = "receipt",
+            senderEncryptionPublicKey = identity.encryptionPublicKey(),
+            sign = { bytes -> McCrypto.sign(identity.keyPair(), bytes) }
         )
         val receiptTransferId = McUtApplicationCodec.transferIdFor(receiptMessage, "receipt")
         runtime.submit(
@@ -617,7 +755,7 @@ class MainActivity : ComponentActivity() {
         val app = application as? McApplication ?: return
         lifecycleScope.launch {
             val runtime = try {
-                app.ensureUtRuntimeStarted()
+                app.ensureUtRuntimeStarted(profileContext)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -634,18 +772,45 @@ class MainActivity : ComponentActivity() {
                             val (senderEmail, envelopePublicKey) =
                                 McUtApplicationCodec.senderIdentity(transfer.payload)
                             val pinned = identity.trustedPeerPublicKey(senderEmail)
-                                ?: throw SecurityException("UT sender has no pinned MC identity")
-                            require(pinned == envelopePublicKey) { "UT envelope key differs from pinned MC identity" }
+                                ?: identity.peerKeyCandidate(senderEmail)
+                                ?: envelopePublicKey.also { candidate ->
+                                    require(identity.rememberPeerKeyCandidate(senderEmail, candidate)) {
+                                        "Unable to retain verified first-contact MC key candidate"
+                                    }
+                                }
+                            require(pinned == envelopePublicKey) { "UT envelope key differs from verified MC identity candidate" }
                             require(McUtNodeIdentity.fromPublicKey(pinned) == transfer.senderNodeId) {
                                 "UT sender node ID does not match pinned MC identity"
                             }
                             val parsed = McUtApplicationCodec.decode(
                                 transfer.payload,
                                 accountEmail.ifBlank { repo.myEmail() },
-                                pinned
+                                pinned,
+                                recipientEncryptionPrivateKey = identity.encryptionKeyPair().private,
+                                ownEncryptionPublicKey = identity.encryptionPublicKey()
                             )
+                            if (identity.isEncryptionEnabled() &&
+                                parsed.messageType in setOf("text", "edit", "delete") &&
+                                !parsed.isEncrypted
+                            ) {
+                                throw SecurityException("MC E2E is enabled; plaintext incoming content is rejected")
+                            }
+                            if (parsed.senderEncryptionPublicKey.isNotBlank() &&
+                                !identity.pinPeerEncryptionPublicKey(parsed.sender, parsed.senderEncryptionPublicKey)
+                            ) {
+                                throw SecurityException("MC peer X25519 key changed or could not be pinned")
+                            }
                             val transport = if (transfer.adapterId == GmailAdapter.ADAPTER_ID) "gmail" else "p2p"
-                            if (parsed.messageType == "receipt") {
+                            if (parsed.messageType in setOf(
+                                    "p2p_report_request", "p2p_report_response", "p2p_disconnect",
+                                    "p2p_handshake_offer", "p2p_handshake_response"
+                                )
+                            ) {
+                                handleP2PControlEvent(parsed)
+                                val committed = runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+                                if (!committed) logger.warn("MC_UT_INBOX_MARK_DELIVERED_NOT_CHANGED transferId=${transfer.transferId}")
+                                logger.info("MC_UT_P2P_CONTROL_ACCEPTED type=${parsed.messageType} transferId=${transfer.transferId} adapter=${transfer.adapterId}")
+                            } else if (parsed.messageType == "receipt") {
                                 val receipt = JSONObject(parsed.text)
                                 val originalMessageId = receipt.getString("messageId")
                                 val originalVersion = receipt.getLong("messageVersion")
@@ -680,7 +845,9 @@ class MainActivity : ComponentActivity() {
                                 val changed = repo.importUtMessage(parsed, transport)
                                 // Persist the receipt in the durable UT Outbox before acknowledging
                                 // the inbound Inbox item; replay after a crash is idempotent.
-                                sendUtImportReceipt(runtime, transfer, parsed)
+                                if (transfer.adapterId != GmailAdapter.ADAPTER_ID) {
+                                    sendUtImportReceipt(runtime, transfer, parsed)
+                                }
                                 val committed = runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
                                 if (!committed) logger.warn("MC_UT_INBOX_MARK_DELIVERED_NOT_CHANGED transferId=${transfer.transferId}")
                                 runOnUiThread {
@@ -768,157 +935,81 @@ class MainActivity : ComponentActivity() {
             if (!McP2PConnectionStatePolicy.shouldSendDirect(p2pUiStage, channelReady)) {
                 logger.warn("P2P_CHAT_MESSAGE_BLOCKED messageId=" + message.protocolMessageId +
                     " session=" + p2pUiSessionId + " stage=" + p2pUiStage + " dataChannelReady=" + channelReady)
-                done("P2P ещё устанавливает защищённый канал. Сообщение не отправлено; Gmail не использовался.")
+                done("P2P ещё устанавливает защищённый канал. Сообщение не отправлено.")
                 return
             }
-            logger.info("P2P_CHAT_MESSAGE_SEND_STARTED messageId=" + message.protocolMessageId +
-                " session=" + p2pUiSessionId + " peer=" + to)
-            lifecycleScope.launch {
-                try {
-                    if (submitMessageViaUt(to, message, p2pSessionActive)) {
-                        done(null)
-                        return@launch
-                    }
-                    val payload = JSONObject()
-                        .put("protocol", "MC-P2P-MESSAGE")
-                        .put("version", 1)
-                        .put("messageId", message.protocolMessageId)
-                        .put("text", message.text)
-                        .put("timestamp", message.timestamp)
-                        .put("messageSequence", message.sequence)
-                        .put("messageVersion", message.version)
-                    val delivered = p2pDiagnostics.sendDirectDataFrame(
-                        p2pUiSessionId, "message", message.protocolMessageId, payload.toString().toByteArray(Charsets.UTF_8)
-                    )
-                    if (!delivered) throw IllegalStateException("Нет подтверждения доставки от второго устройства")
-                    logger.info("P2P_CHAT_MESSAGE_ACK_RECEIVED messageId=" + message.protocolMessageId +
-                        " session=" + p2pUiSessionId + " peer=" + to)
-                    val legacyResult = repo.applyDeliveryState(
-                        chatEmail = to,
-                        protocolMessageId = message.protocolMessageId,
-                        messageVersion = message.version,
-                        nextState = DeliveryState.DELIVERED,
-                        transport = "p2p",
-                        eventTimeMs = System.currentTimeMillis(),
-                        source = "LEGACY_P2P_ACK"
-                    )
-                    if (legacyResult != DeliveryStateUpdateResult.APPLIED) {
-                        logger.warn("message_status_transition_rejected messageId=${message.protocolMessageId} source=LEGACY_P2P_ACK result=$legacyResult")
-                    }
-                    chats = repo.chats()
-                    logger.info("P2P_CHAT_MESSAGE_DELIVERED messageId=" + message.protocolMessageId + " peer=" + to)
-                    done(null)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    logger.error("P2P_CHAT_MESSAGE_SEND_FAILED messageId=" + message.protocolMessageId + " reason=" + e.javaClass.simpleName)
-                    done("Прямая P2P-доставка не подтверждена: " + (e.message ?: e.javaClass.simpleName))
-                }
-            }
-            return
         }
         lifecycleScope.launch {
             try {
-                if (submitMessageViaUt(to, message, false)) {
-                    done(null)
-                    return@launch
-                }
-                if (token == null) {
-                    done("Сначала подключите Gmail")
-                    return@launch
-                }
-                logger.add("Начата отправка события $messageType получателю: $to")
-                val account = accountEmail.ifBlank { repo.myEmail() }
-                val sent = gmailRequest { fresh ->
-                    withContext(Dispatchers.IO) {
-                        val pair = identity.keyPair()
-                        gmail.send(
-                            fresh, account, to, message.text,                            message.chatId, identity.publicKey(),
-                            messageId = message.protocolMessageId, sequence = message.sequence,
-                            messageVersion = message.version, messageType = messageType,
-                            messageTimestamp = message.timestamp,
-                            senderName = repo.ownProfileName(),
-                            senderAvatarUrl = repo.ownProfileAvatar(),
-                            threadId = repo.gmailThreadId(account, to),
-                            previousRfcMessageId = repo.gmailLastMessageId(account, to),
-                            showTechnicalInfo = repo.showTechnicalInfoEnabled()
-                        ) { bytes -> McCrypto.sign(pair, bytes) }
-                    }
-                }
-                // Persist the successful send before the independent label request. A label failure
-                // must never cause gmailRequest to resend the already delivered message.
-                repo.saveGmailThread(account, to, sent.threadId, sent.rfcMessageId)
-                repo.saveOutgoingRfcMessageReference(
-                    chatEmail = to,
-                    messageId = message.protocolMessageId,
-                    version = message.version,
-                    recipient = to,
-                    rfcMessageId = sent.rfcMessageId
-                )
-                if (to.trim().equals(account.trim(), true)) {
-                    repo.markSelfSentGmailId(sent.id)
-                    logger.info("SELF_CHAT_SEND gmailId=${sent.id}; protocolMessageId=${message.protocolMessageId}")
-                }
-                repo.markProcessed(sent.id)
-                if (messageType == "text") {
-                    val wasFastPolling = repo.startFastPolling()
-                    if (wasFastPolling) logger.info("FAST_POLL_RESET reason=OUTGOING_TEXT messageId=${message.protocolMessageId}")
-                    else logger.info("FAST_POLL_STARTED reason=OUTGOING_TEXT messageId=${message.protocolMessageId} durationSeconds=180")
-                    if (repo.recordFastPollInterval(5)) logger.info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=5 source=SEND")
-                    restartAutoSyncLoop()
-                    McSyncScheduler.scheduleNext(applicationContext, replace = true)
-                }
-                runCatching {
-                    gmailRequest { fresh ->
-                        withContext(Dispatchers.IO) {
-                            val labelId = repo.mcLabelId().ifBlank { gmail.ensureMcLabel(fresh).also(repo::setMcLabelId) }
-                            gmail.labelSent(fresh, sent.id, labelId)
-                        }
-                    }
-                }.onSuccess(repo::setMcLabelId)
-                    .onFailure { logger.error("Сообщение отправлено, но не удалось добавить метку MC: ${it.javaClass.simpleName}") }
-                logger.add("Событие MC отправлено в Gmail: ${sent.id}; messageId=${message.id}; sequence=${message.sequence}; version=${message.version}")
+                submitMessageViaUt(to, message, p2pSessionActive)
                 done(null)
-            } catch (e: CancellationException) {
-                logger.info("Отправка события $messageType отменена штатно")
-                throw e
-            } catch (e: Exception) {
-                logger.error("Ошибка отправки: ${e.javaClass.simpleName}: ${e.message.orEmpty().take(200)}")
-                done(e.message ?: "Ошибка отправки")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                logger.error("MC_UT_MESSAGE_SEND_FAILED messageId=${message.protocolMessageId} type=${error.javaClass.simpleName}")
+                done(error.message ?: "Ошибка отправки через UT")
             }
         }
     }
 
     private suspend fun sendP2PEvent(to: String, payload: String, type: String) {
-        val account = accountEmail.ifBlank { repo.myEmail() }
-        require(account.isNotBlank()) { "Не определён аккаунт Gmail отправителя" }
-        val sent = gmailRequest { fresh ->
-            withContext(Dispatchers.IO) {
-                val pair = identity.keyPair()
-                gmail.send(
-                    fresh, account, to, payload, to.trim().lowercase(), identity.publicKey(),
-                    messageId = UUID.randomUUID().toString(),
-                    sequence = repo.nextSequence(to.trim().lowercase(), account),
-                    messageVersion = 2L,
-                    messageType = type,
-                    messageTimestamp = System.currentTimeMillis() / 1000L,
-                    senderName = repo.ownProfileName(),
-                    senderAvatarUrl = repo.ownProfileAvatar(),
-                    showTechnicalInfo = false
-                ) { bytes -> McCrypto.sign(pair, bytes) }
-            }
+        require(type in setOf(
+            "p2p_report_request", "p2p_report_response", "p2p_disconnect",
+            "p2p_handshake_offer", "p2p_handshake_response"
+        )) { "Unsupported P2P control event type" }
+        if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
+            throw IllegalStateException("UT выключен; P2P control message не отправлено")
         }
-        repo.saveGmailThread(account, to, sent.threadId, sent.rfcMessageId)
-        repo.markProcessed(sent.id)
-        runCatching {
-            gmailRequest { fresh ->
-                withContext(Dispatchers.IO) {
-                    val labelId = repo.mcLabelId().ifBlank { gmail.ensureMcLabel(fresh).also(repo::setMcLabelId) }
-                    gmail.labelSent(fresh, sent.id, labelId)
-                }
-            }.also(repo::setMcLabelId)
-        }.onFailure { logger.warn("P2P-событие отправлено, но не удалось установить метку MC: " + it.javaClass.simpleName) }
-        logger.info("P2P_EVENT_SENT type=" + type + " to=" + to + " gmailId=" + sent.id)
+        val account = (accountEmail.ifBlank { repo.myEmail() }).trim().lowercase(Locale.ROOT)
+        val peer = to.trim().lowercase(Locale.ROOT)
+        require(account.isNotBlank()) { "Не определён аккаунт MC отправителя" }
+        val recipientKey = identity.trustedPeerPublicKey(peer) ?: identity.peerKeyCandidate(peer)
+        val recipientNodeId = recipientKey?.let(McUtNodeIdentity::fromPublicKey)
+            ?: McUtNodeIdentity.forGmailAddress(peer)
+        val app = application as? McApplication
+            ?: throw IllegalStateException("UT Runtime недоступен")
+        val runtime = app.ensureUtRuntimeStarted(profileContext)
+            ?: throw IllegalStateException("Не удалось запустить UT Runtime")
+        ru.mailchat.ut.work.EncryptedUtEndpointDirectory(applicationContext, profileContext)
+            .put(recipientNodeId, AdapterEndpoint(GmailAdapter.ADAPTER_ID, recipientNodeId, peer))
+
+        val messageId = UUID.randomUUID().toString()
+        val message = McMessage(
+            id = messageId,
+            chatId = peer,
+            sender = account,
+            recipient = peer,
+            text = payload,
+            timestamp = System.currentTimeMillis() / 1000L,
+            incoming = false,
+            sequence = repo.nextSequence(peer, account),
+            version = 2L,
+            protocolMessageId = messageId
+        )
+        val encoded = McUtApplicationCodec.encode(
+            message = message,
+            sender = account,
+            recipient = peer,
+            senderPublicKey = identity.publicKey(),
+            senderId = "android-${Build.MODEL}",
+            senderName = repo.ownProfileName(),
+            senderAvatarUrl = repo.ownProfileAvatar(),
+            messageTypeOverride = type,
+            senderEncryptionPublicKey = identity.encryptionPublicKey(),
+            sign = { bytes -> McCrypto.sign(identity.keyPair(), bytes) }
+        )
+        val transferId = McUtApplicationCodec.transferIdFor(message, type)
+        runtime.submit(
+            OutboundTransfer(
+                transferId = transferId,
+                recipientNodeId = recipientNodeId,
+                payload = encoded,
+                priority = TransferPriority.HIGH,
+                policy = DeliveryPolicy.SINGLE,
+                preferredAdapterId = GmailAdapter.ADAPTER_ID
+            )
+        )
+        logger.info("P2P_CONTROL_UT_QUEUED type=$type to=$peer transferId=$transferId")
     }
 
     private fun ensureP2PPeerTrusted(peer: String): Boolean {
@@ -990,7 +1081,7 @@ class MainActivity : ComponentActivity() {
             val pinned = identity.trustedPeerPublicKey(frame.sender)
                 ?: throw IllegalStateException("Ключ инициатора не закреплён")
             val responder = McP2PHandshake.acceptOffer(offer, pinned, identity.keyPair())
-            if (!McP2PSessionStore(this).claimHandshakeOffer(sessionId, frame.sender, offer.nonce)) {
+            if (!McP2PSessionStore(this, profileContext).claimHandshakeOffer(sessionId, frame.sender, offer.nonce)) {
                 throw IllegalStateException("Повторный P2P handshake offer отклонён")
             }
             val responseEnvelope = JSONObject().put("sessionId", sessionId)
@@ -1040,7 +1131,7 @@ class MainActivity : ComponentActivity() {
                 require(command.optString("kind") == "disconnect" && command.optString("sessionId") == frame.sessionId)
                 lifecycleScope.launch {
                     delay(350L) // allow the encrypted ACK to leave the listener before closing it
-                    McP2PRuntime.cancelMonitor(frame.sessionId)
+                    McP2PRuntime.cancelMonitor(profileContext, frame.sessionId)
                     p2pDiagnostics.clearDirectDataChannel(frame.sessionId)
                     p2pPeerPath = null
                     p2pUiStage = "disconnected"
@@ -1147,7 +1238,7 @@ class MainActivity : ComponentActivity() {
         val pinned = identity.trustedPeerPublicKey(parsed.sender)
             ?: throw IllegalStateException("Ключ инициатора не закреплён")
         val responder = McP2PHandshake.acceptOffer(offer, pinned, identity.keyPair())
-        if (!McP2PSessionStore(this).claimHandshakeOffer(sessionId, parsed.sender, offer.nonce)) {
+        if (!McP2PSessionStore(this, profileContext).claimHandshakeOffer(sessionId, parsed.sender, offer.nonce)) {
             throw IllegalStateException("Повторный P2P handshake offer отклонён")
         }
         try {
@@ -1263,7 +1354,7 @@ class MainActivity : ComponentActivity() {
                 p2pUiStatus = "Запрос отправлен. Часто проверяем Gmail и ожидаем ответ абонента."
                 persistP2PUiState()
                 restartAutoSyncLoop()
-                McSyncScheduler.scheduleNext(applicationContext, replace = true)
+                McSyncScheduler.scheduleNext(applicationContext, profileContext, replace = true)
                 p2pStatus = "Запрос отправлен. Ожидаем автоматический ответ второго телефона..."
                 lifecycleScope.launch {
                     // A request may take up to 5 minutes to reach the peer, and its
@@ -1309,7 +1400,7 @@ class MainActivity : ComponentActivity() {
                     sendP2PEvent(peer, payload.toString(), "p2p_disconnect")
                     logger.info("P2P_DISCONNECT_COMMAND_SENT_OVER_GMAIL_SIGNALING session=" + sessionId + " peer=" + peer)
                 }
-                McP2PRuntime.cancelMonitor(sessionId)
+                McP2PRuntime.cancelMonitor(profileContext, sessionId)
                 p2pDiagnostics.clearDirectDataChannel(sessionId)
                 pendingP2PHandshakes.remove(sessionId)
                 p2pPeerPath = null
@@ -1320,7 +1411,7 @@ class MainActivity : ComponentActivity() {
                 logger.info("P2P_SESSION_DISCONNECTED session=$sessionId peer=$peer local=true notificationSent=true")
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                McP2PRuntime.cancelMonitor(sessionId); p2pDiagnostics.clearDirectDataChannel(sessionId)
+                McP2PRuntime.cancelMonitor(profileContext, sessionId); p2pDiagnostics.clearDirectDataChannel(sessionId)
                 pendingP2PHandshakes.remove(sessionId); p2pPeerPath = null; activeP2PTest = null
                 p2pUiStage = "disconnected"
                 p2pUiStatus = "Локальный канал закрыт; уведомление собеседнику не отправлено: " + (e.message ?: e.javaClass.simpleName)
@@ -1336,7 +1427,7 @@ class MainActivity : ComponentActivity() {
         require(payload.optString("kind") == "disconnect") { "Неверный тип P2P disconnect" }
         require(sessionId.isNotBlank() && sessionId == p2pUiSessionId) { "P2P disconnect относится к другой сессии" }
         require(parsed.sender.equals(p2pUiPeer, true)) { "P2P disconnect пришёл не от собеседника текущей сессии" }
-        McP2PRuntime.cancelMonitor(sessionId); p2pDiagnostics.clearDirectDataChannel(sessionId)
+        McP2PRuntime.cancelMonitor(profileContext, sessionId); p2pDiagnostics.clearDirectDataChannel(sessionId)
         pendingP2PHandshakes.remove(sessionId); p2pPeerPath = null; activeP2PTest = null
         p2pUiStage = "disconnected"
         p2pUiStatus = "Собеседник завершил P2P-сессию. Нажмите иконку, чтобы подключиться снова."
@@ -1345,7 +1436,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun rememberP2PRequest(sessionId: String): Boolean =
-        McP2PSessionStore(this).claimRequest(sessionId, "foreground")
+        McP2PSessionStore(this, profileContext).claimRequest(sessionId, "foreground")
 
     private suspend fun handleP2PReportRequest(parsed: McProtocol.Parsed) {
         val payload = JSONObject(parsed.text)
@@ -1397,7 +1488,7 @@ class MainActivity : ComponentActivity() {
         p2pUiStatus = "Ответ отправляется. Запускаем встречные прямые UDP/TCP-пробы."
         persistP2PUiState()
         sendP2PEvent(parsed.sender, response.toString(), "p2p_report_response")
-        McP2PSessionStore(this).completeRequest(sessionId)
+        McP2PSessionStore(this, profileContext).completeRequest(sessionId)
         logger.info("P2P_REPORT_RESPONSE_SENT session=" + sessionId + " peer=" + parsed.sender + " candidates=" + candidates.toJson())
 
         // The responder must punch from its already-advertised listener socket too.
@@ -1474,7 +1565,7 @@ class MainActivity : ComponentActivity() {
         require(payload.optString("sessionId") == active.sessionId) { "ID сессии в отчёте не совпадает с запросом" }
         val createdAt = payload.optLong("createdAt", 0L)
         require(createdAt > 0L && System.currentTimeMillis() - createdAt in 0L..300_000L) { "Ответный отчёт устарел" }
-        val responseStore = McP2PSessionStore(this)
+        val responseStore = McP2PSessionStore(this, profileContext)
         if (!responseStore.claimResponse(active.sessionId, "foreground")) {
             logger.info("P2P_DUPLICATE_RESPONSE_IGNORED session=" + active.sessionId + " messageId=" + parsed.messageId)
             return
@@ -1562,7 +1653,7 @@ class MainActivity : ComponentActivity() {
         p2pUiStage = "stability"
         p2pUiStatus = "Прямой UDP-путь подтверждён. Проверяем 20 секунд; пакет раз в секунду. Защищённый канал устанавливается отдельно."
         persistP2PUiState()
-        McP2PRuntime.launchMonitor(sessionId) {
+        McP2PRuntime.launchMonitor(profileContext, sessionId) {
             try {
                 val stability = p2pDiagnostics.monitorUdpPeer(
                     sessionId, peerCandidates, method, role, diagnostics.installationId
@@ -1623,7 +1714,7 @@ class MainActivity : ComponentActivity() {
     private fun persistP2PUiState() {
         if (p2pUiSessionId.isBlank() || p2pUiPeer.isBlank()) return
         runCatching {
-            McP2PSessionStore(this).saveMonitorState(
+            McP2PSessionStore(this, profileContext).saveMonitorState(
                 sessionId = p2pUiSessionId,
                 peerEmail = p2pUiPeer,
                 role = p2pUiRole,
@@ -1645,7 +1736,7 @@ class MainActivity : ComponentActivity() {
 
     private fun restoreP2PUiState(peerEmail: String) {
         if (peerEmail.isBlank()) return
-        val state = McP2PSessionStore(this).monitorState(peerEmail) ?: return
+        val state = McP2PSessionStore(this, profileContext).monitorState(peerEmail) ?: return
         p2pUiSessionId = state.optString("sessionId")
         p2pUiPeer = state.optString("peerEmail")
         p2pUiRole = state.optString("role")
@@ -1971,102 +2062,75 @@ class MainActivity : ComponentActivity() {
                     }
                     logger.info("Криптографическая подпись подтверждена. MC messageId: " + parsed.messageId)
 
-                    if (parsed.messageType == "ut_frame" || parsed.messageType == "ut_receipt") {
-                        val currentAccount = (accountEmail.ifBlank { repo.myEmail() }).trim()
-                        if (parsed.sender.trim().equals(currentAccount, true)) {
-                            repo.markProcessed(mail.id)
-                            repo.markSelfSentImported(mail.id)
-                            repo.removePendingHistoryIds(listOf(mail.id))
-                            repo.removeDeferredUtTransportMessages(listOf(mail.id))
-                            skipped++
-                            logger.info("UT_GMAIL_SELF_SENT_SKIPPED messageId=${parsed.messageId}; gmailId=${mail.id}")
-                            continue
-                        }
-                        if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
-                            repo.deferUtTransportMessage(mail.id)
-                            logger.info("UT envelope отложен до включения Runtime; gmailId=${mail.id}")
-                            skipped++
-                            continue
-                        }
-                        val peerEmail = parsed.sender.trim().lowercase(Locale.ROOT)
-                        val pinnedPublicKey = identity.trustedPeerPublicKey(peerEmail)
-                        if (pinnedPublicKey == null || pinnedPublicKey != parsed.senderPublicKey) {
-                            repo.deferUtTransportMessage(mail.id)
-                            logger.warn("UT envelope отложен до подтверждения ключа отправителя; gmailId=${mail.id}")
-                            skipped++
-                            continue
-                        }
-                        val peerNodeId = McUtNodeIdentity.fromPublicKey(pinnedPublicKey)
-                        val localNodeId = McUtNodeIdentity.local(applicationContext)
-                        val activeRuntime = (application as? McApplication)?.ensureUtRuntimeStarted()
-                        if (activeRuntime == null) {
-                            repo.deferUtTransportMessage(mail.id)
-                            logger.error("UT envelope отложен: UT Runtime не удалось запустить; gmailId=${mail.id}")
-                            skipped++
-                            continue
-                        }
-                        val gmailAdapter = activeRuntime.adapter(GmailAdapter.ADAPTER_ID) as? GmailAdapter
+                    if (parsed.messageType == "ut_payload") {
+                        val runtime = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
+                        val gmailAdapter = runtime?.adapter(GmailAdapter.ADAPTER_ID) as? GmailAdapter
                         if (gmailAdapter == null) {
                             repo.deferUtTransportMessage(mail.id)
-                            logger.error("UT envelope отложен: Gmail UT adapter не зарегистрирован; gmailId=${mail.id}")
+                            logger.warn("UT_GMAIL_DEFERRED gmailId=${mail.id} reason=runtime_unavailable")
                             skipped++
                             continue
                         }
-                        val endpoint = AdapterEndpoint(GmailAdapter.ADAPTER_ID, peerNodeId, peerEmail)
-
-                        when (parsed.messageType) {
-                            "ut_frame" -> {
-                                val frame = UtFrameWireCodec.decode(Base64.getUrlDecoder().decode(parsed.text))
-                                require(parsed.messageId == GmailAdapter.expectedMcMessageId(frame.frameId)) {
-                                    "UT frame Gmail message ID не соответствует frameId"
+                        val peerKey = identity.trustedPeerPublicKey(parsed.sender)
+                            ?: identity.peerKeyCandidate(parsed.sender)
+                            ?: parsed.senderPublicKey.also { candidate ->
+                                require(identity.rememberPeerKeyCandidate(parsed.sender, candidate)) {
+                                    "Unable to retain verified Gmail peer key candidate"
                                 }
-                                require(parsed.timestamp == frame.createdAtMs / 1000L &&
-                                    parsed.sequence == frame.createdAtMs
-                                ) {
-                                    "UT frame timestamp/sequence не соответствует подписанному MC envelope"
-                                }
-                                require(frame.senderNodeId == peerNodeId && frame.recipientNodeId == localNodeId) {
-                                    "UT frame sender/recipient identity mismatch"
-                                }
-                                require(gmailAdapter.acceptIncomingFrame(endpoint, frame, mail.id)) {
-                                    "Gmail UT adapter отклонил входящий кадр"
-                                }
-                                utPersistenceWaiters.putIfAbsent(
-                                    frame.senderNodeId to frame.transferId.value,
-                                    Triple(gmailAdapter, frame.senderNodeId, frame.frameId)
-                                )
-                                logger.info("UT_GMAIL_FRAME_QUEUED transferId=${frame.transferId}; frameId=${frame.frameId}; gmailId=${mail.id}")
                             }
-                            "ut_receipt" -> {
-                                val receipt = JSONObject(parsed.text)
-                                val senderNodeId = receipt.getString("senderNodeId")
-                                val recipientNodeId = receipt.getString("recipientNodeId")
-                                val frameId = receipt.getString("frameId")
-                                val level = AdapterAcknowledgementLevel.valueOf(receipt.getString("level"))
-                                val receiptCreatedAtMs = receipt.getLong("createdAtMs")
-                                require(receiptCreatedAtMs > 0L &&
-                                    parsed.timestamp == receiptCreatedAtMs / 1000L &&
-                                    parsed.sequence == receiptCreatedAtMs
-                                ) { "UT receipt timestamp/sequence mismatch" }
-                                require(level == AdapterAcknowledgementLevel.PEER_UT_RECEIVED) {
-                                    "UT receipt имеет неподдерживаемый уровень подтверждения"
-                                }
-                                require(parsed.messageId == GmailTransportUtGateway.expectedReceiptMessageId(
-                                    senderNodeId, recipientNodeId, frameId, level
-                                )) { "UT receipt Gmail message ID не соответствует receipt payload" }
-                                require(senderNodeId == peerNodeId && recipientNodeId == localNodeId) {
-                                    "UT receipt sender/recipient identity mismatch"
-                                }
-                                require(gmailAdapter.acceptReceipt(
-                                    endpoint, senderNodeId, recipientNodeId, frameId, level
-                                )) { "Gmail UT adapter отклонил receipt" }
-                                labelIncomingOrAcceptDeletion(mail.id)?.let(repo::setMcLabelId)
-                                repo.markProcessed(mail.id)
-                                repo.removePendingHistoryIds(listOf(mail.id))
-                                repo.removeDeferredUtTransportMessages(listOf(mail.id))
-                                logger.info("UT_GMAIL_RECEIPT_ACCEPTED frameId=$frameId; level=$level")
-                            }
+                        require(peerKey == parsed.senderPublicKey) { "Gmail UT sender key differs from MC identity" }
+                        val senderNodeId = McUtNodeIdentity.fromPublicKey(peerKey)
+                        val localNodeId = McUtNodeIdentity.local(this@MainActivity, profileContext)
+                        val transferId = TransferId(parsed.messageId)
+                        val createdAtMs = parsed.timestamp * 1000L
+                        val frame = UtFrame(
+                            protocolVersion = 1,
+                            transferId = transferId,
+                            frameId = "${transferId.value}-0000",
+                            senderNodeId = senderNodeId,
+                            recipientNodeId = localNodeId,
+                            createdAtMs = createdAtMs,
+                            expiresAtMs = maxOf(createdAtMs + 24L * 60L * 60L * 1000L, System.currentTimeMillis() + 60_000L),
+                            chunkIndex = 0,
+                            chunkCount = 1,
+                            payload = parsed.text.toByteArray(Charsets.UTF_8)
+                        )
+                        val endpoint = AdapterEndpoint(GmailAdapter.ADAPTER_ID, senderNodeId, parsed.sender)
+                        require(gmailAdapter.acceptIncomingFrame(endpoint, frame, mail.id)) {
+                            "Gmail UT adapter rejected verified incoming payload"
                         }
+                        utPersistenceWaiters[senderNodeId to transferId.value] =
+                            Triple(gmailAdapter, senderNodeId, frame.frameId)
+                        logger.info("UT_GMAIL_FRAME_ACCEPTED gmailId=${mail.id} transferId=${transferId.value} senderNodeId=$senderNodeId")
+                        continue
+                    }
+
+                    if (identity.isEncryptionEnabled() && parsed.messageType in setOf("text", "edit", "delete")) {
+                        repo.recordRejectedIncoming(
+                            parsed.sender,
+                            mail.id,
+                            "MC_E2E_REQUIRED",
+                            "Для этого профиля включено E2E; открытое входящее сообщение отклонено.",
+                            "Legacy direct Gmail import is disabled for user content while MC E2E is enabled."
+                        )
+                        repo.markProcessed(mail.id)
+                        repo.removePendingHistoryIds(listOf(mail.id))
+                        skipped++
+                        logger.error("MC_E2E_PLAINTEXT_INCOMING_REJECTED messageId=${parsed.messageId} gmailId=${mail.id}")
+                        continue
+                    }
+
+                    if (parsed.messageType == "ut_frame" || parsed.messageType == "ut_receipt") {
+                        // Gmail no longer carries UT frames or peer receipts. Consume legacy
+                        // service messages without importing, reassembling, or replying to them.
+                        repo.markProcessed(mail.id)
+                        repo.removePendingHistoryIds(listOf(mail.id))
+                        repo.removeDeferredUtTransportMessages(listOf(mail.id))
+                        val ownAccount = (accountEmail.ifBlank { repo.myEmail() }).trim()
+                        if (parsed.sender.trim().equals(ownAccount, true)) {
+                            repo.markSelfSentImported(mail.id)
+                        }
+                        logger.info("LEGACY_GMAIL_UT_SERVICE_MESSAGE_IGNORED type=${parsed.messageType} gmailId=${mail.id}")
                         skipped++
                         continue
                     }
@@ -2083,11 +2147,11 @@ class MainActivity : ComponentActivity() {
                         } catch (e: Exception) {
                             val failedSessionId = runCatching { JSONObject(parsed.text).optString("sessionId") }.getOrDefault("")
                             if (parsed.messageType == "p2p_report_request") {
-                                McP2PSessionStore(this).releaseRequest(failedSessionId)
+                                McP2PSessionStore(this, profileContext).releaseRequest(failedSessionId)
                                 p2pDiagnostics.traceLifecycle(failedSessionId, "P2P_SESSION_FAILED", "responder", diagnostics.installationId, "request_failed", e.message)
                             }
                             if (parsed.messageType == "p2p_report_response") {
-                                McP2PSessionStore(this).releaseResponse(failedSessionId)
+                                McP2PSessionStore(this, profileContext).releaseResponse(failedSessionId)
                                 p2pDiagnostics.traceLifecycle(failedSessionId, "P2P_SESSION_FAILED", "initiator", diagnostics.installationId, "response_failed", e.message)
                             }
                             logger.error("P2P_EVENT_REJECTED type=" + parsed.messageType + " id=" + parsed.messageId + ": " + e.javaClass.simpleName + ": " + e.message.orEmpty().take(220))
@@ -2261,6 +2325,24 @@ class MainActivity : ComponentActivity() {
             mutableStateOf(repo.lastChat().takeIf { saved -> saved.isNotBlank() && chats.any { it.email.equals(saved, true) } })
         }
         var settings by remember { mutableStateOf(false) }
+        var utSettings by remember { mutableStateOf(false) }
+        var audioAdapterSettingsPage by remember { mutableStateOf(false) }
+        val audioSettingsStore = remember(profileContext.profileId) {
+            AudioAdapterSettingsStore(this@MainActivity, profileContext)
+        }
+        var audioSettings by remember(profileContext.profileId) {
+            mutableStateOf(audioSettingsStore.load())
+        }
+        var profileManagement by remember { mutableStateOf(false) }
+        var profileRecords by remember { mutableStateOf(profileManager.profiles()) }
+        var showCreateProfile by remember { mutableStateOf(false) }
+        var newProfileName by remember { mutableStateOf("") }
+        var profileCreationError by remember { mutableStateOf("") }
+        var profileToRename by remember { mutableStateOf<ProfileRecord?>(null) }
+        var profileToDelete by remember { mutableStateOf<ProfileRecord?>(null) }
+        var profileNameInput by remember { mutableStateOf("") }
+        var profileManagementStatus by remember { mutableStateOf("") }
+        var deletingProfileId by remember { mutableStateOf<ProfileId?>(null) }
         var networkSettings by remember { mutableStateOf(false) }
         val networkSnapshot by networkDiagnostics.state.collectAsState()
         var chatAppearanceSettings by remember { mutableStateOf(false) }
@@ -2287,6 +2369,7 @@ class MainActivity : ComponentActivity() {
         var showMailCheckIndicator by remember { mutableStateOf(repo.showMailCheckIndicatorEnabled()) }
         var diagnosticClick by remember { mutableStateOf(repo.diagnosticClickEnabled()) }
         var showTechnicalInfo by remember { mutableStateOf(repo.showTechnicalInfoEnabled()) }
+        var encryptionEnabled by remember { mutableStateOf(identity.isEncryptionEnabled()) }
         var utRuntimeEnabled by remember { mutableStateOf(McUtFeatureFlags.isRuntimeEnabled(applicationContext)) }
         val pendingDeleteDeadlines = remember { mutableStateMapOf<String, Long>().apply { putAll(repo.pendingChatDeletions()) } }
         var deleteCountdownNow by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -2334,7 +2417,7 @@ class MainActivity : ComponentActivity() {
                 showTechnicalInfo,
                 showMailCheckIndicator
             )
-            McSyncScheduler.schedule(this@MainActivity, repo.closedIntervalSeconds())
+            McSyncScheduler.schedule(this@MainActivity, repo.closedIntervalSeconds(), profileContext)
             restartAutoSyncLoop()
             logger.add("Настройки интервалов синхронизации применены")
         }
@@ -2342,9 +2425,12 @@ class MainActivity : ComponentActivity() {
             getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
         }
         val refresh = authChanged
-        BackHandler(enabled = settings || logs || chatAppearanceSettings || networkSettings || selected != null) {
+        BackHandler(enabled = settings || profileManagement || logs || chatAppearanceSettings || networkSettings || utSettings || audioAdapterSettingsPage || selected != null) {
             when {
+                audioAdapterSettingsPage -> { audioAdapterSettingsPage = false; utSettings = true }
+                utSettings -> { utSettings = false; settings = true }
                 networkSettings -> { networkSettings = false; settings = true }
+                profileManagement -> { profileManagement = false; settings = true }
                 chatAppearanceSettings -> chatAppearanceSettings = false
                 logs -> logs = false
                 settings -> { applySyncSettings(); settings = false }
@@ -2355,7 +2441,7 @@ class MainActivity : ComponentActivity() {
             Scaffold(
                 modifier = Modifier,
                 floatingActionButton = {
-                    if (!settings && !logs && !chatAppearanceSettings && !networkSettings && selected == null) {
+                    if (!settings && !profileManagement && !logs && !chatAppearanceSettings && !networkSettings && !utSettings && !audioAdapterSettingsPage && selected == null) {
                         FloatingActionButton(onClick = { showNew = true }, shape = CircleShape) {
                             Icon(Icons.Default.Add, contentDescription = "Новый чат")
                         }
@@ -2388,7 +2474,7 @@ class MainActivity : ComponentActivity() {
                 Column {
                 TopAppBar(title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (!logs && !settings && !chatAppearanceSettings && !networkSettings) {
+                        if (!logs && !settings && !profileManagement && !chatAppearanceSettings && !networkSettings && !utSettings && !audioAdapterSettingsPage) {
                             if (selectedChat != null) {
                                 HeaderAvatar(
                                     selectedChat.avatarUrl,
@@ -2409,6 +2495,9 @@ class MainActivity : ComponentActivity() {
                                 when {
                                     logs -> "Логирование"
                                     networkSettings -> "Сетевые параметры"
+                                    utSettings -> "Настройки UT"
+                                    audioAdapterSettingsPage -> "Адаптер Audio"
+                                    profileManagement -> "Профили"
                                     chatAppearanceSettings -> "Настройка чата"
                                     settings -> "Настройки"
                                     authResolving -> "Подключение..."
@@ -2422,7 +2511,12 @@ class MainActivity : ComponentActivity() {
                             )
                             val subtitle = if (selectedChat != null) {
                                 selectedChat.email.takeIf { !selectedChat.title.equals(selectedChat.email, true) }.orEmpty()
-                            } else if (token != null) accountEmail.ifBlank { repo.myEmail() } else "Мессенджер на Gmail"
+                            } else {
+                                listOf(
+                                    profileContext.profile.displayName,
+                                    (accountEmail.ifBlank { repo.myEmail() }).takeIf { token != null || it.isNotBlank() }
+                                ).filterNotNull().filter { it.isNotBlank() }.distinct().joinToString(" · ")
+                            }
                             if (subtitle.isNotBlank()) Text(
                                 subtitle,
                                 fontSize = 12.sp,
@@ -2434,9 +2528,12 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }, navigationIcon = {
-                    if (selected != null || settings || logs || chatAppearanceSettings || networkSettings) IconButton(onClick = {
+                    if (selected != null || settings || profileManagement || logs || chatAppearanceSettings || networkSettings || utSettings || audioAdapterSettingsPage) IconButton(onClick = {
                         when {
+                            audioAdapterSettingsPage -> { audioAdapterSettingsPage = false; utSettings = true }
+                            utSettings -> { utSettings = false; settings = true }
                             networkSettings -> { networkSettings = false; settings = true }
+                            profileManagement -> { profileManagement = false; settings = true }
                             chatAppearanceSettings -> chatAppearanceSettings = false
                                         logs -> logs = false
                             settings -> { applySyncSettings(); settings = false }
@@ -2444,16 +2541,16 @@ class MainActivity : ComponentActivity() {
                         }
                     }) { Icon(Icons.Default.ArrowBack, "Назад") }
                 }, actions = {
-                    if (!settings && !logs && !chatAppearanceSettings && !networkSettings && selected == null) {
+                    if (!settings && !profileManagement && !logs && !chatAppearanceSettings && !networkSettings && !utSettings && !audioAdapterSettingsPage && selected == null) {
                         IconButton(onClick = { settings = true }) { Icon(Icons.Default.Settings, "Настройки") }
-                    } else if (!settings && !logs && !networkSettings && selectedChat != null) {
+                    } else if (!settings && !logs && !networkSettings && !utSettings && !audioAdapterSettingsPage && selectedChat != null) {
                         IconButton(onClick = {
                             contactName = if (selectedChat.nameManuallySet) selectedChat.title else selectedChat.senderName.orEmpty()
                             editContactProfile = true
                         }) { Icon(Icons.Default.Edit, "Профиль собеседника") }
                     }
                 }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Navy))
-                if (!logs && !settings && !chatAppearanceSettings && !networkSettings &&
+                if (!logs && !settings && !profileManagement && !chatAppearanceSettings && !networkSettings &&
                     selectedChat != null && p2pUiSessionId.isNotBlank() &&
                     p2pUiPeer.equals(selectedChat.email, true)
                 ) {
@@ -2551,6 +2648,45 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                    audioAdapterSettingsPage -> AudioAdapterSettingsScreen(
+                        settings = audioSettings,
+                        hasMicrophonePermission = audioPermissionGranted,
+                        onSettingsChange = { updated ->
+                            val normalized = updated.normalized()
+                            audioSettings = normalized
+                            if (!audioSettingsStore.save(normalized)) {
+                                logger.error("UT_AUDIO_SETTINGS_SAVE_FAILED profileId=${profileContext.profileId.value}")
+                            }
+                        },
+                        onRequestMicrophonePermission = {
+                            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 4103)
+                        },
+                        modifier = Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState())
+                    )
+                    utSettings -> UtSettingsScreen(
+                        runtimeEnabled = utRuntimeEnabled,
+                        onRuntimeEnabledChange = { enabled ->
+                            utRuntimeEnabled = enabled
+                            lifecycleScope.launch {
+                                val changed = (application as? McApplication)?.setUtRuntimeEnabled(enabled, profileContext) == true
+                                if (changed && enabled) {
+                                    startUtIntegration()
+                                    status = "UT включён. Адаптеры UT запущены."
+                                } else if (changed) {
+                                    utInboxJob?.cancel()
+                                    utEventsJob?.cancel()
+                                    utInboxJob = null
+                                    utEventsJob = null
+                                    status = "UT выключен. Незавершённые передачи сохранены."
+                                } else {
+                                    utRuntimeEnabled = McUtFeatureFlags.isRuntimeEnabled(applicationContext)
+                                    status = "Не удалось изменить состояние UT Runtime."
+                                }
+                            }
+                        },
+                        onAudioClick = { utSettings = false; audioAdapterSettingsPage = true },
+                        modifier = Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState())
+                    )
                     networkSettings -> NetworkDiagnosticsScreen(
                         networkSnapshot,
                         Modifier.padding(padding).fillMaxSize(),
@@ -2600,7 +2736,130 @@ class MainActivity : ComponentActivity() {
                         }, valueRange = 0f..100f, steps = 99)
                         Text("Изменения применяются сразу и сохраняются автоматически.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    profileManagement -> Column(
+                        Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            "Профили этого приложения",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp
+                        )
+                        Text(
+                            "Каждый профиль хранит свои аккаунт Google, переписки, ключи и сетевые состояния отдельно.",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedButton(
+                            enabled = deletingProfileId == null,
+                            onClick = {
+                                profileManagementStatus = ""
+                                newProfileName = ""
+                                profileCreationError = ""
+                                showCreateProfile = true
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Создать профиль")
+                        }
+                        profileRecords.forEach { profile ->
+                            val isActive = profile.id == profileContext.profileId
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant
+                            ) {
+                                Column(
+                                    Modifier.fillMaxWidth().padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            profile.displayName,
+                                            modifier = Modifier.weight(1f),
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 16.sp
+                                        )
+                                        if (isActive) Text(
+                                            "Активен",
+                                            color = Color(0xFF35C98A),
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                    if (profile.usesLegacyIdentityStorage) {
+                                        Text(
+                                            "Основной профиль прежней установки — удаление запрещено",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (isActive) {
+                                        Text(
+                                            accountEmail.ifBlank { repo.myEmail() }.ifBlank { "Google не подключён" },
+                                            fontSize = 13.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        TextButton(
+                                            enabled = deletingProfileId == null,
+                                            onClick = {
+                                            profileNameInput = profile.displayName
+                                            profileToRename = profile
+                                            profileManagementStatus = ""
+                                        }) { Text("Переименовать") }
+                                        if (!profile.usesLegacyIdentityStorage) {
+                                            TextButton(
+                                                enabled = !isActive && deletingProfileId == null,
+                                                onClick = {
+                                                    profileToDelete = profile
+                                                    profileManagementStatus = ""
+                                                }
+                                            ) { Text(if (deletingProfileId == profile.id) "Удаление…" else "Удалить") }
+                                        }
+                                        if (!isActive) {
+                                            TextButton(
+                                                enabled = McProfileUiPolicy.MANUAL_SWITCHING_ENABLED,
+                                                onClick = { activateProfileAndRecreate(profile.id) }
+                                            ) { Text("Переключить") }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (profileManagementStatus.isNotBlank()) {
+                            Text(
+                                profileManagementStatus,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            "Новый профиль создаётся отдельно и не становится активным автоматически. Переключение доступно для тестирования; изоляцию на двух устройствах ещё предстоит проверить.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     settings -> Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                profileRecords = profileManager.profiles()
+                                profileManagement = true
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Управление профилями")
+                                Spacer(Modifier.weight(1f))
+                                Icon(Icons.Default.ArrowBack, contentDescription = null, modifier = Modifier.graphicsLayer(rotationZ = 180f))
+                            }
+                        }
                         MainSettingsLayoutPolicy.primarySectionOrder.forEach { section ->
                             when (section) {
                                 MainSettingsSection.GOOGLE_ACCOUNT -> {
@@ -2630,6 +2889,20 @@ class MainActivity : ComponentActivity() {
                                         authChanged++
                                     }) { Text("Отключить аккаунт") }
                                     Text("Имя и фото профиля Google передаются собеседнику вместе с вашими сообщениями. Для выдачи нового разрешения profile переподключите Google-аккаунт.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    HorizontalDivider()
+                                }
+                                MainSettingsSection.UT -> {
+                                    Text("UT — Универсальные транспорты", fontWeight = FontWeight.Bold)
+                                    OutlinedButton(
+                                        onClick = { settings = false; utSettings = true },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                            Text("Настройки UT и адаптеров")
+                                            Spacer(Modifier.weight(1f))
+                                            Icon(Icons.Default.ArrowBack, contentDescription = null, modifier = Modifier.graphicsLayer(rotationZ = 180f))
+                                        }
+                                    }
                                     HorizontalDivider()
                                 }
                                 MainSettingsSection.INTERFACE -> {
@@ -2713,83 +2986,36 @@ class MainActivity : ComponentActivity() {
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     HorizontalDivider()
-                                    Text("Автоматическое обновление MC", fontWeight = FontWeight.Bold)
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Checkbox(
-                                            checked = automaticUpdates,
-                                            onCheckedChange = {
-                                                automaticUpdates = it
-                                                updateManager.setAutomaticEnabled(it)
-                                            }
-                                        )
-                                        Text("Проверять при запуске и в фоне", fontSize = 14.sp)
-                                    }
-                                    OutlinedTextField(
-                                        value = updateIntervalMinutes,
-                                        onValueChange = { updateIntervalMinutes = it.filter(Char::isDigit).take(6) },
-                                        label = { Text("Интервал фоновой проверки, минут (минимум 15)") },
-                                        singleLine = true,
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    Button(
-                                        onClick = {
-                                            val parsed = updateIntervalMinutes.toIntOrNull()
-                                            if (parsed == null || parsed !in 15..525600) {
-                                                updateStatus = "Введите целое число от 15 до 525600 минут."
-                                            } else {
-                                                updateManager.setAutoUpdateIntervalMinutes(parsed)
-                                                updateIntervalMinutes = parsed.toString()
-                                                updateStatus = "Интервал сохранён: " + parsed + " мин. Новое расписание применено."
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) { Text("Сохранить интервал") }
-                                    Text("Минимум 15 минут — ограничение Android WorkManager. Фактический запуск может быть позже из-за Doze, энергосбережения и ограничений производителя.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Button(
-                                        onClick = { checkForMcUpdate(source = "manual") },
-                                        enabled = !updateCheckInProgress,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(if (updateCheckInProgress) "Проверяем..." else "Проверить обновления")
-                                    }
-                                    if (updateStatus.isNotBlank()) {
-                                        Text(updateStatus, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    HorizontalDivider()
                                 }
                             }
                         }
-                        Text("Безопасность: текст первой версии не зашифрован. Закрытый ключ подписи хранится в зашифрованных локальных настройках.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        HorizontalDivider()
-                        Text("Транспорт UT", fontWeight = FontWeight.Bold)
+                        Text("Безопасность MC", fontWeight = FontWeight.Bold)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(
-                                checked = utRuntimeEnabled,
+                                checked = encryptionEnabled,
                                 onCheckedChange = { enabled ->
-                                    utRuntimeEnabled = enabled
-                                    lifecycleScope.launch {
-                                        val changed = (application as? McApplication)?.setUtRuntimeEnabled(enabled) == true
-                                        if (changed && enabled) {
-                                            startUtIntegration()
-                                            status = "UT включён. Новые сообщения пойдут через UT; незавершённые старые передачи сохраняются."
-                                        } else if (changed) {
-                                            utInboxJob?.cancel()
-                                            utEventsJob?.cancel()
-                                            utInboxJob = null
-                                            utEventsJob = null
-                                            status = "UT выключен. Новые сообщения используют прежние пути Gmail/P2P."
+                                    if (enabled && !McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
+                                        status = "Сначала включите транспорт UT. При включённом E2E открытая отправка запрещена."
+                                    } else {
+                                        encryptionEnabled = enabled
+                                        if (!identity.setEncryptionEnabled(enabled)) {
+                                            encryptionEnabled = identity.isEncryptionEnabled()
+                                            status = "Не удалось сохранить настройку E2E для текущего профиля."
                                         } else {
-                                            utRuntimeEnabled = McUtFeatureFlags.isRuntimeEnabled(applicationContext)
-                                            status = "Не удалось изменить состояние UT Runtime."
+                                            status = if (enabled) "E2E включено. Сообщения без подтверждённого ключа собеседника отправляться не будут."
+                                                else "E2E выключено. Новые сообщения будут передаваться открытым текстом."
+                                            logger.info("MC_E2E_SETTING_CHANGED enabled=$enabled profile=${profileContext.profileId.value}")
                                         }
                                     }
                                 }
                             )
-                            Text("Включить экспериментальный UT", fontSize = 14.sp)
+                            Text("Сквозное шифрование E2E", fontSize = 14.sp)
                         }
                         Text(
-                            "По умолчанию выключен. Требует закреплённого ключа собеседника. При отсутствии подходящего UT-маршрута сохраняется legacy-путь; подтверждение UT означает сохранение в Inbox собеседника, а не прочтение сообщения.",
+                            if (encryptionEnabled)
+                                "Текст новых сообщений шифруется в MC до передачи в UT. В Gmail будет только служебное описание и зашифрованный пакет. Если ключ собеседника отсутствует или изменился, отправка блокируется без открытого fallback. Уже поставленные в очередь передачи сохраняют исходный режим."
+                            else
+                                "Шифрование выключено: текст остаётся читаемым в MC и в теле Gmail-письма. При первом сообщении ключи автоматически обмениваются через подписанное подтверждение получения. Режим уже поставленных в очередь передач не меняется.",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -2797,7 +3023,7 @@ class MainActivity : ComponentActivity() {
                         Text("Отправка сообщений", fontWeight = FontWeight.Bold)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = showTechnicalInfo, onCheckedChange = { showTechnicalInfo = it })
-                            Text("Показывать техническую информацию в письме", fontSize = 14.sp)                        }
+                            Text("Показывать техническую информацию в теле письма", fontSize = 14.sp)                        }
                         Text("Если флажок снят, в теле письма будет только текст сообщения. Служебные данные MC всё равно передаются в MIME-заголовках и используются для проверки и синхронизации.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         HorizontalDivider()
                         Text("Автоматическая проверка почты", fontWeight = FontWeight.Bold)
@@ -2813,9 +3039,170 @@ class MainActivity : ComponentActivity() {
                             Checkbox(checked = diagnosticClick, onCheckedChange = { diagnosticClick = it })
                             Text("Звук при каждом обращении к серверу", fontSize = 14.sp)
                         }
-                        HorizontalDivider()
-                        Text("Версия: ${BuildConfig.VERSION_NAME}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("Номер сборки: ${BuildConfig.VERSION_CODE}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = Color(0xFF171B25),
+                            shape = RoundedCornerShape(18.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Text(
+                                    "Обновление MC",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.sp
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        "Проверять обновления автоматически",
+                                        color = Color.White,
+                                        fontSize = 14.sp
+                                    )
+                                    Switch(
+                                        checked = automaticUpdates,
+                                        onCheckedChange = {
+                                            automaticUpdates = it
+                                            updateManager.setAutomaticEnabled(it)
+                                        },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = Color.White,
+                                            checkedTrackColor = Color(0xFF2878E8),
+                                            uncheckedThumbColor = Color(0xFFB8C1CE),
+                                            uncheckedTrackColor = Color(0xFF394252)
+                                        )
+                                    )
+                                }
+                                HorizontalDivider(color = Color(0xFF343B49))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Интервал проверки", color = Color.White, fontSize = 14.sp)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        OutlinedTextField(
+                                            value = updateIntervalMinutes,
+                                            onValueChange = { value ->
+                                                updateIntervalMinutes = value.filter(Char::isDigit).take(6)
+                                                val parsed = updateIntervalMinutes.toIntOrNull()
+                                                if (parsed != null && parsed in 15..525600) {
+                                                    updateManager.setAutoUpdateIntervalMinutes(parsed)
+                                                    updateStatus = "Интервал сохранён: $parsed мин."
+                                                }
+                                            },
+                                            singleLine = true,
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            modifier = Modifier.width(76.dp).height(52.dp),
+                                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                                color = Color.White,
+                                                textAlign = TextAlign.Center
+                                            ),
+                                            colors = OutlinedTextFieldDefaults.colors(
+                                                focusedBorderColor = Color(0xFF64748B),
+                                                unfocusedBorderColor = Color(0xFF465064),
+                                                focusedContainerColor = Color(0xFF252C3A),
+                                                unfocusedContainerColor = Color(0xFF252C3A),
+                                                focusedTextColor = Color.White,
+                                                unfocusedTextColor = Color.White
+                                            )
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("мин.", color = Color(0xFFAAB3C2), fontSize = 14.sp)
+                                    }
+                                }
+                                Button(
+                                    onClick = {
+                                        if (updateDownloadReady && updateManager.pendingUpdate() != null) {
+                                            val pending = updateManager.pendingUpdate()
+                                            logger.info("MC_UPDATE_INSTALL_BUTTON_CLICK build=" + pending?.latestVersionCode)
+                                            val message = updateManager.installPending(this@MainActivity)
+                                            if (message == null) {
+                                                updateNotice = null
+                                                updateStatus = "Обновление передано системному установщику Android."
+                                            } else {
+                                                updateStatus = message
+                                            }
+                                        } else {
+                                            updateDownloadReady = false
+                                            checkForMcUpdate(source = "manual")
+                                        }
+                                    },
+                                    enabled = !updateCheckInProgress,
+                                    modifier = Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(12.dp)),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (updateCheckInProgress) Color(0xFF394252) else Color(0xFF2878E8),
+                                        contentColor = Color.White,
+                                        disabledContainerColor = if (updateCheckInProgress) Color(0xFF394252) else Color(0xFF2878E8),
+                                        disabledContentColor = Color.White
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                                ) {
+                                    Box(
+                                        Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (updateCheckInProgress && updateDownloadHasTotal) {
+                                            Box(
+                                                Modifier
+                                                    .fillMaxHeight()
+                                                    .fillMaxWidth(updateDownloadProgress.coerceIn(0f, 1f))
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(Color(0xFF5A9BFA))
+                                                    .align(Alignment.CenterStart)
+                                            )
+                                        }
+                                        val buttonText = when {
+                                            updateDownloadReady -> "Установить обновление"
+                                            updateCheckInProgress && updateDownloadHasTotal ->
+                                                "Загрузка обновления — ${mcUpdateProgressPercent((updateDownloadProgress * 10000).toLong(), 10000)}%"
+                                            updateCheckInProgress && updateDownloadStarted -> "Загружаем обновление…"
+                                            updateCheckInProgress -> "Проверяем обновления…"
+                                            else -> "Проверить обновления"
+                                        }
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            if (!updateCheckInProgress && !updateDownloadReady) {
+                                                Icon(
+                                                    Icons.Filled.Refresh,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                            }
+                                            Text(buttonText, color = Color.White)
+                                        }
+                                    }
+                                }
+                                if (updateStatus.isNotBlank()) {
+                                    Text(updateStatus, fontSize = 12.sp, color = Color(0xFFAAB3C2))
+                                }
+                                HorizontalDivider(color = Color(0xFF343B49))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Версия MC", fontSize = 12.sp, color = Color(0xFFAAB3C2))
+                                    Text(BuildConfig.VERSION_NAME, fontSize = 12.sp, color = Color.White)
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Номер сборки", fontSize = 12.sp, color = Color(0xFFAAB3C2))
+                                    Text(BuildConfig.VERSION_CODE.toString(), fontSize = 12.sp, color = Color.White)
+                                }
+                            }
+                        }
                         if (errorText.isNotBlank()) Text(errorText, color = MaterialTheme.colorScheme.error)
                         if (status.isNotBlank()) Text(status)
                     }
@@ -3149,6 +3536,147 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            profileToRename?.let { profile ->
+                AlertDialog(
+                    onDismissRequest = { profileToRename = null },
+                    title = { Text("Переименовать профиль") },
+                    text = {
+                        OutlinedTextField(
+                            value = profileNameInput,
+                            onValueChange = { value -> if (value.length <= 64) profileNameInput = value },
+                            label = { Text("Название профиля") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            enabled = profileNameInput.trim().isNotEmpty(),
+                            onClick = {
+                                try {
+                                    profileManager.rename(profile.id, profileNameInput)
+                                    profileRecords = profileManager.profiles()
+                                    profileToRename = null
+                                    profileManagementStatus = "Название профиля обновлено."
+                                    logger.info("MC_PROFILE_RENAMED profileId=${profile.id.value}")
+                                } catch (error: Exception) {
+                                    profileManagementStatus = error.message ?: "Не удалось переименовать профиль"
+                                    logger.error("MC_PROFILE_RENAME_FAILED profileId=${profile.id.value} reason=${profileManagementStatus.take(160)}")
+                                }
+                            }
+                        ) { Text("Сохранить") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { profileToRename = null }) { Text("Отмена") }
+                    }
+                )
+            }
+            profileToDelete?.let { profile ->
+                AlertDialog(
+                    onDismissRequest = { profileToDelete = null },
+                    title = { Text("Удалить профиль «${profile.displayName}»?") },
+                    text = {
+                        Text(
+                            "Действие необратимо. Будут удалены переписки и локальные настройки этого профиля, OAuth-данные Google, ключи и доверенные контакты, P2P-состояние и файлы UT. Задания и уведомления профиля будут отменены. Основной профиль прежней установки защищён и не удаляется."
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            enabled = deletingProfileId == null,
+                            onClick = {
+                                val target = profile
+                                profileToDelete = null
+                                deletingProfileId = target.id
+                                lifecycleScope.launch {
+                                    try {
+                                        val failures = withContext(Dispatchers.IO) {
+                                            profileManager.delete(target.id)
+                                        }
+                                        profileRecords = profileManager.profiles()
+                                        profileManagementStatus = if (failures.isEmpty()) {
+                                            "Профиль удалён, его хранилища очищены."
+                                        } else {
+                                            "Профиль удалён из списка, но очистка части данных не удалась. Проверьте журнал диагностики."
+                                        }
+                                        logger.info("MC_PROFILE_DELETE_COMPLETED profileId=${target.id.value} cleanupFailures=${failures.size}")
+                                    } catch (error: Exception) {
+                                        profileManagementStatus = error.message ?: "Не удалось удалить профиль"
+                                        logger.error("MC_PROFILE_DELETE_FAILED profileId=${target.id.value} reason=${profileManagementStatus.take(160)}")
+                                    } finally {
+                                        deletingProfileId = null
+                                        profileRecords = profileManager.profiles()
+                                    }
+                                }
+                            }
+                        ) { Text("Удалить навсегда") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { profileToDelete = null }) { Text("Отмена") }
+                    }
+                )
+            }
+            if (showCreateProfile) {
+                AlertDialog(
+                    onDismissRequest = {
+                        showCreateProfile = false
+                        profileCreationError = ""
+                    },
+                    title = { Text("Новый профиль") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Будет создано отдельное хранилище для переписок, ключей и сетевых данных. Текущий профиль останется активным.")
+                            OutlinedTextField(
+                                value = newProfileName,
+                                onValueChange = { value ->
+                                    if (value.length <= 64) {
+                                        newProfileName = value
+                                        profileCreationError = ""
+                                    }
+                                },
+                                label = { Text("Название профиля") },
+                                singleLine = true,
+                                isError = profileCreationError.isNotBlank(),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (profileCreationError.isNotBlank()) {
+                                Text(
+                                    profileCreationError,
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            enabled = newProfileName.trim().isNotEmpty(),
+                            onClick = {
+                                val name = newProfileName.trim()
+                                try {
+                                    val created = profileManager.createProfile(name)
+                                    profileRecords = profileManager.profiles()
+                                    logger.info(
+                                        "MC_PROFILE_CREATED profileId=${created.profileId.value} " +
+                                            "legacyOwner=${created.usesLegacyIdentityStorage} active=${created.profileId == profileContext.profileId}"
+                                    )
+                                    showCreateProfile = false
+                                    newProfileName = ""
+                                    profileCreationError = ""
+                                } catch (error: Exception) {
+                                    profileCreationError = error.message ?: "Не удалось создать профиль"
+                                    logger.error("MC_PROFILE_CREATE_FAILED reason=${profileCreationError.take(160)}")
+                                }
+                            }
+                        ) { Text("Создать") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = {
+                            showCreateProfile = false
+                            profileCreationError = ""
+                        }) { Text("Отмена") }
+                    }
+                )
+            }
             if (showNew) {
                 var email by remember { mutableStateOf("") }
                 var displayName by remember { mutableStateOf("") }
@@ -3255,21 +3783,6 @@ class MainActivity : ComponentActivity() {
                         )
                         pendingPeerTrust = null
                         if (saved) {
-                            if (isRotation) {
-                                McUtRuntimeComposition.removeGmailPeer(
-                                    applicationContext, pending.peerEmail, pending.previousPublicKey
-                                )
-                            }
-                            val gmailNodeId = McUtRuntimeComposition.registerGmailPeer(
-                                applicationContext, pending.peerEmail
-                            )
-                            if (gmailNodeId != null && McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
-                                logger.info("UT_GMAIL_PEER_ROUTE_REGISTERED peer=${pending.peerEmail} nodeId=$gmailNodeId")
-                            } else if (gmailNodeId != null) {
-                                logger.info("UT_GMAIL_PEER_ROUTE_DEFERRED peer=${pending.peerEmail}; route will be restored when UT Runtime is enabled")
-                            } else {
-                                logger.warn("UT_GMAIL_PEER_ROUTE_NOT_REGISTERED peer=${pending.peerEmail} reason=trusted_key_missing")
-                            }
                             logger.info("P2P_PEER_KEY_PINNED peer=${pending.peerEmail} fingerprint=${McPeerTrustPolicy.fingerprint(pending.publicKey)} rotation=$isRotation")
                             startP2PTest(pending.peerEmail)
                         } else {
@@ -4126,12 +4639,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        audioPermissionGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         appForeground = true
         if (::networkDiagnostics.isInitialized) networkDiagnostics.start()
         if (::repo.isInitialized) {
             restoreP2PUiState(repo.lastChat())
             repo.setAppForeground(true)
-            McSyncScheduler.cancelBackground(this)
+            McSyncScheduler.cancelBackground(this, profileContext)
             chats = repo.chats()
         }
         restartAutoSyncLoop()
@@ -4144,7 +4658,7 @@ class MainActivity : ComponentActivity() {
             repo.setAppForeground(false)
             autoSyncJob?.cancel()
             // The background worker performs only a metadata probe, never a full sync.
-            McSyncScheduler.scheduleNext(this, replace = true)
+            McSyncScheduler.scheduleNext(this, profileContext, replace = true)
         }
         super.onPause()
     }
@@ -4165,5 +4679,40 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onDestroy() { autoSyncJob?.cancel(); if (::networkDiagnostics.isInitialized) networkDiagnostics.close(); super.onDestroy(); if (::auth.isInitialized) auth.close() }
+    /**
+     * Profile changes are committed by ProfileManager before recreating the activity.
+     * Recreation discards every Compose remember state and rebuilds all profile-bound
+     * dependencies from the newly persisted active ProfileContext.
+     */
+    private fun activateProfileAndRecreate(profileId: ProfileId) {
+        if (!::profileManager.isInitialized || !::profileContext.isInitialized) return
+        if (profileContext.profileId == profileId) return
+        val fromProfileId = profileContext.profileId
+        logger.info("MC_PROFILE_SWITCH_REQUESTED from=${fromProfileId.value} to=${profileId.value}")
+        profileManager.activate(profileId)
+        val persistedProfileId = profileManager.activeProfile()?.profileId
+        if (persistedProfileId != profileId) {
+            logger.error("MC_PROFILE_SWITCH_FAILED stage=commit requestedProfileId=${profileId.value} persistedProfileId=${persistedProfileId?.value}")
+            return
+        }
+        logger.info("MC_PROFILE_SWITCH_COMMITTED from=${fromProfileId.value} to=${profileId.value} persistedProfileId=${persistedProfileId.value}")
+        autoSyncJob?.cancel()
+        utInboxJob?.cancel()
+        utEventsJob?.cancel()
+        utDiagnosticsJob?.cancel()
+        // Prevent recreate() from reusing a stale notification Intent.
+        setIntent(Intent(this, MainActivity::class.java))
+        logger.info("MC_PROFILE_SWITCH_ACTIVITY_RECREATE from=${fromProfileId.value} to=${profileId.value}")
+        recreate()
+    }
+
+    override fun onDestroy() {
+        autoSyncJob?.cancel()
+        utInboxJob?.cancel()
+        utEventsJob?.cancel()
+        utDiagnosticsJob?.cancel()
+        if (::networkDiagnostics.isInitialized) networkDiagnostics.close()
+        if (::auth.isInitialized) auth.close()
+        super.onDestroy()
+    }
 }

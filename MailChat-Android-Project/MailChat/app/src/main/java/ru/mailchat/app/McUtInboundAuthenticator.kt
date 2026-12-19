@@ -6,12 +6,17 @@ import ru.mailchat.ut.api.UtFrame
 import ru.mailchat.ut.core.UtInboundAuthenticator
 import ru.mailchat.ut.adapters.gmail.GmailPeerIdentityResolver
 
-/** Binds transport-reported sender addresses to the user's already-pinned Ed25519 peer keys. */
-class McUtInboundAuthenticator(context: Context) : UtInboundAuthenticator, GmailPeerIdentityResolver {
-    private val identity = McIdentity(context.applicationContext)
+/** Binds transport-reported sender addresses to the owning profile's pinned Ed25519 peer keys. */
+class McUtInboundAuthenticator(
+    context: Context,
+    profileContext: ProfileContext? = null
+) : UtInboundAuthenticator, GmailPeerIdentityResolver {
+    private val identity = mcIdentityForProfile(context.applicationContext, profileContext)
 
     override fun nodeIdForAddress(emailAddress: String): String? {
-        val pinned = identity.trustedPeerPublicKey(emailAddress) ?: return null
+        val pinned = identity.trustedPeerPublicKey(emailAddress)
+            ?: identity.peerKeyCandidate(emailAddress)
+            ?: return null
         return runCatching { McUtNodeIdentity.fromPublicKey(pinned) }.getOrNull()
     }
 

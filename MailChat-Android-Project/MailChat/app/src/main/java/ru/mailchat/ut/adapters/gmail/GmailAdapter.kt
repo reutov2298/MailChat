@@ -47,6 +47,8 @@ class GmailAdapter(
             supportsPersistentSession = false,
             requiresInternet = true,
             requiresAccount = true,
+            // 512 bytes are reserved by FrameFragmenter for the UT envelope.
+            // This makes the complete Gmail payload fit into exactly one email.
             maxFrameBytes = MAX_FRAME_BYTES,
             maxTransferBytes = MAX_TRANSFER_BYTES,
             acknowledgementLevel = AdapterAcknowledgementLevel.SERVICE_ACCEPTED
@@ -86,7 +88,12 @@ class GmailAdapter(
     override suspend fun discover(request: DiscoveryRequest): DiscoveryResult = DiscoveryResult.Unsupported
 
     override suspend fun send(endpoint: AdapterEndpoint, frame: UtFrame): AdapterSendResult {
-        if (!isTrustedEndpoint(endpoint, frame.recipientNodeId) || frame.senderNodeId != localNodeId) {
+        if (endpoint.adapterId != ADAPTER_ID ||
+            endpoint.endpointId != frame.recipientNodeId ||
+            !endpoint.opaqueAddress.matches(EMAIL_PATTERN) ||
+            frame.senderNodeId != localNodeId ||
+            frame.chunkCount != 1 || frame.chunkIndex != 0
+        ) {
             return AdapterSendResult.Rejected(
                 TransportError(TransportErrorCode.SECURITY_REJECTED, "Gmail endpoint/frame identity mismatch")
             )
@@ -167,20 +174,10 @@ class GmailAdapter(
         }
         persistenceWaiters[transferKey]?.complete(finalized)
 
-        return try {
-            val id = gateway.sendReceipt(
-                token, endpoint.opaqueAddress, localNodeId, endpoint.endpointId, frameId, level, createdAtMs
-            )
-            if (id.isBlank()) false else {
-                finalizeSentMessage(token, id)
-                true
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            events.emit(AdapterEvent.Diagnostic("gmail_receipt_send_failed", mapOf("error" to error.javaClass.simpleName)))
-            false
-        }
+        // Gmail is a one-message mail transport, not a peer-acknowledgement protocol.
+        // Finalize local mailbox bookkeeping, but never send a receipt email.
+        events.emit(AdapterEvent.Diagnostic("gmail_peer_receipt_disabled"))
+        return false
     }
 
     /** Called by MC History only after the signed MC envelope has been verified and decoded. */
@@ -303,8 +300,11 @@ class GmailAdapter(
 
     companion object {
         const val ADAPTER_ID = "gmail"
-        const val MAX_FRAME_BYTES = 1024 * 1024
-        const val MAX_TRANSFER_BYTES = 8L * 1024L * 1024L
+        // FrameFragmenter reserves 512 bytes; the resulting maximum payload
+        // is exactly 2,100,000 bytes and therefore remains a single Gmail email.
+        const val MAX_FRAME_BYTES = 2_100_512
+        const val MAX_TRANSFER_BYTES = 2_100_512L
+        private val EMAIL_PATTERN = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
         fun expectedMcMessageId(frameId: String): String =
             java.util.UUID.nameUUIDFromBytes(frameId.toByteArray(Charsets.UTF_8)).toString()
         private val FRAME_ID_PATTERN = Regex("[A-Za-z0-9._:-]{1,256}")

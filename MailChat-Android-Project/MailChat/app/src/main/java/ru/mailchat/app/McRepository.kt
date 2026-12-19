@@ -4,9 +4,30 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
-class McRepository(context: Context) {
-    companion object { private val syncLock = Any(); private val notificationQueueLock = Any(); private val fastPollLock = Any(); private val deferredUtLock = Any() }
-    private val prefs = context.getSharedPreferences("mc_local", Context.MODE_PRIVATE)
+class McRepository(
+    context: Context,
+    profileContext: ProfileContext? = null
+) {
+    private data class RepositoryLocks(
+        val sync: Any = Any(),
+        val notificationQueue: Any = Any(),
+        val fastPoll: Any = Any(),
+        val deferredUt: Any = Any()
+    )
+
+    companion object {
+        private val locksByStore = java.util.concurrent.ConcurrentHashMap<String, RepositoryLocks>()
+    }
+
+    /** The null/legacy path deliberately keeps the exact pre-profiles preference file. */
+    val profileId: ProfileId? = profileContext?.profileId
+    val storageName: String = McProfileStoragePolicy.preferencesName(profileContext)
+    private val locks = locksByStore.computeIfAbsent(storageName) { RepositoryLocks() }
+    private val syncLock get() = locks.sync
+    private val notificationQueueLock get() = locks.notificationQueue
+    private val fastPollLock get() = locks.fastPoll
+    private val deferredUtLock get() = locks.deferredUt
+    private val prefs = context.applicationContext.getSharedPreferences(storageName, Context.MODE_PRIVATE)
 
     init {
         // Old builds used an ownerless ten-minute lock. An app upgrade restarts the

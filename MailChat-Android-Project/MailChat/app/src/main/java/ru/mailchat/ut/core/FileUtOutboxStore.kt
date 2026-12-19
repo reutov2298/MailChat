@@ -39,7 +39,9 @@ class FileUtOutboxStore(
 
     companion object {
         private const val MAGIC = 0x55544F42 // "UTOB"
-        private const val SCHEMA_VERSION = 2
+        private const val SCHEMA_VERSION = 3
+        private const val MIN_SUPPORTED_SCHEMA_VERSION = 2
+        private const val MAX_PRESENTATION_TEXT_BYTES = 1_500_000
         const val MAX_PAYLOAD_BYTES = UtLimits.MAX_OUTBOUND_PAYLOAD_BYTES
         private const val MAX_STRING_BYTES = 4096
         private val TERMINAL_STATES = setOf(
@@ -122,6 +124,11 @@ class FileUtOutboxStore(
         }
         require(request.payload.isNotEmpty()) { "UT payload cannot be empty" }
         require(request.payload.size <= MAX_PAYLOAD_BYTES) { "UT payload exceeds Outbox limit" }
+        request.presentationText?.let {
+            require(it.toByteArray(StandardCharsets.UTF_8).size <= MAX_PRESENTATION_TEXT_BYTES) {
+                "UT presentation text exceeds Outbox limit"
+            }
+        }
         require(request.createdAtMs > 0L && request.expiresAtMs > request.createdAtMs) {
             "Invalid UT transfer timestamps"
         }
@@ -167,6 +174,15 @@ class FileUtOutboxStore(
                 output.writeString(request.priority.name)
                 output.writeString(request.policy.name)
                 output.writeNullableString(request.preferredAdapterId)
+                val presentationBytes = request.presentationText?.toByteArray(StandardCharsets.UTF_8)
+                output.writeBoolean(presentationBytes != null)
+                if (presentationBytes != null) {
+                    require(presentationBytes.size <= MAX_PRESENTATION_TEXT_BYTES) {
+                        "UT presentation text exceeds Outbox limit"
+                    }
+                    output.writeInt(presentationBytes.size)
+                    output.write(presentationBytes)
+                }
                 output.writeInt(request.payload.size)
                 output.write(request.payload)
 
@@ -216,7 +232,10 @@ class FileUtOutboxStore(
         try {
             DataInputStream(BufferedInputStream(FileInputStream(file))).use { input ->
                 if (input.readInt() != MAGIC) throw IOException("Invalid UT Outbox magic")
-                if (input.readInt() != SCHEMA_VERSION) throw IOException("Unsupported UT Outbox schema")
+                val schemaVersion = input.readInt()
+                if (schemaVersion !in MIN_SUPPORTED_SCHEMA_VERSION..SCHEMA_VERSION) {
+                    throw IOException("Unsupported UT Outbox schema")
+                }
 
                 val transferId = TransferId(input.readString())
                 val recipientNodeId = input.readString()
@@ -225,6 +244,19 @@ class FileUtOutboxStore(
                 val priority = enumValue<TransferPriority>(input.readString())
                 val policy = enumValue<DeliveryPolicy>(input.readString())
                 val preferredAdapterId = input.readNullableString()
+                val presentationText = if (schemaVersion >= 3 && input.readBoolean()) {
+                    val size = input.readInt()
+                    if (size !in 0..MAX_PRESENTATION_TEXT_BYTES) {
+                        throw IOException("Invalid UT presentation text length")
+                    }
+                    val bytes = ByteArray(size)
+                    input.readFully(bytes)
+                    String(bytes, StandardCharsets.UTF_8).also { decoded ->
+                        if (!decoded.toByteArray(StandardCharsets.UTF_8).contentEquals(bytes)) {
+                            throw IOException("UT presentation text is not valid UTF-8")
+                        }
+                    }
+                } else null
 
                 val payloadSize = input.readInt()
                 if (payloadSize !in 1..MAX_PAYLOAD_BYTES) {
@@ -262,7 +294,8 @@ class FileUtOutboxStore(
                         expiresAtMs = expiresAtMs,
                         priority = priority,
                         policy = policy,
-                        preferredAdapterId = preferredAdapterId
+                        preferredAdapterId = preferredAdapterId,
+                        presentationText = presentationText
                     ),
                     state = state,
                     attemptCount = attemptCount,

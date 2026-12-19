@@ -1,6 +1,8 @@
 package ru.mailchat.ut.work
 
 import android.content.Context
+import ru.mailchat.app.ProfileContext
+import ru.mailchat.app.UtProfileStoragePolicy
 import ru.mailchat.ut.api.UtTransportAdapter
 import ru.mailchat.ut.core.DefaultUtClient
 import ru.mailchat.ut.core.FileDeduplicationStore
@@ -35,15 +37,15 @@ class DefaultUtRuntimeFactory(
     private val adapterFactories: List<UtTransportAdapterFactory>,
     private val endpointDirectoryFactory: (Context) -> UtEndpointDirectory,
     private val metricsProvider: UtRouteMetricsProvider = NoUtRouteMetrics
-) : UtRuntimeFactory {
+) {
     init {
         require(localNodeId.isNotBlank() && localNodeId.length <= 256)
         require(adapterFactories.isNotEmpty()) { "UT runtime requires at least one real adapter factory" }
     }
 
-    override fun create(applicationContext: Context): UtRuntime {
+    fun create(applicationContext: Context, profileContext: ProfileContext): UtRuntime {
         val appContext = applicationContext.applicationContext
-        val root = File(appContext.filesDir, "ut")
+        val root = UtProfileStoragePolicy.rootDirectory(appContext.filesDir, profileContext)
         val outbox = FileUtOutboxStore(File(root, "outbox"))
         val inbox = FileUtInboxStore(File(root, "inbox"))
         val deduplication = FileDeduplicationStore(File(root, "dedup"))
@@ -66,7 +68,7 @@ class DefaultUtRuntimeFactory(
             inbox = inbox,
             dedup = deduplication
         )
-        val scheduler: UtDispatchScheduler = WorkManagerUtDispatchScheduler(appContext)
+        val scheduler: UtDispatchScheduler = WorkManagerUtDispatchScheduler(appContext, profileContext)
         return UtRuntime(
             submissionClient = submissionClient,
             coordinator = coordinator,

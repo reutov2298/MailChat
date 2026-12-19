@@ -74,7 +74,9 @@ data class UtFrame(
     val expiresAtMs: Long,
     val chunkIndex: Int,
     val chunkCount: Int,
-    val payload: ByteArray
+    val payload: ByteArray,
+    /** Local adapter presentation hint; not serialized into the opaque frame wire payload. */
+    val presentationText: String? = null
 )
 
 data class DiscoveryRequest(
