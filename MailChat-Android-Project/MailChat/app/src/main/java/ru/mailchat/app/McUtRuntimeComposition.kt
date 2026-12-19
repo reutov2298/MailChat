@@ -33,7 +33,7 @@ object McUtRuntimeComposition {
         val logger = McLogger(app)
         val identity = mcIdentityForProfile(app, profile)
         val repository = McRepository(app, profile)
-        val gmailTransport = GmailTransport()
+        val gmailTransport = GmailTransport(app)
         val gmailSigner = object : GmailUtEnvelopeSigner {
             override fun senderEmail(): String = repository.myEmail()
             override fun publicKey(): String = identity.publicKey()
