@@ -500,7 +500,7 @@ class MainActivity : ComponentActivity() {
         val adapterId = if (p2pSessionActive) {
             IpP2pAdapter.ADAPTER_ID
         } else {
-            McUtRuntimeComposition.registerGmailPeer(applicationContext, peerEmail)
+            McUtRuntimeComposition.registerGmailPeer(applicationContext, peerEmail, profileContext)
                 ?: return false
             GmailAdapter.ADAPTER_ID
         }
@@ -3301,11 +3301,11 @@ class MainActivity : ComponentActivity() {
                         if (saved) {
                             if (isRotation) {
                                 McUtRuntimeComposition.removeGmailPeer(
-                                    applicationContext, pending.peerEmail, pending.previousPublicKey
+                                    applicationContext, pending.peerEmail, pending.previousPublicKey, profileContext
                                 )
                             }
                             val gmailNodeId = McUtRuntimeComposition.registerGmailPeer(
-                                applicationContext, pending.peerEmail
+                                applicationContext, pending.peerEmail, profileContext
                             )
                             if (gmailNodeId != null && McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
                                 logger.info("UT_GMAIL_PEER_ROUTE_REGISTERED peer=${pending.peerEmail} nodeId=$gmailNodeId")
