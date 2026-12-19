@@ -416,6 +416,18 @@ class McUpdateManager(context: Context) {
         }
     }
 
+    private fun downloadAssetBytes(url: String, token: String): ByteArray {
+        val request = Request.Builder().url(url)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/octet-stream")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .get().build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("Не удалось скачать файл GitHub Release: HTTP ${response.code}")
+            return response.body?.bytes() ?: throw IOException("GitHub вернул пустой файл")
+        }
+    }
+
     private fun downloadAssetText(asset: JSONObject, token: String): String =
         String(downloadAssetBytes(asset.optString("url"), token), Charsets.UTF_8).let { raw ->
             if (raw.trimStart().startsWith("{")) {
