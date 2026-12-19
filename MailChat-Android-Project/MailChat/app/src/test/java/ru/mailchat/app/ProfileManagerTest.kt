@@ -105,6 +105,27 @@ class ProfileManagerTest {
         assertNull(manager.profileById(removable.profileId))
     }
 
+    @Test fun catalogWithoutLegacyMarkerKeepsSelectedProfileButAssignsOldestLegacyOwner() {
+        val oldestId = ProfileId.parse("00000000-0000-0000-0000-000000000001")
+        val selectedId = ProfileId.parse("00000000-0000-0000-0000-000000000002")
+        val oldest = ProfileRecord(
+            oldestId, "ut-oldest", "Старый", createdAt = 10L, updatedAt = 10L
+        )
+        val selected = ProfileRecord(
+            selectedId, "ut-selected", "Выбранный", createdAt = 20L, updatedAt = 20L
+        )
+        val store = MemoryProfileStore(ProfileStoreSnapshot(listOf(selected, oldest), selectedId))
+        val manager = ProfileManager(store, clock = { 100L })
+
+        val active = manager.ensureActiveProfile()
+
+        assertEquals(selectedId, active.profileId)
+        assertEquals(oldestId, manager.legacyOwner()?.profileId)
+        assertTrue(manager.legacyOwner()?.usesLegacyIdentityStorage == true)
+        assertEquals(selectedId, manager.activeProfile()?.profileId)
+        assertEquals(2, manager.profiles().size)
+    }
+
     @Test fun blankNamesAreRejected() {
         val manager = ProfileManager(MemoryProfileStore())
         try {
