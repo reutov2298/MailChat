@@ -22,7 +22,11 @@ class SharedPreferencesProfileStore(context: Context) : ProfileStore {
         val raw = prefs.getString(KEY_CATALOG, null)
             ?: return ProfileStoreSnapshot(emptyList(), null)
 
-        val sourceVersion = JSONObject(raw).optInt("schemaVersion", 0)
+        val sourceVersion = try {
+            JSONObject(raw).optInt("schemaVersion", 0)
+        } catch (_: Exception) {
+            -1
+        }
         val snapshot = try {
             parseCatalog(raw)
         } catch (error: UnsupportedProfileCatalogSchemaException) {
