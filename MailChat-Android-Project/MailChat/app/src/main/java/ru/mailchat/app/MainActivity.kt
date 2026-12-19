@@ -111,6 +111,8 @@ import ru.mailchat.ut.api.TransferEvent
 import ru.mailchat.ut.api.TransferPriority
 import ru.mailchat.ut.api.TransferState
 import ru.mailchat.ut.adapters.p2p.IpP2pAdapter
+import ru.mailchat.ut.adapters.audio.AudioAdapterSettings
+import ru.mailchat.ut.adapters.audio.AudioAdapterSettingsStore
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import java.security.Security
@@ -232,6 +234,7 @@ class MainActivity : ComponentActivity() {
     private var updateDownloadHasTotal by mutableStateOf(false)
     private var updateDownloadStarted by mutableStateOf(false)
     private var updateDownloadReady by mutableStateOf(false)
+    private var audioPermissionGranted by mutableStateOf(false)
     private val gmail = GmailTransport()
     private var token: String? = null
     private var accountEmail: String = ""
@@ -461,6 +464,11 @@ class MainActivity : ComponentActivity() {
                 updateCheckInProgress = false
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        audioPermissionGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     }
 
     private fun handleAuthIntent(intent: Intent): Boolean {
@@ -2329,6 +2337,14 @@ class MainActivity : ComponentActivity() {
             mutableStateOf(repo.lastChat().takeIf { saved -> saved.isNotBlank() && chats.any { it.email.equals(saved, true) } })
         }
         var settings by remember { mutableStateOf(false) }
+        var utSettings by remember { mutableStateOf(false) }
+        var audioAdapterSettingsPage by remember { mutableStateOf(false) }
+        val audioSettingsStore = remember(profileContext.profileId) {
+            AudioAdapterSettingsStore(this@MainActivity, profileContext)
+        }
+        var audioSettings by remember(profileContext.profileId) {
+            mutableStateOf(audioSettingsStore.load())
+        }
         var profileManagement by remember { mutableStateOf(false) }
         var profileRecords by remember { mutableStateOf(profileManager.profiles()) }
         var showCreateProfile by remember { mutableStateOf(false) }
@@ -2435,7 +2451,7 @@ class MainActivity : ComponentActivity() {
             Scaffold(
                 modifier = Modifier,
                 floatingActionButton = {
-                    if (!settings && !profileManagement && !logs && !chatAppearanceSettings && !networkSettings && selected == null) {
+                    if (!settings && !profileManagement && !logs && !chatAppearanceSettings && !networkSettings && !utSettings && !audioAdapterSettingsPage && selected == null) {
                         FloatingActionButton(onClick = { showNew = true }, shape = CircleShape) {
                             Icon(Icons.Default.Add, contentDescription = "Новый чат")
                         }
@@ -2468,7 +2484,7 @@ class MainActivity : ComponentActivity() {
                 Column {
                 TopAppBar(title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (!logs && !settings && !profileManagement && !chatAppearanceSettings && !networkSettings) {
+                        if (!logs && !settings && !profileManagement && !chatAppearanceSettings && !networkSettings && !utSettings && !audioAdapterSettingsPage) {
                             if (selectedChat != null) {
                                 HeaderAvatar(
                                     selectedChat.avatarUrl,
@@ -2520,8 +2536,10 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }, navigationIcon = {
-                    if (selected != null || settings || profileManagement || logs || chatAppearanceSettings || networkSettings) IconButton(onClick = {
+                    if (selected != null || settings || profileManagement || logs || chatAppearanceSettings || networkSettings || utSettings || audioAdapterSettingsPage) IconButton(onClick = {
                         when {
+                            audioAdapterSettingsPage -> { audioAdapterSettingsPage = false; utSettings = true }
+                            utSettings -> { utSettings = false; settings = true }
                             networkSettings -> { networkSettings = false; settings = true }
                             profileManagement -> { profileManagement = false; settings = true }
                             chatAppearanceSettings -> chatAppearanceSettings = false
@@ -2638,6 +2656,45 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                    audioAdapterSettingsPage -> AudioAdapterSettingsScreen(
+                        settings = audioSettings,
+                        hasMicrophonePermission = audioPermissionGranted,
+                        onSettingsChange = { updated ->
+                            val normalized = updated.normalized()
+                            audioSettings = normalized
+                            if (!audioSettingsStore.save(normalized)) {
+                                logger.error("UT_AUDIO_SETTINGS_SAVE_FAILED profileId=${profileContext.profileId.value}")
+                            }
+                        },
+                        onRequestMicrophonePermission = {
+                            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), AUDIO_PERMISSION_REQUEST_CODE)
+                        },
+                        modifier = Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState())
+                    )
+                    utSettings -> UtSettingsScreen(
+                        runtimeEnabled = utRuntimeEnabled,
+                        onRuntimeEnabledChange = { enabled ->
+                            utRuntimeEnabled = enabled
+                            lifecycleScope.launch {
+                                val changed = (application as? McApplication)?.setUtRuntimeEnabled(enabled, profileContext) == true
+                                if (changed && enabled) {
+                                    startUtIntegration()
+                                    status = "UT включён. Адаптеры UT запущены."
+                                } else if (changed) {
+                                    utInboxJob?.cancel()
+                                    utEventsJob?.cancel()
+                                    utInboxJob = null
+                                    utEventsJob = null
+                                    status = "UT выключен. Незавершённые передачи сохранены."
+                                } else {
+                                    utRuntimeEnabled = McUtFeatureFlags.isRuntimeEnabled(applicationContext)
+                                    status = "Не удалось изменить состояние UT Runtime."
+                                }
+                            }
+                        },
+                        onAudioClick = { utSettings = false; audioAdapterSettingsPage = true },
+                        modifier = Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState())
+                    )
                     networkSettings -> NetworkDiagnosticsScreen(
                         networkSnapshot,
                         Modifier.padding(padding).fillMaxSize(),
@@ -2842,7 +2899,21 @@ class MainActivity : ComponentActivity() {
                                     Text("Имя и фото профиля Google передаются собеседнику вместе с вашими сообщениями. Для выдачи нового разрешения profile переподключите Google-аккаунт.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     HorizontalDivider()
                                 }
-                                MainSettingsSection.INTERFACE -> {
+                                MainSettingsSection.UT -> {
+                            Text("UT — Универсальные транспорты", fontWeight = FontWeight.Bold)
+                            OutlinedButton(
+                                onClick = { settings = false; utSettings = true },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Настройки UT и адаптеров")
+                                    Spacer(Modifier.weight(1f))
+                                    Icon(Icons.Default.ArrowBack, contentDescription = null, modifier = Modifier.graphicsLayer(rotationZ = 180f))
+                                }
+                            }
+                            HorizontalDivider()
+                        }
+                        MainSettingsSection.INTERFACE -> {
                                     Text("Интерфейс", fontWeight = FontWeight.Bold)
                                     OutlinedButton(onClick = { chatAppearanceSettings = true }, modifier = Modifier.fillMaxWidth()) {
                                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -2953,38 +3024,6 @@ class MainActivity : ComponentActivity() {
                                 "Текст новых сообщений шифруется в MC до передачи в UT. В Gmail будет только служебное описание и зашифрованный пакет. Если ключ собеседника отсутствует или изменился, отправка блокируется без открытого fallback. Уже поставленные в очередь передачи сохраняют исходный режим."
                             else
                                 "Шифрование выключено: текст остаётся читаемым в MC и в теле Gmail-письма. При первом сообщении ключи автоматически обмениваются через подписанное подтверждение получения. Режим уже поставленных в очередь передач не меняется.",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        HorizontalDivider()
-                        Text("Транспорт UT", fontWeight = FontWeight.Bold)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(
-                                checked = utRuntimeEnabled,
-                                onCheckedChange = { enabled ->
-                                    utRuntimeEnabled = enabled
-                                    lifecycleScope.launch {
-                                        val changed = (application as? McApplication)?.setUtRuntimeEnabled(enabled, profileContext) == true
-                                        if (changed && enabled) {
-                                            startUtIntegration()
-                                            status = "UT включён. Новые сообщения пойдут через UT; незавершённые старые передачи сохраняются."
-                                        } else if (changed) {
-                                            utInboxJob?.cancel()
-                                            utEventsJob?.cancel()
-                                            utInboxJob = null
-                                            utEventsJob = null
-                                            status = "UT выключен. Новые сообщения используют прежние пути Gmail/P2P."
-                                        } else {
-                                            utRuntimeEnabled = McUtFeatureFlags.isRuntimeEnabled(applicationContext)
-                                            status = "Не удалось изменить состояние UT Runtime."
-                                        }
-                                    }
-                                }
-                            )
-                            Text("Использовать UT", fontSize = 14.sp)
-                        }
-                        Text(
-                            "UT передаёт сообщения через выбранные адаптеры. Подтверждение UT означает сохранение в Inbox собеседника, а не прочтение сообщения. При включённом E2E отключение UT блокирует отправку открытым способом.",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
