@@ -92,7 +92,7 @@
 - [x] MainActivity передаёт один захваченный ProfileContext во все P2P session operations.
 - [x] P2P peer trust lookup и UT P2P bridge используют identity/engine выбранного профиля.
 - [x] При удалении дополнительного профиля его P2P monitor jobs и engine останавливаются.
-- [ ] Проверить unit tests и полный CI на итоговом commit 9.7.1.
+- [ ] Проверить unit tests и полный CI на итоговом commit 9.7.1 (последнее исправление вызова `McIdentity` через `mcIdentityForProfile` внесено; проверка ожидается).
 - [ ] Проверить P2P между двумя физическими устройствами для legacy и дополнительного профиля.
 
 **Важно:** UT endpoint directory, durable Inbox/Outbox/Dedup и UT WorkManager пока не изолированы; это следующие подэтапы 9.7. Не включать пользовательское переключение профилей до завершения всего этапа 9.7 и этапа 9.9.
