@@ -15,6 +15,11 @@ class ProfileManager(
     fun profileById(profileId: ProfileId): ProfileContext? =
         store.read().profiles.singleOrNull { it.id == profileId }?.let(::ProfileContext)
 
+    /** Resolve the sole owner of pre-profile storage for legacy jobs without ProfileId. */
+    @Synchronized
+    fun legacyOwner(): ProfileContext? =
+        store.read().profiles.singleOrNull { it.usesLegacyIdentityStorage }?.let(::ProfileContext)
+
     @Synchronized
     fun activeProfile(): ProfileContext? {
         val snapshot = store.read()
