@@ -1998,7 +1998,7 @@ class MainActivity : ComponentActivity() {
                 var skipped = 0
                 // Submit every Gmail fragment in this History batch before waiting
                 // for a transfer-level durable Inbox receipt.
-                val utPersistenceWaiters = linkedMapOf<Pair<String, String>, Triple<GmailAdapter, String, String>>()
+                val utPersistenceWaiters = linkedMapOf<Pair<String, String>, Triple<GmailAdapter, String, TransferId>>()
 
                 for (mail in incoming) {
                     if (repo.isProcessed(mail.id) && !repo.isSelfSentGmailId(mail.id) &&
@@ -2104,27 +2104,20 @@ class MainActivity : ComponentActivity() {
                             }
                         require(peerKey == parsed.senderPublicKey) { "Gmail UT sender key differs from MC identity" }
                         val senderNodeId = McUtNodeIdentity.fromPublicKey(peerKey)
-                        val localNodeId = McUtNodeIdentity.local(this@MainActivity, profileContext)
                         val transferId = TransferId(parsed.messageId)
                         val createdAtMs = parsed.timestamp * 1000L
-                        val frame = UtFrame(
-                            protocolVersion = 1,
-                            transferId = transferId,
-                            frameId = "${transferId.value}-0000",
+                        require(gmailAdapter.acceptVerifiedIncomingPayload(
+                            senderAddress = parsed.sender,
                             senderNodeId = senderNodeId,
-                            recipientNodeId = localNodeId,
+                            transferId = transferId,
                             createdAtMs = createdAtMs,
-                            expiresAtMs = maxOf(createdAtMs + 24L * 60L * 60L * 1000L, System.currentTimeMillis() + 60_000L),
-                            chunkIndex = 0,
-                            chunkCount = 1,
-                            payload = parsed.text.toByteArray(Charsets.UTF_8)
-                        )
-                        val endpoint = AdapterEndpoint(GmailAdapter.ADAPTER_ID, senderNodeId, parsed.sender)
-                        require(gmailAdapter.acceptIncomingFrame(endpoint, frame, mail.id)) {
+                            payload = parsed.text.toByteArray(Charsets.UTF_8),
+                            gmailMessageId = mail.id
+                        )) {
                             "Gmail UT adapter rejected verified incoming payload"
                         }
                         utPersistenceWaiters[senderNodeId to transferId.value] =
-                            Triple(gmailAdapter, senderNodeId, frame.frameId)
+                            Triple(gmailAdapter, senderNodeId, transferId)
                         logger.info("UT_GMAIL_FRAME_ACCEPTED gmailId=${mail.id} transferId=${transferId.value} senderNodeId=$senderNodeId")
                         continue
                     }
