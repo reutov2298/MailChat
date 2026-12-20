@@ -328,7 +328,6 @@ class MainActivity : ComponentActivity() {
             logger.warn("Обновление приложения: $previousAppVersion -> ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})")
         }
         McSyncScheduler.schedule(this, repo.closedIntervalSeconds(), profileContext)
-        McDiagnosticsScheduler.schedule(this)
         updateManager.schedulePeriodic()
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4102)
