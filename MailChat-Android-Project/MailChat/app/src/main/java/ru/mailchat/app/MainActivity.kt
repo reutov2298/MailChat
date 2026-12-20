@@ -985,6 +985,51 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
+    private fun startAcousticListener(peerEmail: String) {
+        acousticMonitorVisible = true
+        acousticUiSessionId = ""
+        acousticUiPeerEmail = peerEmail
+        acousticUiStage = "listening"
+        logger.info("ACOUSTIC_LISTENER_START_REQUEST peer=$peerEmail")
+        val settings = AudioAdapterSettingsStore(applicationContext, profileContext).load()
+        if (!settings.enabled) {
+            logger.warn("AUDIO_LISTENER_START_REJECTED reason=adapter_disabled")
+            acousticReceiverStatus = "Акустический адаптер выключен в настройках UT."
+            return
+        }
+        if (!audioPermissionGranted) {
+            logger.warn("AUDIO_LISTENER_START_REJECTED reason=record_permission_missing")
+            acousticReceiverStatus = "Нужно разрешение на использование микрофона."
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 4103)
+            return
+        }
+        lifecycleScope.launch {
+            val runtime = try {
+                (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                logger.error("AUDIO_LISTENER_START_REJECTED reason=runtime_start_failed type=${error.javaClass.simpleName}")
+                null
+            }
+            val adapter = runtime?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+            if (adapter == null) {
+                logger.warn("AUDIO_LISTENER_START_REJECTED reason=adapter_not_registered")
+                acousticReceiverStatus = "Акустический адаптер UT не запущен. Проверьте его включение."
+                return@launch
+            }
+            adapter.setSignalMonitoringEnabled(true)
+            delay(300L)
+            if (adapter.isReceiverRunning()) {
+                logger.info("AUDIO_LISTENER_READY receiverJob=active peer=$peerEmail")
+                acousticReceiverStatus = "Приёмник запущен. Ожидаем HELLO от второго телефона."
+            } else {
+                logger.warn("AUDIO_LISTENER_NOT_READY reason=receiver_job_inactive")
+                acousticReceiverStatus = "UT не запустил микрофон. Проверьте разрешение и журнал."
+            }
+        }
+    }
+
     private fun startAcousticHandshake(peerEmail: String) {
         acousticMonitorVisible = true
         logger.info("ACOUSTIC_MONITOR_OPEN source=chat_button peer=$peerEmail")
@@ -2917,6 +2962,7 @@ class MainActivity : ComponentActivity() {
                         signalLevelDb = acousticSignalLevelDb,
                         graphMode = acousticGraphMode,
                         onGraphModeChange = { acousticGraphMode = it },
+                        onListen = { startAcousticListener(selectedChat.email) },
                         onStart = { startAcousticHandshake(selectedChat.email) },
                         onCancel = { cancelAcousticHandshake() },
                         onDismiss = {
@@ -4527,6 +4573,7 @@ class MainActivity : ComponentActivity() {
         signalLevelDb: Float,
         graphMode: String,
         onGraphModeChange: (String) -> Unit,
+        onListen: () -> Unit,
         onStart: () -> Unit,
         onCancel: () -> Unit,
         onDismiss: () -> Unit,
@@ -4668,7 +4715,10 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = onListen, enabled = !active, modifier = Modifier.weight(1f)) {
+                            Text("Запустить приём")
+                        }
                         Button(onClick = onStart, enabled = !active, modifier = Modifier.weight(1f)) {
                             Text(if (complete || failed) "Повторить обмен" else "Начать обмен")
                         }
