@@ -244,6 +244,7 @@ class MainActivity : ComponentActivity() {
     private data class PendingPeerTrust(val peerEmail: String, val publicKey: String, val previousPublicKey: String?)
     private var activeP2PTest: ActiveP2PTest? = null
     private var pendingPeerTrust by mutableStateOf<PendingPeerTrust?>(null)
+    private var pendingAcousticTrustResetPeer by mutableStateOf("")
     private var updateNotice by mutableStateOf<McUpdateResult?>(null)
     private var updateStatus by mutableStateOf("")
     private var updateCheckInProgress by mutableStateOf(false)
@@ -3640,6 +3641,7 @@ class MainActivity : ComponentActivity() {
                         onStart = { startAcousticHelloSender(selectedChat.email) },
                         onCancel = { stopAcousticHelloTest() },
                         onConfirmFirstContact = { confirmAcousticFirstContact() },
+                        onResetPeerTrust = { pendingAcousticTrustResetPeer = selectedChat.email },
                         onDismiss = {
                             acousticMonitorVisible = false
                             lifecycleScope.launch {
@@ -4951,6 +4953,37 @@ class MainActivity : ComponentActivity() {
                 }
             )
         }
+        pendingAcousticTrustResetPeer.takeIf { it.isNotBlank() }?.let { peerEmail ->
+            val pinnedKey = identity.trustedPeerPublicKey(peerEmail)
+            AlertDialog(
+                onDismissRequest = { pendingAcousticTrustResetPeer = "" },
+                title = { Text("Сбросить доверие к собеседнику?") },
+                text = {
+                    Text(
+                        "Будут удалены сохранённые Ed25519- и X25519-ключи для $peerEmail. " +
+                            "Следующее акустическое подключение примет новый ключ только как новое TOFU-знакомство. " +
+                            "Делайте это лишь если вы лично подтвердили переустановку/сброс устройства собеседника. " +
+                            "Удаление ключа ослабляет защиту от подмены до повторного закрепления."
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val expected = pinnedKey
+                        val cleared = expected != null && identity.forgetPeerKeys(peerEmail, expected)
+                        pendingAcousticTrustResetPeer = ""
+                        logger.info("ACOUSTIC_PEER_TRUST_RESET peer=$peerEmail cleared=$cleared")
+                        if (cleared) {
+                            acousticUiStage = "idle"
+                            acousticUiStatus = "Старый ключ удалён по явной команде. Запустите новое акустическое знакомство."
+                            acousticUiPeerNodeId = ""
+                        }
+                    }) { Text("Удалить ключи") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingAcousticTrustResetPeer = "" }) { Text("Отмена") }
+                }
+            )
+        }
         updateNotice?.let { available ->
             AlertDialog(
                 onDismissRequest = { updateNotice = null },
@@ -5262,6 +5295,7 @@ class MainActivity : ComponentActivity() {
         onStart: () -> Unit,
         onCancel: () -> Unit,
         onConfirmFirstContact: () -> Unit,
+        onResetPeerTrust: () -> Unit,
         onDismiss: () -> Unit,
         modifier: Modifier = Modifier
     ) {
@@ -5279,6 +5313,7 @@ class MainActivity : ComponentActivity() {
                     fullscreen = true, onExitFullscreen = { expanded = false },
                     onListen = onListen, onOutputTest = onOutputTest, onStart = onStart,
                     onCancel = onCancel, onConfirmFirstContact = onConfirmFirstContact,
+                    onResetPeerTrust = onResetPeerTrust,
                     onDismiss = onDismiss, modifier = Modifier.fillMaxSize()
                 )
             }
@@ -5469,6 +5504,11 @@ class MainActivity : ComponentActivity() {
                             Text("Подключить чат")
                         }
                         OutlinedButton(onClick = onCancel, enabled = active || stage == "listening" || complete) { Text(if (complete) "Отключить" else "Прервать") }
+                    }
+                    if (peer.contains("@")) {
+                        TextButton(onClick = onResetPeerTrust, modifier = Modifier.fillMaxWidth()) {
+                            Text("Сбросить доверенный ключ собеседника…", color = Color(0xFFFFC078))
+                        }
                     }
                     Text("Сеанс ${sessionId.take(8)} · только акустический адаптер; резервный транспорт не используется.",
                         color = Color(0xFF91A9BA), fontSize = 8.sp)
