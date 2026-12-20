@@ -1,0 +1,59 @@
+package ru.mailchat.ut.adapters.audio
+
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AcousticFirstContactTddPolicyTest {
+    private val broadcast = AcousticFirstContactMessageCodec.BROADCAST_NODE_ID
+    private val local = "mail:local"
+    private val peer = "ed25519:peer"
+
+    private fun offer(recipientEmail: String = "*", recipientNodeId: String = broadcast) =
+        AcousticFirstContactMessageCodec.Message(
+            type = AcousticFirstContactMessageCodec.Type.KEY_OFFER,
+            sessionId = "00000000-0000-0000-0000-000000000001",
+            senderEmail = "peer@example.com",
+            recipientEmail = recipientEmail,
+            senderNodeId = peer,
+            recipientNodeId = recipientNodeId,
+            ed25519PublicKey = "ed25519",
+            x25519PublicKey = "x25519",
+            senderNonce = "0123456789abcdef"
+        )
+
+    @Test fun broadcastDiscoveryOfferDoesNotBindTddOrGrantReply() {
+        val message = offer()
+        assertTrue(AcousticFirstContactTddPolicy.isBroadcastDiscoveryOffer(message, broadcast, broadcast))
+        assertFalse(AcousticFirstContactTddPolicy.shouldGrantBootstrapReply(
+            message, broadcast, broadcast, local, peer, 0L, 10_000L, 60_000L
+        ))
+    }
+
+    @Test fun directedOfferGrantsOneBootstrapTurnOnlyToSlave() {
+        val message = offer("local@example.com", "mail:local-bootstrap")
+        assertTrue(AcousticFirstContactTddPolicy.shouldGrantBootstrapReply(
+            message, "mail:local-bootstrap", broadcast, local, peer, 0L, 10_000L, 60_000L
+        ))
+        assertFalse(AcousticFirstContactTddPolicy.shouldGrantBootstrapReply(
+            message, "mail:local-bootstrap", broadcast, "aaa-master", peer, 0L, 10_000L, 60_000L
+        ))
+    }
+
+    @Test fun simultaneousDirectedOffersDoNotGrantAndMasterRemainsPollOwner() {
+        val message = offer("local@example.com", "mail:local-bootstrap")
+        assertFalse(AcousticFirstContactTddPolicy.shouldGrantBootstrapReply(
+            message, "mail:local-bootstrap", broadcast, local, peer, 9_500L, 10_000L, 60_000L
+        ))
+    }
+
+    @Test fun ackAndConfirmNeverReceiveBootstrapGrant() {
+        val message = offer("local@example.com", "mail:local-bootstrap").copy(
+            type = AcousticFirstContactMessageCodec.Type.KEY_ACK,
+            peerNonce = "fedcba9876543210"
+        )
+        assertFalse(AcousticFirstContactTddPolicy.shouldGrantBootstrapReply(
+            message, "mail:local-bootstrap", broadcast, local, peer, 0L, 10_000L, 60_000L
+        ))
+    }
+}
