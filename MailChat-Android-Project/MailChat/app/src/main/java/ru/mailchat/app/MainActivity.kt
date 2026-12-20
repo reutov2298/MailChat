@@ -813,6 +813,7 @@ class MainActivity : ComponentActivity() {
             transferId = transferId,
             recipientNodeId = message.recipientNodeId,
             payload = AcousticHandshakeMessageCodec.encode(message),
+            expiresAtMs = System.currentTimeMillis() + 120_000L,
             priority = TransferPriority.URGENT,
             policy = DeliveryPolicy.SINGLE,
             preferredAdapterId = AcousticMorseAudioAdapter.ADAPTER_ID
@@ -847,6 +848,18 @@ class MainActivity : ComponentActivity() {
         if (message.recipientNodeId != localNodeId || message.senderNodeId != transfer.senderNodeId) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
             logger.warn("AUDIO_HANDSHAKE_REJECTED reason=identity_mismatch session=${message.sessionId}")
+            return true
+        }
+        val expectedSequence = when (message.type) {
+            AcousticHandshakeMessage.Type.HELLO -> 0
+            AcousticHandshakeMessage.Type.HELLO_ACK -> 1
+            AcousticHandshakeMessage.Type.GREETING -> 2
+            AcousticHandshakeMessage.Type.GREETING_REPLY -> 3
+            AcousticHandshakeMessage.Type.COMPLETE -> 4
+        }
+        if (message.sequence != expectedSequence) {
+            runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+            logger.warn("AUDIO_HANDSHAKE_REJECTED reason=sequence_mismatch session=${message.sessionId} expected=$expectedSequence actual=${message.sequence}")
             return true
         }
         val peerEmail = chats.firstOrNull { chat ->
@@ -989,6 +1002,8 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             val runtime = try {
                 (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
                 logger.error("AUDIO_HANDSHAKE_RUNTIME_FAILED type=${error.javaClass.simpleName}")
                 null
@@ -1028,10 +1043,25 @@ class MainActivity : ComponentActivity() {
                 )
                 acousticUiStage = "waiting_hello_ack"
                 acousticUiStatus = "HELLO отправлен. Ожидаем ответ второго телефона."
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
                 acousticUiStage = "failed"
                 acousticUiStatus = "Не удалось отправить HELLO: ${error.message ?: error.javaClass.simpleName}"
                 logger.error("AUDIO_HANDSHAKE_START_FAILED session=$sessionId type=${error.javaClass.simpleName}")
+            }
+            delay(90_000L)
+            if (acousticUiSessionId == sessionId && acousticUiStage in setOf(
+                    "sending_hello", "waiting_hello_ack", "responding", "waiting_greeting",
+                    "sending_greeting", "waiting_reply", "waiting_complete"
+                )
+            ) {
+                acousticUiStage = "failed"
+                acousticUiStatus = "Тайм-аут акустического handshake. Ответ не получен."
+                appendAcousticMonitorEvent("× Тайм-аут ожидания ответа")
+                acousticActiveTransferIds.toList().forEach { id -> runCatching { runtime.cancel(id) } }
+                (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter)
+                    ?.clearNegotiatedProfile(sessionId)
             }
         }
     }
