@@ -25,7 +25,7 @@ SENT_TO_GMAIL means Gmail accepted the email for sending. It does not mean the r
 
 A Gmail transfer has SERVICE_ACCEPTED acknowledgement capability. UT must complete the transfer after provider acceptance and must not wait for PEER_UT_RECEIVED, send a peer receipt email, or retry an already accepted email because no peer receipt arrived.
 
-If a request fails with an ambiguous network outcome after it may have reached Gmail, do not blindly send a duplicate email. Explicit quota/rate-limit rejections may be retried only after the applicable cooldown.
+If a request fails with an ambiguous network outcome after it may have reached Gmail, UT records AMBIGUOUS and does not retry or fail over to another transport automatically; this avoids duplicate emails. Explicit quota/rate-limit rejections may be retried only after the applicable cooldown.
 
 ## 3. One message per email
 
