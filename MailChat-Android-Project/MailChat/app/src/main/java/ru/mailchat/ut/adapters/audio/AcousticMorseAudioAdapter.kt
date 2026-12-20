@@ -15,6 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -23,6 +24,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.Flow
@@ -88,6 +90,9 @@ class AcousticMorseAudioAdapter(
     private var scope: CoroutineScope? = null
     private var receiverJob: Job? = null
     @Volatile private var recording: AudioRecord? = null
+    @Volatile private var activeTrack: AudioTrack? = null
+    @Volatile private var activeFrameId: String? = null
+    @Volatile private var activeSendJob: Job? = null
 
     init {
         require(localNodeId.isNotBlank() && localNodeId.length <= 256)
@@ -126,12 +131,21 @@ class AcousticMorseAudioAdapter(
     }
 
     override suspend fun startReceiving() {
-        if (!settingsProvider().enabled || !hasRecordPermission()) return
-        val activeScope = checkNotNull(scope) { "AcousticMorseAudioAdapter is not initialized" }
-        if (receiverJob?.isActive == true) return
-        receiverJob = activeScope.launch {
-            receiveLoop()
+        if (!settingsProvider().enabled) {
+            events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_start_skipped", mapOf("reason" to "disabled")))
+            return
         }
+        if (!hasRecordPermission()) {
+            events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_start_skipped", mapOf("reason" to "record_permission_missing")))
+            return
+        }
+        val activeScope = checkNotNull(scope) { "AcousticMorseAudioAdapter is not initialized" }
+        if (receiverJob?.isActive == true) {
+            events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_already_running"))
+            return
+        }
+        events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_start_requested"))
+        receiverJob = activeScope.launch { receiveLoop() }
     }
 
     override suspend fun stopReceiving() {
@@ -159,30 +173,52 @@ class AcousticMorseAudioAdapter(
         }
         return try {
             val packet = encodeDataPacket(frame)
-            transmitMutex.withLock { transmit(packet, settingsProvider().normalized()) }
-            events.emit(
-                AdapterEvent.Diagnostic(
-                    "audio_morse_frame_transmitted",
-                    mapOf(
-                        "transferId" to frame.transferId.value,
-                        "frameId" to frame.frameId,
-                        "bytes" to frame.payload.size.toString(),
-                        "frequencyHz" to settingsProvider().frequencyHz.toString()
-                    )
-                )
-            )
+            val sendJob = currentCoroutineContext()[Job]
+            transmitMutex.withLock {
+                activeFrameId = frame.frameId
+                activeSendJob = sendJob
+                events.emit(AdapterEvent.Diagnostic("audio_morse_transmit_started", mapOf(
+                    "transferId" to frame.transferId.value,
+                    "frameId" to frame.frameId,
+                    "bytes" to frame.payload.size.toString(),
+                    "packetBytes" to packet.size.toString()
+                )))
+                try {
+                    withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(packet, settingsProvider().normalized()) }
+                } finally {
+                    activeFrameId = null
+                    activeSendJob = null
+                    activeTrack = null
+                }
+            }
+            events.emit(AdapterEvent.Diagnostic("audio_morse_frame_transmitted", mapOf(
+                "transferId" to frame.transferId.value,
+                "frameId" to frame.frameId,
+                "bytes" to frame.payload.size.toString(),
+                "frequencyHz" to settingsProvider().frequencyHz.toString()
+            )))
             AdapterSendResult.Accepted(frame.frameId)
+        } catch (timeout: TimeoutCancellationException) {
+            events.emit(AdapterEvent.Diagnostic("audio_morse_transmit_timeout", mapOf("frameId" to frame.frameId)))
+            AdapterSendResult.Rejected(TransportError(TransportErrorCode.TEMPORARY, "Acoustic Morse transmission exceeded its time limit"))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             events.emit(AdapterEvent.Diagnostic("audio_morse_transmit_failed", mapOf("reason" to error.javaClass.simpleName)))
-            AdapterSendResult.Rejected(
-                TransportError(TransportErrorCode.TEMPORARY, "Acoustic Morse transmission failed")
-            )
+            AdapterSendResult.Rejected(TransportError(TransportErrorCode.TEMPORARY, "Acoustic Morse transmission failed"))
         }
     }
 
-    override suspend fun cancel(frameId: String): Boolean = false
+    override suspend fun cancel(frameId: String): Boolean {
+        if (frameId.isBlank() || activeFrameId != frameId) return false
+        val job = activeSendJob ?: return false
+        runCatching { activeTrack?.pause() }
+        runCatching { activeTrack?.flush() }
+        runCatching { activeTrack?.stop() }
+        job.cancel(CancellationException("Acoustic transmission cancelled by UT"))
+        events.emit(AdapterEvent.Diagnostic("audio_morse_transmit_cancelled", mapOf("frameId" to frameId)))
+        return true
+    }
 
     override suspend fun sendReceipt(
         endpoint: AdapterEndpoint,
