@@ -149,11 +149,14 @@ class AcousticMorseAudioAdapter(
     }
 
     override suspend fun stopReceiving() {
+        // AudioRecord.read() is a blocking platform call. Stop the device before
+        // joining the coroutine so cancellation cannot wait behind a blocked read.
+        val input = recording
+        runCatching { input?.stop() }
         receiverJob?.cancelAndJoin()
         receiverJob = null
-        runCatching { recording?.stop() }
-        runCatching { recording?.release() }
-        recording = null
+        if (recording === input) recording = null
+        runCatching { input?.release() }
     }
 
     override suspend fun send(endpoint: AdapterEndpoint, frame: UtFrame): AdapterSendResult {
@@ -233,8 +236,22 @@ class AcousticMorseAudioAdapter(
         ) return false
         return try {
             val packet = encodeReceiptPacket(frameId, localNodeId, endpoint.endpointId, level)
-            transmitMutex.withLock { transmit(packet, settingsProvider().normalized()) }
+            val sendJob = currentCoroutineContext()[Job]
+            transmitMutex.withLock {
+                activeFrameId = frameId
+                activeSendJob = sendJob
+                try {
+                    withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(packet, settingsProvider().normalized()) }
+                } finally {
+                    activeFrameId = null
+                    activeSendJob = null
+                    activeTrack = null
+                }
+            }
             true
+        } catch (timeout: TimeoutCancellationException) {
+            events.emit(AdapterEvent.Diagnostic("audio_morse_receipt_timeout", mapOf("frameId" to frameId)))
+            false
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
