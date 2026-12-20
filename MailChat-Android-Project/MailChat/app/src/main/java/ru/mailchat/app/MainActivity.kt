@@ -127,6 +127,7 @@ import ru.mailchat.ut.adapters.audio.AcousticHandshakeProfileNegotiator
 import ru.mailchat.ut.adapters.audio.AcousticFirstContactMessageCodec
 import ru.mailchat.ut.adapters.audio.AcousticFirstContactProtocol
 import ru.mailchat.ut.adapters.audio.AcousticFirstContactTddPolicy
+import ru.mailchat.ut.adapters.audio.AcousticPeerTrustPolicy
 import ru.mailchat.ut.core.UtRuntime
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -1619,9 +1620,16 @@ class MainActivity : ComponentActivity() {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 4103)
             return
         }
-        val peerPublicKey = identity.trustedPeerPublicKey(normalizedPeer)
-            ?: identity.peerKeyCandidate(normalizedPeer)
-        if (peerPublicKey.isNullOrBlank()) {
+        val pinnedPeerPublicKey = identity.trustedPeerPublicKey(normalizedPeer)
+        val candidatePeerPublicKey = identity.peerKeyCandidate(normalizedPeer)
+        val peerPublicKey = AcousticPeerTrustPolicy.pinnedKeyForHandshake(
+            pinnedPublicKey = pinnedPeerPublicKey,
+            candidatePublicKey = candidatePeerPublicKey
+        )
+        if (peerPublicKey == null) {
+            if (!candidatePeerPublicKey.isNullOrBlank()) {
+                logger.warn("ACOUSTIC_FIRST_CONTACT_UNTRUSTED_CANDIDATE_IGNORED peer=$normalizedPeer")
+            }
             startAcousticFirstContactOffer(normalizedPeer)
             return
         }
