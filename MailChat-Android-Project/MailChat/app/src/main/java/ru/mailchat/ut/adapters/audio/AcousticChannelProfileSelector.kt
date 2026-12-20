@@ -3,9 +3,9 @@ package ru.mailchat.ut.adapters.audio
 /**
  * Deterministic two-direction profile selection.
  *
- * The weakest measured direction determines each carrier's score. Both peers
- * possess the same quantized pair of gain vectors, so swapping local/remote
- * perspective produces the same ordered set.
+ * A carrier is retained only when it passes the existing PHY active-carrier
+ * threshold in both measured directions. Both peers possess the same quantized
+ * pair of gain vectors, so swapping local/remote perspective yields the same set.
  */
 internal object AcousticChannelProfileSelector {
     fun select(
@@ -24,11 +24,7 @@ internal object AcousticChannelProfileSelector {
                 inboundGain >= peerToLocal.medianGain * 0.15
         }
         if (commonActive.size < AcousticProtocolV2StateMachine.MIN_ACTIVE_SUBCARRIERS) return null
-        val selected = commonActive.sortedWith(
-            compareByDescending<Int> {
-                minOf(localToPeer.subcarrierGains[it], peerToLocal.subcarrierGains[it])
-            }.thenBy { it }
-        ).sorted()
+        val selected = commonActive.sorted()
         return runCatching { DmtOfdmCodec.SubcarrierProfile(selected) }.getOrNull()
     }
 }
