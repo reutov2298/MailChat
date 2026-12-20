@@ -19,19 +19,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.UUID
-import java.util.Locale
-import org.json.JSONObject
 import ru.mailchat.ut.adapters.gmail.GmailAdapter
 import ru.mailchat.ut.adapters.gmail.GmailAdapterException
-import ru.mailchat.ut.api.AdapterEndpoint
-import ru.mailchat.ut.api.DeliveryPolicy
-import ru.mailchat.ut.api.OutboundTransfer
-import ru.mailchat.ut.api.TransferPriority
 
 /**
  * Background notification probe. All Gmail API access is routed through GmailAdapter
- * inside UT. Full MC import/decryption remains in the foreground UT Inbox consumer.
- * The legacy P2P report-request compatibility handler also sends its response through UT.
+ * inside UT. Full MC import/decryption and all P2P control-event handling remain in the
+ * foreground UT Inbox consumer; legacy direct Gmail P2P handlers are not retained here.
  */
 class McSyncWorker(
     appContext: Context,
@@ -92,111 +86,6 @@ class McSyncWorker(
                 ?: throw IllegalStateException("Gmail UT adapter is not registered")
 
             val ownEmail = repo.myEmail().trim().lowercase()
-
-            suspend fun respondToP2PRequest(gmailId: String): Boolean {
-                val full = gmailAdapter.getMessages(listOf(gmailId)).firstOrNull()
-                    ?: throw IllegalStateException("Не удалось загрузить P2P-запрос Gmail ID=" + gmailId)
-                val verification = McProtocol.verifyDetailed(full, ownEmail)
-                val parsed = verification.parsed
-                if (parsed == null || parsed.messageType != "p2p_report_request") {
-                    logger.warn("BACKGROUND_P2P_REJECTED gmailId=" + gmailId + " reason=" + (verification.reason ?: "неверный тип события"))
-                    repo.markProcessed(gmailId)
-                    repo.markNotificationSeen(gmailId)
-                    return true
-                }
-                val payload = runCatching { JSONObject(parsed.text) }.getOrNull()
-                val sessionId = payload?.optString("sessionId").orEmpty()
-                val createdAt = payload?.optLong("createdAt", 0L) ?: 0L
-                val validRequest = payload?.optString("kind") == "request" &&
-                    runCatching { UUID.fromString(sessionId) }.isSuccess &&
-                    createdAt > 0L && System.currentTimeMillis() - createdAt in 0L..300_000L &&
-                    parsed.recipient.equals(ownEmail, true) &&
-                    !parsed.sender.equals(parsed.recipient, true)
-                if (!validRequest) {
-                    logger.warn("BACKGROUND_P2P_REJECTED gmailId=" + gmailId + " reason=invalid_session_or_stale_request")
-                    repo.markProcessed(gmailId)
-                    repo.markNotificationSeen(gmailId)
-                    return true
-                }
-                val identity = McIdentity(applicationContext, profileContext)
-                if (parsed.senderPublicKey.isBlank() || !identity.rememberPeerKeyCandidate(parsed.sender, parsed.senderPublicKey)) {
-                    logger.warn("BACKGROUND_P2P_REJECTED gmailId=" + gmailId + " reason=invalid_or_unpersisted_peer_key")
-                    repo.markProcessed(gmailId)
-                    repo.markNotificationSeen(gmailId)
-                    return true
-                }
-                logger.info("P2P_PEER_KEY_CANDIDATE_SAVED source=background_sync peer=" + parsed.sender)
-                val sessionStore = McP2PSessionStore(applicationContext, profileContext)
-                if (!sessionStore.claimRequest(sessionId, "background")) {
-                    logger.info("P2P_DUPLICATE_REQUEST_IGNORED session=" + sessionId + " source=background")
-                    repo.markProcessed(gmailId)
-                    repo.markNotificationSeen(gmailId)
-                    return true
-                }
-
-                val requestReport = payload?.optString("report").orEmpty()
-                val requestCandidates = McP2PDiagnostics.Candidates.fromJson(payload?.optJSONObject("candidates") ?: JSONObject())
-                logger.info("P2P_REMOTE_CANDIDATES session=$sessionId source=initiator candidates=$requestCandidates")
-                sessionStore.saveMonitorState(
-                    sessionId, parsed.sender, "responder", "request_received",
-                    "Получен входящий P2P-запрос. Фоновый обработчик подготавливает ответ и P2P-сокеты.",
-                    System.currentTimeMillis()
-                )
-                logger.info("P2P_SESSION_BEGIN role=background_responder session=${sessionId} peer=${parsed.sender} installation=${diagnostics.installationId} requestAgeMs=${System.currentTimeMillis() - createdAt} requestReportChars=${requestReport.length}")
-                logger.info("P2P_REMOTE_REPORT_BEGIN session=${sessionId} source=initiator chars=${requestReport.length}\n${requestReport}\nP2P_REMOTE_REPORT_END session=${sessionId}")
-                val network = McNetworkDiagnostics(applicationContext)
-                val p2p = McP2PRuntime.diagnostics(profileContext) { logger.info(it) }
-                p2p.traceLifecycle(sessionId, "P2P_SESSION_BEGIN", "background_responder", diagnostics.installationId, "request_accepted", "requestAgeMs=" + (System.currentTimeMillis() - createdAt))
-                try {
-                    val snapshot = network.refreshNow()
-                    val localReport = snapshot.toReport()
-                    val candidates = p2p.startListeners(snapshot, sessionId, "background_responder", diagnostics.installationId)
-                    logger.info("P2P_LOCAL_REPORT_BEGIN session=${sessionId} source=background_responder chars=${localReport.length}\n${localReport}\nP2P_LOCAL_REPORT_END session=${sessionId}")
-                    logger.info("P2P_LOCAL_CANDIDATES session=${sessionId} candidates=${candidates.toJson()}")
-                    val response = JSONObject()
-                        .put("kind", "response")
-                        .put("sessionId", sessionId)
-                        .put("createdAt", System.currentTimeMillis())
-                        .put("report", localReport)
-                        .put("candidates", candidates.toJson())
-                    logger.info("P2P_REPORT_RESPONSE_PREPARED session=${sessionId} peer=${parsed.sender} reportChars=${localReport.length} candidates=${candidates.toJson()}")
-                    val identity = McIdentity(applicationContext, profileContext)
-                    val transferId = sendP2PEventViaUt(
-                        to = parsed.sender,
-                        payload = response.toString(),
-                        type = "p2p_report_response",
-                        repo = repo,
-                        identity = identity,
-                        profileContext = profileContext,
-                        runtime = runtime,
-                        logger = logger
-                    )
-                    sessionStore.completeRequest(sessionId)
-                    sessionStore.saveMonitorState(
-                        sessionId, parsed.sender, "responder", "probing",
-                        "Ответ отправлен. Прямой P2P listener открыт и ожидает входящие пробы инициатора.",
-                        createdAt
-                    )
-                    p2p.traceLifecycle(sessionId, "P2P_SESSION_COMPLETED", "background_responder", diagnostics.installationId, "response_sent")
-                    logger.info("P2P_SESSION_COMPLETED session=" + sessionId + " role=background_responder result=response_sent")
-                    // Keep the advertised ephemeral sockets alive long enough for the initiator
-                    // to receive the response and run its direct probes, without a permanent service.
-                    p2p.keepAliveFor(300_000L)
-                    repo.markProcessed(gmailId)
-                    repo.markNotificationSeen(gmailId)
-                    logger.info("BACKGROUND_P2P_RESPONSE_QUEUED session=" + sessionId + " peer=" + parsed.sender + " transferId=" + transferId + " socketsKeepAliveMs=300000 candidates=" + candidates.toJson())
-                    logger.info("P2P_UI_STATE_SAVED session=" + sessionId + " peer=" + parsed.sender + " stage=probing source=background_responder")
-                    return true
-                } catch (e: Exception) {
-                    sessionStore.releaseRequest(sessionId)
-                    p2p.traceLifecycle(sessionId, "P2P_SESSION_FAILED", "background_responder", diagnostics.installationId, "response_failed", e.message)
-                    logger.error("P2P_SESSION_FAILED session=" + sessionId + " role=background_responder class=" + e.javaClass.simpleName + " reason=" + e.message.orEmpty().take(200))
-                    p2p.clearDirectDataChannel(sessionId)
-                    throw e
-                } finally {
-                    network.close()
-                }
-            }
 
             var cursor = repo.notificationHistoryId()
             if (cursor.isBlank()) {
@@ -287,13 +176,6 @@ class McSyncWorker(
                     continue
                 }
 
-                if (isMcCandidate && messageType == "p2p_report_request") {
-                    // P2P signaling is the only background event for which the worker
-                    // downloads the full body; ordinary chat content remains metadata-only.
-                    respondToP2PRequest(gmailId)
-                    continue
-                }
-
                 // Remember every inspected ID, not only MC candidates, so repeated history
                 // windows do not trigger duplicate metadata requests.
                 if (isMcCandidate) {
@@ -349,69 +231,6 @@ class McSyncWorker(
             if (lockAcquired) repo.releaseSyncLock(lockOwner)
             McSyncScheduler.scheduleNext(applicationContext, profileContext)
         }
-    }
-
-    private suspend fun sendP2PEventViaUt(
-        to: String,
-        payload: String,
-        type: String,
-        repo: McRepository,
-        identity: McIdentity,
-        profileContext: ProfileContext,
-        runtime: ru.mailchat.ut.core.UtRuntime,
-        logger: McLogger
-    ): ru.mailchat.ut.api.TransferId {
-        require(type in setOf(
-            "p2p_report_request", "p2p_report_response", "p2p_disconnect",
-            "p2p_handshake_offer", "p2p_handshake_response"
-        )) { "Unsupported P2P control event type" }
-        val account = repo.myEmail().trim().lowercase(Locale.ROOT)
-        val peer = to.trim().lowercase(Locale.ROOT)
-        require(account.isNotBlank() && peer.isNotBlank()) { "Missing MC sender or recipient address" }
-        val recipientKey = identity.trustedPeerPublicKey(peer) ?: identity.peerKeyCandidate(peer)
-        val recipientNodeId = recipientKey?.let(McUtNodeIdentity::fromPublicKey)
-            ?: McUtNodeIdentity.forGmailAddress(peer)
-        ru.mailchat.ut.work.EncryptedUtEndpointDirectory(applicationContext, profileContext)
-            .put(recipientNodeId, AdapterEndpoint(GmailAdapter.ADAPTER_ID, recipientNodeId, peer))
-
-        val messageId = UUID.randomUUID().toString()
-        val message = McMessage(
-            id = messageId,
-            chatId = peer,
-            sender = account,
-            recipient = peer,
-            text = payload,
-            timestamp = System.currentTimeMillis() / 1000L,
-            incoming = false,
-            sequence = repo.nextSequence(peer, account),
-            version = 2L,
-            protocolMessageId = messageId
-        )
-        val encoded = McUtApplicationCodec.encode(
-            message = message,
-            sender = account,
-            recipient = peer,
-            senderPublicKey = identity.publicKey(),
-            senderId = "android-${Build.MODEL}",
-            senderName = repo.ownProfileName(),
-            senderAvatarUrl = repo.ownProfileAvatar(),
-            messageTypeOverride = type,
-            senderEncryptionPublicKey = identity.encryptionPublicKey(),
-            sign = { bytes -> McCrypto.sign(identity.keyPair(), bytes) }
-        )
-        val transferId = McUtApplicationCodec.transferIdFor(message, type)
-        runtime.submit(
-            OutboundTransfer(
-                transferId = transferId,
-                recipientNodeId = recipientNodeId,
-                payload = encoded,
-                priority = TransferPriority.HIGH,
-                policy = DeliveryPolicy.SINGLE,
-                preferredAdapterId = GmailAdapter.ADAPTER_ID
-            )
-        )
-        logger.info("P2P_CONTROL_UT_QUEUED source=background type=$type to=$peer transferId=$transferId")
-        return transferId
     }
 
     private fun extractEmailAddress(value: String): String {
