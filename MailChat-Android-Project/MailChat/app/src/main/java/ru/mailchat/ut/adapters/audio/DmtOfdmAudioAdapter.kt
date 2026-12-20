@@ -52,13 +52,6 @@ import java.io.DataOutputStream
 import kotlin.math.max
 import kotlin.math.sqrt
 
-data class AcousticSignalSnapshot(
-    val waveform: List<Float>,
-    val spectrum: List<Float>,
-    val levelDb: Float,
-    val sampleRate: Int
-)
-
 /**
  * Half-duplex DMT/OFDM audio transport. UT frames remain opaque; only the
  * physical-layer envelope, FEC and CRC are handled here. The MC payload
