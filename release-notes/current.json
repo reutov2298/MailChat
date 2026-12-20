@@ -1,15 +1,16 @@
 {
   "schemaVersion": 1,
-  "versionName": "1.1.90",
-  "versionCode": 123,
-  "added": [],
+  "versionName": "1.1.91",
+  "versionCode": 124,
+  "added": [
+    "Temporary per-profile UT adapter switches for Gmail, direct P2P and acoustic audio transport."
+  ],
   "fixed": [
-    "Gmail UT now sends ut_payload in the typed application/vnd.mc.ut-frame MIME part expected by the receiver.",
-    "Older signed UT payloads can be recovered from X-MC-Text-Base64 when the typed MIME part is absent.",
-    "UT service messages with the dedicated [MC] UT service message subject pass MC signature verification.",
-    "A malformed Gmail message is isolated and quarantined without aborting the rest of the Gmail batch."
+    "Disabling a UT adapter now restarts the profile runtime and refreshes MC integration collectors.",
+    "Gmail fast polling is restricted to Gmail deliveries; acoustic delivery is reflected in message transport status.",
+    "Adapter selection is rolled back if the UT runtime cannot restart successfully."
   ],
   "changed": [
-    "Background Gmail notification scanning now excludes ut_payload transport messages from ordinary chat notifications."
+    "Gmail and P2P remain enabled by default; acoustic audio remains disabled by default. Adapter settings and durable queues are preserved when switching."
   ]
 }
