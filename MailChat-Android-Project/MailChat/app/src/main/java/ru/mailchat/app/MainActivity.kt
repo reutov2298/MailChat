@@ -1093,7 +1093,7 @@ class MainActivity : ComponentActivity() {
             } catch (error: Exception) {
                 acousticUiStage = "failed"
                 acousticUiStatus = "Не удалось начать первичный обмен ключами: ${error.message ?: error.javaClass.simpleName}"
-                logger.error("ACOUSTIC_FIRST_CONTACT_START_FAILED type=${error.javaClass.name} message=${error.message.orEmpty().take(500)}\\n${error.stackTraceToString().take(12000)}")
+                logger.error("ACOUSTIC_FIRST_CONTACT_START_FAILED type=${error.javaClass.name} message=${error.message.orEmpty().take(500)}\n${error.stackTraceToString().take(12000)}")
             }
         }
     }
