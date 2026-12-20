@@ -28,13 +28,16 @@ internal class AcousticProtocolV2StateMachine(
         val activeSubcarriers: Int,
         val totalSubcarriers: Int,
         val snrDb: Double,
-        val medianGain: Double
+        val medianGain: Double,
+        val subcarrierGains: List<Double> = emptyList()
     ) {
         fun isUsable(): Boolean =
             totalSubcarriers > 0 &&
                 activeSubcarriers in MIN_ACTIVE_SUBCARRIERS..totalSubcarriers &&
                 snrDb.isFinite() && snrDb >= MIN_SNR_DB &&
-                medianGain.isFinite() && medianGain >= 0.0
+                medianGain.isFinite() && medianGain >= 0.0 &&
+                subcarrierGains.size == totalSubcarriers &&
+                subcarrierGains.all { it.isFinite() && it >= 0.0 }
     }
 
     data class Snapshot(
