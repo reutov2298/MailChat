@@ -169,6 +169,8 @@ internal object AcousticUtFrameCodec {
         return ByteArray(32) { index -> hex.substring(index * 2, index * 2 + 2).toInt(16).toByte() }
     }
 
+    private fun nodeIdText(bytes: ByteArray): String = nodeIdText(bytes, 0)
+
     private fun nodeIdText(bytes: ByteArray, namespace: Int): String {
         val prefix = when (namespace) {
             0 -> NODE_PREFIX
