@@ -40,7 +40,7 @@ class DefaultUtRuntimeFactory(
 ) {
     init {
         require(localNodeId.isNotBlank() && localNodeId.length <= 256)
-        require(adapterFactories.isNotEmpty()) { "UT runtime requires at least one real adapter factory" }
+        // An empty list is valid: the user may temporarily disable every adapter.
     }
 
     fun create(applicationContext: Context, profileContext: ProfileContext): UtRuntime {
