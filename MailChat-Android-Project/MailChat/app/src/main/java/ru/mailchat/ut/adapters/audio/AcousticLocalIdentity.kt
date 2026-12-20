@@ -4,7 +4,7 @@ package ru.mailchat.ut.adapters.audio
  * Profile-scoped access to long-term identity operations.
  * Private keys remain inside the app identity provider; UT receives callbacks only.
  */
-internal data class AcousticLocalIdentity(
+data class AcousticLocalIdentity(
     val email: String,
     val nodeId: String,
     val ed25519PublicKey: String,
