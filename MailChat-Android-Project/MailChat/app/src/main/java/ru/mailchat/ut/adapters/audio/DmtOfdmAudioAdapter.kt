@@ -330,9 +330,10 @@ class DmtOfdmAudioAdapter(
     /** Plays a plain 1 kHz tone to verify Android's real speaker output independently of the modem. */
     suspend fun playAudioOutputTest() {
         val sendJob = currentCoroutineContext()[Job]
-        transmitMutex.withLock {
-            activeSendJob = sendJob
-            activeFrameId = "AUDIO-OUTPUT-TEST"
+        tddTurnMutex.withLock {
+            transmitMutex.withLock {
+                activeSendJob = sendJob
+                activeFrameId = "AUDIO-OUTPUT-TEST"
             val resumeReceiver = receiverJob?.isActive == true
             if (resumeReceiver) stopReceiving()
             try {
@@ -348,6 +349,7 @@ class DmtOfdmAudioAdapter(
                         delay(250)
                         startReceiving()
                     }
+                }
                 }
             }
         }
