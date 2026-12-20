@@ -365,9 +365,9 @@ class DmtOfdmAudioAdapter(
         val firstContact = AcousticFirstContactMessageCodec.decode(frame.payload)
         if (firstContact != null) {
             if (firstContact.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER) {
-                // UT normalizes the approved broadcast recipient to localNodeId before
-                // this callback. Do not inspect frame.recipientNodeId for the old alias.
-                // A one-sided first offer grants exactly one bootstrap reply turn.
+                // The runtime callback retains the adapter's original frame metadata;
+                // authentication already checked the normalized recipient in the inbound processor.
+                // Grant based on the authenticated KEY_OFFER and deterministic roles, not its alias.
                 val simultaneousOffer = System.currentTimeMillis() - localKeyOfferSentAtMs < DISCOVERY_BEACON_TTL_MS
                 if (localNodeId > frame.senderNodeId && !simultaneousOffer) {
                     tddGrant.trySend(0L)
