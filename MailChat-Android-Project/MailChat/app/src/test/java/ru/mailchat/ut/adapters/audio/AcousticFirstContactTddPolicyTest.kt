@@ -68,6 +68,16 @@ class AcousticFirstContactTddPolicyTest {
         ))
     }
 
+    @Test fun onlyConfirmedEd25519NodeIdsMayBecomeTddPeers() {
+        assertTrue(AcousticFirstContactTddPolicy.isConfirmedEd25519NodeId("ed25519:" + "a".repeat(64)))
+        assertFalse(AcousticFirstContactTddPolicy.isConfirmedEd25519NodeId("mail:" + "a".repeat(64)))
+        assertFalse(AcousticFirstContactTddPolicy.isConfirmedEd25519NodeId("ed25519:short"))
+        assertFalse(AcousticFirstContactTddPolicy.isConfirmedEd25519NodeId("ed25519:" + "A".repeat(64)))
+    }
+
+    @Test fun outboundBindingRejectsEmailAliasEvenWhenPayloadCannotBeDecoded() {
+        assertFalse(AcousticFirstContactTddPolicy.shouldBindPeerForOutbound(null, "mail:" + "a".repeat(64), broadcast))
+    }
     @Test fun discoveryInitiatorUsesEmailAndNodeIdTieBreak() {
         assertTrue(AcousticFirstContactTddPolicy.shouldInitiateDiscovery(
             "a@example.com", "B@example.com", "z-node", "a-node"
