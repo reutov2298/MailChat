@@ -38,6 +38,7 @@ class AcousticHandshakeProfileNegotiatorTest {
     fun automaticModeKeepsFrameEndGapLongerThanByteGap() {
         val selected = AcousticHandshakeProfileNegotiator.negotiate(
             AudioAdapterSettings(automaticTuning = true, interByteGapUnits = 6, endOfFrameGapUnits = 8),
+            remoteAutomaticTuning = true,
             remoteFrequencyHz = 1_200,
             remoteDotDurationMs = 60,
             remoteInterPulseGapUnits = 1,
@@ -51,6 +52,7 @@ class AcousticHandshakeProfileNegotiatorTest {
     fun manualModeUsesRemoteProfileWithoutAutomaticExpansion() {
         val selected = AcousticHandshakeProfileNegotiator.negotiate(
             AudioAdapterSettings(automaticTuning = false, dotDurationMs = 100),
+            remoteAutomaticTuning = true,
             remoteFrequencyHz = 1_300,
             remoteDotDurationMs = 40,
             remoteInterPulseGapUnits = 2,
