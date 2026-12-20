@@ -42,13 +42,17 @@ object McUtRuntimeComposition {
             override fun showTechnicalInfo(): Boolean = repository.showTechnicalInfoEnabled()
         }
         val gmailLifecycle = object : GmailMessageLifecycle {
-            override suspend fun onPersisted(gmailMessageIds: List<String>) {
+            override suspend fun onPersisted(gmailMessageIds: List<String>, mcLabelId: String) {
+                repository.setMcLabelId(mcLabelId)
                 gmailMessageIds.forEach(repository::markProcessed)
                 repository.removePendingHistoryIds(gmailMessageIds)
                 repository.removeDeferredUtTransportMessages(gmailMessageIds)
             }
             override suspend fun onSent(gmailMessageId: String) {
                 repository.markProcessed(gmailMessageId)
+                repository.markSelfSentImported(gmailMessageId)
+                repository.removePendingHistoryIds(listOf(gmailMessageId))
+                repository.removeDeferredUtTransportMessages(listOf(gmailMessageId))
             }
         }
         val audioSettingsStore = AudioAdapterSettingsStore(app, profile)
