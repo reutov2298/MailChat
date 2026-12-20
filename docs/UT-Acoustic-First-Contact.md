@@ -25,13 +25,13 @@ When the acoustic adapter is enabled, both devices automatically start listening
 A beacon proves possession of the advertised Ed25519 private key but does not pin the identity or create a chat. To avoid simultaneous-open races, the normalized lower email address becomes the initiator. It sends a directed KEY_OFFER; the other device validates it, applies TOFU, creates the chat and returns KEY_ACK. The initiator pins the responder keys after the ACK. This also permits discovery when neither device has a pre-existing chat entry.
 
 The current implementation uses:
-- discovery beacon interval: 30 seconds;
+- discovery beacon interval: randomized 25–35 seconds with a randomized initial offset; beacons stop after a directed handshake starts;
 - beacon/frame lifetime: 60 seconds;
 - half-duplex operation: microphone capture pauses during TX and resumes automatically;
 - signed HELLO/HELLO_ACK after first-contact key exchange;
 - DMT preamble-based channel training and per-subcarrier channel estimates;
-- signed KEEPALIVE/KEEPALIVE_ACK bursts every 20 seconds;
-- retraining via a fresh handshake when keepalive acknowledgements time out or repeated channel estimates fall below the quality threshold.
+- signed KEEPALIVE/KEEPALIVE_ACK bursts every 20 seconds, staggered into deterministic 8-second/18-second half-duplex TDD slots;
+- retraining via a fresh handshake when keepalive acknowledgements time out or repeated channel estimates fall below the quality threshold; the address-based initiator starts first while the other endpoint waits briefly before fallback.
 
 The connection state machine tracks SCANNING, DISCOVERED, HANDSHAKE, TRAINING, SHOWTIME, KEEPALIVE, RETRAINING, RECONNECTING and DISCONNECTED. Peer keys and chat state survive acoustic link loss. No Gmail, IP-P2P or relay fallback is allowed for this acoustic session.
 
