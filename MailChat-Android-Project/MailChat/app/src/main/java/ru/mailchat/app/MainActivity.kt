@@ -1080,131 +1080,43 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun stopAcousticHelloTest() {
+        val sessionId = acousticUiSessionId
+        acousticUiStage = "cancelled"
+        acousticUiStatus = "Акустическая передача остановлена."
+        acousticReceiverStatus = "Передача остановлена. Приёмник продолжает слушать."
         lifecycleScope.launch {
-            val adapter = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
-                ?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
-            adapter?.cancel("HELLO-TEST")
+            val runtime = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
+            val adapter = runtime?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+
+            acousticActiveTransferIds.toList().forEach { transferId ->
+                val result = runCatching { runtime?.cancel(transferId) }.getOrNull()
+                logger.info(
+                    "ACOUSTIC_TX_CANCEL_RESULT transferId=${transferId.value} result=${result ?: "unavailable"} source=monitor_button"
+                )
+            }
+            val helloTestCancelled = runCatching { adapter?.cancel("HELLO-TEST") }.getOrNull() ?: false
             adapter?.stopHelloTestMode()
-            acousticUiStage = "cancelled"
-            acousticReceiverStatus = "Тестовый режим Морзе остановлен."
+            if (sessionId.isNotBlank()) adapter?.clearNegotiatedProfile(sessionId)
+
+            acousticActiveTransferIds.clear()
+            acousticCompletionTransferIds.clear()
+            logger.info(
+                "ACOUSTIC_TX_STOPPED source=monitor_button helloTestCancelled=$helloTestCancelled " +
+                    "trackedTransfers=${acousticActiveTransferIds.size} receiverStillRunning=${adapter?.isReceiverRunning() == true}"
+            )
             logger.info("ACOUSTIC_HELLO_TEST_DISARMED")
         }
     }
 
     private fun startAcousticHandshake(peerEmail: String) {
-        acousticMonitorVisible = true
-        logger.info("ACOUSTIC_MONITOR_OPEN source=chat_button peer=$peerEmail")
-        val settings = AudioAdapterSettingsStore(applicationContext, profileContext).load()
-        if (!settings.enabled) {
-            logger.warn("AUDIO_HANDSHAKE_START_REJECTED reason=adapter_disabled")
-            acousticReceiverStatus = "Акустический адаптер выключен в настройках UT."
-            acousticUiStatus = acousticReceiverStatus
-            return
-        }
-        if (!audioPermissionGranted) {
-            logger.warn("AUDIO_HANDSHAKE_START_REJECTED reason=record_permission_missing")
-            acousticReceiverStatus = "Нужно разрешение на использование микрофона."
-            acousticUiStatus = acousticReceiverStatus
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 4103)
-            return
-        }
-        val publicKey = identity.trustedPeerPublicKey(peerEmail) ?: identity.peerKeyCandidate(peerEmail)
-        if (publicKey.isNullOrBlank()) {
-            logger.warn("AUDIO_HANDSHAKE_START_REJECTED reason=peer_public_key_missing")
-            acousticReceiverStatus = "Не найден ключ MC собеседника. Сначала обменяйтесь ключами MC."
-            acousticUiStatus = acousticReceiverStatus
-            return
-        }
-        val localNodeId = McUtNodeIdentity.local(applicationContext, profileContext)
-        val peerNodeId = runCatching { McUtNodeIdentity.fromPublicKey(publicKey) }.getOrNull()
-        if (peerNodeId.isNullOrBlank() || peerNodeId == localNodeId) {
-            logger.warn("AUDIO_HANDSHAKE_START_REJECTED reason=peer_node_invalid sameAsLocal=${peerNodeId == localNodeId}")
-            acousticReceiverStatus = "Не удалось определить отдельный узел собеседника."
-            acousticUiStatus = acousticReceiverStatus
-            return
-        }
-        lifecycleScope.launch {
-            val runtime = try {
-                (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                logger.error("AUDIO_HANDSHAKE_START_REJECTED reason=runtime_start_failed type=${error.javaClass.simpleName}")
-                null
-            }
-            if (runtime == null || runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) !is AcousticMorseAudioAdapter) {
-                logger.warn("AUDIO_HANDSHAKE_START_REJECTED reason=adapter_not_registered")
-                acousticReceiverStatus = "Акустический адаптер UT не запущен. Проверьте его включение."
-                acousticUiStatus = acousticReceiverStatus
-                return@launch
-            }
-            val sessionId = UUID.randomUUID().toString()
-            acousticActiveTransferIds.clear()
-            acousticCompletionTransferIds.clear()
-            acousticUiSessionId = sessionId
-            acousticUiPeerEmail = peerEmail
-            acousticUiPeerNodeId = peerNodeId
-            acousticUiStage = "sending_hello"
-            acousticUiStartedAt = System.currentTimeMillis()
-            acousticUiEvents = emptyList()
-            acousticUiStatus = "Отправляем короткое приветствие через акустический UT-адаптер."
-            acousticUiProfile = "${settings.frequencyHz} Гц · точка ${settings.dotDurationMs} мс · паузы ${settings.interPulseGapUnits}/${settings.interByteGapUnits}/${settings.endOfFrameGapUnits}"
-            (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as AcousticMorseAudioAdapter).apply {
-                setSignalMonitoringEnabled(true)
-                applyNegotiatedProfile(sessionId, settings)
-            }
-            try {
-                sendAcousticHandshakeTransfer(
-                    runtime,
-                    AcousticHandshakeMessage(
-                        type = AcousticHandshakeMessage.Type.HELLO,
-                        sessionId = sessionId,
-                        senderNodeId = localNodeId,
-                        recipientNodeId = peerNodeId,
-                        sequence = 0,
-                        automaticTuning = settings.automaticTuning,
-                        text = "Привет!",
-                        frequencyHz = settings.frequencyHz,
-                        dotDurationMs = settings.dotDurationMs,
-                        interPulseGapUnits = settings.interPulseGapUnits,
-                        interByteGapUnits = settings.interByteGapUnits,
-                        endOfFrameGapUnits = settings.endOfFrameGapUnits
-                    )
-                )
-                acousticUiStage = "waiting_hello_ack"
-                acousticUiStatus = "HELLO отправлен. Ожидаем ответ второго телефона."
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                acousticUiStage = "failed"
-                acousticUiStatus = "Не удалось отправить HELLO: ${error.message ?: error.javaClass.simpleName}"
-                logger.error("AUDIO_HANDSHAKE_START_FAILED session=$sessionId type=${error.javaClass.simpleName}")
-            }
-            delay(30 * 60_000L)
-            if (acousticUiSessionId == sessionId && acousticUiStage in setOf(
-                    "sending_hello", "waiting_hello_ack", "responding", "waiting_peer_ack"
-                )
-            ) {
-                acousticUiStage = "failed"
-                acousticUiStatus = "Тайм-аут акустического handshake. Ответ не получен."
-                appendAcousticMonitorEvent("× Тайм-аут ожидания ответа")
-                acousticActiveTransferIds.toList().forEach { id -> runCatching { runtime.cancel(id) } }
-                (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter)
-                    ?.clearNegotiatedProfile(sessionId)
-            }
-        }
+        // Opening the monitor is listen-only. Transmission is started only by an explicit
+        // action inside AcousticMonitorCard ("Передать HELLO").
+        logger.info("ACOUSTIC_MONITOR_OPEN source=chat_button peer=$peerEmail mode=listen_only")
+        startAcousticListener(peerEmail)
     }
 
     private fun cancelAcousticHandshake() {
-        val sessionId = acousticUiSessionId
-        acousticUiStage = "cancelled"
-        acousticUiStatus = "Акустический тест остановлен."
-        lifecycleScope.launch {
-            val runtime = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
-            acousticActiveTransferIds.toList().forEach { id -> runCatching { runtime?.cancel(id) } }
-            (runtime?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter)
-                ?.clearNegotiatedProfile(sessionId)
-        }
+        stopAcousticHelloTest()
     }
 
     private fun dismissAcousticMonitor() {
