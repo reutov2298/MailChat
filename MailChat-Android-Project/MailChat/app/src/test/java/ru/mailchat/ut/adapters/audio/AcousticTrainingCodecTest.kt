@@ -8,7 +8,7 @@ class AcousticTrainingCodecTest {
     private val b = "ed25519:" + "22".repeat(32)
     private val session = "ab".repeat(16)
     private val metrics = AcousticTrainingCodec.Metrics(
-        29, 32, 18.4, 0.73542, List(32) { 0.5 + it * 0.01 }
+        29, 32, 18.4, 0.73542, List(32) { if (it < 29) 0.5 + it * 0.01 else 0.05 }
     )
 
     @Test fun probeReportAndAckRoundTripWithSessionAndAddresses() {
@@ -94,7 +94,10 @@ class AcousticTrainingCodecTest {
     }
 
     @Test fun sequenceTwoAndSignedSnrRoundTrip() {
-        val weak = metrics.copy(activeSubcarriers = 12, snrDb = -4.7, medianGain = 0.0)
+        val weak = metrics.copy(
+            activeSubcarriers = 12, snrDb = -4.7, medianGain = 0.73542,
+            subcarrierGains = List(32) { if (it < 12) 0.5 else 0.05 }
+        )
         val message = AcousticTrainingCodec.Message(
             AcousticTrainingCodec.Type.REPORT, 2, b, a, session, weak
         )
