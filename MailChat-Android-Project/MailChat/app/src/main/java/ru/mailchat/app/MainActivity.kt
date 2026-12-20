@@ -120,6 +120,7 @@ import ru.mailchat.ut.adapters.audio.AcousticMorseAudioAdapter
 import ru.mailchat.ut.adapters.audio.AudioAdapterSettingsStore
 import ru.mailchat.ut.adapters.audio.AcousticHandshakeMessage
 import ru.mailchat.ut.adapters.audio.AcousticHandshakeMessageCodec
+import ru.mailchat.ut.adapters.audio.AcousticHandshakeProfileNegotiator
 import ru.mailchat.ut.core.UtRuntime
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -897,13 +898,14 @@ class MainActivity : ComponentActivity() {
         }
         val settingsStore = AudioAdapterSettingsStore(applicationContext, profileContext)
         val adapter = runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
-        val negotiated = settingsStore.load().copy(
-            frequencyHz = message.frequencyHz,
-            dotDurationMs = message.dotDurationMs,
-            interPulseGapUnits = message.interPulseGapUnits,
-            interByteGapUnits = message.interByteGapUnits,
-            endOfFrameGapUnits = message.endOfFrameGapUnits
-        ).normalized()
+        val negotiated = AcousticHandshakeProfileNegotiator.negotiate(
+            local = settingsStore.load(),
+            remoteFrequencyHz = message.frequencyHz,
+            remoteDotDurationMs = message.dotDurationMs,
+            remoteInterPulseGapUnits = message.interPulseGapUnits,
+            remoteInterByteGapUnits = message.interByteGapUnits,
+            remoteEndOfFrameGapUnits = message.endOfFrameGapUnits
+        )
         val isNewSession = message.type == AcousticHandshakeMessage.Type.HELLO
         if (!isNewSession && acousticUiSessionId != message.sessionId) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
