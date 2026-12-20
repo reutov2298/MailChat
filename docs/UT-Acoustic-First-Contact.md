@@ -1,7 +1,7 @@
 # UT Acoustic First-Contact Key Exchange
 
-**Status:** Approved; automatic TOFU implementation in progress  
-**Target:** MC 1.2.10, build 143  
+**Status:** Approved; automatic TOFU plus acoustic discovery/session manager implementation in progress  
+**Target:** MC 1.2.11, build 144  
 **Base:** `feature/acoustic-chat-transport-20261220` at `03dfae6d1d2b4dd7899a0582e169c24875469bce`  
 **Working branch:** `feature/acoustic-first-contact-keys-20261220`
 
@@ -17,6 +17,25 @@ Allow two MC users to establish an authenticated acoustic DMT/OFDM P2P chat when
 4. Responder sends signed `KEY_ACK` addressed to the initiator's node ID. The initiator validates the ACK and immediately pins the responder's Ed25519/X25519 pair using TOFU, then creates the ordinary MC chat.
 5. A short verification code may be derived from the canonical transcript for diagnostics, but it does not gate trust or chat startup.
 6. After both sides have pinned the first valid signed key pair, the normal acoustic handshake starts automatically. Subsequent chat payloads continue through the existing MC codec, encryption policy, UT inbox/outbox, receipts, and DMT adapter.
+
+## Automatic discovery and persistent session
+
+When the acoustic adapter is enabled, both devices automatically start listening and periodically broadcast a signed DMT/OFDM discovery beacon. The beacon carries the sender address, node ID, Ed25519/X25519 public keys, a stable runtime session ID and nonce. It is addressed to the reserved acoustic broadcast node ID.
+
+A beacon proves possession of the advertised Ed25519 private key but does not pin the identity or create a chat. To avoid simultaneous-open races, the normalized lower email address becomes the initiator. It sends a directed KEY_OFFER; the other device validates it, applies TOFU, creates the chat and returns KEY_ACK. The initiator pins the responder keys after the ACK. This also permits discovery when neither device has a pre-existing chat entry.
+
+The current implementation uses:
+- discovery beacon interval: 30 seconds;
+- beacon/frame lifetime: 60 seconds;
+- half-duplex operation: microphone capture pauses during TX and resumes automatically;
+- signed HELLO/HELLO_ACK after first-contact key exchange;
+- DMT preamble-based channel training and per-subcarrier channel estimates;
+- signed KEEPALIVE/KEEPALIVE_ACK bursts every 20 seconds;
+- retraining via a fresh handshake when keepalive acknowledgements time out or repeated channel estimates fall below the quality threshold.
+
+The connection state machine tracks SCANNING, DISCOVERED, HANDSHAKE, TRAINING, SHOWTIME, KEEPALIVE, RETRAINING, RECONNECTING and DISCONNECTED. Peer keys and chat state survive acoustic link loss. No Gmail, IP-P2P or relay fallback is allowed for this acoustic session.
+
+The current PHY still uses a fixed 32-subcarrier QPSK profile. It measures per-subcarrier gain and aggregate SNR, detects a weak channel and requests retraining, but does not yet perform dynamic bit loading, per-carrier modulation selection or FEC/rate adaptation. Those require a later PHY/profile negotiation change and physical two-device validation.
 
 ## Security requirements
 
