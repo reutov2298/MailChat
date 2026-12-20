@@ -94,6 +94,7 @@ class DmtOfdmAudioAdapter(
     private var receiverJob: Job? = null
     private var discoveryJob: Job? = null
     private val discoveredPeers = ConcurrentHashMap<String, Long>()
+    private val connectionManager = AcousticConnectionManager()
     @Volatile private var recording: AudioRecord? = null
     @Volatile private var activeTrack: AudioTrack? = null
     @Volatile private var activeSendJob: Job? = null
@@ -114,6 +115,15 @@ class DmtOfdmAudioAdapter(
     fun signalSnapshots(): Flow<AcousticSignalSnapshot> = snapshots
     fun setSignalMonitoringEnabled(enabled: Boolean) { monitoringEnabled = enabled }
     fun isReceiverRunning(): Boolean = recording?.recordingState == AudioRecord.RECORDSTATE_RECORDING
+    fun connectionSnapshot(): AcousticConnectionManager.Snapshot = connectionManager.snapshot()
+    fun markConnectionRetraining() {
+        val snapshot = connectionManager.beginRetraining()
+        events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf(
+            "state" to snapshot.state.name,
+            "peerNodeId" to (snapshot.peerNodeId ?: ""),
+            "reason" to "keepalive_timeout"
+        )))
+    }
 
     fun applyNegotiatedProfile(sessionId: String, settings: AudioAdapterSettings): Boolean {
         if (sessionId.isBlank()) return false
@@ -173,6 +183,8 @@ class DmtOfdmAudioAdapter(
         val activeScope = checkNotNull(scope) { "DmtOfdmAudioAdapter is not initialized" }
         events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_start_requested"))
         receiverJob = activeScope.launch { receiveLoop() }
+        val state = connectionManager.startDiscovery()
+        events.emit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf("state" to state.state.name)))
         startDiscoveryLoop(activeScope)
     }
 
@@ -276,10 +288,38 @@ class DmtOfdmAudioAdapter(
     }
 
     override suspend fun onIncomingPersisted(endpoint: AdapterEndpoint, frame: UtFrame) {
-        val message = AcousticHandshakeMessageCodec.decode(frame.payload, frame.senderNodeId, frame.recipientNodeId) ?: return
-        if (message.type !in setOf(AcousticHandshakeMessage.Type.HELLO, AcousticHandshakeMessage.Type.HELLO_ACK)) return
+        if (frame.recipientNodeId == broadcastNodeId) {
+            val offer = AcousticFirstContactMessageCodec.decode(frame.payload)
+            if (offer?.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER) {
+                val state = connectionManager.beginHandshake(frame.senderNodeId)
+                events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf(
+                    "state" to state.state.name,
+                    "peerNodeId" to frame.senderNodeId
+                )))
+            }
+            return
+        }
+        val message = AcousticHandshakeMessageCodec.decode(frame.payload, frame.senderNodeId, frame.recipientNodeId)
+            ?: return
         if (message.recipientNodeId != localNodeId || message.senderNodeId != frame.senderNodeId) return
-        applyNegotiatedProfile(message.sessionId, currentSettings())
+        when (message.type) {
+            AcousticHandshakeMessage.Type.HELLO -> {
+                val state = connectionManager.beginTraining(frame.senderNodeId)
+                events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf(
+                    "state" to state.state.name, "peerNodeId" to frame.senderNodeId
+                )))
+                applyNegotiatedProfile(message.sessionId, currentSettings())
+            }
+            AcousticHandshakeMessage.Type.HELLO_ACK -> {
+                val state = connectionManager.enterShowtime(frame.senderNodeId)
+                events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf(
+                    "state" to state.state.name, "peerNodeId" to frame.senderNodeId
+                )))
+                applyNegotiatedProfile(message.sessionId, currentSettings())
+            }
+            AcousticHandshakeMessage.Type.KEEPALIVE -> connectionManager.keepaliveReceived()
+            AcousticHandshakeMessage.Type.KEEPALIVE_ACK -> connectionManager.keepaliveAcknowledged()
+        }
     }
 
     override suspend fun sendReceipt(
@@ -309,6 +349,8 @@ class DmtOfdmAudioAdapter(
         discoveryJob?.cancelAndJoin()
         discoveryJob = null
         stopReceiving()
+        val disconnected = connectionManager.stop()
+        events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf("state" to disconnected.state.name)))
         scope?.cancel()
         scope = null
         appContext = null
@@ -376,11 +418,19 @@ class DmtOfdmAudioAdapter(
                 if (decoded != null) {
                     val estimate = decoder.lastChannelEstimate
                     if (estimate != null) {
+                        val connection = connectionManager.onTrainingEstimate(
+                            peerNodeId = null,
+                            activeSubcarriers = estimate.activeSubcarriers,
+                            totalSubcarriers = estimate.totalSubcarriers,
+                            estimatedSnrDb = estimate.estimatedSnrDb,
+                            medianGain = estimate.medianGain
+                        )
                         events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_trained", mapOf(
                             "activeSubcarriers" to estimate.activeSubcarriers.toString(),
                             "totalSubcarriers" to estimate.totalSubcarriers.toString(),
                             "estimatedSnrDb" to "%.1f".format(java.util.Locale.US, estimate.estimatedSnrDb),
-                            "medianGain" to "%.4f".format(java.util.Locale.US, estimate.medianGain)
+                            "medianGain" to "%.4f".format(java.util.Locale.US, estimate.medianGain),
+                            "connectionState" to connection.state.name
                         )))
                     }
                     if (helloTestMode && decoded.contentEquals("HELLO".toByteArray(Charsets.US_ASCII))) {
@@ -456,9 +506,11 @@ class DmtOfdmAudioAdapter(
                 if (frame.senderNodeId == localNodeId) return
                 if (frame.recipientNodeId == broadcastNodeId) {
                     discoveredPeers[frame.senderNodeId] = frame.expiresAtMs
+                    val discovered = connectionManager.peerDiscovered(frame.senderNodeId)
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_discovery_beacon_received", mapOf(
                         "peerNodeId" to frame.senderNodeId,
-                        "expiresAtMs" to frame.expiresAtMs.toString()
+                        "expiresAtMs" to frame.expiresAtMs.toString(),
+                        "connectionState" to discovered.state.name
                     )))
                 }
                 val endpoint = AdapterEndpoint(ADAPTER_ID, frame.senderNodeId, frame.senderNodeId)
