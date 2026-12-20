@@ -706,9 +706,9 @@ class DmtOfdmAudioAdapter(
                         // Granting immediately can make the SLAVE start TX while MASTER RX is still down.
                         delay(AcousticTddTiming.PEER_TURN_GUARD_MS)
                         if (lastReceivedTddPollSequence == acceptedPoll.sequence && tddPeerNodeId == acceptedPoll.senderNodeId) {
-                            tddGrant.trySend(poll.sequence)
+                            tddGrant.trySend(acceptedPoll.sequence)
                             events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_grant_received", mapOf(
-                                "peerNodeId" to poll.senderNodeId,
+                                "peerNodeId" to acceptedPoll.senderNodeId,
                                 "sequence" to acceptedPoll.sequence.toString(),
                                 "guardMs" to AcousticTddTiming.PEER_TURN_GUARD_MS.toString()
                             )))
