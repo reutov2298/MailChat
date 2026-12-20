@@ -900,6 +900,7 @@ class MainActivity : ComponentActivity() {
         val adapter = runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
         val negotiated = AcousticHandshakeProfileNegotiator.negotiate(
             local = settingsStore.load(),
+            remoteAutomaticTuning = message.automaticTuning,
             remoteFrequencyHz = message.frequencyHz,
             remoteDotDurationMs = message.dotDurationMs,
             remoteInterPulseGapUnits = message.interPulseGapUnits,
@@ -937,6 +938,7 @@ class MainActivity : ComponentActivity() {
                     senderNodeId = localNodeId,
                     recipientNodeId = message.senderNodeId,
                     sequence = 1,
+                    automaticTuning = negotiated.automaticTuning,
                     text = "Привет, принято!",
                     frequencyHz = negotiated.frequencyHz,
                     dotDurationMs = negotiated.dotDurationMs,
@@ -1027,6 +1029,7 @@ class MainActivity : ComponentActivity() {
                         senderNodeId = localNodeId,
                         recipientNodeId = peerNodeId,
                         sequence = 0,
+                        automaticTuning = settings.automaticTuning,
                         text = "Привет!",
                         frequencyHz = settings.frequencyHz,
                         dotDurationMs = settings.dotDurationMs,
