@@ -15,4 +15,8 @@ internal object McUtAcousticEnvelopeIdentityPolicy {
             senderPublicKey == trustedPublicKey &&
             McUtNodeIdentity.fromPublicKey(senderPublicKey) == frameSenderNodeId
     }.getOrDefault(false)
+
+    fun encryptionKeyMatches(senderEncryptionPublicKey: String, trustedEncryptionPublicKey: String?): Boolean =
+        senderEncryptionPublicKey.isBlank() ||
+            (!trustedEncryptionPublicKey.isNullOrBlank() && senderEncryptionPublicKey == trustedEncryptionPublicKey)
 }

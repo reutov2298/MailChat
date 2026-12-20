@@ -65,6 +65,11 @@ class McUtInboundAuthenticator(
         if (parsed.sender != trusted.email || parsed.senderPublicKey != trusted.ed25519PublicKey) {
             return reject("acoustic_application_decoded_identity_mismatch")
         }
+        if (!McUtAcousticEnvelopeIdentityPolicy.encryptionKeyMatches(
+                parsed.senderEncryptionPublicKey,
+                identity.trustedPeerEncryptionPublicKey(trusted.email)
+            )
+        ) return reject("acoustic_application_x25519_pinned_key_mismatch")
         return true
     }
 

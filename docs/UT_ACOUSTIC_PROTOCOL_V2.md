@@ -283,3 +283,7 @@ KEY_ACK/KEY_CONFIRM/KEY_CONFIRM_ACK используют HMAC-SHA256 proofs с d
 - Для application envelope проверяются: pinned trusted identity по frame sender Node ID, совпадение sender email и Ed25519 public key, соответствие SHA-256 Node ID, Ed25519 signature, recipient email и, если включено E2E, расшифрование X25519/HKDF/AES-GCM ключом текущего профиля.
 - До закрепления Ed25519/X25519 identity и завершения CHANNEL_VALIDATION обычные MC payloads не допускаются. После этого UT сохраняет MC application envelope непрозрачным и не меняет его шифрование.
 
+
+
+- Дополнительно: если MC application envelope содержит sender X25519 public key, он обязан совпадать с отдельно закреплённым X25519 ключом этого Node ID. Подписанная Ed25519 смена X25519 ключа не принимается автоматически.
+

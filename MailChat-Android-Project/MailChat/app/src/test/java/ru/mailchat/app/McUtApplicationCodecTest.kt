@@ -52,6 +52,10 @@ class McUtApplicationCodecTest {
             payload, McUtNodeIdentity.fromPublicKey(otherPublicKey), sender, publicKey
         ))
         assertFalse(McUtAcousticEnvelopeIdentityPolicy.matches(byteArrayOf(1, 2, 3), nodeId, sender, publicKey))
+        assertTrue(McUtAcousticEnvelopeIdentityPolicy.encryptionKeyMatches("", null))
+        assertTrue(McUtAcousticEnvelopeIdentityPolicy.encryptionKeyMatches("x25519-pinned", "x25519-pinned"))
+        assertFalse(McUtAcousticEnvelopeIdentityPolicy.encryptionKeyMatches("x25519-new", "x25519-pinned"))
+        assertFalse(McUtAcousticEnvelopeIdentityPolicy.encryptionKeyMatches("x25519-new", null))
     }
 
     @Test

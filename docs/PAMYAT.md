@@ -637,3 +637,6 @@ CI для коммита `45b62d40` прошёл: полный unit suite, DMT m
 
 
 **Acoustic v2 data plane (2026-12-21):** inbound authenticator после CONNECTED принимает обычный McUtApplicationCodec envelope только если sender email, pinned Ed25519 public key и SHA-256 Node ID совпадают с доверенной идентичностью для UT frame sender. Затем проверяет Ed25519 signature, адресата и при E2E — X25519/AES-GCM расшифрование текущего профиля. KEEPALIVE/KEEPALIVE_ACK остаются отдельными подписанными control messages; старые KEY_OFFER/HELLO кадры отклоняются.
+
+
+**Acoustic v2 pinned X25519 enforcement (2026-12-21):** при приёме обычного MC application envelope sender X25519 public key (если присутствует) сверяется с отдельно закреплённым X25519 ключом trusted peer. Автоматическая ротация X25519 ключа через подписанный application envelope запрещена.
