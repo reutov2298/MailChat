@@ -103,6 +103,15 @@ jobs:
           test "$ACTUAL" = "$EXPECTED" || { echo "Signing certificate mismatch"; exit 1; }
           echo "APK identity, test versionName=$EXPECTED_VERSION_NAME, versionCode=$VERSION_CODE and permanent signing certificate verified."
 
+      - name: Upload signed APK for pull request validation
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: MC-1.2.11-build144-signed-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Restore legacy build 74 asset name for build 73 updater
         if: github.ref == 'refs/heads/fix/mc-upd-03' && github.event_name == 'push'
         env:
