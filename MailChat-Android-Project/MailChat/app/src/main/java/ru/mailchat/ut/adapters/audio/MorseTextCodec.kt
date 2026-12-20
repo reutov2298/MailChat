@@ -42,12 +42,11 @@ internal object MorseTextCodec {
 
     fun decodeLetter(durationsMs: List<Int>, dotMs: Int): Char? {
         if (durationsMs.isEmpty() || durationsMs.size > 4 || dotMs <= 0) return null
-        val pattern = buildString {
-            durationsMs.forEach { duration ->
-                if (duration <= 0) return null
-                append(if (duration.toDouble() / dotMs >= 2.0) '-' else '.')
-            }
+        val pattern = StringBuilder()
+        for (duration in durationsMs) {
+            if (duration <= 0) return null
+            pattern.append(if (duration.toDouble() / dotMs >= 2.0) '-' else '.')
         }
-        return reverse[pattern]
+        return reverse[pattern.toString()]
     }
 }
