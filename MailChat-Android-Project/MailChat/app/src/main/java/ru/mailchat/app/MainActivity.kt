@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Check
@@ -2770,6 +2771,23 @@ class MainActivity : ComponentActivity() {
                     }
                 }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Navy))
                 if (!logs && !settings && !profileManagement && !chatAppearanceSettings && !networkSettings &&
+                    selectedChat != null && acousticUiSessionId.isNotBlank() &&
+                    acousticUiPeerEmail.equals(selectedChat.email, true)
+                ) {
+                    AcousticMonitorCard(
+                        sessionId = acousticUiSessionId,
+                        stage = acousticUiStage,
+                        status = acousticUiStatus,
+                        peer = acousticUiPeerEmail.ifBlank { acousticUiPeerNodeId },
+                        profile = acousticUiProfile,
+                        startedAt = acousticUiStartedAt,
+                        events = acousticUiEvents,
+                        onStart = { startAcousticHandshake(selectedChat.email) },
+                        onCancel = { cancelAcousticHandshake() },
+                        onDismiss = { dismissAcousticMonitor() },
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                } else if (!logs && !settings && !profileManagement && !chatAppearanceSettings && !networkSettings &&
                     selectedChat != null && p2pUiSessionId.isNotBlank() &&
                     p2pUiPeer.equals(selectedChat.email, true)
                 ) {
@@ -4346,6 +4364,124 @@ class MainActivity : ComponentActivity() {
         Column(Modifier.fillMaxWidth()) {
             Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(value, fontSize = 14.sp)
+        }
+    }
+
+    @Composable
+    private fun AcousticMonitorCard(
+        sessionId: String,
+        stage: String,
+        status: String,
+        peer: String,
+        profile: String,
+        startedAt: Long,
+        events: List<String>,
+        onStart: () -> Unit,
+        onCancel: () -> Unit,
+        onDismiss: () -> Unit,
+        modifier: Modifier = Modifier
+    ) {
+        var collapsed by remember(sessionId) { mutableStateOf(false) }
+        val active = stage in setOf(
+            "sending_hello", "waiting_hello_ack", "responding", "waiting_greeting",
+            "sending_greeting", "waiting_reply", "waiting_complete"
+        )
+        val complete = stage == "completed"
+        val failed = stage in setOf("failed", "cancelled")
+        val accent = if (complete) Color(0xFF35C98A) else if (failed) Color(0xFFFF7272) else Color(0xFF65A9F5)
+        val now by produceState(System.currentTimeMillis(), sessionId, stage) {
+            while (stage !in setOf("failed", "cancelled", "completed")) {
+                value = System.currentTimeMillis()
+                delay(1_000L)
+            }
+        }
+        val seconds = ((now - startedAt).coerceAtLeast(0L) / 1000L)
+        val timer = "%02d:%02d:%02d".format(Locale.US, seconds / 3600, (seconds / 60) % 60, seconds % 60)
+        val label = when (stage) {
+            "sending_hello" -> "Отправляем HELLO"
+            "waiting_hello_ack" -> "Ожидаем ответ"
+            "responding" -> "Согласуем параметры"
+            "waiting_greeting" -> "Ожидаем приветствие"
+            "sending_greeting" -> "Отправляем приветствие"
+            "waiting_reply" -> "Ожидаем ответное приветствие"
+            "waiting_complete" -> "Подтверждаем завершение"
+            "completed" -> "Двусторонний обмен завершён"
+            "cancelled" -> "Тест остановлен"
+            "failed" -> "Ошибка акустического обмена"
+            else -> "Ожидание акустического канала"
+        }
+        if (collapsed) {
+            Surface(
+                modifier = modifier.fillMaxWidth().clickable { collapsed = false },
+                color = Color(0xFF285F78),
+                shape = RoundedCornerShape(7.dp)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 30.dp).padding(horizontal = 11.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.AudioFile, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text("АКУСТИКА: $label", color = Color.White, fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f))
+                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Раскрыть акустический монитор",
+                        tint = Color.White, modifier = Modifier.size(18.dp))
+                }
+            }
+        } else {
+            Card(
+                modifier = modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF132B3C))
+            ) {
+                Column(Modifier.fillMaxWidth().padding(11.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.AudioFile, contentDescription = null, tint = accent, modifier = Modifier.size(25.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("АКУСТИЧЕСКИЙ UT · ДИНАМИК / МИКРОФОН",
+                                color = Color(0xFFB9CDDE), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                            Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Text(if (complete) "ГОТОВО" else if (failed) "СТОП" else "LIVE",
+                            color = accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        IconButton(onClick = { collapsed = true }, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Свернуть монитор", tint = Color.White)
+                        }
+                        TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 3.dp)) { Text("×") }
+                    }
+                    if (active) LinearProgressIndicator(Modifier.fillMaxWidth(), color = accent, trackColor = Color(0xFF294253))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text("СЕССИЯ", color = Color(0xFF8FA7B9), fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                            Text(timer, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("СОБЕСЕДНИК", color = Color(0xFF8FA7B9), fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                            Text(peer.ifBlank { "Не определён" }, color = Color.White, fontSize = 11.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    Text(status.ifBlank { "Ожидаем звуковые события…" }, color = Color(0xFFD4E0E9), fontSize = 11.sp)
+                    Text("Профиль: $profile", color = Color(0xFF91A9BA), fontSize = 9.sp)
+                    if (events.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            events.takeLast(8).forEach { line ->
+                                Text(line, color = Color(0xFFD4E0E9), fontSize = 9.sp, lineHeight = 12.sp)
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onStart, enabled = !active, modifier = Modifier.weight(1f)) {
+                            Text(if (complete || failed) "Повторить обмен" else "Начать обмен")
+                        }
+                        OutlinedButton(onClick = onCancel, enabled = active) { Text("Прервать") }
+                    }
+                    Text("Сеанс ${sessionId.take(8)} · только акустический адаптер; резервный транспорт не используется.",
+                        color = Color(0xFF91A9BA), fontSize = 8.sp)
+                }
+            }
         }
     }
 
