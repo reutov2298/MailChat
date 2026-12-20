@@ -51,6 +51,10 @@ class McSyncWorker(
         val workStartedAt = System.currentTimeMillis()
         logger.info("WORK_STARTED worker=McSyncWorker attempt=$runAttemptCount id=$id profileId=${profileContext.profileId.value}")
         repo.fastPollIntervalSeconds()?.let { logger.info("FAST_POLL_CHECK source=BACKGROUND intervalSeconds=$it") }
+        if (!UtAdapterSelectionStore(applicationContext, profileContext).load().gmailEnabled) {
+            logger.info("WORK_SKIPPED worker=McSyncWorker reason=GMAIL_ADAPTER_DISABLED")
+            return Result.success(workDataOf(McProfileWorkPolicy.INPUT_PROFILE_ID to profileContext.profileId.value))
+        }
         val lockOwner = UUID.randomUUID().toString()
         var lockAcquired = false
         var lockHeartbeatJob: Job? = null
