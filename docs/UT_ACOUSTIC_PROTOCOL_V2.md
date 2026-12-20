@@ -265,3 +265,12 @@ KEY_ACK/KEY_CONFIRM/KEY_CONFIRM_ACK используют HMAC-SHA256 proofs с d
 - Post-authentication MASTER/SLAVE turn handoff вынесен в отдельную AcousticTddTurnPolicy; старые правила bootstrap grant больше не участвуют в live v2 path.
 - Старые codec/policy тестовые артефакты не используются в runtime v2; совместимость с build157 не поддерживается.
 
+
+
+### 4.4 UI and keepalive cutover
+
+- Кнопка подключения в MC UI больше не отправляет KEY_OFFER или HELLO. Она запускает локальный callsign discovery; обе роли и все последующие этапы выбираются адаптером Acoustic v2.
+- UI наблюдает фактический connection snapshot адаптера. После CONNECTED получает активный session ID и запускает подписанный KEEPALIVE; интервалы передачи разнесены по Node ID, не по email.
+- Потеря KEEPALIVE вызывает recovery и повторный Acoustic v2 discovery, а не старый HELLO/HELLO_ACK bootstrap.
+- В runtime разрешены только подписанные KEEPALIVE/KEEPALIVE_ACK; старые HELLO/HELLO_ACK и KEY_OFFER кадры отключены.
+

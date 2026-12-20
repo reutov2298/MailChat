@@ -65,6 +65,9 @@ class McUtInboundAuthenticator(
                 handshake.recipientNodeId != localNodeId ||
                 handshake.senderPublicKey != knownPublicKey
             ) return reject("handshake_identity_or_pinned_key_mismatch")
+            if (handshake.type != AcousticHandshakeMessage.Type.KEEPALIVE &&
+                handshake.type != AcousticHandshakeMessage.Type.KEEPALIVE_ACK
+            ) return reject("acoustic_legacy_hello_disabled_v2")
             val signatureValid = runCatching {
                 val publicKey = KeyFactory.getInstance("Ed25519", McCrypto.provider).generatePublic(
                     X509EncodedKeySpec(Base64.getDecoder().decode(knownPublicKey))

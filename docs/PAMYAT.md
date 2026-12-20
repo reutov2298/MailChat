@@ -631,3 +631,6 @@ CI для коммита `45b62d40` прошёл: полный unit suite, DMT m
 
 
 **Cutover Acoustic v2 — удалён старый acoustic bootstrap (2026-12-21):** live adapter и inbound authenticator больше не принимают/отправляют broadcast/email KEY_OFFER first-contact кадры build157. Email/bootstrap alias и broadcast recipient alias удалены; adapter принимает только локальный Ed25519 Node ID. Удалён melodic greeting-tone path, discovery использует только DMT public-key callsign. Post-authentication MASTER/SLAVE handoff выделен в AcousticTddTurnPolicy; старый bootstrap-grant policy не используется в runtime v2. Совместимость с build157 не требуется.
+
+
+**UI cutover Acoustic v2 (2026-12-21):** действие подключения в MainActivity переведено с KEY_OFFER/HELLO на старт callsign discovery и наблюдение state адаптера. После локального CONNECTED UI получает активный session ID и запускает подписанный KEEPALIVE. Слоты KEEPALIVE детерминированы Node ID; потеря канала вызывает recovery и повторный v2 discovery. Старые HELLO/HELLO_ACK в inbound authenticator и UI sender отключены; остаются только KEEPALIVE/KEEPALIVE_ACK для поддержания уже аутентифицированной сессии.

@@ -171,6 +171,30 @@ class DmtOfdmAudioAdapter(
     fun setSignalMonitoringEnabled(enabled: Boolean) { monitoringEnabled = enabled }
     fun isReceiverRunning(): Boolean = recording?.recordingState == AudioRecord.RECORDSTATE_RECORDING
     fun connectionSnapshot(): AcousticConnectionManager.Snapshot = connectionManager.snapshot()
+    fun activeProtocolSessionId(): String? {
+        val snapshot = protocolV2.snapshot()
+        return snapshot.sessionId.takeIf { snapshot.state == AcousticProtocolV2StateMachine.State.CONNECTED }
+    }
+
+    fun restartDiscoveryAfterConnectionLoss(reason: String = "keepalive_timeout") {
+        markConnectionLost(reason)
+        val activeScope = scope ?: return
+        activeScope.launch {
+            delay(500L + Random.nextLong(1_500L))
+            if (!settingsProvider().enabled || !currentCoroutineContext().isActive) return@launch
+            val stateBeforeRestart = protocolV2.snapshot().state
+            if (stateBeforeRestart != AcousticProtocolV2StateMachine.State.RECOVERY &&
+                stateBeforeRestart != AcousticProtocolV2StateMachine.State.DISCONNECTED
+            ) return@launch
+            discoveredPeers.clear()
+            protocolV2.startDiscovery()
+            val state = connectionManager.startDiscovery()
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_discovery_restarted", mapOf(
+                "reason" to reason,
+                "state" to state.state.name
+            )))
+        }
+    }
     fun lastReceiveLevelDbfsX10(): Int =
         ((lastReceiveLevelDbfs ?: -120.0) * 10.0).toInt().coerceIn(-1200, 0)
     fun autoGainSnapshot(): Pair<Double, Double> =
