@@ -123,9 +123,14 @@ class McDiagnosticsUploadWorker(
                     }
                 }
 
+                val fileWasAlreadyAbsent = !file.exists()
                 logger.info("DIAGNOSTICS_FILE_DELETE_ATTEMPT file=${file.name}")
                 if (logger.deletePendingUpload(file)) {
-                    logger.info("DIAGNOSTICS_FILE_DELETE_SUCCESS file=${file.name}")
+                    if (fileWasAlreadyAbsent) {
+                        logger.info("DIAGNOSTICS_FILE_ALREADY_ABSENT file=${file.name}")
+                    } else {
+                        logger.info("DIAGNOSTICS_FILE_DELETE_SUCCESS file=${file.name}")
+                    }
                 } else {
                     val exists = file.exists()
                     logger.warn(
