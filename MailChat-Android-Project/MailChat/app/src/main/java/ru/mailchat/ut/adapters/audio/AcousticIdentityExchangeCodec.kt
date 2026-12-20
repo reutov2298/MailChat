@@ -16,7 +16,9 @@ internal object AcousticIdentityExchangeCodec {
         CHANNEL_PROBE(5),
         CHANNEL_ACK(6),
         CHANNEL_FINAL(7),
-        CHANNEL_FINAL_ACK(8);
+        CHANNEL_FINAL_ACK(8),
+        RETRAIN_REQUEST(9),
+        RETRAIN_ACCEPT(10);
 
         companion object {
             fun fromWire(value: Int): Type? = entries.firstOrNull { it.wire == value }
@@ -140,7 +142,9 @@ internal object AcousticIdentityExchangeCodec {
             Type.CHANNEL_PROBE,
             Type.CHANNEL_ACK,
             Type.CHANNEL_FINAL,
-            Type.CHANNEL_FINAL_ACK -> {
+            Type.CHANNEL_FINAL_ACK,
+            Type.RETRAIN_REQUEST,
+            Type.RETRAIN_ACCEPT -> {
                 require(message.senderEmail.isEmpty() && message.ed25519PublicKey.isEmpty() &&
                     message.x25519PublicKey.isEmpty() && message.senderNonce.isEmpty() &&
                     message.peerNonce.isEmpty())

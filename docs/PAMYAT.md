@@ -643,3 +643,6 @@ CI для коммита `45b62d40` прошёл: полный unit suite, DMT m
 
 
 **Acoustic v2 CONNECTED gate (2026-12-21):** outbound UT data/receipts и inbound MC application envelopes/KEEPALIVE разрешены только при активной локальной сессии из AcousticV2SessionRegistry. Registry устанавливается после локального CHANNEL_VALIDATION и очищается при retraining, disconnect, shutdown или смене сессии. KEEPALIVE привязан к session ID. До этого этапа payload не попадает в UT Inbox и не отправляется из приложения.
+
+
+**Acoustic v2 build159 (2026-12-21):** добавлен live authenticated retraining. При деградации локальная сторона закрывает UT data gate и отправляет RETRAIN_REQUEST с Ed25519 signature + AES-GCM proof на текущем session key. Peer отвечает RETRAIN_ACCEPT и обе стороны повторяют двустороннее DMT обучение, сохраняя доверенные ключи и session ID. Повторы ограничены; при отсутствии ACCEPT выполняется recovery/discovery. Data gate открывается только после финального ACK обучения и применения общего профиля. Test Release: MC 1.2.26 build159; физический двухтелефонный тест остаётся обязательным.

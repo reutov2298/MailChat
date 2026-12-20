@@ -79,5 +79,14 @@ class AcousticIdentityExchangeCodecTest {
         assertFalse(runCatching { AcousticIdentityExchangeCodec.encode(confirm.copy(peerNonce = "bad")) }.isSuccess)
         val control = message(AcousticIdentityExchangeCodec.Type.CHANNEL_ACK)
         assertFalse(runCatching { AcousticIdentityExchangeCodec.encode(control.copy(proof = "bad")) }.isSuccess)
+        for (type in listOf(
+                AcousticIdentityExchangeCodec.Type.RETRAIN_REQUEST,
+                AcousticIdentityExchangeCodec.Type.RETRAIN_ACCEPT
+            )
+        ) {
+            val retrain = message(type)
+            assertEquals(retrain, AcousticIdentityExchangeCodec.decode(AcousticIdentityExchangeCodec.encode(retrain)))
+            assertFalse(runCatching { AcousticIdentityExchangeCodec.encode(retrain.copy(proof = "")) }.isSuccess)
+        }
     }
 }
