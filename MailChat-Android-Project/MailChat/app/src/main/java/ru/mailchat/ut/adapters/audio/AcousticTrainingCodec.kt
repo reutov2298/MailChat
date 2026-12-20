@@ -22,7 +22,8 @@ internal object AcousticTrainingCodec {
         val activeSubcarriers: Int,
         val totalSubcarriers: Int,
         val snrDb: Double,
-        val medianGain: Double
+        val medianGain: Double,
+        val subcarrierGains: List<Double>
     )
 
     data class Message(
@@ -39,8 +40,11 @@ internal object AcousticTrainingCodec {
     private const val NODE_BYTES = 32
     private const val SESSION_BYTES = 16
     private const val HEADER_BYTES = 87
-    private const val REPORT_BYTES = HEADER_BYTES + 8
+    private const val SUBCARRIER_COUNT = 32
+    private const val REPORT_METRICS_BYTES = 8 + SUBCARRIER_COUNT * 2
+    private const val REPORT_BYTES = HEADER_BYTES + REPORT_METRICS_BYTES
     private const val MAX_GAIN = 100.0
+    private const val MAX_SUBCARRIER_GAIN = 15.999
 
     fun encode(message: Message): ByteArray {
         require(message.sequence in 1..2) { "Training sequence must be 1 or 2" }
@@ -67,6 +71,9 @@ internal object AcousticTrainingCodec {
             require(metrics.activeSubcarriers in 0..metrics.totalSubcarriers)
             require(metrics.snrDb.isFinite() && metrics.snrDb in -300.0..300.0)
             require(metrics.medianGain.isFinite() && metrics.medianGain in 0.0..MAX_GAIN)
+            require(metrics.totalSubcarriers == SUBCARRIER_COUNT)
+            require(metrics.subcarrierGains.size == SUBCARRIER_COUNT)
+            require(metrics.subcarrierGains.all { it.isFinite() && it in 0.0..MAX_SUBCARRIER_GAIN })
             output[HEADER_BYTES] = metrics.activeSubcarriers.toByte()
             output[HEADER_BYTES + 1] = metrics.totalSubcarriers.toByte()
             val snr = (metrics.snrDb * 10.0).roundToInt()
@@ -77,6 +84,12 @@ internal object AcousticTrainingCodec {
             output[HEADER_BYTES + 5] = (gain ushr 16).toByte()
             output[HEADER_BYTES + 6] = (gain ushr 8).toByte()
             output[HEADER_BYTES + 7] = gain.toByte()
+            metrics.subcarrierGains.forEachIndexed { index, value ->
+                val quantized = (value * 4_096.0).roundToInt().coerceIn(0, 65_535)
+                val offset = HEADER_BYTES + 8 + index * 2
+                output[offset] = (quantized ushr 8).toByte()
+                output[offset + 1] = quantized.toByte()
+            }
         }
         return output
     }
@@ -107,11 +120,28 @@ internal object AcousticTrainingCodec {
                 ((bytes[HEADER_BYTES + 5].toLong() and 0xff) shl 16) or
                 ((bytes[HEADER_BYTES + 6].toLong() and 0xff) shl 8) or
                 (bytes[HEADER_BYTES + 7].toLong() and 0xff)
-            if (total == 0 || active > total || snr !in -3_000..3_000 || gainRaw > 100_000_000L) return null
-            Metrics(active, total, snr / 10.0, gainRaw / 1_000_000.0)
+            if (total != SUBCARRIER_COUNT || active > total ||
+                snr !in -3_000..3_000 || gainRaw > 100_000_000L
+            ) return null
+            val subcarrierGains = List(SUBCARRIER_COUNT) { index ->
+                val offset = HEADER_BYTES + 8 + index * 2
+                val raw = ((bytes[offset].toInt() and 0xff) shl 8) or
+                    (bytes[offset + 1].toInt() and 0xff)
+                raw / 4_096.0
+            }
+            Metrics(active, total, snr / 10.0, gainRaw / 1_000_000.0, subcarrierGains)
         } else null
         return Message(type, sequence, sender, recipient, session, metrics)
     }
+
+    /** Quantize local measurements before state storage so both peers select an identical profile. */
+    fun quantize(metrics: Metrics): Metrics = metrics.copy(
+        snrDb = (metrics.snrDb * 10.0).roundToInt() / 10.0,
+        medianGain = (metrics.medianGain * 1_000_000.0).roundToInt() / 1_000_000.0,
+        subcarrierGains = metrics.subcarrierGains.map {
+            (it * 4_096.0).roundToInt().coerceIn(0, 65_535) / 4_096.0
+        }
+    )
 
     private fun nodeBytes(value: String): ByteArray {
         require(value.matches(Regex("ed25519:[0-9a-f]{64}"))) { "Invalid Ed25519 Node ID" }
