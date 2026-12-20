@@ -153,10 +153,9 @@ class GmailAdapter(
             )
         }
         return try {
-            val token = tokenProvider.accessToken()
-            val id = gateway.sendFrame(token, endpoint.opaqueAddress, frame)
+            val id = withGmailToken { gateway.sendFrame(it, endpoint.opaqueAddress, frame) }
             if (id.isBlank()) throw IOException("Gmail returned an empty message ID")
-            finalizeSentMessage(token, id)
+            finalizeSentMessage(tokenProvider.accessToken(), id)
             AdapterSendResult.Accepted(id)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -304,12 +303,6 @@ class GmailAdapter(
         }
     }
 
-    private fun isTrustedEndpoint(endpoint: AdapterEndpoint, expectedNodeId: String): Boolean =
-        endpoint.adapterId == ADAPTER_ID &&
-            endpoint.endpointId == expectedNodeId &&
-            endpoint.opaqueAddress.isNotBlank() &&
-            trustedNodeForAddress(endpoint.opaqueAddress) == expectedNodeId
-
     private fun trustedNodeForAddress(address: String): String? =
         runCatching { peerIdentityResolver.nodeIdForAddress(address) }.getOrNull()
 
@@ -319,19 +312,23 @@ class GmailAdapter(
     private fun mapError(error: Exception): TransportError = when (error) {
         is GmailAuthenticationException ->
             TransportError(TransportErrorCode.AUTH_REQUIRED, "Google account authorization required")
-        is GmailTransport.GmailApiException -> when {
-            error.statusCode == 401 || (error.statusCode == 403 && error.responseBody.contains("insufficient", true)) ->
-                TransportError(TransportErrorCode.AUTH_REQUIRED, "Gmail authorization required")
-            error.statusCode == 429 || error.retryAfterSeconds != null ->
-                TransportError(TransportErrorCode.RATE_LIMITED, "Gmail rate limit", error.retryAfterSeconds?.times(1000L))
-            error.statusCode >= 500 ->
-                TransportError(TransportErrorCode.TEMPORARY, "Gmail service temporarily unavailable")
-            error.statusCode == 404 ->
-                TransportError(TransportErrorCode.TARGET_UNREACHABLE, "Gmail endpoint not found")
-            else -> TransportError(TransportErrorCode.INTERNAL, "Gmail API request failed")
-        }
+        is GmailAdapterException -> mapApiError(error.statusCode, error.responseBody, error.retryAfterSeconds)
+        is GmailTransport.GmailApiException ->
+            mapApiError(error.statusCode, error.responseBody, error.retryAfterSeconds)
         is IOException -> TransportError(TransportErrorCode.TEMPORARY, "Gmail network request failed")
         else -> TransportError(TransportErrorCode.INTERNAL, "Gmail adapter operation failed")
+    }
+
+    private fun mapApiError(statusCode: Int, responseBody: String, retryAfterSeconds: Long?): TransportError = when {
+        statusCode == 401 || (statusCode == 403 && responseBody.contains("insufficient", true)) ->
+            TransportError(TransportErrorCode.AUTH_REQUIRED, "Gmail authorization required")
+        statusCode == 429 || GmailTransport.isQuotaRateLimitResponse(statusCode, responseBody) || retryAfterSeconds != null ->
+            TransportError(TransportErrorCode.RATE_LIMITED, "Gmail rate limit", retryAfterSeconds?.times(1000L))
+        statusCode >= 500 ->
+            TransportError(TransportErrorCode.TEMPORARY, "Gmail service temporarily unavailable")
+        statusCode == 404 ->
+            TransportError(TransportErrorCode.TARGET_UNREACHABLE, "Gmail endpoint not found")
+        else -> TransportError(TransportErrorCode.INTERNAL, "Gmail API request failed")
     }
 
     private fun GmailAccessTokenProvider.closeIfPossible() {
