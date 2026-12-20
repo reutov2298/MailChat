@@ -16,8 +16,14 @@ import java.util.Base64
 /** Binds transport-reported sender addresses to the owning profile's pinned Ed25519 peer keys. */
 class McUtInboundAuthenticator(
     context: Context,
-    profileContext: ProfileContext? = null
+    profileContext: ProfileContext? = null,
+    private val onRejected: (String) -> Unit = {}
 ) : UtInboundAuthenticator, GmailPeerIdentityResolver {
+    private fun reject(reason: String): Boolean {
+        onRejected(reason)
+        return false
+    }
+
     private val identity = mcIdentityForProfile(context.applicationContext, profileContext)
     private val repository = McRepository(context.applicationContext, profileContext)
     private val localNodeId = McUtNodeIdentity.local(context.applicationContext, profileContext)
@@ -44,16 +50,16 @@ class McUtInboundAuthenticator(
         transfer: IncomingTransfer,
         frame: UtFrame
     ): Boolean {
-        if (endpoint.adapterId != adapterId || endpoint.opaqueAddress.isBlank()) return false
+        if (endpoint.adapterId != adapterId || endpoint.opaqueAddress.isBlank()) return reject("endpoint_identity_mismatch")
         if (transfer.senderNodeId != frame.senderNodeId || transfer.transferId != frame.transferId ||
             transfer.payload.isEmpty()
-        ) return false
+        ) return reject("transfer_metadata_mismatch")
         if (adapterId == AcousticMorseAudioAdapter.ADAPTER_ID) {
             if (endpoint.endpointId != frame.senderNodeId ||
                 endpoint.opaqueAddress != frame.senderNodeId
-            ) return false
+            ) return reject("acoustic_endpoint_identity_mismatch")
             if (AcousticFirstContactMessageCodec.isMessage(transfer.payload)) {
-                val message = AcousticFirstContactMessageCodec.decode(transfer.payload) ?: return false
+                val message = AcousticFirstContactMessageCodec.decode(transfer.payload) ?: return reject("first_contact_malformed")
                 val localEmail = repository.myEmail().trim().lowercase(java.util.Locale.ROOT)
                 val now = System.currentTimeMillis()
                 val broadcastOffer = message.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER &&
@@ -65,32 +71,34 @@ class McUtInboundAuthenticator(
                     frame.createdAtMs > now + 60_000L ||
                     frame.expiresAtMs < now ||
                     now - frame.createdAtMs > 5 * 60_000L
-                ) return false
+                ) return reject("first_contact_address_or_time_invalid")
                 val pinned = identity.trustedPeerPublicKey(message.senderEmail)
-                if (pinned != null && pinned != message.ed25519PublicKey) return false
-                return runCatching {
+                if (pinned != null && pinned != message.ed25519PublicKey) return reject("first_contact_pinned_key_changed")
+                val signatureValid = runCatching {
                     val publicKey = KeyFactory.getInstance("Ed25519", McCrypto.provider).generatePublic(
                         X509EncodedKeySpec(Base64.getDecoder().decode(message.ed25519PublicKey))
                     )
                     McUtNodeIdentity.fromPublicKey(message.ed25519PublicKey) == frame.senderNodeId &&
                         McCrypto.verify(publicKey, AcousticFirstContactMessageCodec.canonicalBytes(message), message.signature)
                 }.getOrDefault(false)
+                return if (signatureValid) true else reject("first_contact_signature_invalid")
             }
-            val knownPublicKey = publicKeyForNodeId(frame.senderNodeId) ?: return false
+            val knownPublicKey = publicKeyForNodeId(frame.senderNodeId) ?: return reject("handshake_peer_key_not_pinned")
             if (!AcousticHandshakeMessageCodec.isMessage(transfer.payload)) return true
-            val handshake = AcousticHandshakeMessageCodec.decode(transfer.payload, frame.senderNodeId, frame.recipientNodeId) ?: return false
+            val handshake = AcousticHandshakeMessageCodec.decode(transfer.payload, frame.senderNodeId, frame.recipientNodeId) ?: return reject("handshake_malformed_or_address_invalid")
             if (handshake.senderNodeId != frame.senderNodeId ||
                 handshake.recipientNodeId != localNodeId ||
                 handshake.senderPublicKey != knownPublicKey
-            ) return false
-            return runCatching {
+            ) return reject("handshake_identity_or_pinned_key_mismatch")
+            val signatureValid = runCatching {
                 val publicKey = KeyFactory.getInstance("Ed25519", McCrypto.provider).generatePublic(
                     X509EncodedKeySpec(Base64.getDecoder().decode(knownPublicKey))
                 )
                 McCrypto.verify(publicKey, AcousticHandshakeMessageCodec.canonicalBytes(handshake), handshake.signature)
             }.getOrDefault(false)
+            return if (signatureValid) true else reject("handshake_signature_invalid")
         }
-        return nodeIdForAddress(endpoint.opaqueAddress) == frame.senderNodeId
+        return if (nodeIdForAddress(endpoint.opaqueAddress) == frame.senderNodeId) true else reject("sender_address_not_pinned")
     }
 }
 
