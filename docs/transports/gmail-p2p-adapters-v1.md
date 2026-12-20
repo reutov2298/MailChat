@@ -16,11 +16,12 @@ Status: implemented in `feature/ut-inbound-pipeline-v1`; CI-verified on code SHA
 
 ## 2. Gmail adapter
 
-Implementation:
+Current implementation:
 - `ru.mailchat.ut.adapters.gmail.GmailAdapter`
 - `GmailTransportUtGateway`
-- `McGmailUtEnvelopeSigner`
-- `McGmailUtMessageLifecycle`
+- `McUtRuntimeComposition`
+
+The older standalone `McGmailUtEnvelopeSigner` and `McGmailUtMessageLifecycle` composition was removed; Gmail mailbox API access and local History lifecycle now run through the registered UT adapter.
 
 ### Outbound
 
