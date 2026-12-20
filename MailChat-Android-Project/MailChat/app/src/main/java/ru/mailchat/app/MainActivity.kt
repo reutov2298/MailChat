@@ -4816,10 +4816,10 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Проверить звук · тон 1 кГц") }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(onClick = onListen, enabled = !active, modifier = Modifier.weight(1f)) {
+                        OutlinedButton(onClick = onListen, enabled = !active && !complete, modifier = Modifier.weight(1f)) {
                             Text("Включить приём")
                         }
-                        Button(onClick = onStart, enabled = !active, modifier = Modifier.weight(1f)) {
+                        Button(onClick = onStart, enabled = !active && !complete, modifier = Modifier.weight(1f)) {
                             Text("Подключить чат")
                         }
                         OutlinedButton(onClick = onCancel, enabled = active || stage == "listening" || complete) { Text(if (complete) "Отключить" else "Прервать") }
