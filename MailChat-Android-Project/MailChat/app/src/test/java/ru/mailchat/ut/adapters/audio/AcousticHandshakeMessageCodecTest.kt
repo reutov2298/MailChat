@@ -17,6 +17,7 @@ class AcousticHandshakeMessageCodecTest {
         senderNodeId = sender,
         recipientNodeId = recipient,
         sequence = 1,
+        automaticTuning = true,
         text = "Привет!",
         frequencyHz = 1_300,
         dotDurationMs = 80,
