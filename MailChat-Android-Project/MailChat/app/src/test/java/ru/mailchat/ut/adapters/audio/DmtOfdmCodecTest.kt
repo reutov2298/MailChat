@@ -67,6 +67,31 @@ class DmtOfdmCodecTest {
     }
 
     @Test
+    fun streamDecoderFindsDmtFrameAfterMelodicDiscoveryGreeting() {
+        val payload = "DMT AFTER GREETING".toByteArray()
+        val greeting = AcousticGreetingCodec.waveform(AcousticGreetingCodec.Role.INITIATOR)
+        val modem = DmtOfdmCodec.modulate(payload)
+        val combined = ShortArray(greeting.size + modem.size).also {
+            greeting.copyInto(it)
+            modem.copyInto(it, greeting.size)
+        }
+        val decoder = DmtOfdmStreamDecoder()
+        var decoded: ByteArray? = null
+        var offset = 0
+        val chunks = intArrayOf(240, 317, 512, 127, 701)
+        var chunkIndex = 0
+        while (offset < combined.size && decoded == null) {
+            val count = minOf(chunks[chunkIndex++ % chunks.size], combined.size - offset)
+            decoded = decoder.push(combined.copyOfRange(offset, offset + count))
+            offset += count
+        }
+        repeat(30) {
+            if (decoded == null) decoded = decoder.push(ShortArray(240))
+        }
+        assertArrayEquals(payload, decoded!!)
+    }
+
+    @Test
     fun streamDecoderAdaptsReceiveGainBetweenFramesWithoutChangingGainMidFrame() {
         val payload = "LOW LEVEL DMT".toByteArray()
         val waveform = DmtOfdmCodec.modulate(payload, amplitude = 0.15)
