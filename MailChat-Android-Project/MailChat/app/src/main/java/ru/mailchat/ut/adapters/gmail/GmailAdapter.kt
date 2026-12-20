@@ -43,7 +43,7 @@ class GmailAdapter(
     private val tokenProvider: GmailAccessTokenProvider,
     private val gateway: GmailUtGateway,
     private val peerIdentityResolver: GmailPeerIdentityResolver,
-    private val messageLifecycle: GmailMessageLifecycle = GmailMessageLifecycle { _ -> }
+    private val messageLifecycle: GmailMessageLifecycle = GmailMessageLifecycle { _, _ -> }
 ) : ru.mailchat.ut.api.UtTransportAdapter {
     override val descriptor = AdapterDescriptor(
         adapterId = ADAPTER_ID,
