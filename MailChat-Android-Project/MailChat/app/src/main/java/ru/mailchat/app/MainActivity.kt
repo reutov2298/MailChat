@@ -2014,7 +2014,6 @@ class MainActivity : ComponentActivity() {
                             recovered
                         }
                     }
-                }
                 val recoveryIncoming = if (!repo.dsnRecoveryCompleted()) {
                     logger.info("Выполняется однократное восстановление уведомлений Gmail о недоставке за последние 30 дней")
                     gmailAdapter.list(
