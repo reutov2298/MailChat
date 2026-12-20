@@ -924,6 +924,7 @@ class MainActivity : ComponentActivity() {
             return true
         }
         if (isNewSession || acousticUiSessionId.isBlank()) {
+            acousticMonitorVisible = true
             acousticUiSessionId = message.sessionId
             acousticUiStartedAt = System.currentTimeMillis()
             acousticUiEvents = emptyList()
@@ -987,23 +988,27 @@ class MainActivity : ComponentActivity() {
         logger.info("ACOUSTIC_MONITOR_OPEN source=chat_button peer=$peerEmail")
         val settings = AudioAdapterSettingsStore(applicationContext, profileContext).load()
         if (!settings.enabled) {
-            acousticUiStatus = "Сначала включите акустический адаптер в настройках UT."
+            acousticReceiverStatus = "Акустический адаптер выключен в настройках UT."
+            acousticUiStatus = acousticReceiverStatus
             return
         }
         if (!audioPermissionGranted) {
-            acousticUiStatus = "Для акустического обмена нужно разрешение микрофона."
+            acousticReceiverStatus = "Нужно разрешение на использование микрофона."
+            acousticUiStatus = acousticReceiverStatus
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 4103)
             return
         }
         val publicKey = identity.trustedPeerPublicKey(peerEmail) ?: identity.peerKeyCandidate(peerEmail)
         if (publicKey.isNullOrBlank()) {
-            acousticUiStatus = "Не найден ключ MC собеседника. Сначала обменяйтесь ключами MC."
+            acousticReceiverStatus = "Не найден ключ MC собеседника. Сначала обменяйтесь ключами MC."
+            acousticUiStatus = acousticReceiverStatus
             return
         }
         val localNodeId = McUtNodeIdentity.local(applicationContext, profileContext)
         val peerNodeId = runCatching { McUtNodeIdentity.fromPublicKey(publicKey) }.getOrNull()
         if (peerNodeId.isNullOrBlank() || peerNodeId == localNodeId) {
-            acousticUiStatus = "Не удалось определить отдельный узел собеседника."
+            acousticReceiverStatus = "Не удалось определить отдельный узел собеседника."
+            acousticUiStatus = acousticReceiverStatus
             return
         }
         lifecycleScope.launch {
@@ -1016,7 +1021,8 @@ class MainActivity : ComponentActivity() {
                 null
             }
             if (runtime == null || runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) !is AcousticMorseAudioAdapter) {
-                acousticUiStatus = "Акустический адаптер UT не запущен. Проверьте его включение."
+                acousticReceiverStatus = "Акустический адаптер UT не запущен. Проверьте его включение."
+                acousticUiStatus = acousticReceiverStatus
                 return@launch
             }
             val sessionId = UUID.randomUUID().toString()
@@ -2875,8 +2881,7 @@ class MainActivity : ComponentActivity() {
                 if (!logs && !settings && !profileManagement && !chatAppearanceSettings && !networkSettings &&
                     selectedChat != null && (
                         acousticMonitorVisible ||
-                        (acousticUiSessionId.isNotBlank() && acousticUiPeerEmail.equals(selectedChat.email, true)) ||
-                        (acousticUiSessionId.isBlank() && acousticReceiverRunning)
+                        (acousticUiSessionId.isNotBlank() && acousticUiPeerEmail.equals(selectedChat.email, true))
                     )
                 ) {
                     val hasHandshakeSession = acousticUiSessionId.isNotBlank()
