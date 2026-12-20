@@ -698,13 +698,15 @@ class DmtOfdmAudioAdapter(
             val resumeReceiver = receiverJob?.isActive == true
             if (resumeReceiver) stopReceiving()
             try {
+                val settings = currentSettings()
+                val gain = if (settings.automaticTuning) autoGainController.transmitGain else 1.0
+                val toneAmplitude = (settings.transmitVolumePercent / 100.0 * gain * 0.37)
+                    .coerceIn(0.03, 0.5)
                 playPcm(
                     AcousticGreetingCodec.waveform(
-                AcousticGreetingCodec.Role.RESPONDER,
-                amplitude = (currentSettings().transmitVolumePercent / 100.0 *
-                    if (currentSettings().automaticTuning) autoGainController.transmitGain else 1.0) * 0.37
-                    .coerceIn(0.03, 0.5)
-            ),
+                        AcousticGreetingCodec.Role.RESPONDER,
+                        amplitude = toneAmplitude
+                    ),
                     payloadBytes = 0,
                     modulation = "ACOUSTIC_GREETING_RESPONSE"
                 )
