@@ -8,9 +8,10 @@ import java.util.Base64
 /**
  * Canonical transcript primitives for first-contact acoustic key exchange.
  *
- * This class deliberately does not pin keys or establish trust. Callers must
- * verify the Ed25519 signatures, validate both account addresses and obtain
- * explicit local confirmation on both devices before committing peer keys.
+ * This class deliberately does not pin keys or establish trust. Callers verify
+ * Ed25519 signatures and apply the approved automatic TOFU policy: first valid
+ * identity is pinned, while a changed pinned key is rejected. The six-digit
+ * transcript code is diagnostic only and is not a mandatory user-confirmation step.
  */
 internal object AcousticFirstContactProtocol {
     private const val DOMAIN = "MC-UT-ACOUSTIC-FIRST-CONTACT-v1"
@@ -55,8 +56,7 @@ internal object AcousticFirstContactProtocol {
     fun verificationCode(transcript: Transcript): String {
         val canonical = canonicalTranscriptBytes(transcript)
         val digest = MessageDigest.getInstance("SHA-256").digest(canonical)
-        // Six decimal digits are easy to compare verbally; the UI must also
-        // display both full account addresses to prevent contact confusion.
+        // Optional diagnostic fingerprint only; it is not a security decision.
         val value = ByteBuffer.wrap(digest, 0, 4).int.toLong() and 0xffffffffL
         return (value % 1_000_000L).toString().padStart(6, '0')
     }
