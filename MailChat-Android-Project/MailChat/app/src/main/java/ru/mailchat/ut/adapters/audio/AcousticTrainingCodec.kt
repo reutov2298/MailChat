@@ -44,7 +44,7 @@ internal object AcousticTrainingCodec {
     private const val REPORT_METRICS_BYTES = 8 + SUBCARRIER_COUNT * 2
     private const val REPORT_BYTES = HEADER_BYTES + REPORT_METRICS_BYTES
     private const val MAX_GAIN = 100.0
-    private const val MAX_SUBCARRIER_GAIN = 15.999
+    private const val MAX_SUBCARRIER_GAIN = 65_535.0 / 4_096.0
 
     fun encode(message: Message): ByteArray {
         require(message.sequence in 1..2) { "Training sequence must be 1 or 2" }
