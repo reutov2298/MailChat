@@ -97,8 +97,34 @@ class GmailAdapter(
     suspend fun ensureMcLabel(): String = withGmailToken(gateway::ensureMcLabel)
     suspend fun history(startHistoryId: String): GmailTransport.HistoryChanges =
         withGmailToken { gateway.history(it, startHistoryId) }
-    suspend fun getMessages(ids: List<String>): List<GmailTransport.RemoteMessage> =
-        withGmailToken { gateway.getMessages(it, ids) }
+    suspend fun getMessages(ids: List<String>): List<UtIncomingEnvelope> =
+        withGmailToken { gateway.getMessages(it, ids) }.map { it.toUtIncomingEnvelope() }
+    private fun GmailTransport.RemoteMessage.toUtIncomingEnvelope() = UtIncomingEnvelope(
+        id = id,
+        threadId = threadId,
+        from = from,
+        to = to,
+        subject = subject,
+        body = body,
+        internalDate = internalDate,
+        spam = spam,
+        headers = headers,
+        senderName = senderName,
+        mimeTypes = mimeTypes,
+        trashed = trashed,
+        deliveryStatusText = deliveryStatusText,
+        embeddedMessageId = embeddedMessageId,
+        isDeliveryStatusNotification = isDeliveryStatusNotification
+    )
+
+    private fun GmailTransport.RemoteMetadata.toUtMessageMetadata() = UtMessageMetadata(
+        id = id,
+        threadId = threadId,
+        from = from,
+        headers = headers,
+        trashed = trashed
+    )
+
     suspend fun getMessageMetadata(
         id: String,
         requestedHeaders: List<String> = listOf(
@@ -106,15 +132,15 @@ class GmailAdapter(
             "X-MC-Protocol", "X-MC-Message-ID", "X-MC-Message-Type", "X-MC-Sender",
             "X-MC-Recipient", "X-MC-Signature", "X-MC-Public-Key"
         )
-    ): GmailTransport.RemoteMetadata =
-        withGmailToken { gateway.getMessageMetadata(it, id, requestedHeaders) }
+    ): UtMessageMetadata =
+        withGmailToken { gateway.getMessageMetadata(it, id, requestedHeaders) }.toUtMessageMetadata()
 
     suspend fun list(
         query: String,
         max: Int = 50,
         excludeIds: Set<String> = emptySet()
-    ): List<GmailTransport.RemoteMessage> =
-        withGmailToken { gateway.list(it, query, max, excludeIds) }
+    ): List<UtIncomingEnvelope> =
+        withGmailToken { gateway.list(it, query, max, excludeIds) }.map { it.toUtIncomingEnvelope() }
     suspend fun labelIncoming(messageId: String, labelId: String): String =
         withGmailToken { gateway.labelIncoming(it, messageId, labelId) }
 
