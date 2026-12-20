@@ -336,11 +336,13 @@ class DmtOfdmAudioAdapter(
             throw cancelled
         } catch (error: Exception) {
             events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_failed", mapOf("reason" to error.javaClass.simpleName)))
+            events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_failed", mapOf("reason" to error.javaClass.simpleName)))
         } finally {
             runCatching { input.stop() }
             runCatching { input.release() }
             if (recording === input) recording = null
             events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_stopped"))
+            events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_stopped"))
         }
     }
 
@@ -375,7 +377,10 @@ class DmtOfdmAudioAdapter(
             activeSendJob = sendJob
             activeFrameId = frameId
             val resumeReceiver = receiverJob?.isActive == true
-            if (resumeReceiver) stopReceiving()
+            if (resumeReceiver) {
+                stopReceiving()
+                events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_paused_for_tx", mapOf("frameId" to frameId)))
+            }
             try {
                 withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(packet) }
             } finally {
@@ -386,6 +391,7 @@ class DmtOfdmAudioAdapter(
                     withContext(NonCancellable + Dispatchers.IO) {
                         delay(250)
                         startReceiving()
+                        events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_resumed_after_tx", mapOf("frameId" to frameId)))
                     }
                 }
             }
