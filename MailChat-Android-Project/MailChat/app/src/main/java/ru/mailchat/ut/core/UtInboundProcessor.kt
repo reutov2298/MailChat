@@ -23,15 +23,26 @@ class UtInboundProcessor(
     }
 
     @Synchronized
-    fun accept(frame: UtFrame, adapterId: String): InboundResult {
-        require(frame.recipientNodeId == localNodeId) { "UT frame addressed to another node" }
+    fun accept(
+        frame: UtFrame,
+        adapterId: String,
+        acceptedRecipientNodeIds: Set<String> = emptySet()
+    ): InboundResult {
+        val acceptedFrame = if (frame.recipientNodeId == localNodeId) {
+            frame
+        } else {
+            require(frame.recipientNodeId in acceptedRecipientNodeIds) {
+                "UT frame addressed to another node"
+            }
+            frame.copy(recipientNodeId = localNodeId)
+        }
         val now = clock()
         if (dedup.contains(frame.senderNodeId, frame.transferId, now)) {
             val existing = inbox.get(frame.senderNodeId, frame.transferId)
                 ?: return InboundResult.DuplicateWithoutInboxRecord
             return InboundResult.Persisted(existing, duplicate = true)
         }
-        val complete = reassembler.accept(frame, adapterId, now) ?: return InboundResult.Incomplete
+        val complete = reassembler.accept(acceptedFrame, adapterId, now) ?: return InboundResult.Incomplete
         val stored = inbox.persist(complete)
         dedup.record(complete.senderNodeId, complete.transferId, now + dedupRetentionMs)
         return InboundResult.Persisted(complete, duplicate = stored == InboxPersistResult.ALREADY_EXISTS)
