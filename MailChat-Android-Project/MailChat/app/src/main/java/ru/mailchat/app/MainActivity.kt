@@ -1335,8 +1335,8 @@ class MainActivity : ComponentActivity() {
                 )
                 sendAcousticHandshakeTransfer(runtime, response)
                 startAcousticKeepalive(peerEmail, message.sessionId)
-                acousticUiStage = "waiting_peer_ack"
-                acousticUiStatus = "Ответ отправлен. Ожидаем подтверждение его доставки."
+                acousticUiStage = "completed"
+                acousticUiStatus = "SHOWTIME: акустический канал обучен и поддерживается контрольными кадрами."
                 lifecycleScope.launch {
                     delay(30 * 60_000L)
                     if (acousticUiSessionId == message.sessionId && acousticUiStage == "waiting_peer_ack") {
