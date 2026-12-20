@@ -11,6 +11,7 @@ import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.os.Process
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -51,6 +52,13 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import kotlin.math.max
 
+data class AcousticSignalSnapshot(
+    val waveform: List<Float>,
+    val spectrum: List<Float>,
+    val levelDb: Float,
+    val sampleRate: Int
+)
+
 /**
  * First Acoustic Direct adapter: one carrier frequency, dot/dash represented
  * exclusively by pulse duration. It uses the existing UT frame contract and
@@ -82,7 +90,13 @@ class AcousticMorseAudioAdapter(
     )
 
     private val events = MutableSharedFlow<AdapterEvent>(extraBufferCapacity = 128)
+    private val signalSnapshots = MutableSharedFlow<AcousticSignalSnapshot>(extraBufferCapacity = 1)
+    @Volatile private var signalMonitoringEnabled = false
+    fun signalSnapshots(): Flow<AcousticSignalSnapshot> = signalSnapshots
+    fun setSignalMonitoringEnabled(enabled: Boolean) { signalMonitoringEnabled = enabled }
+    fun isReceiverRunning(): Boolean = recording?.recordingState == AudioRecord.RECORDSTATE_RECORDING
     private val transmitMutex = Mutex()
+    private val receiverLifecycleMutex = Mutex()
     private var appContext: Context? = null
     private var scope: CoroutineScope? = null
     private var receiverJob: Job? = null
@@ -90,6 +104,37 @@ class AcousticMorseAudioAdapter(
     @Volatile private var activeTrack: AudioTrack? = null
     @Volatile private var activeFrameId: String? = null
     @Volatile private var activeSendJob: Job? = null
+    @Volatile private var activeSessionId: String? = null
+    @Volatile private var activeSessionSettings: AudioAdapterSettings? = null
+    private var signalFrameCounter = 0
+    @Volatile private var receiverStopping = false
+
+    /** Applies a negotiated profile only to the active acoustic session; user defaults are untouched. */
+    fun applyNegotiatedProfile(sessionId: String, settings: AudioAdapterSettings): Boolean {
+        if (sessionId.isBlank()) return false
+        activeSessionId = sessionId
+        activeSessionSettings = settings.normalized()
+        events.tryEmit(AdapterEvent.Diagnostic("audio_morse_profile_negotiated", mapOf(
+            "sessionId" to sessionId,
+            "frequencyHz" to activeSessionSettings!!.frequencyHz.toString(),
+            "dotMs" to activeSessionSettings!!.dotDurationMs.toString(),
+            "interPulseGapUnits" to activeSessionSettings!!.interPulseGapUnits.toString(),
+            "interByteGapUnits" to activeSessionSettings!!.interByteGapUnits.toString(),
+            "endOfFrameGapUnits" to activeSessionSettings!!.endOfFrameGapUnits.toString()
+        )))
+        return true
+    }
+
+    fun clearNegotiatedProfile(sessionId: String) {
+        if (activeSessionId == sessionId) {
+            activeSessionId = null
+            activeSessionSettings = null
+            events.tryEmit(AdapterEvent.Diagnostic("audio_morse_profile_cleared", mapOf("sessionId" to sessionId)))
+        }
+    }
+
+    private fun currentSettings(): AudioAdapterSettings =
+        (activeSessionSettings ?: settingsProvider()).normalized()
 
     init {
         require(localNodeId.isNotBlank() && localNodeId.length <= 256)
@@ -127,33 +172,36 @@ class AcousticMorseAudioAdapter(
         )
     }
 
-    override suspend fun startReceiving() {
+    override suspend fun startReceiving() = receiverLifecycleMutex.withLock {
+        receiverStopping = false
         if (!settingsProvider().enabled) {
             events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_start_skipped", mapOf("reason" to "disabled")))
-            return
+            return@withLock
         }
         if (!hasRecordPermission()) {
             events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_start_skipped", mapOf("reason" to "record_permission_missing")))
-            return
+            return@withLock
         }
         val activeScope = checkNotNull(scope) { "AcousticMorseAudioAdapter is not initialized" }
         if (receiverJob?.isActive == true) {
             events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_already_running"))
-            return
+            return@withLock
         }
         events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_start_requested"))
         receiverJob = activeScope.launch { receiveLoop() }
     }
 
-    override suspend fun stopReceiving() {
-        // AudioRecord.read() is a blocking platform call. Stop the device before
-        // joining the coroutine so cancellation cannot wait behind a blocked read.
+    override suspend fun stopReceiving() = receiverLifecycleMutex.withLock {
+        receiverStopping = true
+        // Stop the blocking platform read before joining its coroutine.
+        val job = receiverJob
         val input = recording
         runCatching { input?.stop() }
-        receiverJob?.cancelAndJoin()
-        receiverJob = null
+        job?.cancelAndJoin()
+        if (receiverJob === job) receiverJob = null
         if (recording === input) recording = null
         runCatching { input?.release() }
+        Unit
     }
 
     override suspend fun send(endpoint: AdapterEndpoint, frame: UtFrame): AdapterSendResult {
@@ -184,7 +232,7 @@ class AcousticMorseAudioAdapter(
                     "packetBytes" to packet.size.toString()
                 )))
                 try {
-                    withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(packet, settingsProvider().normalized()) }
+                    withTimeout(MAX_TRANSMISSION_TIME_MS) { transmitHalfDuplex(packet, currentSettings(), frame.frameId) }
                 } finally {
                     activeFrameId = null
                     activeSendJob = null
@@ -195,7 +243,7 @@ class AcousticMorseAudioAdapter(
                 "transferId" to frame.transferId.value,
                 "frameId" to frame.frameId,
                 "bytes" to frame.payload.size.toString(),
-                "frequencyHz" to settingsProvider().frequencyHz.toString()
+                "frequencyHz" to currentSettings().frequencyHz.toString()
             )))
             AdapterSendResult.Accepted(frame.frameId)
         } catch (timeout: TimeoutCancellationException) {
@@ -220,6 +268,28 @@ class AcousticMorseAudioAdapter(
         return true
     }
 
+    override suspend fun onIncomingPersisted(endpoint: AdapterEndpoint, frame: UtFrame) {
+        val message = AcousticHandshakeMessageCodec.decode(frame.payload, frame.senderNodeId, frame.recipientNodeId) ?: return
+        if (message.type !in setOf(
+                AcousticHandshakeMessage.Type.HELLO,
+                AcousticHandshakeMessage.Type.HELLO_ACK
+            )
+        ) return
+        if (message.recipientNodeId != localNodeId || message.senderNodeId != frame.senderNodeId) return
+        applyNegotiatedProfile(
+            message.sessionId,
+            AcousticHandshakeProfileNegotiator.negotiate(
+                local = currentSettings(),
+                remoteAutomaticTuning = message.automaticTuning,
+                remoteFrequencyHz = message.frequencyHz,
+                remoteDotDurationMs = message.dotDurationMs,
+                remoteInterPulseGapUnits = message.interPulseGapUnits,
+                remoteInterByteGapUnits = message.interByteGapUnits,
+                remoteEndOfFrameGapUnits = message.endOfFrameGapUnits
+            )
+        )
+    }
+
     override suspend fun sendReceipt(
         endpoint: AdapterEndpoint,
         frameId: String,
@@ -238,7 +308,7 @@ class AcousticMorseAudioAdapter(
                 activeFrameId = frameId
                 activeSendJob = sendJob
                 try {
-                    withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(packet, settingsProvider().normalized()) }
+                    withTimeout(MAX_TRANSMISSION_TIME_MS) { transmitHalfDuplex(packet, currentSettings(), frameId) }
                 } finally {
                     activeFrameId = null
                     activeSendJob = null
@@ -312,65 +382,170 @@ class AcousticMorseAudioAdapter(
                 "frequencyHz" to settingsProvider().frequencyHz.toString()
             )))
             val buffer = ShortArray(BLOCK_SAMPLES)
-            val pulses = ArrayList<Boolean>()
+            val pulseDurations = ArrayList<Int>()
             var inTone = false
             var toneDurationMs = 0
             var silenceDurationMs = 0
+            var pendingSilenceMs = 0
             var carrierEverDetected = false
             var detectedPulseCount = 0
+            var detectedFrequencyHz = currentSettings().frequencyHz
+            var candidateFrequencyHz = 0
+            var candidateFrequencyBlocks = 0
             while (scope?.isActive == true && settingsProvider().enabled) {
                 val count = input.read(buffer, 0, buffer.size)
                 if (count <= 0) {
-                    if (count < 0) events.emit(AdapterEvent.Diagnostic("audio_morse_input_read_error"))
+                    // AudioRecord.stop() can unblock read() with a negative status during
+                    // an intentional half-duplex transition. Do not report that as a device fault.
+                    if (count < 0 && !receiverStopping && currentCoroutineContext().isActive && scope?.isActive == true) {
+                        events.emit(AdapterEvent.Diagnostic("audio_morse_input_read_error", mapOf("readCode" to count.toString())))
+                    }
                     delay(5)
                     continue
                 }
-                val current = settingsProvider().normalized()
-                val blockMs = count * 1000 / SAMPLE_RATE
-                val isTone = MorseAudioSignalCodec.detectCarrier(buffer, count, current.frequencyHz, current.receiveThreshold, SAMPLE_RATE)
+                signalFrameCounter++
+                if (signalMonitoringEnabled && signalFrameCounter % 3 == 0) {
+                    val waveform = buildString {
+                        for (point in 0 until 48) {
+                            if (point > 0) append(',')
+                            val index = (point * (count - 1) / 47).coerceIn(0, count - 1)
+                            append((buffer[index].toFloat() / Short.MAX_VALUE).coerceIn(-1f, 1f))
+                        }
+                    }
+                    var squareSum = 0.0
+                    for (i in 0 until count) squareSum += buffer[i].toDouble() * buffer[i].toDouble()
+                    val rms = kotlin.math.sqrt(squareSum / count)
+                    val levelDb = if (rms <= 1.0) -90.0 else 20.0 * kotlin.math.log10(rms / Short.MAX_VALUE)
+                    val spectrum = buildString {
+                        for (bin in 1..32) {
+                            if (bin > 1) append(',')
+                            val frequency = bin * 100.0
+                            val omega = 2.0 * Math.PI * frequency / SAMPLE_RATE
+                            var real = 0.0
+                            var imaginary = 0.0
+                            for (i in 0 until count) {
+                                val window = 0.5 - 0.5 * kotlin.math.cos(2.0 * Math.PI * i / (count - 1).coerceAtLeast(1))
+                                val sample = buffer[i].toDouble() * window
+                                real += sample * kotlin.math.cos(omega * i)
+                                imaginary -= sample * kotlin.math.sin(omega * i)
+                            }
+                            val magnitude = (2.0 * kotlin.math.sqrt(real * real + imaginary * imaginary) / (count * Short.MAX_VALUE))
+                                .coerceIn(0.0, 1.0)
+                            append("%.3f".format(java.util.Locale.US, magnitude))
+                        }
+                    }
+                    signalSnapshots.tryEmit(
+                        AcousticSignalSnapshot(
+                            waveform = waveform.split(',').mapNotNull { it.toFloatOrNull() },
+                            spectrum = spectrum.split(',').mapNotNull { it.toFloatOrNull() },
+                            levelDb = levelDb.toFloat(),
+                            sampleRate = SAMPLE_RATE
+                        )
+                    )
+                }
+                val current = currentSettings()
+                val blockMs = (count * 1000 / SAMPLE_RATE).coerceAtLeast(1)
+                val isTone = if (current.automaticTuning && activeSessionSettings == null) {
+                    val match = (AudioAdapterSettings.MIN_FREQUENCY_HZ..AudioAdapterSettings.MAX_FREQUENCY_HZ step 100)
+                        .sortedBy { frequency -> kotlin.math.abs(frequency - current.frequencyHz) }
+                        .firstOrNull { frequency ->
+                            MorseAudioSignalCodec.detectCarrier(buffer, count, frequency, current.receiveThreshold, SAMPLE_RATE)
+                        } ?: 0
+                    if (match != 0 && match == candidateFrequencyHz) candidateFrequencyBlocks++
+                    else {
+                        candidateFrequencyHz = match
+                        candidateFrequencyBlocks = if (match == 0) 0 else 1
+                    }
+                    if (candidateFrequencyBlocks >= 2) {
+                        if (detectedFrequencyHz != candidateFrequencyHz) {
+                            detectedFrequencyHz = candidateFrequencyHz
+                            events.emit(AdapterEvent.Diagnostic("audio_morse_carrier_frequency_detected", mapOf(
+                                "frequencyHz" to detectedFrequencyHz.toString()
+                            )))
+                        }
+                        true
+                    } else false
+                } else {
+                    MorseAudioSignalCodec.detectCarrier(buffer, count, detectedFrequencyHz, current.receiveThreshold, SAMPLE_RATE)
+                }
                 if (isTone) {
                     if (!inTone) {
                         inTone = true
                         toneDurationMs = 0
+                        if (silenceDurationMs > 0) {
+                            val gapDotMs = pulseDurations.minOrNull()?.coerceAtLeast(1) ?: current.dotDurationMs
+                            val gapUnits = silenceDurationMs.toDouble() / gapDotMs
+                            val gapKind = when {
+                                gapUnits >= current.endOfFrameGapUnits - 1 -> "frame"
+                                gapUnits >= current.interByteGapUnits - 1 -> "byte"
+                                else -> "pulse"
+                            }
+                            events.emit(AdapterEvent.Diagnostic("audio_morse_gap_observed", mapOf(
+                                "gapMs" to silenceDurationMs.toString(),
+                                "gapKind" to gapKind,
+                                "pulses" to detectedPulseCount.toString()
+                            )))
+                        }
                         if (!carrierEverDetected) {
                             carrierEverDetected = true
                             events.emit(AdapterEvent.Diagnostic("audio_morse_carrier_acquired", mapOf(
-                                "frequencyHz" to current.frequencyHz.toString()
+                                "frequencyHz" to detectedFrequencyHz.toString()
                             )))
                         }
+                    } else if (pendingSilenceMs > 0) {
+                        // Short detector dropouts inside a continuous tone are not new symbols.
+                        toneDurationMs += pendingSilenceMs
+                        pendingSilenceMs = 0
                     }
                     toneDurationMs += blockMs
                     silenceDurationMs = 0
                 } else {
                     if (inTone) {
-                        val isDash = toneDurationMs >= current.dotDurationMs * 2
-                        pulses += isDash
-                        detectedPulseCount++
-                        if (detectedPulseCount % 64 == 0) {
-                            events.emit(AdapterEvent.Diagnostic("audio_morse_receive_progress", mapOf(
-                                "pulses" to detectedPulseCount.toString(),
-                                "durationMs" to toneDurationMs.toString(),
-                                "pulseKind" to if (isDash) "dash" else "dot"
-                            )))
+                        pendingSilenceMs += blockMs
+                        // The audio detector works in 10 ms blocks. Require a real,
+                        // sustained gap before splitting one pulse into two.
+                        val pulseBoundaryMs = max(30, current.dotDurationMs / 2)
+                        if (pendingSilenceMs >= pulseBoundaryMs) {
+                            pulseDurations += toneDurationMs
+                            detectedPulseCount++
+                            if (detectedPulseCount % 32 == 0) {
+                                events.emit(AdapterEvent.Diagnostic("audio_morse_receive_progress", mapOf(
+                                    "pulses" to detectedPulseCount.toString(),
+                                    "durationMs" to toneDurationMs.toString(),
+                                    "frequencyHz" to detectedFrequencyHz.toString()
+                                )))
+                            }
+                            inTone = false
+                            toneDurationMs = 0
+                            silenceDurationMs = pendingSilenceMs
+                            pendingSilenceMs = 0
+                            if (pulseDurations.size > MAX_PULSES) pulseDurations.clear()
                         }
-                        inTone = false
-                        toneDurationMs = 0
-                        silenceDurationMs = 0
-                        if (pulses.size > MAX_PULSES) pulses.clear()
                     } else {
                         silenceDurationMs += blockMs
                     }
-                    if (pulses.isNotEmpty() && silenceDurationMs >= current.dotDurationMs * 4) {
-                        val pulseCount = pulses.size
+                    val receiveDotEstimate = if (current.automaticTuning) {
+                        pulseDurations.minOrNull()?.coerceAtLeast(1) ?: current.dotDurationMs
+                    } else current.dotDurationMs
+                    if (pulseDurations.isNotEmpty() &&
+                        silenceDurationMs >= receiveDotEstimate * current.endOfFrameGapUnits
+                    ) {
+                        val pulseCount = pulseDurations.size
+                        val dotEstimate = receiveDotEstimate
+                        val pulses = pulseDurations.map { duration -> duration >= dotEstimate * 2 }
                         val packet = MorsePulseCodec.decode(pulses)
-                        if (packet == null) {
-                            events.emit(AdapterEvent.Diagnostic("audio_morse_packet_decode_failed", mapOf(
-                                "pulses" to pulseCount.toString(), "reason" to "sync_or_crc"
-                            )))
-                        } else {
-                            events.emit(AdapterEvent.Diagnostic("audio_morse_packet_decoded", mapOf(
-                                "pulses" to pulseCount.toString(), "packetBytes" to packet.size.toString()
-                            )))
+                        events.emit(AdapterEvent.Diagnostic(
+                            if (packet == null) "audio_morse_packet_decode_failed" else "audio_morse_packet_decoded",
+                            mapOf(
+                                "pulses" to pulseCount.toString(),
+                                "reason" to if (packet == null) "sync_or_crc" else "none",
+                                "packetBytes" to (packet?.size ?: 0).toString(),
+                                "dotEstimateMs" to dotEstimate.toString(),
+                                "endSilenceMs" to silenceDurationMs.toString(),
+                                "frequencyHz" to detectedFrequencyHz.toString()
+                            )
+                        ))
+                        if (packet != null) {
                             try {
                                 handlePacket(packet)
                             } catch (cancelled: CancellationException) {
@@ -381,7 +556,7 @@ class AcousticMorseAudioAdapter(
                                 )))
                             }
                         }
-                        pulses.clear()
+                        pulseDurations.clear()
                         silenceDurationMs = 0
                     }
                 }
@@ -437,6 +612,27 @@ class AcousticMorseAudioAdapter(
         }
     }
 
+    /** Prevents AudioRecord from capturing the local loudspeaker during half-duplex TX. */
+    private suspend fun transmitHalfDuplex(packet: ByteArray, settings: AudioAdapterSettings, frameId: String) {
+        val resumeReceiver = receiverJob?.isActive == true
+        if (resumeReceiver) {
+            stopReceiving()
+            events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_paused_for_tx", mapOf("frameId" to frameId)))
+        }
+        try {
+            transmit(packet, settings)
+        } finally {
+            if (resumeReceiver && settingsProvider().enabled) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    delay(250L)
+                    startReceiving()
+                    delay(200L)
+                    events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_resumed_after_tx", mapOf("frameId" to frameId)))
+                }
+            }
+        }
+    }
+
     private suspend fun transmit(packet: ByteArray, settings: AudioAdapterSettings) = withContext(Dispatchers.IO) {
         val minimum = AudioTrack.getMinBufferSize(
             SAMPLE_RATE,
@@ -464,37 +660,48 @@ class AcousticMorseAudioAdapter(
             track.play()
             val dot = settings.dotDurationMs
             val pulses = MorsePulseCodec.encode(packet)
-            val gap = ShortArray((SAMPLE_RATE * dot / 2000).coerceAtLeast(1))
             events.emit(AdapterEvent.Diagnostic("audio_morse_waveform_started", mapOf(
-                "pulses" to pulses.size.toString(), "dotMs" to dot.toString()
+                "pulses" to pulses.size.toString(),
+                "dotMs" to dot.toString(),
+                "frequencyHz" to settings.frequencyHz.toString(),
+                "interPulseGapUnits" to settings.interPulseGapUnits.toString(),
+                "interByteGapUnits" to settings.interByteGapUnits.toString(),
+                "endOfFrameGapUnits" to settings.endOfFrameGapUnits.toString()
             )))
             pulses.forEachIndexed { index, dash ->
                 currentCoroutineContext().ensureActive()
                 val durationMs = if (dash) dot * 3 else dot
                 val samples = MorseAudioSignalCodec.toneSamples(settings.frequencyHz, durationMs, settings.transmitVolumePercent, SAMPLE_RATE)
                 writeFully(track, samples)
-                writeFully(track, gap)
+                if (index < pulses.lastIndex) {
+                    val gapUnits = if ((index + 1) % 8 == 0) settings.interByteGapUnits else settings.interPulseGapUnits
+                    writeFully(track, ShortArray((SAMPLE_RATE * dot * gapUnits / 1000).coerceAtLeast(1)))
+                }
                 if (index > 0 && index % 512 == 0) {
                     events.emit(AdapterEvent.Diagnostic("audio_morse_transmit_progress", mapOf(
                         "pulses" to index.toString(), "totalPulses" to pulses.size.toString()
                     )))
                 }
             }
-            writeFully(track, ShortArray(SAMPLE_RATE * dot * 5 / 1000))
+            writeFully(track, ShortArray((SAMPLE_RATE * dot * settings.endOfFrameGapUnits / 1000).coerceAtLeast(1)))
             track.stop()
             events.emit(AdapterEvent.Diagnostic("audio_morse_waveform_completed", mapOf("pulses" to pulses.size.toString())))
         } finally {
             if (activeTrack === track) activeTrack = null
             runCatching { track.stop() }
-            track.release()
+            runCatching { track.release() }
         }
     }
 
-    private fun writeFully(track: AudioTrack, samples: ShortArray) {
+    private suspend fun writeFully(track: AudioTrack, samples: ShortArray) {
         var offset = 0
         while (offset < samples.size) {
+            currentCoroutineContext().ensureActive()
             val written = track.write(samples, offset, samples.size - offset, AudioTrack.WRITE_BLOCKING)
-            check(written > 0) { "AudioTrack write failed: $written" }
+            if (written <= 0) {
+                currentCoroutineContext().ensureActive()
+                throw IllegalStateException("AudioTrack write failed: $written")
+            }
             offset += written
         }
     }

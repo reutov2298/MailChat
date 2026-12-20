@@ -3,6 +3,7 @@ package ru.mailchat.ut.adapters.audio
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MorsePulseCodecTest {
@@ -60,5 +61,18 @@ class MorsePulseCodecTest {
         assertEquals(AudioAdapterSettings.MAX_DOT_DURATION_MS, settings.dotDurationMs)
         assertEquals(AudioAdapterSettings.MIN_VOLUME_PERCENT, settings.transmitVolumePercent)
         assertEquals(AudioAdapterSettings.MAX_RECEIVE_THRESHOLD, settings.receiveThreshold)
+    }
+
+    @Test
+    fun pulseByteAndFrameGapsAreClampedAndFrameGapStaysLonger() {
+        val settings = AudioAdapterSettings(
+            interPulseGapUnits = 20,
+            interByteGapUnits = 1,
+            endOfFrameGapUnits = 1
+        ).normalized()
+        assertEquals(AudioAdapterSettings.MAX_INTER_PULSE_GAP_UNITS, settings.interPulseGapUnits)
+        assertEquals(AudioAdapterSettings.MIN_INTER_BYTE_GAP_UNITS, settings.interByteGapUnits)
+        assertEquals(AudioAdapterSettings.MIN_END_OF_FRAME_GAP_UNITS, settings.endOfFrameGapUnits)
+        assertTrue(settings.endOfFrameGapUnits >= settings.interByteGapUnits + 2)
     }
 }

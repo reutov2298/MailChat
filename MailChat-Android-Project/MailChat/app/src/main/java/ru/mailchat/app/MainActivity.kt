@@ -15,6 +15,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -37,6 +38,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Check
@@ -117,9 +119,15 @@ import ru.mailchat.ut.adapters.p2p.IpP2pAdapter
 import ru.mailchat.ut.adapters.audio.AudioAdapterSettings
 import ru.mailchat.ut.adapters.audio.AcousticMorseAudioAdapter
 import ru.mailchat.ut.adapters.audio.AudioAdapterSettingsStore
+import ru.mailchat.ut.adapters.audio.AcousticHandshakeMessage
+import ru.mailchat.ut.adapters.audio.AcousticHandshakeMessageCodec
+import ru.mailchat.ut.adapters.audio.AcousticHandshakeProfileNegotiator
+import ru.mailchat.ut.core.UtRuntime
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import java.security.Security
+import java.security.KeyFactory
+import java.security.spec.X509EncodedKeySpec
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -239,6 +247,25 @@ class MainActivity : ComponentActivity() {
     private var updateDownloadStarted by mutableStateOf(false)
     private var updateDownloadReady by mutableStateOf(false)
     private var audioPermissionGranted by mutableStateOf(false)
+    private var acousticUiSessionId by mutableStateOf("")
+    private var acousticUiPeerEmail by mutableStateOf("")
+    private var acousticUiPeerNodeId by mutableStateOf("")
+    private var acousticUiStage by mutableStateOf("idle")
+    private var acousticUiStatus by mutableStateOf("")
+    private var acousticUiStartedAt by mutableLongStateOf(0L)
+    private var acousticUiProfile by mutableStateOf("")
+    private var acousticUiEvents by mutableStateOf<List<String>>(emptyList())
+    private var acousticReceiverRunning by mutableStateOf(false)
+    private var acousticReceiverStatus by mutableStateOf("Акустический приёмник запускается…")
+    private var acousticReceiverStartedAt by mutableLongStateOf(0L)
+    private var acousticReceiverEvents by mutableStateOf<List<String>>(emptyList())
+    private var acousticMonitorVisible by mutableStateOf(false)
+    private var acousticSignalWaveform by mutableStateOf<List<Float>>(emptyList())
+    private var acousticSpectrumHistory by mutableStateOf<List<List<Float>>>(emptyList())
+    private var acousticSignalLevelDb by mutableFloatStateOf(-90f)
+    private var acousticGraphMode by mutableStateOf("spectrum")
+    private val acousticActiveTransferIds = ConcurrentHashMap.newKeySet<TransferId>()
+    private val acousticCompletionTransferIds = ConcurrentHashMap<TransferId, String>()
     private var token: String? = null
     private var accountEmail: String = ""
     private var errorText by mutableStateOf("")
@@ -251,6 +278,7 @@ class MainActivity : ComponentActivity() {
     private var utInboxJob: Job? = null
     private var utEventsJob: Job? = null
     private var utDiagnosticsJob: Job? = null
+    private var utSignalJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -785,10 +813,356 @@ class MainActivity : ComponentActivity() {
         return finalized
     }
 
+    private fun appendAcousticMonitorEvent(value: String) {
+        val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        acousticUiEvents = (acousticUiEvents + "$time  $value").takeLast(12)
+    }
+
+    private suspend fun sendAcousticHandshakeTransfer(
+        runtime: UtRuntime,
+        message: AcousticHandshakeMessage
+    ): TransferId {
+        val transferId = TransferId(
+            UUID.nameUUIDFromBytes(
+                "mc-audio-handshake:${message.sessionId}:${message.type.name}".toByteArray(Charsets.UTF_8)
+            ).toString()
+        )
+        if (message.type == AcousticHandshakeMessage.Type.HELLO_ACK) {
+            acousticCompletionTransferIds[transferId] = message.sessionId
+        }
+        val unsignedMessage = message.copy(
+            senderPublicKey = identity.publicKey(),
+            signature = ""
+        )
+        val signedMessage = unsignedMessage.copy(
+            signature = McCrypto.sign(identity.keyPair(), AcousticHandshakeMessageCodec.canonicalBytes(unsignedMessage))
+        )
+        val transfer = OutboundTransfer(
+            transferId = transferId,
+            recipientNodeId = message.recipientNodeId,
+            payload = AcousticHandshakeMessageCodec.encode(signedMessage),
+            expiresAtMs = System.currentTimeMillis() + 30 * 60_000L,
+            priority = TransferPriority.URGENT,
+            policy = DeliveryPolicy.SINGLE,
+            preferredAdapterId = AcousticMorseAudioAdapter.ADAPTER_ID
+        )
+        acousticActiveTransferIds.add(transferId)
+        runtime.submit(transfer)
+        val direction = if (message.type == AcousticHandshakeMessage.Type.HELLO) "Инициатор" else "Ответ"
+        appendAcousticMonitorEvent("↑ ${message.type.name}: ${message.text.ifBlank { "служебный кадр" }}")
+        logger.info(
+            "AUDIO_HANDSHAKE_TX session=${message.sessionId} type=${message.type.name} " +
+                "transferId=${transferId.value} recipientNodeId=${message.recipientNodeId} direction=$direction"
+        )
+        return transferId
+    }
+
+    private suspend fun handleAcousticHandshakeTransfer(
+        runtime: UtRuntime,
+        transfer: ru.mailchat.ut.api.IncomingTransfer
+    ): Boolean {
+        if (transfer.adapterId != AcousticMorseAudioAdapter.ADAPTER_ID ||
+            !AcousticHandshakeMessageCodec.isMessage(transfer.payload)
+        ) return false
+        val localNodeId = McUtNodeIdentity.local(applicationContext, profileContext)
+        val message = AcousticHandshakeMessageCodec.decode(transfer.payload, transfer.senderNodeId, localNodeId)
+        if (message == null) {
+            runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+            logger.warn("AUDIO_HANDSHAKE_REJECTED reason=malformed transferId=${transfer.transferId}")
+            return true
+        }
+        if (message.recipientNodeId != localNodeId || message.senderNodeId != transfer.senderNodeId) {
+            runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+            logger.warn("AUDIO_HANDSHAKE_REJECTED reason=identity_mismatch session=${message.sessionId}")
+            return true
+        }
+        val expectedSequence = when (message.type) {
+            AcousticHandshakeMessage.Type.HELLO -> 0
+            AcousticHandshakeMessage.Type.HELLO_ACK -> 1
+        }
+        if (message.sequence != expectedSequence) {
+            runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+            logger.warn("AUDIO_HANDSHAKE_REJECTED reason=sequence_mismatch session=${message.sessionId} expected=$expectedSequence actual=${message.sequence}")
+            return true
+        }
+        val peerChat = chats.firstOrNull { chat ->
+            val key = identity.trustedPeerPublicKey(chat.email) ?: identity.peerKeyCandidate(chat.email)
+            !key.isNullOrBlank() && runCatching { McUtNodeIdentity.fromPublicKey(key) == message.senderNodeId }.getOrDefault(false)
+        }
+        val peerEmail = peerChat?.email.orEmpty()
+        val peerPublicKey = peerChat?.let { identity.trustedPeerPublicKey(it.email) ?: identity.peerKeyCandidate(it.email) }
+        if (peerPublicKey.isNullOrBlank() || message.senderPublicKey != peerPublicKey) {
+            runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+            logger.warn("AUDIO_HANDSHAKE_REJECTED reason=sender_key_mismatch session=${message.sessionId}")
+            return true
+        }
+        val signatureValid = runCatching {
+            val publicKey = KeyFactory.getInstance("Ed25519", McCrypto.provider).generatePublic(
+                X509EncodedKeySpec(Base64.getDecoder().decode(peerPublicKey))
+            )
+            McCrypto.verify(publicKey, AcousticHandshakeMessageCodec.canonicalBytes(message), message.signature)
+        }.getOrDefault(false)
+        if (!signatureValid) {
+            runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+            logger.warn("AUDIO_HANDSHAKE_REJECTED reason=signature_invalid session=${message.sessionId}")
+            return true
+        }
+        val settingsStore = AudioAdapterSettingsStore(applicationContext, profileContext)
+        val adapter = runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+        adapter?.setSignalMonitoringEnabled(true)
+        val negotiated = AcousticHandshakeProfileNegotiator.negotiate(
+            local = settingsStore.load(),
+            remoteAutomaticTuning = message.automaticTuning,
+            remoteFrequencyHz = message.frequencyHz,
+            remoteDotDurationMs = message.dotDurationMs,
+            remoteInterPulseGapUnits = message.interPulseGapUnits,
+            remoteInterByteGapUnits = message.interByteGapUnits,
+            remoteEndOfFrameGapUnits = message.endOfFrameGapUnits
+        )
+        val isNewSession = message.type == AcousticHandshakeMessage.Type.HELLO
+        if (!isNewSession && acousticUiSessionId != message.sessionId) {
+            runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+            logger.info("AUDIO_HANDSHAKE_IGNORED reason=session_mismatch session=${message.sessionId}")
+            return true
+        }
+        if (isNewSession || acousticUiSessionId.isBlank()) {
+            acousticMonitorVisible = true
+            acousticUiSessionId = message.sessionId
+            acousticUiStartedAt = System.currentTimeMillis()
+            acousticUiEvents = emptyList()
+        }
+        acousticUiPeerEmail = peerEmail
+        acousticUiPeerNodeId = message.senderNodeId
+        adapter?.applyNegotiatedProfile(message.sessionId, negotiated)
+        acousticUiProfile = "${negotiated.frequencyHz} Гц · точка ${negotiated.dotDurationMs} мс · паузы ${negotiated.interPulseGapUnits}/${negotiated.interByteGapUnits}/${negotiated.endOfFrameGapUnits}"
+        runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+        appendAcousticMonitorEvent("↓ ${message.type.name}: ${message.text.ifBlank { "служебный кадр" }}")
+        logger.info(
+            "AUDIO_HANDSHAKE_RX session=${message.sessionId} type=${message.type.name} " +
+                "transferId=${transfer.transferId} senderNodeId=${message.senderNodeId}"
+        )
+        when (message.type) {
+            AcousticHandshakeMessage.Type.HELLO -> {
+                acousticUiStage = "responding"
+                acousticUiStatus = "Получено «Привет!». Согласуем профиль и отправляем ответ."
+                val response = AcousticHandshakeMessage(
+                    type = AcousticHandshakeMessage.Type.HELLO_ACK,
+                    sessionId = message.sessionId,
+                    senderNodeId = localNodeId,
+                    recipientNodeId = message.senderNodeId,
+                    sequence = 1,
+                    automaticTuning = negotiated.automaticTuning,
+                    text = "Привет, принято!",
+                    frequencyHz = negotiated.frequencyHz,
+                    dotDurationMs = negotiated.dotDurationMs,
+                    interPulseGapUnits = negotiated.interPulseGapUnits,
+                    interByteGapUnits = negotiated.interByteGapUnits,
+                    endOfFrameGapUnits = negotiated.endOfFrameGapUnits
+                )
+                sendAcousticHandshakeTransfer(runtime, response)
+                acousticUiStage = "waiting_peer_ack"
+                acousticUiStatus = "Ответ отправлен. Ожидаем подтверждение его доставки."
+                lifecycleScope.launch {
+                    delay(30 * 60_000L)
+                    if (acousticUiSessionId == message.sessionId && acousticUiStage == "waiting_peer_ack") {
+                        acousticUiStage = "failed"
+                        acousticUiStatus = "Тайм-аут ожидания подтверждения ответного приветствия."
+                        appendAcousticMonitorEvent("× Тайм-аут ожидания UT ACK")
+                        (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter)
+                            ?.clearNegotiatedProfile(message.sessionId)
+                    }
+                }
+            }
+            AcousticHandshakeMessage.Type.HELLO_ACK -> {
+                if (acousticUiSessionId != message.sessionId) return true
+                acousticUiStage = "completed"
+                acousticUiStatus = "Двусторонний обмен завершён успешно."
+                appendAcousticMonitorEvent("✓ Получено «Привет, принято!»; UT уже подтвердил приём кадра")
+                // UT sends its durable-receipt acknowledgement before emitting this Inbox item.
+                adapter?.clearNegotiatedProfile(message.sessionId)
+            }
+        }
+        return true
+    }
+
+    private fun startAcousticListener(peerEmail: String) {
+        acousticMonitorVisible = true
+        acousticUiSessionId = ""
+        acousticUiPeerEmail = peerEmail
+        acousticUiStage = "starting_listener"
+        acousticReceiverStartedAt = System.currentTimeMillis()
+        logger.info("ACOUSTIC_LISTENER_START_REQUEST peer=$peerEmail")
+        val settings = AudioAdapterSettingsStore(applicationContext, profileContext).load()
+        if (!settings.enabled) {
+            logger.warn("AUDIO_LISTENER_START_REJECTED reason=adapter_disabled")
+            acousticReceiverStatus = "Акустический адаптер выключен в настройках UT."
+            return
+        }
+        if (!audioPermissionGranted) {
+            logger.warn("AUDIO_LISTENER_START_REJECTED reason=record_permission_missing")
+            acousticReceiverStatus = "Нужно разрешение на использование микрофона."
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 4103)
+            return
+        }
+        lifecycleScope.launch {
+            val runtime = try {
+                (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                logger.error("AUDIO_LISTENER_START_REJECTED reason=runtime_start_failed type=${error.javaClass.simpleName}")
+                null
+            }
+            val adapter = runtime?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+            if (adapter == null) {
+                logger.warn("AUDIO_LISTENER_START_REJECTED reason=adapter_not_registered")
+                acousticReceiverStatus = "Акустический адаптер UT не запущен. Проверьте его включение."
+                return@launch
+            }
+            adapter.setSignalMonitoringEnabled(true)
+            delay(300L)
+            if (adapter.isReceiverRunning()) {
+                logger.info("AUDIO_LISTENER_READY receiverJob=active peer=$peerEmail")
+                acousticUiStage = "listening"
+                acousticReceiverStatus = "Приёмник запущен. Ожидаем HELLO от второго телефона."
+            } else {
+                logger.warn("AUDIO_LISTENER_NOT_READY reason=receiver_job_inactive")
+                acousticReceiverStatus = "UT не запустил микрофон. Проверьте разрешение и журнал."
+            }
+        }
+    }
+
+    private fun startAcousticHandshake(peerEmail: String) {
+        acousticMonitorVisible = true
+        logger.info("ACOUSTIC_MONITOR_OPEN source=chat_button peer=$peerEmail")
+        val settings = AudioAdapterSettingsStore(applicationContext, profileContext).load()
+        if (!settings.enabled) {
+            logger.warn("AUDIO_HANDSHAKE_START_REJECTED reason=adapter_disabled")
+            acousticReceiverStatus = "Акустический адаптер выключен в настройках UT."
+            acousticUiStatus = acousticReceiverStatus
+            return
+        }
+        if (!audioPermissionGranted) {
+            logger.warn("AUDIO_HANDSHAKE_START_REJECTED reason=record_permission_missing")
+            acousticReceiverStatus = "Нужно разрешение на использование микрофона."
+            acousticUiStatus = acousticReceiverStatus
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 4103)
+            return
+        }
+        val publicKey = identity.trustedPeerPublicKey(peerEmail) ?: identity.peerKeyCandidate(peerEmail)
+        if (publicKey.isNullOrBlank()) {
+            logger.warn("AUDIO_HANDSHAKE_START_REJECTED reason=peer_public_key_missing")
+            acousticReceiverStatus = "Не найден ключ MC собеседника. Сначала обменяйтесь ключами MC."
+            acousticUiStatus = acousticReceiverStatus
+            return
+        }
+        val localNodeId = McUtNodeIdentity.local(applicationContext, profileContext)
+        val peerNodeId = runCatching { McUtNodeIdentity.fromPublicKey(publicKey) }.getOrNull()
+        if (peerNodeId.isNullOrBlank() || peerNodeId == localNodeId) {
+            logger.warn("AUDIO_HANDSHAKE_START_REJECTED reason=peer_node_invalid sameAsLocal=${peerNodeId == localNodeId}")
+            acousticReceiverStatus = "Не удалось определить отдельный узел собеседника."
+            acousticUiStatus = acousticReceiverStatus
+            return
+        }
+        lifecycleScope.launch {
+            val runtime = try {
+                (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                logger.error("AUDIO_HANDSHAKE_START_REJECTED reason=runtime_start_failed type=${error.javaClass.simpleName}")
+                null
+            }
+            if (runtime == null || runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) !is AcousticMorseAudioAdapter) {
+                logger.warn("AUDIO_HANDSHAKE_START_REJECTED reason=adapter_not_registered")
+                acousticReceiverStatus = "Акустический адаптер UT не запущен. Проверьте его включение."
+                acousticUiStatus = acousticReceiverStatus
+                return@launch
+            }
+            val sessionId = UUID.randomUUID().toString()
+            acousticActiveTransferIds.clear()
+            acousticCompletionTransferIds.clear()
+            acousticUiSessionId = sessionId
+            acousticUiPeerEmail = peerEmail
+            acousticUiPeerNodeId = peerNodeId
+            acousticUiStage = "sending_hello"
+            acousticUiStartedAt = System.currentTimeMillis()
+            acousticUiEvents = emptyList()
+            acousticUiStatus = "Отправляем короткое приветствие через акустический UT-адаптер."
+            acousticUiProfile = "${settings.frequencyHz} Гц · точка ${settings.dotDurationMs} мс · паузы ${settings.interPulseGapUnits}/${settings.interByteGapUnits}/${settings.endOfFrameGapUnits}"
+            (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as AcousticMorseAudioAdapter).apply {
+                setSignalMonitoringEnabled(true)
+                applyNegotiatedProfile(sessionId, settings)
+            }
+            try {
+                sendAcousticHandshakeTransfer(
+                    runtime,
+                    AcousticHandshakeMessage(
+                        type = AcousticHandshakeMessage.Type.HELLO,
+                        sessionId = sessionId,
+                        senderNodeId = localNodeId,
+                        recipientNodeId = peerNodeId,
+                        sequence = 0,
+                        automaticTuning = settings.automaticTuning,
+                        text = "Привет!",
+                        frequencyHz = settings.frequencyHz,
+                        dotDurationMs = settings.dotDurationMs,
+                        interPulseGapUnits = settings.interPulseGapUnits,
+                        interByteGapUnits = settings.interByteGapUnits,
+                        endOfFrameGapUnits = settings.endOfFrameGapUnits
+                    )
+                )
+                acousticUiStage = "waiting_hello_ack"
+                acousticUiStatus = "HELLO отправлен. Ожидаем ответ второго телефона."
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                acousticUiStage = "failed"
+                acousticUiStatus = "Не удалось отправить HELLO: ${error.message ?: error.javaClass.simpleName}"
+                logger.error("AUDIO_HANDSHAKE_START_FAILED session=$sessionId type=${error.javaClass.simpleName}")
+            }
+            delay(30 * 60_000L)
+            if (acousticUiSessionId == sessionId && acousticUiStage in setOf(
+                    "sending_hello", "waiting_hello_ack", "responding", "waiting_peer_ack"
+                )
+            ) {
+                acousticUiStage = "failed"
+                acousticUiStatus = "Тайм-аут акустического handshake. Ответ не получен."
+                appendAcousticMonitorEvent("× Тайм-аут ожидания ответа")
+                acousticActiveTransferIds.toList().forEach { id -> runCatching { runtime.cancel(id) } }
+                (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter)
+                    ?.clearNegotiatedProfile(sessionId)
+            }
+        }
+    }
+
+    private fun cancelAcousticHandshake() {
+        val sessionId = acousticUiSessionId
+        acousticUiStage = "cancelled"
+        acousticUiStatus = "Акустический тест остановлен."
+        lifecycleScope.launch {
+            val runtime = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
+            acousticActiveTransferIds.toList().forEach { id -> runCatching { runtime?.cancel(id) } }
+            (runtime?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter)
+                ?.clearNegotiatedProfile(sessionId)
+        }
+    }
+
+    private fun dismissAcousticMonitor() {
+        cancelAcousticHandshake()
+        acousticUiSessionId = ""
+        acousticUiPeerEmail = ""
+        acousticUiPeerNodeId = ""
+        acousticUiStage = "idle"
+        acousticUiStartedAt = 0L
+        acousticUiEvents = emptyList()
+    }
+
     private fun restartUtIntegrationCollectors() {
         utInboxJob?.cancel()
         utEventsJob?.cancel()
         utDiagnosticsJob?.cancel()
+        utSignalJob?.cancel()
         utInboxJob = null
         utEventsJob = null
         utDiagnosticsJob = null
@@ -815,6 +1189,7 @@ class MainActivity : ComponentActivity() {
                 utInboxJob = launch {
                     runtime.incomingTransfers().collect { transfer ->
                         try {
+                            if (handleAcousticHandshakeTransfer(runtime, transfer)) return@collect
                             val (senderEmail, envelopePublicKey) =
                                 McUtApplicationCodec.senderIdentity(transfer.payload)
                             val pinned = identity.trustedPeerPublicKey(senderEmail)
@@ -940,6 +1315,113 @@ class MainActivity : ComponentActivity() {
                             "MC_UT_DIAGNOSTIC code=${diagnostic.code} adapter=${diagnostic.adapterId ?: "none"} " +
                                 "transferId=${diagnostic.transferId ?: "none"} detail=${diagnostic.detail ?: "none"} attributes={$attributes}"
                         )
+                        if (diagnostic.adapterId == AcousticMorseAudioAdapter.ADAPTER_ID) {
+                            when (diagnostic.code) {
+                                "audio_morse_receiver_started" -> {
+                                    acousticReceiverRunning = true
+                                    if (acousticUiSessionId.isBlank()) acousticUiStage = "listening"
+                                    acousticReceiverStartedAt = System.currentTimeMillis()
+                                    acousticReceiverStatus = "Микрофон активен. Ожидаем входящий сигнал."
+                                    acousticReceiverEvents = (acousticReceiverEvents + "Приёмник запущен").takeLast(8)
+                                }
+                                "audio_morse_receiver_stopped" -> {
+                                    acousticReceiverRunning = false
+                                    acousticReceiverStatus = "Приёмник остановлен."
+                                    acousticReceiverEvents = (acousticReceiverEvents + "Приёмник остановлен").takeLast(8)
+                                }
+                                "audio_morse_receiver_paused_for_tx" -> {
+                                    acousticReceiverStatus = "Микрофон приостановлен на время локальной передачи."
+                                    acousticReceiverEvents = (acousticReceiverEvents + "TX: микрофон приостановлен").takeLast(8)
+                                }
+                                "audio_morse_receiver_resumed_after_tx" -> {
+                                    // This means start was requested, not that AudioRecord is recording.
+                                    acousticReceiverStatus = if (acousticReceiverRunning)
+                                        "Передача завершена. Микрофон снова слушает."
+                                    else "Передача завершена. Микрофон запускается…"
+                                    acousticReceiverEvents = (acousticReceiverEvents + "RX: запуск микрофона").takeLast(8)
+                                }
+                                "audio_morse_carrier_acquired" -> {
+                                    acousticReceiverStatus = "Обнаружен звуковой сигнал."
+                                    acousticReceiverEvents = (acousticReceiverEvents + ("Несущая " + (diagnostic.attributes["frequencyHz"] ?: "?") + " Гц")).takeLast(8)
+                                }
+                                "audio_morse_packet_decoded" -> {
+                                    acousticReceiverStatus = "Кадр декодирован. Передаём его в UT."
+                                    acousticReceiverEvents = (acousticReceiverEvents + ("Кадр декодирован: " + (diagnostic.attributes["packetBytes"] ?: "?") + " Б")).takeLast(8)
+                                }
+                                "audio_morse_packet_decode_failed" -> {
+                                    acousticReceiverStatus = "Сигнал обнаружен, но кадр не прошёл синхронизацию/CRC."
+                                    acousticReceiverEvents = (acousticReceiverEvents + "Ошибка декодирования").takeLast(8)
+                                }
+                            }
+                            val summary = when (diagnostic.code) {
+                                "audio_morse_receiver_started" -> "Приём: микрофон активен"
+                                "audio_morse_carrier_acquired" -> "Приём: обнаружен звуковой сигнал"
+                                "audio_morse_carrier_frequency_detected" -> "Автонастройка: частота ${diagnostic.attributes["frequencyHz"] ?: "?"} Гц"
+                                "audio_morse_gap_observed" -> {
+                                    val kind = diagnostic.attributes["gapKind"]
+                                    val pulseCount = diagnostic.attributes["pulses"]?.toIntOrNull() ?: 0
+                                    if (kind == "frame" || kind == "byte" && pulseCount % 64 == 0) {
+                                        "Приём: пауза ${diagnostic.attributes["gapMs"] ?: "?"} мс ($kind)"
+                                    } else null
+                                }
+                                "audio_morse_waveform_started" -> "Передача: начата последовательность импульсов"
+                                "audio_morse_transmit_progress" -> "Передача: импульсов ${diagnostic.attributes["pulses"] ?: "…"}"
+                                "audio_morse_receive_progress" -> {
+                                    val pulses = diagnostic.attributes["pulses"]?.toIntOrNull() ?: 0
+                                    if (pulses % 256 == 0) "Приём: распознано импульсов $pulses" else null
+                                }
+                                "audio_morse_packet_decoded" -> "Приём: пакет декодирован (${diagnostic.attributes["packetBytes"] ?: "?"} Б)"
+                                "audio_morse_packet_decode_failed" -> "Приём: ошибка синхронизации/CRC"
+                                "audio_morse_waveform_completed" -> "Передача: звуковая последовательность завершена"
+                                "audio_morse_receiver_failed" -> "Приёмник: ошибка"
+                                else -> null
+                            }
+                            if (summary != null) {
+                                if (acousticUiSessionId.isNotBlank()) {
+                                    acousticUiStatus = summary
+                                    appendAcousticMonitorEvent(summary)
+                                } else if (acousticReceiverRunning) {
+                                    acousticReceiverStatus = summary
+                                    acousticReceiverEvents = (acousticReceiverEvents + summary).takeLast(8)
+                                }
+                            }
+                        }
+                        if (diagnostic.code == "peer_receipt_observed" &&
+                            diagnostic.adapterId == AcousticMorseAudioAdapter.ADAPTER_ID &&
+                            acousticUiSessionId.isNotBlank()
+                        ) {
+                            acousticUiStatus = "UT подтвердил получение кадра собеседником"
+                            appendAcousticMonitorEvent("✓ Подтверждение UT получено")
+                            val completedSessionId = diagnostic.transferId?.let {
+                                acousticCompletionTransferIds.remove(it)
+                            }
+                            if (!completedSessionId.isNullOrBlank()) {
+                                (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter)
+                                    ?.clearNegotiatedProfile(completedSessionId)
+                                if (acousticUiSessionId == completedSessionId) {
+                                    acousticUiStage = "completed"
+                                    acousticUiStatus = "Ответное приветствие подтверждено вторым телефоном."
+                                    appendAcousticMonitorEvent("✓ Ответное приветствие подтверждено")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (utSignalJob?.isActive != true) {
+                val audioAdapter = runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+                if (audioAdapter != null) {
+                    utSignalJob = launch {
+                        audioAdapter.signalSnapshots().collect { snapshot ->
+                            if (acousticMonitorVisible) {
+                                acousticSignalWaveform = snapshot.waveform.take(64)
+                                if (snapshot.spectrum.isNotEmpty()) {
+                                    acousticSpectrumHistory = (acousticSpectrumHistory + listOf(snapshot.spectrum.take(32))).takeLast(48)
+                                }
+                                acousticSignalLevelDb = snapshot.levelDb
+                            }
+                        }
                     }
                 }
             }
@@ -2464,6 +2946,41 @@ class MainActivity : ComponentActivity() {
                     }
                 }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Navy))
                 if (!logs && !settings && !profileManagement && !chatAppearanceSettings && !networkSettings &&
+                    selectedChat != null && (
+                        acousticMonitorVisible ||
+                        (acousticUiSessionId.isNotBlank() && acousticUiPeerEmail.equals(selectedChat.email, true))
+                    )
+                ) {
+                    val hasHandshakeSession = acousticUiSessionId.isNotBlank()
+                    AcousticMonitorCard(
+                        sessionId = acousticUiSessionId.ifBlank { "listening" },
+                        stage = acousticUiStage.takeIf { hasHandshakeSession } ?: "listening",
+                        status = if (hasHandshakeSession) acousticUiStatus else acousticReceiverStatus,
+                        peer = if (hasHandshakeSession) acousticUiPeerEmail.ifBlank { acousticUiPeerNodeId } else "Ожидание входящего собеседника",
+                        profile = acousticUiProfile.ifBlank { "Профиль адаптера · " + AudioAdapterSettingsStore(applicationContext, profileContext).load().frequencyHz + " Гц" },
+                        startedAt = if (hasHandshakeSession) acousticUiStartedAt else acousticReceiverStartedAt,
+                        events = if (hasHandshakeSession) acousticUiEvents else acousticReceiverEvents,
+                        waveform = acousticSignalWaveform,
+                        spectrumHistory = acousticSpectrumHistory,
+                        signalLevelDb = acousticSignalLevelDb,
+                        graphMode = acousticGraphMode,
+                        onGraphModeChange = { acousticGraphMode = it },
+                        onListen = { startAcousticListener(selectedChat.email) },
+                        onStart = { startAcousticHandshake(selectedChat.email) },
+                        onCancel = { cancelAcousticHandshake() },
+                        onDismiss = {
+                            acousticMonitorVisible = false
+                            lifecycleScope.launch {
+                                (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
+                                    ?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID)
+                                    ?.let { (it as? AcousticMorseAudioAdapter)?.setSignalMonitoringEnabled(false) }
+                            }
+                            logger.info("ACOUSTIC_MONITOR_CLOSE source=user")
+                            if (hasHandshakeSession) dismissAcousticMonitor()
+                        },
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                } else if (!logs && !settings && !profileManagement && !chatAppearanceSettings && !networkSettings &&
                     selectedChat != null && p2pUiSessionId.isNotBlank() &&
                     p2pUiPeer.equals(selectedChat.email, true)
                 ) {
@@ -3202,6 +3719,8 @@ class MainActivity : ComponentActivity() {
                             p2pSendBytesPerSecond = p2pUiSendBytesPerSecond,
                             p2pReceiveBytesPerSecond = p2pUiReceiveBytesPerSecond,
                             onStartP2P = { startP2PTest(it) },
+                            onStartAcoustic = { startAcousticHandshake(email) },
+                            audioAdapterEnabled = audioSettings.enabled,
                             onSend = { body, editing ->
                                 val outgoing = if (editing == null) {
                                     McMessage(
@@ -4044,6 +4563,179 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun AcousticMonitorCard(
+        sessionId: String,
+        stage: String,
+        status: String,
+        peer: String,
+        profile: String,
+        startedAt: Long,
+        events: List<String>,
+        waveform: List<Float>,
+        spectrumHistory: List<List<Float>>,
+        signalLevelDb: Float,
+        graphMode: String,
+        onGraphModeChange: (String) -> Unit,
+        onListen: () -> Unit,
+        onStart: () -> Unit,
+        onCancel: () -> Unit,
+        onDismiss: () -> Unit,
+        modifier: Modifier = Modifier
+    ) {
+        var collapsed by remember(sessionId) { mutableStateOf(false) }
+        val active = stage in setOf(
+            "sending_hello", "waiting_hello_ack", "responding", "waiting_peer_ack"
+        )
+        val complete = stage == "completed"
+        val failed = stage in setOf("failed", "cancelled")
+        val accent = if (complete) Color(0xFF35C98A) else if (failed) Color(0xFFFF7272) else Color(0xFF65A9F5)
+        val now by produceState(System.currentTimeMillis(), sessionId, stage) {
+            while (stage !in setOf("failed", "cancelled", "completed")) {
+                value = System.currentTimeMillis()
+                delay(1_000L)
+            }
+        }
+        val seconds = ((now - startedAt).coerceAtLeast(0L) / 1000L)
+        val timer = "%02d:%02d:%02d".format(Locale.US, seconds / 3600, (seconds / 60) % 60, seconds % 60)
+        val label = when (stage) {
+            "starting_listener" -> "Запускаем акустический приёмник"
+            "listening" -> "Акустический приёмник активен · ожидаем сигнал"
+            "sending_hello" -> "Отправляем HELLO"
+            "waiting_hello_ack" -> "Ожидаем ответ"
+            "responding" -> "Согласуем параметры"
+            "waiting_peer_ack" -> "Ожидаем подтверждение ответного приветствия"
+            "completed" -> "Двусторонний обмен завершён"
+            "cancelled" -> "Тест остановлен"
+            "failed" -> "Ошибка акустического обмена"
+            else -> "Ожидание акустического канала"
+        }
+        if (collapsed) {
+            Surface(
+                modifier = modifier.fillMaxWidth().clickable { collapsed = false },
+                color = Color(0xFF285F78),
+                shape = RoundedCornerShape(7.dp)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 30.dp).padding(horizontal = 11.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.AudioFile, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text("АКУСТИКА: $label", color = Color.White, fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f))
+                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Раскрыть акустический монитор",
+                        tint = Color.White, modifier = Modifier.size(18.dp))
+                }
+            }
+        } else {
+            Card(
+                modifier = modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF132B3C))
+            ) {
+                Column(Modifier.fillMaxWidth().padding(11.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.AudioFile, contentDescription = null, tint = accent, modifier = Modifier.size(25.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("АКУСТИЧЕСКИЙ UT · ДИНАМИК / МИКРОФОН",
+                                color = Color(0xFFB9CDDE), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                            Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Text(if (complete) "ГОТОВО" else if (failed) "СТОП" else "LIVE",
+                            color = accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        IconButton(onClick = { collapsed = true }, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Свернуть монитор", tint = Color.White)
+                        }
+                        TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 3.dp)) { Text("×") }
+                    }
+                    if (active) LinearProgressIndicator(Modifier.fillMaxWidth(), color = accent, trackColor = Color(0xFF294253))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text("СЕССИЯ", color = Color(0xFF8FA7B9), fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                            Text(timer, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("СОБЕСЕДНИК", color = Color(0xFF8FA7B9), fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                            Text(peer.ifBlank { "Не определён" }, color = Color.White, fontSize = 11.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    Text(status.ifBlank { "Ожидаем звуковые события…" }, color = Color(0xFFD4E0E9), fontSize = 11.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = graphMode == "spectrum", onClick = { onGraphModeChange("spectrum") }, label = { Text("Спектрограмма") })
+                        FilterChip(selected = graphMode == "waveform", onClick = { onGraphModeChange("waveform") }, label = { Text("Осциллограмма") })
+                    }
+                    Text(if (graphMode == "spectrum") "Частотный спектр · 0–3,2 кГц" else "Форма сигнала · последние отсчёты",
+                        color = Color(0xFF91A9BA), fontSize = 9.sp)
+                    Canvas(Modifier.fillMaxWidth().height(132.dp).background(Color(0xFF071827), RoundedCornerShape(8.dp)).padding(7.dp)) {
+                        val grid = Color(0xFF294253)
+                        for (line in 1..3) {
+                            val y = size.height * line / 4f
+                            drawLine(grid, androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(size.width, y), 1.dp.toPx())
+                        }
+                        if (graphMode == "waveform") {
+                            if (waveform.size > 1) {
+                                val mid = size.height / 2f
+                                val step = size.width / (waveform.size - 1).toFloat()
+                                for (i in 0 until waveform.lastIndex) {
+                                    val y1 = mid - waveform[i].coerceIn(-1f, 1f) * mid * 0.9f
+                                    val y2 = mid - waveform[i + 1].coerceIn(-1f, 1f) * mid * 0.9f
+                                    drawLine(Color(0xFF20D6E8), androidx.compose.ui.geometry.Offset(i * step, y1),
+                                        androidx.compose.ui.geometry.Offset((i + 1) * step, y2), 2.dp.toPx())
+                                }
+                            }
+                        } else if (spectrumHistory.isNotEmpty()) {
+                            val rows = spectrumHistory.takeLast(48)
+                            val cellWidth = size.width / rows.size.coerceAtLeast(1)
+                            rows.forEachIndexed { x, bins ->
+                                bins.forEachIndexed { y, value ->
+                                    val intensity = value.coerceIn(0f, 1f)
+                                    val color = when {
+                                        intensity > 0.65f -> Color(0xFFFFD54F)
+                                        intensity > 0.30f -> Color(0xFF25D6A2)
+                                        intensity > 0.10f -> Color(0xFF1687E8)
+                                        else -> Color(0xFF0B2945)
+                                    }
+                                    val cellHeight = size.height / bins.size.coerceAtLeast(1)
+                                    drawRect(color.copy(alpha = 0.25f + intensity * 0.75f),
+                                        topLeft = androidx.compose.ui.geometry.Offset(x * cellWidth, size.height - (y + 1) * cellHeight),
+                                        size = androidx.compose.ui.geometry.Size(cellWidth + 1f, cellHeight + 1f))
+                                }
+                            }
+                        } else {
+                            drawLine(Color(0xFF537086), androidx.compose.ui.geometry.Offset(0f, size.height / 2f),
+                                androidx.compose.ui.geometry.Offset(size.width, size.height / 2f), 1.dp.toPx())
+                        }
+                    }
+                    Text("Уровень микрофона: ${"%.1f".format(Locale.US, signalLevelDb)} дБFS",
+                        color = Color(0xFFB9CDDE), fontSize = 10.sp)
+                    Text("Профиль: $profile", color = Color(0xFF91A9BA), fontSize = 9.sp)
+                    if (events.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            events.takeLast(8).forEach { line ->
+                                Text(line, color = Color(0xFFD4E0E9), fontSize = 9.sp, lineHeight = 12.sp)
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = onListen, enabled = !active, modifier = Modifier.weight(1f)) {
+                            Text("Запустить приём")
+                        }
+                        Button(onClick = onStart, enabled = !active, modifier = Modifier.weight(1f)) {
+                            Text(if (complete || failed) "Повторить обмен" else "Начать обмен")
+                        }
+                        OutlinedButton(onClick = onCancel, enabled = active) { Text("Прервать") }
+                    }
+                    Text("Сеанс ${sessionId.take(8)} · только акустический адаптер; резервный транспорт не используется.",
+                        color = Color(0xFF91A9BA), fontSize = 8.sp)
+                }
+            }
+        }
+    }
+
+    @Composable
     private fun P2PMonitorCard(
         sessionId: String, stage: String, status: String, startedAt: Long,
         transport: String, rttMs: Long?, packetsSent: Int, packetsReceived: Int,
@@ -4199,6 +4891,8 @@ class MainActivity : ComponentActivity() {
         p2pSendBytesPerSecond: Long,
         p2pReceiveBytesPerSecond: Long,
         onStartP2P: (String) -> Unit,
+        onStartAcoustic: () -> Unit,
+        audioAdapterEnabled: Boolean,
         onSend: (String, McMessage?) -> Unit,
         onDeleteMessage: (McMessage) -> Unit
     ) {
@@ -4463,6 +5157,16 @@ class MainActivity : ComponentActivity() {
                             tint = when { p2pBusy && !p2pConnected -> Color(0xFF65A9F5); p2pConnected -> Color(0xFF35C98A); else -> Color(0xFFB8C6D3) }
                         )
                     }
+                    IconButton(
+                        onClick = onStartAcoustic,
+                        enabled = audioAdapterEnabled
+                    ) {
+                        Icon(
+                            Icons.Default.AudioFile,
+                            contentDescription = "Запустить акустический тест",
+                            tint = if (audioAdapterEnabled) Color(0xFF65C8E8) else Color(0xFF617181)
+                        )
+                    }
                     BasicTextField(
                         value = draft,
                         onValueChange = { draft = it },
@@ -4682,6 +5386,7 @@ class MainActivity : ComponentActivity() {
         utInboxJob?.cancel()
         utEventsJob?.cancel()
         utDiagnosticsJob?.cancel()
+        utSignalJob?.cancel()
         // Prevent recreate() from reusing a stale notification Intent.
         setIntent(Intent(this, MainActivity::class.java))
         logger.info("MC_PROFILE_SWITCH_ACTIVITY_RECREATE from=${fromProfileId.value} to=${profileId.value}")
