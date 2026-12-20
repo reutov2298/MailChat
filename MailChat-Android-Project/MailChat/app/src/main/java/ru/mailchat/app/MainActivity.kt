@@ -955,8 +955,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun sendMessage(to: String, message: McMessage, messageType: String, done: (String?) -> Unit) {
-        val p2pSessionActive = messageType == "text" && p2pUiPeer.equals(to, true) &&
-            McP2PConnectionStatePolicy.isActive(p2pUiStage)
+        val p2pSessionActive = messageType == "text" &&
+            UtAdapterSelectionStore(applicationContext, profileContext).load().p2pEnabled &&
+            p2pUiPeer.equals(to, true) && McP2PConnectionStatePolicy.isActive(p2pUiStage)
         if (p2pSessionActive) {
             val channelReady = p2pDiagnostics.hasDirectDataChannel(p2pUiSessionId)
             if (!McP2PConnectionStatePolicy.shouldSendDirect(p2pUiStage, channelReady)) {
