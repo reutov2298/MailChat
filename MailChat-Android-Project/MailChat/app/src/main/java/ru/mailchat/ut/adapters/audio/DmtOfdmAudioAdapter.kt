@@ -93,6 +93,7 @@ class DmtOfdmAudioAdapter(
     private val transmitMutex = Mutex()
     private val tddGrant = Channel<Long>(Channel.CONFLATED)
     @Volatile private var tddPeerNodeId: String? = null
+    @Volatile private var lastReceivedTddPollSequence = 0L
     @Volatile private var tddPollJob: Job? = null
     private val tddPollSequence = AtomicLong(0L)
     private val lifecycleMutex = Mutex()
@@ -145,6 +146,11 @@ class DmtOfdmAudioAdapter(
     }
 
     fun markConnectionLost() {
+        tddPollJob?.cancel()
+        tddPollJob = null
+        tddPeerNodeId = null
+        lastReceivedTddPollSequence = 0L
+        while (tddGrant.tryReceive().isSuccess) { }
         greetingPending = true
         val snapshot = connectionManager.connectionLost()
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf(
@@ -656,8 +662,11 @@ class DmtOfdmAudioAdapter(
         when (marked.type) {
             PACKET_TDD_POLL -> {
                 val poll = AcousticTddPollCodec.decodePayload(marked.payload) ?: return
-                if (poll.senderNodeId != framePeerForTdd() || poll.recipientNodeId != localNodeId || localNodeId <= poll.senderNodeId) return
-                tddGrant.trySend(poll.third)
+                if (poll.senderNodeId != framePeerForTdd() || poll.recipientNodeId != localNodeId ||
+                    localNodeId <= poll.senderNodeId || poll.sequence <= lastReceivedTddPollSequence
+                ) return
+                lastReceivedTddPollSequence = poll.sequence
+                tddGrant.trySend(poll.sequence)
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_grant_received", mapOf(
                     "peerNodeId" to poll.senderNodeId, "sequence" to poll.sequence.toString()
                 )))
