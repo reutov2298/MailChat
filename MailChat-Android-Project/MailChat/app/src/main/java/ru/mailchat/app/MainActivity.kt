@@ -2188,6 +2188,7 @@ class MainActivity : ComponentActivity() {
             }
     }
     @OptIn(ExperimentalMaterial3Api::class)
+
     @Composable private fun McApp() {
         var selected by remember {
             mutableStateOf(repo.lastChat().takeIf { saved -> saved.isNotBlank() && chats.any { it.email.equals(saved, true) } })
