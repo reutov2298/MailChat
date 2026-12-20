@@ -217,7 +217,8 @@ KEY_ACK/KEY_CONFIRM/KEY_CONFIRM_ACK используют HMAC-SHA256 proofs с d
 - одинаковое назначение ролей на обеих сторонах;
 - одновременное обнаружение;
 - потеря/дублирование rendezvous-кадров;
-- обучение обоих направлений, асимметричный канал и декодирование согласованного reduced-carrier профиля;\n- AES-GCM channel validation, неверный tag, label/transcript binding;
+- обучение обоих направлений, асимметричный канал и декодирование согласованного reduced-carrier профиля;
+- AES-GCM channel validation, неверный tag, label/transcript binding;
 - слабый канал и retraining;
 - потери обучающих кадров и ограничение повторов;
 - несовпадение позывного и ключа;
