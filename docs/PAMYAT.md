@@ -612,3 +612,6 @@ CI для коммита `45b62d40` прошёл: полный unit suite, DMT m
 
 
 **Выбор и применение DMT-поднесущих (2026-12-21):** расширен training REPORT до 159 байт: кроме aggregate metrics он передаёт все 32 per-carrier gains в quantized формате. Локальные и удалённые измерения канонизируются одинаково; codec проверяет соответствие median/active count вектору gains. Добавлен детерминированный selector: остаются только поднесущие, проходящие существующий PHY active-carrier threshold в обоих направлениях; требуется минимум 16. Оба телефона вычисляют одинаковый sorted profile. После финального ACK профиль применяется к data-символам DMT, pilot-символы остаются на всех 32 поднесущих; stream decoder временно принимает active/candidate/default profiles. Добавлены unit tests для выбора, симметрии, отсутствия общего набора и переходного декодирования. CI для этого последнего изменения ещё не подтверждён.
+
+
+**CI profile-selection validation (2026-12-21):** коммит `e4d3b465a91e660a023c215f1c039b2d971ba751` прошёл workflow `50687239812`: полный unit suite, DMT modem tests, acoustic first-contact tests, signed APK build и identity/signature verification. Test Release не создавался; шаг upload artifact был skipped для push workflow. PR #75 обновлён по фактическому объёму работ, остаётся draft; base `fix/acoustic-tdd-handshake-build157`, main не изменён.
