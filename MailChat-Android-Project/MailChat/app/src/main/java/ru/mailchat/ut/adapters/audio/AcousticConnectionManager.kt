@@ -92,7 +92,7 @@ class AcousticConnectionManager(
             activeSubcarriers < minOf(MIN_ACTIVE_SUBCARRIERS, totalSubcarriers) ||
             !estimatedSnrDb.isFinite() || estimatedSnrDb < MIN_SHOWTIME_SNR_DB
         val next = when {
-            weak && handshakeConfirmed -> State.RETRAINING
+            weak && current.state in setOf(State.TRAINING, State.SHOWTIME, State.KEEPALIVE, State.RETRAINING) -> State.RETRAINING
             handshakeConfirmed && !weak -> State.SHOWTIME
             current.state == State.DISCONNECTED -> State.SCANNING
             else -> current.state
