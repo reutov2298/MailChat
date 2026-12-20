@@ -71,8 +71,11 @@ jobs:
             --tests "ru.mailchat.ut.adapters.audio.AcousticFirstContactMessageCodecTest" \
             --tests "ru.mailchat.ut.adapters.audio.AcousticUtFrameCodecTest" \
             --tests "ru.mailchat.ut.adapters.audio.AcousticConnectionManagerTest" \
+            --tests "ru.mailchat.ut.adapters.audio.AcousticGreetingCodecTest" \
+            --tests "ru.mailchat.ut.adapters.audio.AcousticAutoGainControllerTest" \
             --tests "ru.mailchat.ut.adapters.audio.AcousticHandshakeMessageCodecTest" \
-            --tests "ru.mailchat.ut.UtInboundPipelineTest"
+            --tests "ru.mailchat.ut.UtInboundPipelineTest" \
+            --tests "ru.mailchat.ut.UtRuntimeTest"
 
       - name: Build signed MC test APK
         env:
@@ -109,7 +112,7 @@ jobs:
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@v4
         with:
-          name: MC-1.2.11-build144-signed-apk
+          name: MC-1.2.12-build145-signed-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 7
