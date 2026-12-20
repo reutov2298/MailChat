@@ -114,6 +114,7 @@ class DmtOfdmAudioAdapter(
     @Volatile private var rendezvousAcceptResponses = 0
     private val trainingControlMutex = Mutex()
     @Volatile private var activeDmtProfile = DmtOfdmCodec.DEFAULT_PROFILE
+    @Volatile private var candidateDmtProfile: DmtOfdmCodec.SubcarrierProfile? = null
     @Volatile private var trainingProbe1Job: Job? = null
     @Volatile private var trainingAck1Job: Job? = null
     @Volatile private var trainingProbe2Job: Job? = null
@@ -584,7 +585,13 @@ class DmtOfdmAudioAdapter(
         recording = input
         val decoder = DmtOfdmStreamDecoder(
             autoGain = autoGainController,
-            profileProvider = { activeDmtProfile }
+            profileCandidatesProvider = {
+                listOfNotNull(
+                    activeDmtProfile,
+                    candidateDmtProfile,
+                    DmtOfdmCodec.DEFAULT_PROFILE
+                ).distinct()
+            }
         )
         val greetingDetector = AcousticGreetingDetector()
         try {
@@ -1202,6 +1209,7 @@ class DmtOfdmAudioAdapter(
         role: AcousticRendezvousPolicy.Role?
     ) {
         activeDmtProfile = DmtOfdmCodec.DEFAULT_PROFILE
+        candidateDmtProfile = null
         resetTrainingState()
         trainingTimeoutJob = scope?.launch {
             delay(TRAINING_TIMEOUT_MS)
@@ -1467,6 +1475,7 @@ class DmtOfdmAudioAdapter(
                             AcousticProtocolV2StateMachine.Direction.PEER_TO_LOCAL,
                             toTrainingResult(metrics)
                         )
+                        prepareCandidateDmtProfile(peerNodeId, sessionId)
                     }
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_training_probe_measured", mapOf(
                         "sequence" to message.sequence.toString(),
@@ -1527,6 +1536,7 @@ class DmtOfdmAudioAdapter(
                             AcousticProtocolV2StateMachine.Direction.LOCAL_TO_PEER,
                             toTrainingResult(metrics)
                         )
+                        prepareCandidateDmtProfile(peerNodeId, sessionId)
                         events.emit(AdapterEvent.Diagnostic("audio_dmt_training_report_received", mapOf(
                             "sequence" to "2", "peerNodeId" to peerNodeId,
                             "activeSubcarriers" to metrics.activeSubcarriers.toString(),
@@ -1573,13 +1583,31 @@ class DmtOfdmAudioAdapter(
         }
     }
 
+    private fun prepareCandidateDmtProfile(peerNodeId: String, sessionId: String) {
+        val state = protocolV2.snapshot()
+        if (state.peerNodeId != peerNodeId || state.sessionId != sessionId ||
+            state.state != AcousticProtocolV2StateMachine.State.IDENTIFICATION
+        ) return
+        val outbound = state.localToPeerTraining ?: return
+        val inbound = state.peerToLocalTraining ?: return
+        val profile = AcousticChannelProfileSelector.select(outbound, inbound) ?: return
+        candidateDmtProfile = profile
+        events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_candidate_profile_selected", mapOf(
+            "peerNodeId" to peerNodeId,
+            "sessionId" to sessionId,
+            "subcarrierCount" to profile.indices.size.toString(),
+            "subcarriers" to profile.indices.joinToString(","),
+            "activation" to "after_final_training_ack"
+        )))
+    }
+
     private fun finishChannelTraining(peerNodeId: String, sessionId: String, role: String) {
         val state = protocolV2.snapshot()
         if (state.peerNodeId != peerNodeId || state.sessionId != sessionId) return
         if (state.state == AcousticProtocolV2StateMachine.State.IDENTIFICATION) {
             val localToPeer = state.localToPeerTraining
             val peerToLocal = state.peerToLocalTraining
-            val profile = if (localToPeer != null && peerToLocal != null) {
+            val profile = candidateDmtProfile ?: if (localToPeer != null && peerToLocal != null) {
                 AcousticChannelProfileSelector.select(localToPeer, peerToLocal)
             } else null
             if (profile == null) {
@@ -1587,6 +1615,7 @@ class DmtOfdmAudioAdapter(
                 return
             }
             activeDmtProfile = profile
+            candidateDmtProfile = profile
             trainingTimeoutJob?.cancel()
             events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_channel_training_completed", mapOf(
                 "peerNodeId" to peerNodeId, "sessionId" to sessionId,
@@ -1617,6 +1646,7 @@ class DmtOfdmAudioAdapter(
         )))
         resetTrainingState()
         activeDmtProfile = DmtOfdmCodec.DEFAULT_PROFILE
+        candidateDmtProfile = null
         protocolV2.connectionLost()
         scope?.launch {
             delay(Random.nextLong(500L, 2_001L))
