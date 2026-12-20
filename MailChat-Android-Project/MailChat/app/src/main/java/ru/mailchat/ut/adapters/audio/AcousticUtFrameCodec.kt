@@ -90,7 +90,7 @@ internal object AcousticUtFrameCodec {
 
     private fun decodeV2(bytes: ByteArray): UtFrame {
         val input = DataInputStream(ByteArrayInputStream(bytes))
-        require(input.readUnsignedByte() == VERSION)
+        require(input.readUnsignedByte() == 2)
         val protocolVersion = input.readUnsignedByte()
         val transferId = TransferId(UUID(input.readLong(), input.readLong()).toString())
         val senderNodeId = nodeIdText(ByteArray(32).also(input::readFully))
