@@ -123,7 +123,7 @@ class UtRuntime(
                                         )
                                     is AdapterEvent.Diagnostic -> {
                                         // Only non-secret correlation fields are allowed into diagnostics.
-                                        val safeKeys = setOf("transferId", "frameId", "sessionId", "chunkIndex", "chunkCount", "bytes", "result", "reason", "level", "frequencyHz", "sampleRate", "blockSamples", "bufferBytes", "recordingState", "state", "pulses", "totalPulses", "packetBytes", "dotMs", "minBufferBytes", "durationMs", "pulseKind", "samplesWritten", "playbackHead", "elapsedMs", "estimatedDurationMs", "timeoutMs", "detail")
+                                        val safeKeys = setOf("transferId", "frameId", "sessionId", "chunkIndex", "chunkCount", "bytes", "result", "reason", "level", "frequencyHz", "sampleRate", "blockSamples", "bufferBytes", "recordingState", "state", "pulses", "totalPulses", "packetBytes", "dotMs", "minBufferBytes", "durationMs", "pulseKind", "samplesWritten", "playbackHead", "elapsedMs", "estimatedDurationMs", "timeoutMs", "detail", "playState")
                                         runtimeDiagnostics.emit(
                                             UtRuntimeDiagnostic(
                                                 event.code, adapterId,
