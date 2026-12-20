@@ -180,6 +180,10 @@ class GmailTransport(context: Context? = null) {
                     }.orEmpty()
                     description + readable
                 }
+                "ut_receipt" ->
+                    "MC / UT — СЛУЖЕБНОЕ ПИСЬМО\\n" +
+                        "Тип: подтверждение получения.\\n" +
+                        "Назначение: сообщить отправителю, что принимающая сторона получила и обработала транспортные данные."
                 else -> normalizedText
             }
             if (!showTechnicalInfo || technicalLines.isEmpty()) return body
