@@ -73,7 +73,9 @@ class AudioAdapterSettingsStore(
     @Synchronized
     fun load(): AudioAdapterSettings = AudioAdapterSettings(
         enabled = preferences.getBoolean(KEY_ENABLED, false),
-        automaticTuning = preferences.getBoolean(KEY_AUTOMATIC_TUNING, false),
+        automaticTuning = if (preferences.getBoolean(KEY_AUTOMATIC_TUNING_CHOICE_V2, false)) {
+            preferences.getBoolean(KEY_AUTOMATIC_TUNING, true)
+        } else true,
         frequencyHz = preferences.getInt(KEY_FREQUENCY_HZ, AudioAdapterSettings.DEFAULT_FREQUENCY_HZ),
         dotDurationMs = preferences.getInt(KEY_DOT_DURATION_MS, AudioAdapterSettings.DEFAULT_DOT_DURATION_MS),
         transmitVolumePercent = preferences.getInt(
@@ -104,6 +106,7 @@ class AudioAdapterSettingsStore(
         return preferences.edit()
             .putBoolean(KEY_ENABLED, value.enabled)
             .putBoolean(KEY_AUTOMATIC_TUNING, value.automaticTuning)
+            .putBoolean(KEY_AUTOMATIC_TUNING_CHOICE_V2, true)
             .putInt(KEY_FREQUENCY_HZ, value.frequencyHz)
             .putInt(KEY_DOT_DURATION_MS, value.dotDurationMs)
             .putInt(KEY_TRANSMIT_VOLUME, value.transmitVolumePercent)
@@ -119,6 +122,7 @@ class AudioAdapterSettingsStore(
         private const val PROFILE_PREFERENCES_PREFIX = "ut_audio_adapter_settings_profile_"
         private const val KEY_ENABLED = "enabled"
         private const val KEY_AUTOMATIC_TUNING = "automatic_tuning"
+        private const val KEY_AUTOMATIC_TUNING_CHOICE_V2 = "automatic_tuning_choice_v2"
         private const val KEY_FREQUENCY_HZ = "frequency_hz"
         private const val KEY_DOT_DURATION_MS = "dot_duration_ms"
         private const val KEY_TRANSMIT_VOLUME = "transmit_volume_percent"
