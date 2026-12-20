@@ -109,55 +109,11 @@ internal fun AudioAdapterSettingsScreen(
     ) {
         Text("Акустический канал: динамик → микрофон", fontWeight = FontWeight.SemiBold)
         Text(
-            "Акустический UT кодирует произвольные байты короткими и длинными импульсами на одной несущей частоте. Это двоичный транспортный кодек, а не передача текста классической азбукой Морзе.",
+            "Используется цифровой DMT/OFDM-модем: 32 параллельные QPSK-поднесущие, FFT 512, циклический префикс 64 отсчёта, PCM mono 48 кГц.",
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Text("Частота несущего сигнала", fontWeight = FontWeight.Medium)
-        Text("${settings.frequencyHz} Гц", color = MaterialTheme.colorScheme.primary)
-        Slider(
-            value = settings.frequencyHz.toFloat(),
-            onValueChange = { onSettingsChange(settings.copy(frequencyHz = it.toInt())) },
-            valueRange = AudioAdapterSettings.MIN_FREQUENCY_HZ.toFloat()..AudioAdapterSettings.MAX_FREQUENCY_HZ.toFloat(),
-            steps = 59
-        )
-        HorizontalDivider()
-        Text("Длительность точки", fontWeight = FontWeight.Medium)
-        Text("${settings.dotDurationMs} мс  ·  тире = ${settings.dotDurationMs * 3} мс", color = MaterialTheme.colorScheme.primary)
-        Slider(
-            value = settings.dotDurationMs.toFloat(),
-            onValueChange = { onSettingsChange(settings.copy(dotDurationMs = it.toInt())) },
-            valueRange = AudioAdapterSettings.MIN_DOT_DURATION_MS.toFloat()..AudioAdapterSettings.MAX_DOT_DURATION_MS.toFloat(),
-            steps = 26
-        )
-        HorizontalDivider()
-        Text("Пауза между импульсами (битами)", fontWeight = FontWeight.Medium)
-        Text("${settings.interPulseGapUnits} × длительность точки", color = MaterialTheme.colorScheme.primary)
-        Slider(
-            value = settings.interPulseGapUnits.toFloat(),
-            onValueChange = { onSettingsChange(settings.copy(interPulseGapUnits = it.toInt())) },
-            valueRange = AudioAdapterSettings.MIN_INTER_PULSE_GAP_UNITS.toFloat()..AudioAdapterSettings.MAX_INTER_PULSE_GAP_UNITS.toFloat(),
-            steps = 1
-        )
-        HorizontalDivider()
-        Text("Пауза на границе байтов (каждые 8 бит)", fontWeight = FontWeight.Medium)
-        Text("${settings.interByteGapUnits} × длительность точки", color = MaterialTheme.colorScheme.primary)
-        Slider(
-            value = settings.interByteGapUnits.toFloat(),
-            onValueChange = { onSettingsChange(settings.copy(interByteGapUnits = it.toInt())) },
-            valueRange = AudioAdapterSettings.MIN_INTER_BYTE_GAP_UNITS.toFloat()..AudioAdapterSettings.MAX_INTER_BYTE_GAP_UNITS.toFloat(),
-            steps = 3
-        )
-        HorizontalDivider()
-        Text("Пауза конца пакета", fontWeight = FontWeight.Medium)
-        Text("${settings.endOfFrameGapUnits} × длительность точки", color = MaterialTheme.colorScheme.primary)
-        Slider(
-            value = settings.endOfFrameGapUnits.toFloat(),
-            onValueChange = { onSettingsChange(settings.copy(endOfFrameGapUnits = it.toInt())) },
-            valueRange = AudioAdapterSettings.MIN_END_OF_FRAME_GAP_UNITS.toFloat()..AudioAdapterSettings.MAX_END_OF_FRAME_GAP_UNITS.toFloat(),
-            steps = 9
-        )
         Text(
-            "UT передаёт двоичные кадры, а не обычный текст азбукой Морзе: поэтому отдельно задаются паузы между битами, байтами и кадрами.",
+            "Перед каждым кадром передаётся известная обучающая преамбула. Приёмник оценивает отклик канала и использует его для демодуляции. Параметры Морзе и частота одной несущей больше не применяются.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall
         )
@@ -170,30 +126,6 @@ internal fun AudioAdapterSettingsScreen(
             valueRange = AudioAdapterSettings.MIN_VOLUME_PERCENT.toFloat()..AudioAdapterSettings.MAX_VOLUME_PERCENT.toFloat(),
             steps = 17
         )
-        HorizontalDivider()
-        Text("Порог чувствительности приёма", fontWeight = FontWeight.Medium)
-        Text("${settings.receiveThreshold}", color = MaterialTheme.colorScheme.primary)
-        Slider(
-            value = settings.receiveThreshold.toFloat(),
-            onValueChange = { onSettingsChange(settings.copy(receiveThreshold = it.toInt())) },
-            valueRange = AudioAdapterSettings.MIN_RECEIVE_THRESHOLD.toFloat()..AudioAdapterSettings.MAX_RECEIVE_THRESHOLD.toFloat(),
-            steps = 28
-        )
-        HorizontalDivider()
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Автоматический подбор", fontWeight = FontWeight.Medium)
-                Text(
-                    "Поиск частоты при приёме, адаптивное определение точки/тире и согласование профиля с собеседником. Настройки пользователя не перезаписываются.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-            Switch(
-                checked = settings.automaticTuning,
-                onCheckedChange = { onSettingsChange(settings.copy(automaticTuning = it)) }
-            )
-        }
         HorizontalDivider()
         if (hasMicrophonePermission) {
             Text("Разрешение микрофона предоставлено", color = MaterialTheme.colorScheme.primary)

@@ -934,7 +934,7 @@ class MainActivity : ComponentActivity() {
         acousticUiPeerEmail = peerEmail
         acousticUiPeerNodeId = message.senderNodeId
         adapter?.applyNegotiatedProfile(message.sessionId, negotiated)
-        acousticUiProfile = "${negotiated.frequencyHz} Гц · точка ${negotiated.dotDurationMs} мс · паузы ${negotiated.interPulseGapUnits}/${negotiated.interByteGapUnits}/${negotiated.endOfFrameGapUnits}"
+        acousticUiProfile = "DMT/OFDM · 32 поднесущие · QPSK · FFT 512 · CP 64 · 48 кГц"
         runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
         appendAcousticMonitorEvent("↓ ${message.type.name}: ${message.text.ifBlank { "служебный кадр" }}")
         logger.info(
@@ -1039,7 +1039,7 @@ class MainActivity : ComponentActivity() {
         acousticUiPeerEmail = peerEmail
         acousticUiStage = "sending_hello"
         acousticReceiverStartedAt = System.currentTimeMillis()
-        acousticReceiverStatus = "Передаём слово HELLO азбукой Морзе без UT-кадра."
+        acousticReceiverStatus = "Передаём HELLO через DMT/OFDM-модем без UT-кадра."
         logger.info("ACOUSTIC_HELLO_TEST_TX_REQUEST peer=$peerEmail")
         val settings = AudioAdapterSettingsStore(applicationContext, profileContext).load()
         if (!settings.enabled) {
@@ -1326,16 +1326,16 @@ class MainActivity : ComponentActivity() {
                                     acousticReceiverStatus = "Сигнал обнаружен, но кадр не прошёл синхронизацию/CRC."
                                     acousticReceiverEvents = (acousticReceiverEvents + "Ошибка декодирования").takeLast(8)
                                 }
-                                "audio_morse_hello_receiver_armed" -> {
-                                    acousticReceiverStatus = "Ожидаем HELLO по международной азбуке Морзе."
-                                    acousticReceiverEvents = (acousticReceiverEvents + "Режим буквенной азбуки Морзе включён").takeLast(8)
+                                "audio_morse_hello_receiver_armed", "audio_dmt_hello_receiver_armed" -> {
+                                    acousticReceiverStatus = "Ожидаем HELLO по DMT/OFDM."
+                                    acousticReceiverEvents = (acousticReceiverEvents + "Режим DMT/OFDM включён").takeLast(8)
                                 }
                                 "audio_morse_hello_letter_decoded" -> {
                                     val letter = diagnostic.attributes["letter"] ?: "?"
                                     acousticReceiverStatus = "Распознана буква: $letter"
                                     acousticReceiverEvents = (acousticReceiverEvents + "Морзе: $letter").takeLast(8)
                                 }
-                                "audio_morse_hello_decoded" -> {
+                                "audio_morse_hello_decoded", "audio_dmt_hello_decoded" -> {
                                     val decoded = diagnostic.attributes["text"] ?: "?"
                                     acousticReceiverStatus = "Декодировано: $decoded"
                                     acousticReceiverEvents = (acousticReceiverEvents + "✓ Получено $decoded").takeLast(8)
@@ -1358,6 +1358,7 @@ class MainActivity : ComponentActivity() {
                                     } else null
                                 }
                                 "audio_morse_waveform_started" -> "Передача: начата последовательность импульсов"
+                                "audio_dmt_waveform_started" -> "DMT/OFDM: начата передача кадра ${diagnostic.attributes["payloadBytes"] ?: "?"} Б"
                                 "audio_morse_transmit_progress" -> "Передача: импульсов ${diagnostic.attributes["pulses"] ?: "…"}"
                                 "audio_morse_receive_progress" -> {
                                     val pulses = diagnostic.attributes["pulses"]?.toIntOrNull() ?: 0
@@ -1365,11 +1366,16 @@ class MainActivity : ComponentActivity() {
                                 }
                                 "audio_morse_packet_decoded" -> "Приём: пакет декодирован (${diagnostic.attributes["packetBytes"] ?: "?"} Б)"
                                 "audio_morse_packet_decode_failed" -> "Приём: ошибка синхронизации/CRC"
-                                "audio_morse_hello_transmit_started" -> "Морзе: передача HELLO начата"
-                                "audio_morse_hello_transmit_completed" -> "Морзе: HELLO передано"
-                                "audio_morse_hello_decoded" -> "Морзе: декодировано ${diagnostic.attributes["text"] ?: "?"}"
-                                "audio_morse_hello_unexpected_text" -> "Морзе: принято ${diagnostic.attributes["text"] ?: "?"}, ожидалось HELLO"
+                                "audio_morse_hello_transmit_started" -> "DMT/OFDM: передача HELLO начата"
+                                "audio_morse_hello_transmit_completed" -> "DMT/OFDM: HELLO передано"
+                                "audio_morse_hello_decoded" -> "DMT/OFDM: декодировано ${diagnostic.attributes["text"] ?: "?"}"
+                                "audio_morse_hello_unexpected_text" -> "DMT/OFDM: принято ${diagnostic.attributes["text"] ?: "?"}, ожидалось HELLO"
                                 "audio_morse_waveform_completed" -> "Передача: звуковая последовательность завершена"
+                                "audio_dmt_waveform_completed" -> "DMT/OFDM: аудиокадр передан"
+                                "audio_dmt_frame_received" -> "DMT/OFDM: UT-кадр принят (${diagnostic.attributes["bytes"] ?: "?"} Б)"
+                                "audio_dmt_channel_trained" -> "Обучение канала: ${diagnostic.attributes["activeSubcarriers"] ?: "?"}/${diagnostic.attributes["totalSubcarriers"] ?: "?"} поднесущих · SNR ${diagnostic.attributes["estimatedSnrDb"] ?: "?"} дБ"
+                                "audio_dmt_packet_rejected" -> "DMT/OFDM: кадр отклонён (${diagnostic.attributes["reason"] ?: "ошибка"})"
+                                "audio_dmt_transmit_cancelled" -> "DMT/OFDM: передача отменена"
                                 "audio_morse_receiver_failed" -> "Приёмник: ошибка"
                                 else -> null
                             }
