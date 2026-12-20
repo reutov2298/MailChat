@@ -850,7 +850,8 @@ class DmtOfdmAudioAdapter(
         tddPollJob = activeScope.launch {
             while (isActive && settingsProvider().enabled && tddPeerNodeId == peerNodeId) {
                 delay(TDD_POLL_INTERVAL_MS)
-                val payload = AcousticTddPollCodec.encode(localNodeId, peerNodeId, ++tddPollSequence)
+                val sequence = tddPollSequence.incrementAndGet()
+                val payload = AcousticTddPollCodec.encode(localNodeId, peerNodeId, sequence)
                 runCatching { transmitPacket(payload, "TDD-POLL-$tddPollSequence", tddControl = true) }
                     .onFailure { error ->
                         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_failed", mapOf(
