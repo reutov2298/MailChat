@@ -625,3 +625,6 @@ CI для коммита `45b62d40` прошёл: полный unit suite, DMT m
 - Повторные финальные training ACK дедуплицируются; завершение training не должно повторно создавать identity session. Для identity/validation введён общий timeout и ограниченные повторы.
 - Предыдущий подтверждённый CI коммита ddd5dc5d прошёл полный unit suite, DMT modem tests, acoustic tests, signed APK build и signature verification. Это не физический тест двух телефонов. Следующий коммит добавляет AES-GCM validation, тест negotiated-profile decoder и дополнительные duplicate/timing guards; его CI должен быть подтверждён отдельно.
 - PR #75 остаётся draft, base fix/acoustic-tdd-handshake-build157; main не изменён. Test Release не создавался.
+
+
+**CI подтверждение полного Acoustic v2 identity/validation этапа (2026-12-21):** commit 29bf30c13dc966e7d1e33bbe3273e0c4971b66ad прошёл оба GitHub Actions workflow: PR run 50689857075 и push run 50689850706. Успешны полный unit suite (включая AES-GCM и negotiated-profile stream decoder tests), DMT modem tests, acoustic first-contact tests, signed APK build, APK identity/signature verification и upload PR validation artifact. Шаги Test Release/update manifest пропущены для feature-ветки. Это не физическая проверка двух телефонов и не end-to-end проверка обычного MC сообщения.
