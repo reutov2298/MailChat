@@ -1098,6 +1098,27 @@ class DmtOfdmAudioAdapter(
         }
     }
 
+    private fun scheduleResponderRendezvousExpiry(peerNodeId: String, expectedSessionId: String?) {
+        rendezvousExpiryJob?.cancel()
+        rendezvousExpiryJob = scope?.launch {
+            delay(RENDEZVOUS_RESPONDER_TIMEOUT_MS)
+            val pending = protocolV2.snapshot()
+            if (pending.state == AcousticProtocolV2StateMachine.State.RENDEZVOUS &&
+                pending.peerNodeId == peerNodeId && pending.sessionId == expectedSessionId
+            ) {
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_timeout", mapOf(
+                    "peerNodeId" to peerNodeId,
+                    "sessionId" to (expectedSessionId ?: "awaiting_request"),
+                    "role" to "RESPONDER"
+                )))
+                protocolV2.connectionLost()
+                delay(Random.nextLong(500L, 2_001L))
+                protocolV2.startDiscovery()
+                connectionManager.startDiscovery()
+            }
+        }
+    }
+
     private fun completeRendezvous(peerNodeId: String, sessionId: String) {
         val current = protocolV2.snapshot()
         if (current.peerNodeId != peerNodeId || current.sessionId != sessionId) return
