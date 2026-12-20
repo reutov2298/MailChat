@@ -62,6 +62,15 @@ jobs:
           GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
         run: gradle testDebugUnitTest --tests "ru.mailchat.ut.adapters.audio.DmtOfdmCodecTest"
 
+      - name: Run acoustic first-contact protocol tests
+        env:
+          GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
+        run: |
+          gradle testDebugUnitTest \
+            --tests "ru.mailchat.ut.adapters.audio.AcousticFirstContactProtocolTest" \
+            --tests "ru.mailchat.ut.adapters.audio.AcousticFirstContactMessageCodecTest" \
+            --tests "ru.mailchat.ut.adapters.audio.AcousticUtFrameCodecTest"
+
       - name: Build signed MC test APK
         env:
           GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
