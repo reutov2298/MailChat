@@ -37,6 +37,10 @@ object McUtRuntimeComposition {
             logger.warn("UT_INBOUND_AUTH_REJECTED reason=$reason")
         }
         val identity = mcIdentityForProfile(app, profile)
+        logger.info(
+            "UT_RUNTIME_CRYPTO_IDENTITY profileId=${profile.profileId.value} " +
+                "localNodeId=$localNodeId ed25519Fingerprint=${McPeerTrustPolicy.fingerprint(identity.publicKey())}"
+        )
         val repository = McRepository(app, profile)
         val gmailTransport = GmailTransport(app)
         val gmailSigner = object : GmailUtEnvelopeSigner {
