@@ -516,8 +516,7 @@ class DmtOfdmAudioAdapter(
             while (isActive && settingsProvider().enabled) {
                 val state = connectionManager.snapshot().state
                 if (state == AcousticConnectionManager.State.SCANNING ||
-                    state == AcousticConnectionManager.State.DISCOVERED ||
-                    state == AcousticConnectionManager.State.RECONNECTING
+                    state == AcousticConnectionManager.State.DISCOVERED
                 ) {
                     val payload = runCatching { discoveryBeaconProvider.invoke() }.getOrNull()
                     if (payload != null && payload.isNotEmpty() && payload.size <= MAX_FRAME_BYTES) {
