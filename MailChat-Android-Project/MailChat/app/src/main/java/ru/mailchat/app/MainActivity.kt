@@ -278,6 +278,7 @@ class MainActivity : ComponentActivity() {
     private var utInboxJob: Job? = null
     private var utEventsJob: Job? = null
     private var utDiagnosticsJob: Job? = null
+    private var utSignalJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -908,6 +909,7 @@ class MainActivity : ComponentActivity() {
         }
         val settingsStore = AudioAdapterSettingsStore(applicationContext, profileContext)
         val adapter = runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+        adapter?.setSignalMonitoringEnabled(true)
         val negotiated = AcousticHandshakeProfileNegotiator.negotiate(
             local = settingsStore.load(),
             remoteAutomaticTuning = message.automaticTuning,
@@ -988,11 +990,13 @@ class MainActivity : ComponentActivity() {
         logger.info("ACOUSTIC_MONITOR_OPEN source=chat_button peer=$peerEmail")
         val settings = AudioAdapterSettingsStore(applicationContext, profileContext).load()
         if (!settings.enabled) {
+            logger.warn("AUDIO_HANDSHAKE_START_REJECTED reason=adapter_disabled")
             acousticReceiverStatus = "Акустический адаптер выключен в настройках UT."
             acousticUiStatus = acousticReceiverStatus
             return
         }
         if (!audioPermissionGranted) {
+            logger.warn("AUDIO_HANDSHAKE_START_REJECTED reason=record_permission_missing")
             acousticReceiverStatus = "Нужно разрешение на использование микрофона."
             acousticUiStatus = acousticReceiverStatus
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 4103)
@@ -1000,6 +1004,7 @@ class MainActivity : ComponentActivity() {
         }
         val publicKey = identity.trustedPeerPublicKey(peerEmail) ?: identity.peerKeyCandidate(peerEmail)
         if (publicKey.isNullOrBlank()) {
+            logger.warn("AUDIO_HANDSHAKE_START_REJECTED reason=peer_public_key_missing")
             acousticReceiverStatus = "Не найден ключ MC собеседника. Сначала обменяйтесь ключами MC."
             acousticUiStatus = acousticReceiverStatus
             return
@@ -1007,6 +1012,7 @@ class MainActivity : ComponentActivity() {
         val localNodeId = McUtNodeIdentity.local(applicationContext, profileContext)
         val peerNodeId = runCatching { McUtNodeIdentity.fromPublicKey(publicKey) }.getOrNull()
         if (peerNodeId.isNullOrBlank() || peerNodeId == localNodeId) {
+            logger.warn("AUDIO_HANDSHAKE_START_REJECTED reason=peer_node_invalid sameAsLocal=${peerNodeId == localNodeId}")
             acousticReceiverStatus = "Не удалось определить отдельный узел собеседника."
             acousticUiStatus = acousticReceiverStatus
             return
@@ -1017,10 +1023,11 @@ class MainActivity : ComponentActivity() {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                logger.error("AUDIO_HANDSHAKE_RUNTIME_FAILED type=${error.javaClass.simpleName}")
+                logger.error("AUDIO_HANDSHAKE_START_REJECTED reason=runtime_start_failed type=${error.javaClass.simpleName}")
                 null
             }
             if (runtime == null || runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) !is AcousticMorseAudioAdapter) {
+                logger.warn("AUDIO_HANDSHAKE_START_REJECTED reason=adapter_not_registered")
                 acousticReceiverStatus = "Акустический адаптер UT не запущен. Проверьте его включение."
                 acousticUiStatus = acousticReceiverStatus
                 return@launch
@@ -1036,8 +1043,10 @@ class MainActivity : ComponentActivity() {
             acousticUiEvents = emptyList()
             acousticUiStatus = "Отправляем короткое приветствие через акустический UT-адаптер."
             acousticUiProfile = "${settings.frequencyHz} Гц · точка ${settings.dotDurationMs} мс · паузы ${settings.interPulseGapUnits}/${settings.interByteGapUnits}/${settings.endOfFrameGapUnits}"
-            (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as AcousticMorseAudioAdapter)
-                .applyNegotiatedProfile(sessionId, settings)
+            (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as AcousticMorseAudioAdapter).apply {
+                setSignalMonitoringEnabled(true)
+                applyNegotiatedProfile(sessionId, settings)
+            }
             try {
                 sendAcousticHandshakeTransfer(
                     runtime,
@@ -1106,6 +1115,7 @@ class MainActivity : ComponentActivity() {
         utInboxJob?.cancel()
         utEventsJob?.cancel()
         utDiagnosticsJob?.cancel()
+        utSignalJob?.cancel()
         utInboxJob = null
         utEventsJob = null
         utDiagnosticsJob = null
@@ -1259,14 +1269,6 @@ class MainActivity : ComponentActivity() {
                                 "transferId=${diagnostic.transferId ?: "none"} detail=${diagnostic.detail ?: "none"} attributes={$attributes}"
                         )
                         if (diagnostic.adapterId == AcousticMorseAudioAdapter.ADAPTER_ID) {
-                            if (diagnostic.code == "audio_morse_signal_samples") {
-                                acousticSignalWaveform = diagnostic.attributes["waveform"].orEmpty()
-                                    .split(',').mapNotNull { it.toFloatOrNull() }.take(64)
-                                val bins = diagnostic.attributes["spectrum"].orEmpty()
-                                    .split(',').mapNotNull { it.toFloatOrNull() }.take(32)
-                                if (bins.isNotEmpty()) acousticSpectrumHistory = (acousticSpectrumHistory + listOf(bins)).takeLast(48)
-                                acousticSignalLevelDb = diagnostic.attributes["levelDb"]?.toFloatOrNull() ?: acousticSignalLevelDb
-                            }
                             when (diagnostic.code) {
                                 "audio_morse_receiver_started" -> {
                                     acousticReceiverRunning = true
@@ -1353,6 +1355,23 @@ class MainActivity : ComponentActivity() {
                                     acousticUiStatus = "Ответное приветствие подтверждено вторым телефоном."
                                     appendAcousticMonitorEvent("✓ Ответное приветствие подтверждено")
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (utSignalJob?.isActive != true) {
+                val audioAdapter = runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+                if (audioAdapter != null) {
+                    utSignalJob = launch {
+                        audioAdapter.signalSnapshots().collect { snapshot ->
+                            if (acousticMonitorVisible) {
+                                acousticSignalWaveform = snapshot.waveform.take(64)
+                                if (snapshot.spectrum.isNotEmpty()) {
+                                    acousticSpectrumHistory = (acousticSpectrumHistory + listOf(snapshot.spectrum.take(32))).takeLast(48)
+                                }
+                                acousticSignalLevelDb = snapshot.levelDb
                             }
                         }
                     }
@@ -2902,6 +2921,11 @@ class MainActivity : ComponentActivity() {
                         onCancel = { cancelAcousticHandshake() },
                         onDismiss = {
                             acousticMonitorVisible = false
+                            lifecycleScope.launch {
+                                (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
+                                    ?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID)
+                                    ?.let { (it as? AcousticMorseAudioAdapter)?.setSignalMonitoringEnabled(false) }
+                            }
                             logger.info("ACOUSTIC_MONITOR_CLOSE source=user")
                             if (hasHandshakeSession) dismissAcousticMonitor()
                         },
@@ -5308,6 +5332,7 @@ class MainActivity : ComponentActivity() {
         utInboxJob?.cancel()
         utEventsJob?.cancel()
         utDiagnosticsJob?.cancel()
+        utSignalJob?.cancel()
         // Prevent recreate() from reusing a stale notification Intent.
         setIntent(Intent(this, MainActivity::class.java))
         logger.info("MC_PROFILE_SWITCH_ACTIVITY_RECREATE from=${fromProfileId.value} to=${profileId.value}")
