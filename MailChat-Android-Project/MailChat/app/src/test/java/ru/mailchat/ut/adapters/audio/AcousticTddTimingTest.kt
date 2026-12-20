@@ -11,6 +11,6 @@ class AcousticTddTimingTest {
 
     @Test fun slaveTurnGuardFitsInsideTheGrantBudget() {
         assertTrue(AcousticTddTiming.GRANT_TIMEOUT_MS > AcousticTddTiming.PEER_TURN_GUARD_MS)
-        assertTrue(AcousticTddTiming.POLL_INTERVAL_MS <= 2_000L)
+        assertTrue(AcousticTddTiming.POLL_INTERVAL_MS <= 500L)
     }
 }
