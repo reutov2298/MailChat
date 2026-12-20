@@ -44,6 +44,7 @@ import ru.mailchat.ut.api.TransportCapabilities
 import ru.mailchat.ut.api.TransportError
 import ru.mailchat.ut.api.TransportErrorCode
 import ru.mailchat.ut.api.TransportFamily
+import ru.mailchat.ut.api.TransferId
 import ru.mailchat.ut.api.UtFrame
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
