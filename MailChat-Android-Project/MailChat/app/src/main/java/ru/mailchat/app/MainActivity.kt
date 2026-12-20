@@ -287,6 +287,7 @@ class MainActivity : ComponentActivity() {
     private val acousticCompletionTransferIds = ConcurrentHashMap<TransferId, String>()
     private val acousticDiscoveryAttempts = ConcurrentHashMap<String, Long>()
     private var acousticKeepaliveJob: Job? = null
+    private var acousticFirstContactRetryJob: Job? = null
     private var acousticKeepaliveSequence = 1
     private var acousticLastKeepaliveAckMs = 0L
     private var acousticPoorQualitySamples = 0
@@ -1015,6 +1016,8 @@ class MainActivity : ComponentActivity() {
     private fun startAcousticFirstContactOffer(peerEmail: String) {
         acousticKeepaliveJob?.cancel()
         acousticKeepaliveJob = null
+        acousticFirstContactRetryJob?.cancel()
+        acousticFirstContactRetryJob = null
         val normalizedPeer = peerEmail.trim().lowercase(Locale.ROOT)
         acousticPeerModemState = "Нет данных от собеседника"
         acousticUiEvents = emptyList()
@@ -1025,6 +1028,8 @@ class MainActivity : ComponentActivity() {
         acousticUiStage = "sending_key_offer"
         acousticUiStatus = "Первичное знакомство: передаём подписанный Ed25519/X25519 KEY_OFFER по DMT/OFDM."
         acousticUiEvents = emptyList()
+        acousticSignalWaveform = emptyList()
+        acousticSpectrumHistory = emptyList()
         acousticFirstContactSession = acousticUiSessionId
         acousticFirstContactPeer = normalizedPeer
         acousticFirstContactInitiator = true
@@ -1044,7 +1049,7 @@ class MainActivity : ComponentActivity() {
                 delay(300L)
                 if (!adapter.isReceiverRunning()) throw IllegalStateException("Микрофон не перешёл в режим приёма")
                 val localEmail = (accountEmail.ifBlank { repo.myEmail() }).trim().lowercase(Locale.ROOT)
-                val unsigned = AcousticFirstContactMessageCodec.Message(
+                val offer = AcousticFirstContactMessageCodec.Message(
                     type = AcousticFirstContactMessageCodec.Type.KEY_OFFER,
                     sessionId = acousticFirstContactSession,
                     senderEmail = localEmail,
@@ -1055,9 +1060,29 @@ class MainActivity : ComponentActivity() {
                     x25519PublicKey = identity.encryptionPublicKey(),
                     senderNonce = acousticFirstContactLocalNonce
                 )
-                sendAcousticFirstContactControl(runtime, unsigned)
-                acousticUiStatus = "KEY_OFFER передан. Ожидаем KEY_ACK и код сверки."
-                appendAcousticMonitorEvent("↑ KEY_OFFER: Ed25519 + X25519")
+                acousticUiStage = "waiting_key_ack"
+                acousticUiStatus = "Защищённое предложение ключей отправляется с повторами. Ждём KEY_ACK."
+                acousticFirstContactRetryJob = lifecycleScope.launch {
+                    var attempt = 0
+                    while (isActive &&
+                        acousticFirstContactSession == offer.sessionId &&
+                        acousticUiStage == "waiting_key_ack" &&
+                        attempt < 18
+                    ) {
+                        attempt++
+                        sendAcousticFirstContactControl(runtime, offer)
+                        appendAcousticMonitorEvent(
+                            if (attempt == 1) "↑ KEY_OFFER · первая передача"
+                            else "↻ KEY_OFFER · повтор $attempt/18"
+                        )
+                        logger.info("ACOUSTIC_FIRST_CONTACT_OFFER_ATTEMPT session=${offer.sessionId} attempt=$attempt")
+                        if (attempt < 18) delay(if (attempt <= 3) 5_000L else 12_000L)
+                    }
+                    if (acousticFirstContactSession == offer.sessionId && acousticUiStage == "waiting_key_ack") {
+                        acousticUiStatus = "KEY_ACK пока не получен. Приём продолжает работать; можно повторить подключение."
+                        logger.warn("ACOUSTIC_FIRST_CONTACT_OFFER_RETRY_LIMIT session=${offer.sessionId} attempts=$attempt")
+                    }
+                }
             } catch (error: Exception) {
                 acousticUiStage = "failed"
                 acousticUiStatus = "Не удалось начать первичный обмен ключами: ${error.message ?: error.javaClass.simpleName}"
@@ -1074,9 +1099,7 @@ class MainActivity : ComponentActivity() {
         val signed = unsigned.copy(signature = McCrypto.sign(
             identity.keyPair(), AcousticFirstContactMessageCodec.canonicalBytes(unsigned)
         ))
-        val transferId = TransferId(UUID.nameUUIDFromBytes(
-            "mc-acoustic-first-contact:${signed.sessionId}:${signed.type.name}:${signed.senderNodeId}".toByteArray()
-        ).toString())
+        val transferId = TransferId(UUID.randomUUID().toString())
         runtime.submit(OutboundTransfer(
             transferId = transferId,
             recipientNodeId = signed.recipientNodeId,
@@ -1153,15 +1176,17 @@ class MainActivity : ComponentActivity() {
             ) {
                 acousticDiscoveryAttempts[message.senderEmail] = System.currentTimeMillis()
                 logger.info("ACOUSTIC_DISCOVERY_PEER_FOUND peer=${message.senderEmail}; initiating deterministic connection")
-                if (pinned != null) {
-                    if (repo.ensureChat(message.senderEmail)) {
+                if (pinned != null && !repo.ensureChat(message.senderEmail)) {
+                    logger.warn("ACOUSTIC_TRUSTED_PEER_CHAT_RESTORE_FAILED peer=${message.senderEmail}")
+                } else {
+                    if (pinned != null) {
                         runOnUiThread { chats = repo.chats() }
                         logger.info("ACOUSTIC_TRUSTED_PEER_CHAT_RESTORED peer=${message.senderEmail} node=${message.senderNodeId}")
-                        startAcousticHelloSender(message.senderEmail)
-                    } else {
-                        logger.warn("ACOUSTIC_TRUSTED_PEER_CHAT_RESTORE_FAILED peer=${message.senderEmail}")
                     }
-                } else startAcousticFirstContactOffer(message.senderEmail)
+                    // A local pin does not prove that the peer has pinned us. Always
+                    // complete a signed KEY_OFFER/KEY_ACK round-trip before normal HELLO.
+                    startAcousticFirstContactOffer(message.senderEmail)
+                }
             } else {
                 logger.info("ACOUSTIC_DISCOVERY_BEACON_RX peer=${message.senderEmail} role=${if (localIsInitiator) "initiator" else "responder_wait"}")
             }
@@ -1169,6 +1194,11 @@ class MainActivity : ComponentActivity() {
         }
         when (message.type) {
             AcousticFirstContactMessageCodec.Type.KEY_OFFER -> {
+                val audioAdapter = runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+                audioAdapter?.setSignalMonitoringEnabled(true)
+                if (audioAdapter != null && !audioAdapter.isReceiverRunning()) {
+                    audioAdapter.startReceiving()
+                }
                 updateAcousticPeerModemState("Рукопожатие · отправляет KEY_OFFER", "KEY_OFFER")
                 if (message.recipientNodeId != McUtNodeIdentity.forGmailAddress(localEmail)) {
                     runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
@@ -1244,6 +1274,8 @@ class MainActivity : ComponentActivity() {
                     logger.warn("ACOUSTIC_FIRST_CONTACT_REJECTED reason=$keyAckRejection")
                     return true
                 }
+                acousticFirstContactRetryJob?.cancel()
+                acousticFirstContactRetryJob = null
                 if (!identity.pinPeerKeysAfterAcousticConfirmation(
                         message.senderEmail, message.ed25519PublicKey, message.x25519PublicKey
                     ) || !repo.ensureChat(message.senderEmail)
@@ -1685,6 +1717,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun stopAcousticHelloTest() {
+        acousticFirstContactRetryJob?.cancel()
+        acousticFirstContactRetryJob = null
         val sessionId = acousticUiSessionId
         acousticUiStage = "cancelled"
         acousticUiStatus = "Акустическая передача остановлена."
@@ -1728,10 +1762,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun dismissAcousticMonitor() {
-        if (acousticUiStage == "completed" && acousticUiSessionId.isNotBlank()) {
-            // Closing diagnostics must not tear down a live chat transport session.
+        if (acousticUiSessionId.isNotBlank() &&
+            acousticUiStage !in setOf("idle", "failed", "cancelled")
+        ) {
+            // The monitor is diagnostics only: closing it must not cancel an in-progress
+            // KEY_OFFER retry loop, handshake, or established acoustic chat.
             acousticMonitorVisible = false
-            logger.info("ACOUSTIC_CHAT_SESSION_PERSISTED session=$acousticUiSessionId peer=$acousticUiPeerEmail")
+            logger.info("ACOUSTIC_CHAT_SESSION_PERSISTED session=$acousticUiSessionId peer=$acousticUiPeerEmail stage=$acousticUiStage")
             return
         }
         cancelAcousticHandshake()
@@ -3659,7 +3696,18 @@ class MainActivity : ComponentActivity() {
                         onGraphModeChange = { acousticGraphMode = it },
                         localModemState = acousticModemStateLabel(acousticLocalModemState),
                         peerModemState = acousticPeerModemState,
-                        onListen = { startAcousticListener(selectedChat.email) },
+                        onListen = {
+                            if (acousticUiSessionId.isNotBlank() &&
+                                acousticUiStage !in setOf("idle", "failed", "cancelled")
+                            ) {
+                                acousticMonitorVisible = true
+                                lifecycleScope.launch {
+                                    (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
+                                        ?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID)
+                                        ?.let { (it as? AcousticMorseAudioAdapter)?.setSignalMonitoringEnabled(true) }
+                                }
+                            } else startAcousticListener(selectedChat.email)
+                        },
                         onOutputTest = { testAcousticAudioOutput() },
                         onStart = { startAcousticHelloSender(selectedChat.email) },
                         onCancel = { stopAcousticHelloTest() },
@@ -5353,7 +5401,8 @@ class MainActivity : ComponentActivity() {
             }
         }
         val active = stage in setOf(
-            "sending_hello", "waiting_hello_ack", "responding", "waiting_peer_ack", "sending_key_offer", "waiting_peer_hello"
+            "sending_hello", "waiting_hello_ack", "responding", "waiting_peer_ack",
+            "sending_key_offer", "waiting_key_ack", "waiting_peer_hello"
         )
         val complete = stage == "completed"
         val failed = stage in setOf("failed", "cancelled")
@@ -5369,7 +5418,7 @@ class MainActivity : ComponentActivity() {
         val label = when (stage) {
             "starting_listener" -> "Запускаем акустический приёмник"
             "listening" -> "Акустический приёмник активен · ожидаем сигнал"
-            "sending_key_offer" -> "Передаём ключи по акустическому каналу"
+            "sending_key_offer", "waiting_key_ack" -> "Обмениваемся ключами по акустическому каналу"
             "first_contact_verify" -> "Сверьте код безопасности на обоих телефонах"
             "waiting_peer_hello" -> "Ключи подтверждены · ожидаем HELLO инициатора"
             "sending_hello" -> "Устанавливаем акустический чат"
