@@ -4,7 +4,7 @@ package ru.mailchat.app
 internal object DiagnosticsUploadFailurePolicy {
     data class Failure(val httpCode: Int?, val category: String)
 
-    private val httpCodePattern = Regex("""GitHub(?: verification)? HTTP (\\d{3})""", RegexOption.IGNORE_CASE)
+    private val httpCodePattern = Regex("""GitHub(?: verification)? HTTP (\d{3})""", RegexOption.IGNORE_CASE)
 
     fun classify(message: String): Failure {
         val code = httpCodePattern.find(message)?.groupValues?.getOrNull(1)?.toIntOrNull()
