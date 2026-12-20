@@ -911,16 +911,19 @@ class DmtOfdmAudioAdapter(
                             AcousticTddPollCodec.encode(localNodeId, tddPollPeerNodeId, sequence)
                         } else packet
                         withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(packetToTransmit, includeGreeting) }
-                        if (coordinated && !slave && !tddControl) {
+                        // MASTER must hand the channel to SLAVE after every
+                        // addressed frame, including KEY_ACK/KEY_CONFIRM control frames.
+                        // Waiting for a peer response without first sending POLL leaves
+                        // the SLAVE unable to transmit and deadlocks first contact.
+                        if (coordinated && !slave && tddPollPeerNodeId == null) {
                             while (tddResponseCompleted.tryReceive().isSuccess) { }
                             val sequence = tddPollTracker.begin()
                             ownedPollSequence = sequence
                             transmit(AcousticTddPollCodec.encode(localNodeId, peer!!, sequence))
                             events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_sent", mapOf(
-                                "peerNodeId" to peer, "sequence" to sequence.toString()
+                                "peerNodeId" to peer, "sequence" to sequence.toString(),
+                                "afterFrameId" to frameId, "afterControl" to tddControl.toString()
                             )))
-                            waitForPeerTurn = true
-                        } else if (coordinated && tddControl && !slave) {
                             waitForPeerTurn = true
                         }
                         if (tddPollPeerNodeId != null) {
