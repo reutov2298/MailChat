@@ -47,7 +47,7 @@ object McUtRuntimeComposition {
                 repository.removePendingHistoryIds(gmailMessageIds)
                 repository.removeDeferredUtTransportMessages(gmailMessageIds)
             }
-            override suspend fun onSent(accessToken: String, gmailMessageId: String) {
+            override suspend fun onSent(gmailMessageId: String) {
                 repository.markProcessed(gmailMessageId)
             }
         }
