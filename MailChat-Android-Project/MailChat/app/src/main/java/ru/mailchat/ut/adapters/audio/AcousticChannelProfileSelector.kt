@@ -16,18 +16,19 @@ internal object AcousticChannelProfileSelector {
         if (localToPeer.totalSubcarriers != peerToLocal.totalSubcarriers ||
             localToPeer.subcarrierGains.size != peerToLocal.subcarrierGains.size
         ) return null
-        val count = minOf(localToPeer.activeSubcarriers, peerToLocal.activeSubcarriers)
-        if (count !in AcousticProtocolV2StateMachine.MIN_ACTIVE_SUBCARRIERS..localToPeer.totalSubcarriers) {
-            return null
+        val commonActive = localToPeer.subcarrierGains.indices.filter { index ->
+            val outboundGain = localToPeer.subcarrierGains[index]
+            val inboundGain = peerToLocal.subcarrierGains[index]
+            outboundGain > 1e-7 && inboundGain > 1e-7 &&
+                outboundGain >= localToPeer.medianGain * 0.15 &&
+                inboundGain >= peerToLocal.medianGain * 0.15
         }
-        val selected = localToPeer.subcarrierGains.indices
-            .sortedWith(
-                compareByDescending<Int> {
-                    minOf(localToPeer.subcarrierGains[it], peerToLocal.subcarrierGains[it])
-                }.thenBy { it }
-            )
-            .take(count)
-            .sorted()
+        if (commonActive.size < AcousticProtocolV2StateMachine.MIN_ACTIVE_SUBCARRIERS) return null
+        val selected = commonActive.sortedWith(
+            compareByDescending<Int> {
+                minOf(localToPeer.subcarrierGains[it], peerToLocal.subcarrierGains[it])
+            }.thenBy { it }
+        ).sorted()
         return runCatching { DmtOfdmCodec.SubcarrierProfile(selected) }.getOrNull()
     }
 }
