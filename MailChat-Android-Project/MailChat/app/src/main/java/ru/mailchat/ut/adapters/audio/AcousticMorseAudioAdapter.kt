@@ -424,6 +424,7 @@ class AcousticMorseAudioAdapter(
             AudioManager.AUDIO_SESSION_ID_GENERATE
         )
         try {
+            activeTrack = track
             track.setVolume((settings.transmitVolumePercent / 100f).coerceIn(0.1f, 1f))
             track.play()
             val dot = settings.dotDurationMs
