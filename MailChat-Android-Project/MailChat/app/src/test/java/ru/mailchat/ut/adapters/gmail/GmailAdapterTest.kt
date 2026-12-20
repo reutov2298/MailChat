@@ -102,6 +102,19 @@ class GmailAdapterTest {
         adapter.shutdown()
     }
 
+    @Test fun rejectsOutgoingFragmentedTransfers() = runBlocking {
+        val gateway = Gateway()
+        val adapter = adapter(gateway)
+        val fragmented = frame(sender = localNode, recipient = peerNode).copy(chunkCount = 2)
+        val endpoint = AdapterEndpoint(GmailAdapter.ADAPTER_ID, peerNode, "peer@example.com")
+
+        val result = adapter.send(endpoint, fragmented)
+        assertTrue(result is AdapterSendResult.Rejected)
+        assertEquals(TransportErrorCode.SECURITY_REJECTED, (result as AdapterSendResult.Rejected).error.code)
+        assertTrue(gateway.sentFrames.isEmpty())
+        adapter.shutdown()
+    }
+
     @Test fun ambiguousNetworkSendOutcomeIsNotRetryable() = runBlocking {
         val gateway = Gateway().apply { sendError = java.io.IOException("socket closed after request") }
         val adapter = adapter(gateway)
