@@ -16,8 +16,7 @@ Status: implemented in `feature/ut-inbound-pipeline-v1`; CI-verified on code SHA
 Implementation:
 - `ru.mailchat.ut.adapters.gmail.GmailAdapter`
 - `GmailTransportUtGateway`
-- `McGmailUtEnvelopeSigner`
-- `McGmailUtMessageLifecycle`
+- Production MC signer and mailbox lifecycle are composed directly in `McUtRuntimeComposition`.
 
 ### Outbound
 
