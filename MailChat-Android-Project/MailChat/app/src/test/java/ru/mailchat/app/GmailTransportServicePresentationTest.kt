@@ -44,6 +44,13 @@ class GmailTransportServicePresentationTest {
     }
 
     @Test
+    fun retryAfterAcceptsSecondsAndRfc1123Date() {
+        val now = java.time.Instant.parse("2026-12-20T00:00:00Z").toEpochMilli()
+        assertEquals(300L, GmailTransport.retryAfterSeconds("300", now))
+        assertEquals(300L, GmailTransport.retryAfterSeconds("Sun, 20 Dec 2026 00:05:00 GMT", now))
+    }
+
+    @Test
     fun ordinaryUserMessageBodyIsPreservedExactly() {
         val message = "Привет!\nКак дела?"
         assertEquals(message, GmailTransport.visibleBody("text", message))
