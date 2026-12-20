@@ -7,7 +7,8 @@
     "Acoustic receiver startup, AudioRecord failures, carrier detection, pulse progress and packet decode failures are now explicitly diagnosed.",
     "Acoustic transmissions can be cancelled by UT frame ID and have a hard transmission timeout; receiver shutdown stops AudioRecord before joining its reader.",
     "Acoustic pulse timing uses shorter inter-pulse silence and finer receive sampling to improve throughput and pulse boundary detection.",
-    "Morse packet length validation now matches its unsigned 16-bit length field."
+    "Morse packet length validation now matches its unsigned 16-bit length field.",
+    "Acoustic UT now sends compact binary frame envelopes, reducing Base64/JSON overhead while retaining receive compatibility with legacy acoustic frames."
   ],
   "changed": [
     "Acoustic adapter remains a single-frequency dot/dash duration modem; no alternate transport or relay fallback was introduced."
