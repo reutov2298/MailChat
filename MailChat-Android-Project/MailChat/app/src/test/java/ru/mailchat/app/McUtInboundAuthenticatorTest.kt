@@ -68,9 +68,10 @@ class McUtInboundAuthenticatorTest {
     }
 
     @Test
-    fun directedBootstrapAliasMustNotBeNormalizedToLocalNode() {
+    fun directedBootstrapAliasIsAcceptedAfterUtNormalizesFrameRecipient() {
         val directed = offer(recipientEmail = localEmail, recipientNodeId = McUtNodeIdentity.forGmailAddress(localEmail))
-        assertFalse(isAcousticFirstContactRecipientValid(directed, localNodeId, localEmail, localNodeId))
+        assertTrue(isAcousticFirstContactRecipientValid(directed, localNodeId, localEmail, localNodeId))
+        assertFalse(isAcousticFirstContactRecipientValid(directed.copy(recipientEmail = "attacker@example.net"), localNodeId, localEmail, localNodeId))
     }
 
     @Test
