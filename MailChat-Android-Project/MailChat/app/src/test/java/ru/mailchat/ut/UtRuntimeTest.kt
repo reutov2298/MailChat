@@ -131,7 +131,7 @@ class UtRuntimeTest {
         val final = f.runtime.handleIncomingFrame("adapter.test", f.endpoint, parts.last())
         assertTrue(final is InboundResult.Persisted)
         assertEquals(1, f.inbox.countPending())
-        assertEquals(listOf(parts.first().frameId), f.adapter.persistedFrames)
+        assertEquals(listOf(parts.last().frameId), f.adapter.persistedFrames)
         assertEquals(
             listOf("${parts.first().transferId.value}-0000" to AdapterAcknowledgementLevel.PEER_UT_RECEIVED),
             f.adapter.receipts
