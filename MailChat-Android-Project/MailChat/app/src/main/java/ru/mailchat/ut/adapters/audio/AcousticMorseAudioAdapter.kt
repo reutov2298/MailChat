@@ -368,7 +368,6 @@ class AcousticMorseAudioAdapter(
             var carrierEverDetected = false
             var detectedPulseCount = 0
             var detectedFrequencyHz = currentSettings().frequencyHz
-            var frequencyLocked = false
             var candidateFrequencyHz = 0
             var candidateFrequencyBlocks = 0
             while (scope?.isActive == true && settingsProvider().enabled) {
@@ -380,7 +379,7 @@ class AcousticMorseAudioAdapter(
                 }
                 val current = currentSettings()
                 val blockMs = (count * 1000 / SAMPLE_RATE).coerceAtLeast(1)
-                val isTone = if (current.automaticTuning && activeSessionSettings == null && !frequencyLocked) {
+                val isTone = if (current.automaticTuning && activeSessionSettings == null) {
                     val match = (AudioAdapterSettings.MIN_FREQUENCY_HZ..AudioAdapterSettings.MAX_FREQUENCY_HZ step 100)
                         .sortedBy { frequency -> kotlin.math.abs(frequency - current.frequencyHz) }
                         .firstOrNull { frequency ->
@@ -392,7 +391,6 @@ class AcousticMorseAudioAdapter(
                         candidateFrequencyBlocks = if (match == 0) 0 else 1
                     }
                     if (candidateFrequencyBlocks >= 2) {
-                        frequencyLocked = true
                         if (detectedFrequencyHz != candidateFrequencyHz) {
                             detectedFrequencyHz = candidateFrequencyHz
                             events.emit(AdapterEvent.Diagnostic("audio_morse_carrier_frequency_detected", mapOf(
