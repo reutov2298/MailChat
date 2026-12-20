@@ -261,6 +261,7 @@ class AcousticMorseAudioAdapter(
             message.sessionId,
             AcousticHandshakeProfileNegotiator.negotiate(
                 local = currentSettings(),
+                remoteAutomaticTuning = message.automaticTuning,
                 remoteFrequencyHz = message.frequencyHz,
                 remoteDotDurationMs = message.dotDurationMs,
                 remoteInterPulseGapUnits = message.interPulseGapUnits,
