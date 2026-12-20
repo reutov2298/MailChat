@@ -58,7 +58,7 @@ class GmailTransport(context: Context? = null) {
         private const val QUOTA_BACKOFF_BASE_MS = 60_000L
         private const val QUOTA_BACKOFF_MAX_MS = 6L * 60L * 60L * 1000L
         @Volatile private var quotaBlockedUntilMs = 0L
-        @Volatile private var nextQuotaBackoffMs = QUOTA_BACKOFF_BASE_MS
+        @Volatile private var quotaFailureCount = 0
 
         internal fun isQuotaLimitResponse(statusCode: Int, responseBody: String): Boolean {
             if (statusCode == 429) return true
@@ -96,16 +96,20 @@ class GmailTransport(context: Context? = null) {
 
         private fun activateQuotaCooldown(retryAfterSeconds: Long?): Long = synchronized(requestMonitor) {
             val now = System.currentTimeMillis()
-            val delayMs = nextQuotaCooldownMs(nextQuotaBackoffMs, retryAfterSeconds)
+            val exponent = quotaFailureCount.coerceIn(0, 16)
+            val backoffMs = (QUOTA_BACKOFF_BASE_MS * (1L shl exponent)).coerceAtMost(QUOTA_BACKOFF_MAX_MS)
+            val delayMs = nextQuotaCooldownMs(backoffMs, retryAfterSeconds)
             val deadline = if (delayMs > Long.MAX_VALUE - now) Long.MAX_VALUE else now + delayMs
             quotaBlockedUntilMs = maxOf(quotaBlockedUntilMs, deadline)
-            nextQuotaBackoffMs = (nextQuotaBackoffMs * 2L).coerceAtMost(QUOTA_BACKOFF_MAX_MS)
+            quotaFailureCount = (quotaFailureCount + 1).coerceAtMost(16)
+            persistQuotaState()
             (quotaBlockedUntilMs - now).coerceAtLeast(delayMs)
         }
 
         private fun clearQuotaCooldown() = synchronized(requestMonitor) {
             quotaBlockedUntilMs = 0L
-            nextQuotaBackoffMs = QUOTA_BACKOFF_BASE_MS
+            quotaFailureCount = 0
+            persistQuotaState()
         }
 
         internal fun isUtFrameMessageType(messageType: String): Boolean =
@@ -151,18 +155,33 @@ class GmailTransport(context: Context? = null) {
             }
         }
 
-        internal fun visibleBody(messageType: String, normalizedText: String, presentationText: String? = null): String = when (messageType) {
-            "ut_frame", "ut_payload" -> {
-                val description = "MC / UT — СЛУЖЕБНОЕ ПИСЬМО\n" +
-                    "Тип: кадр передачи данных.\n" +
-                    "Назначение: передать транспортный пакет устройству-получателю MC. " +
-                    "Это письмо участвует в доставке сообщения."
-                val readable = presentationText?.takeIf { it.isNotBlank() }?.let {
-                    "\n\nСодержимое сообщения (шифрование MC выключено):\n" + McProtocol.normalizeText(it)
-                }.orEmpty()
-                description + readable
+        internal fun visibleBody(
+            messageType: String,
+            normalizedText: String,
+            presentationText: String? = null,
+            technicalLines: List<String> = emptyList(),
+            showTechnicalInfo: Boolean = false
+        ): String {
+            val body = when (messageType) {
+                "ut_frame", "ut_payload" -> {
+                    val description = "MC / UT — СЛУЖЕБНОЕ ПИСЬМО\\n" +
+                        "Тип: кадр передачи данных.\\n" +
+                        "Назначение: передать транспортный пакет устройству-получателю MC. " +
+                        "Это письмо участвует в доставке сообщения."
+                    val readable = presentationText?.takeIf { it.isNotBlank() }?.let {
+                        "\\n\\nСодержимое сообщения (шифрование MC выключено):\\n" + McProtocol.normalizeText(it)
+                    }.orEmpty()
+                    description + readable
+                }
+                else -> normalizedText
             }
-            else -> normalizedText
+            if (!showTechnicalInfo || technicalLines.isEmpty()) return body
+            return buildString {
+                append(body)
+                append("\\n\\n-----BEGIN MC DATA-----\\n")
+                technicalLines.forEach { append(it).append('\\n') }
+                append("-----END MC DATA-----")
+            }
         }
     }
 
@@ -258,7 +277,6 @@ class GmailTransport(context: Context? = null) {
         val id = messageId
         val ts = messageTimestamp ?: System.currentTimeMillis() / 1000
         val normalizedText = McProtocol.normalizeText(text)
-        val visibleBody = visibleBody(messageType, normalizedText, presentationText)
         val senderId = "android-${android.os.Build.MODEL}"
         val version = "1.0.0-prototype"
         val sequenceValue = sequence.toString()
@@ -285,6 +303,7 @@ class GmailTransport(context: Context? = null) {
         val avatarHeader = Base64.encodeToString(senderAvatarUrl.orEmpty().take(700).toByteArray(StandardCharsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
         technical.add("X-MC-Sender-Name: $nameHeader")
         technical.add("X-MC-Sender-Avatar: $avatarHeader")
+        val visibleBody = visibleBody(messageType, normalizedText, presentationText, technical, showTechnicalInfo)
         val utMimeType = expectedUtMimeType(messageType)
         val utFileName = "mc-ut-frame.bin"
         val mimeBoundary = "mc_ut_" + UUID.randomUUID().toString().replace("-", "")
