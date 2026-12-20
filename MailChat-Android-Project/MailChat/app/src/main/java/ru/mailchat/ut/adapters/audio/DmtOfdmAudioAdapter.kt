@@ -189,7 +189,11 @@ class DmtOfdmAudioAdapter(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            events.emit(AdapterEvent.Diagnostic("audio_dmt_transmit_failed", mapOf("reason" to error.javaClass.simpleName)))
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_transmit_failed", mapOf(
+                "reason" to error.javaClass.simpleName,
+                "message" to (error.message ?: "").take(500),
+                "stack" to error.stackTraceToString().take(2500)
+            )))
             AdapterSendResult.Rejected(TransportError(TransportErrorCode.TEMPORARY, "DMT audio transmission failed"))
         }
     }
@@ -208,6 +212,32 @@ class DmtOfdmAudioAdapter(
     suspend fun sendHelloTest() {
         if (!settingsProvider().enabled) throw IllegalStateException("DMT audio adapter is disabled")
         transmitPacket("HELLO".toByteArray(Charsets.US_ASCII), "HELLO-TEST")
+    }
+
+    /** Plays a plain 1 kHz tone to verify Android's real speaker output independently of the modem. */
+    suspend fun playAudioOutputTest() {
+        val sendJob = currentCoroutineContext()[Job]
+        transmitMutex.withLock {
+            activeSendJob = sendJob
+            activeFrameId = "AUDIO-OUTPUT-TEST"
+            val resumeReceiver = receiverJob?.isActive == true
+            if (resumeReceiver) stopReceiving()
+            try {
+                withTimeout(6_000L) {
+                    playPcm(createOutputTestTone(), payloadBytes = 0, modulation = "TEST_TONE_1000HZ")
+                }
+            } finally {
+                activeSendJob = null
+                activeFrameId = null
+                activeTrack = null
+                if (resumeReceiver && settingsProvider().enabled) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        delay(250)
+                        startReceiving()
+                    }
+                }
+            }
+        }
     }
 
     suspend fun cancelActiveTransmission(reason: String): Boolean {
@@ -413,45 +443,110 @@ class DmtOfdmAudioAdapter(
         }
     }
 
-    private suspend fun transmit(packet: ByteArray) = withContext(Dispatchers.IO) {
+    private suspend fun transmit(packet: ByteArray) {
         require(packet.size <= DmtOfdmCodec.MAX_PAYLOAD_BYTES)
-        val samples = DmtOfdmCodec.modulate(packet, (currentSettings().transmitVolumePercent / 100.0).coerceIn(0.1, 1.0))
-        val minimum = AudioTrack.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        require(minimum > 0) { "Audio output is unavailable" }
-        val track = AudioTrack(
-            AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build(),
-            AudioFormat.Builder().setSampleRate(SAMPLE_RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build(),
-            max(minimum, SAMPLE_RATE / 2), AudioTrack.MODE_STREAM, AudioManager.AUDIO_SESSION_ID_GENERATE
+        val samples = DmtOfdmCodec.modulate(
+            packet,
+            (currentSettings().transmitVolumePercent / 100.0).coerceIn(0.1, 1.0)
         )
-        try {
-            require(track.state == AudioTrack.STATE_INITIALIZED) { "AudioTrack initialization failed" }
-            require(track.sampleRate == SAMPLE_RATE) {
-                "AudioTrack sample rate mismatch: requested=$SAMPLE_RATE actual=${track.sampleRate}"
+        playPcm(samples, packet.size, "DMT_OFDM_QPSK")
+    }
+
+    private suspend fun playPcm(samples: ShortArray, payloadBytes: Int, modulation: String) =
+        withContext(Dispatchers.IO) {
+            require(samples.isNotEmpty()) { "Audio output sample buffer is empty" }
+            val context = appContext ?: throw IllegalStateException("Audio adapter is not initialized")
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val minimum = AudioTrack.getMinBufferSize(
+                SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT
+            )
+            require(minimum > 0) { "Audio output is unavailable: minBuffer=$minimum" }
+            val track = AudioTrack(
+                AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build(),
+                AudioFormat.Builder().setSampleRate(SAMPLE_RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build(),
+                max(minimum, SAMPLE_RATE / 2), AudioTrack.MODE_STREAM, AudioManager.AUDIO_SESSION_ID_GENERATE
+            )
+            try {
+                require(track.state == AudioTrack.STATE_INITIALIZED) {
+                    "AudioTrack initialization failed: state=${track.state}"
+                }
+                require(track.sampleRate == SAMPLE_RATE) {
+                    "AudioTrack sample rate mismatch: requested=$SAMPLE_RATE actual=${track.sampleRate}"
+                }
+                track.setVolume(1.0f)
+                activeTrack = track
+                track.play()
+                val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                    .joinToString(";") { device -> "${device.productName}:type=${device.type}:id=${device.id}" }
+                val route = track.routedDevice?.let {
+                    "${it.productName}:type=${it.type}:id=${it.id}"
+                } ?: "not_yet_routed"
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_waveform_started", mapOf(
+                    "payloadBytes" to payloadBytes.toString(),
+                    "samples" to samples.size.toString(),
+                    "durationMs" to (samples.size * 1000L / SAMPLE_RATE).toString(),
+                    "sampleRate" to SAMPLE_RATE.toString(),
+                    "fftSize" to DmtOfdmCodec.FFT_SIZE.toString(),
+                    "cyclicPrefix" to DmtOfdmCodec.CYCLIC_PREFIX_SAMPLES.toString(),
+                    "subcarriers" to DmtOfdmCodec.SUBCARRIER_COUNT.toString(),
+                    "modulation" to modulation,
+                    "streamVolume" to audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toString(),
+                    "streamMaxVolume" to audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).toString(),
+                    "routedDevice" to route,
+                    "availableOutputs" to outputs.take(1000)
+                )))
+                var offset = 0
+                while (offset < samples.size) {
+                    currentCoroutineContext().ensureActive()
+                    val count = track.write(
+                        samples, offset, minOf(2_048, samples.size - offset), AudioTrack.WRITE_BLOCKING
+                    )
+                    if (count <= 0) throw IllegalStateException("AudioTrack write failed: $count")
+                    offset += count
+                }
+
+                // AudioTrack.write() only queues PCM. Wait until Android reports that every frame
+                // has actually passed through the output pipeline before stopping/releasing it.
+                val expectedFrames = samples.size
+                val playbackDeadline = System.nanoTime() +
+                    ((samples.size * 1_000_000_000L / SAMPLE_RATE) + 3_000_000_000L)
+                var playbackHead = 0
+                while (playbackHead < expectedFrames) {
+                    currentCoroutineContext().ensureActive()
+                    playbackHead = track.playbackHeadPosition
+                    if (System.nanoTime() > playbackDeadline) {
+                        throw IllegalStateException(
+                            "AudioTrack playback timeout: head=$playbackHead expected=$expectedFrames " +
+                                "playState=${track.playState} state=${track.state}"
+                        )
+                    }
+                    delay(10)
+                }
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_waveform_completed", mapOf(
+                    "samplesWritten" to offset.toString(),
+                    "playbackHeadFrames" to playbackHead.toString(),
+                    "expectedFrames" to expectedFrames.toString(),
+                    "playState" to track.playState.toString(),
+                    "routedDevice" to (track.routedDevice?.productName?.toString() ?: "unknown")
+                )))
+            } finally {
+                if (activeTrack === track) activeTrack = null
+                runCatching { if (track.playState == AudioTrack.PLAYSTATE_PLAYING) track.stop() }
+                track.release()
             }
-            activeTrack = track
-            track.play()
-            events.emit(AdapterEvent.Diagnostic("audio_dmt_waveform_started", mapOf(
-                "payloadBytes" to packet.size.toString(), "samples" to samples.size.toString(),
-                "durationMs" to (samples.size * 1000L / SAMPLE_RATE).toString(),
-                "sampleRate" to SAMPLE_RATE.toString(), "fftSize" to DmtOfdmCodec.FFT_SIZE.toString(),
-                "cyclicPrefix" to DmtOfdmCodec.CYCLIC_PREFIX_SAMPLES.toString(),
-                "subcarriers" to DmtOfdmCodec.SUBCARRIER_COUNT.toString(), "modulation" to "QPSK"
-            )))
-            var offset = 0
-            while (offset < samples.size) {
-                currentCoroutineContext().ensureActive()
-                val count = track.write(samples, offset, minOf(2_048, samples.size - offset), AudioTrack.WRITE_BLOCKING)
-                if (count <= 0) throw IllegalStateException("AudioTrack write failed: $count")
-                offset += count
-            }
-            track.stop()
-            events.emit(AdapterEvent.Diagnostic("audio_dmt_waveform_completed", mapOf("samplesWritten" to offset.toString())))
-        } finally {
-            if (activeTrack === track) activeTrack = null
-            runCatching { track.stop() }
-            runCatching { track.release() }
+        }
+
+    private fun createOutputTestTone(): ShortArray {
+        val durationSamples = SAMPLE_RATE * 600 / 1_000
+        val fadeSamples = SAMPLE_RATE / 100
+        return ShortArray(durationSamples) { index ->
+            val fadeIn = (index.toDouble() / fadeSamples).coerceIn(0.0, 1.0)
+            val fadeOut = ((durationSamples - 1 - index).toDouble() / fadeSamples).coerceIn(0.0, 1.0)
+            val envelope = minOf(fadeIn, fadeOut)
+            (kotlin.math.sin(2.0 * Math.PI * 1_000.0 * index / SAMPLE_RATE) *
+                0.65 * envelope * Short.MAX_VALUE).toInt().toShort()
         }
     }
 
