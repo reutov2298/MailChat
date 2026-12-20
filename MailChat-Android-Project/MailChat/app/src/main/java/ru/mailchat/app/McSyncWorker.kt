@@ -24,6 +24,13 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 import org.json.JSONObject
 import kotlin.coroutines.resume
+import ru.mailchat.ut.adapters.gmail.GmailAdapter
+import ru.mailchat.ut.api.AdapterEndpoint
+import ru.mailchat.ut.api.DeliveryPolicy
+import ru.mailchat.ut.api.OutboundTransfer
+import ru.mailchat.ut.api.TransferPriority
+import ru.mailchat.ut.api.TransferId
+import ru.mailchat.ut.work.EncryptedUtEndpointDirectory
 
 /**
  * Background notification probe. Full message import/decryption remains in MainActivity's
@@ -177,34 +184,58 @@ class McSyncWorker(
                         .put("report", localReport)
                         .put("candidates", candidates.toJson())
                     logger.info("P2P_REPORT_RESPONSE_PREPARED session=${sessionId} peer=${parsed.sender} reportChars=${localReport.length} candidates=${candidates.toJson()}")
-                    val identity = McIdentity(applicationContext, profileContext)
-                    val sent = gmailCall { fresh ->
-                        withContext(Dispatchers.IO) {
-                            val pair = identity.keyPair()
-                            gmail.send(
-                                fresh, ownEmail, parsed.sender, response.toString(),
-                                parsed.sender.trim().lowercase(), identity.publicKey(),
-                                messageId = UUID.randomUUID().toString(),
-                                sequence = repo.nextSequence(parsed.sender.trim().lowercase(), ownEmail),
-                                messageVersion = 2L,
-                                messageType = "p2p_report_response",
-                                messageTimestamp = System.currentTimeMillis() / 1000L,
-                                senderName = repo.ownProfileName(),
-                                senderAvatarUrl = repo.ownProfileAvatar(),
-                                showTechnicalInfo = false
-                            ) { bytes -> McCrypto.sign(pair, bytes) }
-                        }
+                    if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
+                        throw IllegalStateException("UT выключен; фоновый P2P-ответ через Gmail напрямую запрещён")
                     }
-                    repo.saveGmailThread(ownEmail, parsed.sender, sent.threadId, sent.rfcMessageId)
-                    repo.markProcessed(sent.id)
-                    runCatching {
-                        gmailCall { fresh ->
-                            withContext(Dispatchers.IO) {
-                                val labelId = repo.mcLabelId().ifBlank { gmail.ensureMcLabel(fresh).also(repo::setMcLabelId) }
-                                gmail.labelSent(fresh, sent.id, labelId)
-                            }
-                        }.also(repo::setMcLabelId)
-                    }.onFailure { logger.warn("BACKGROUND_P2P_RESPONSE_LABEL_FAILED: " + it.javaClass.simpleName) }
+                    val identity = McIdentity(applicationContext, profileContext)
+                    val peer = parsed.sender.trim().lowercase()
+                    val recipientPublicKey = identity.trustedPeerPublicKey(peer)
+                        ?: identity.peerKeyCandidate(peer)
+                        ?: parsed.senderPublicKey
+                    val recipientNodeId = McUtNodeIdentity.fromPublicKey(recipientPublicKey)
+                    val app = applicationContext as? McApplication
+                        ?: throw IllegalStateException("UT Runtime недоступен для фонового P2P-ответа")
+                    val runtime = app.ensureUtRuntimeStarted(profileContext)
+                        ?: throw IllegalStateException("Не удалось запустить UT Runtime для фонового P2P-ответа")
+                    EncryptedUtEndpointDirectory(applicationContext, profileContext)
+                        .put(recipientNodeId, AdapterEndpoint(GmailAdapter.ADAPTER_ID, recipientNodeId, peer))
+                    val responseMessageId = UUID.randomUUID().toString()
+                    val responseMessage = McMessage(
+                        id = responseMessageId,
+                        chatId = peer,
+                        sender = ownEmail,
+                        recipient = peer,
+                        text = response.toString(),
+                        timestamp = System.currentTimeMillis() / 1000L,
+                        incoming = false,
+                        sequence = repo.nextSequence(peer, ownEmail),
+                        version = 2L,
+                        protocolMessageId = responseMessageId
+                    )
+                    val encodedResponse = McUtApplicationCodec.encode(
+                        message = responseMessage,
+                        sender = ownEmail,
+                        recipient = peer,
+                        senderPublicKey = identity.publicKey(),
+                        senderId = "android-${Build.MODEL}",
+                        senderName = repo.ownProfileName(),
+                        senderAvatarUrl = repo.ownProfileAvatar(),
+                        messageTypeOverride = "p2p_report_response",
+                        senderEncryptionPublicKey = identity.encryptionPublicKey(),
+                        sign = { bytes -> McCrypto.sign(identity.keyPair(), bytes) }
+                    )
+                    val transferId = McUtApplicationCodec.transferIdFor(responseMessage, "p2p_report_response")
+                    runtime.submit(
+                        OutboundTransfer(
+                            transferId = transferId,
+                            recipientNodeId = recipientNodeId,
+                            payload = encodedResponse,
+                            priority = TransferPriority.HIGH,
+                            policy = DeliveryPolicy.SINGLE,
+                            preferredAdapterId = GmailAdapter.ADAPTER_ID
+                        )
+                    )
+                    logger.info("BACKGROUND_P2P_RESPONSE_QUEUED_UT session=$sessionId peer=$peer transferId=$transferId");
                     sessionStore.completeRequest(sessionId)
                     sessionStore.saveMonitorState(
                         sessionId, parsed.sender, "responder", "probing",
