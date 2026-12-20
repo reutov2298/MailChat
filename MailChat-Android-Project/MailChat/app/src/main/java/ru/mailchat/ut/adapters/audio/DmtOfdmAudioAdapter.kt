@@ -324,7 +324,8 @@ class DmtOfdmAudioAdapter(
                     }
                 }
                 if (decoded != null) {
-                    decoder.lastChannelEstimate?.let { estimate ->
+                    val estimate = decoder.lastChannelEstimate
+                    if (estimate != null) {
                         events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_trained", mapOf(
                             "activeSubcarriers" to estimate.activeSubcarriers.toString(),
                             "totalSubcarriers" to estimate.totalSubcarriers.toString(),
