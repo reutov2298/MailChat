@@ -151,7 +151,7 @@ class DmtOfdmAudioAdapter(
         )))
     }
 
-    fun markConnectionLost() {
+    fun markConnectionLost(reason: String = "keepalive_timeout") {
         tddPollJob?.cancel()
         tddPollJob = null
         tddPeerNodeId = null
@@ -165,7 +165,7 @@ class DmtOfdmAudioAdapter(
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf(
             "state" to snapshot.state.name,
             "peerNodeId" to (snapshot.peerNodeId ?: ""),
-            "reason" to "keepalive_timeout"
+            "reason" to reason
         )))
     }
 
