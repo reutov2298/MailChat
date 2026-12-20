@@ -17,8 +17,10 @@ class GmailAdapterTest {
 
     private class Gateway : GmailUtGateway {
         val sentFrames = mutableListOf<Pair<String, UtFrame>>()
+        var sendError: Exception? = null
         override fun sendFrame(token: String, to: String, frame: UtFrame): String {
             assertEquals("test-token", token)
+            sendError?.let { throw it }
             sentFrames += to to frame
             return "gmail-out-${sentFrames.size}"
         }
@@ -84,6 +86,32 @@ class GmailAdapterTest {
         assertEquals("peer@example.com", gateway.sentFrames.single().first)
         assertEquals(outbound.frameId, gateway.sentFrames.single().second.frameId)
         assertEquals(listOf("gmail-out-1"), lifecycle.sent)
+        adapter.shutdown()
+    }
+
+    @Test fun ambiguousNetworkSendOutcomeIsNotRetryable() = runBlocking {
+        val gateway = Gateway().apply { sendError = java.io.IOException("socket closed after request") }
+        val adapter = adapter(gateway)
+        val outbound = frame(sender = localNode, recipient = peerNode)
+        val endpoint = AdapterEndpoint(GmailAdapter.ADAPTER_ID, peerNode, "peer@example.com")
+
+        val result = adapter.send(endpoint, outbound)
+        assertTrue(result is AdapterSendResult.Rejected)
+        assertEquals(TransportErrorCode.AMBIGUOUS, (result as AdapterSendResult.Rejected).error.code)
+        adapter.shutdown()
+    }
+
+    @Test fun serverErrorDuringSendIsTreatedAsAmbiguous() = runBlocking {
+        val gateway = Gateway().apply {
+            sendError = GmailTransport.GmailApiException(500, "Internal error")
+        }
+        val adapter = adapter(gateway)
+        val outbound = frame(sender = localNode, recipient = peerNode)
+        val endpoint = AdapterEndpoint(GmailAdapter.ADAPTER_ID, peerNode, "peer@example.com")
+
+        val result = adapter.send(endpoint, outbound)
+        assertTrue(result is AdapterSendResult.Rejected)
+        assertEquals(TransportErrorCode.AMBIGUOUS, (result as AdapterSendResult.Rejected).error.code)
         adapter.shutdown()
     }
 
