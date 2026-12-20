@@ -783,7 +783,7 @@ class DmtOfdmAudioAdapter(
             val resumeReceiver = receiverJob?.isActive == true
             if (resumeReceiver) {
                 stopReceiving()
-                events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_paused_for_tx", mapOf("frameId" to frameId)))
+                events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_paused_for_tx", mapOf("frameId" to frameId)))
             }
             try {
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_tx_decision", mapOf(
@@ -815,7 +815,7 @@ class DmtOfdmAudioAdapter(
                     withContext(NonCancellable + Dispatchers.IO) {
                         delay(250)
                         startReceiving()
-                        events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_resumed_after_tx", mapOf("frameId" to frameId)))
+                        events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_resumed_after_tx", mapOf("frameId" to frameId)))
                     }
                 }
             }
