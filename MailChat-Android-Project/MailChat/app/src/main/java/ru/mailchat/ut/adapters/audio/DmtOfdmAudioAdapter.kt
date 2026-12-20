@@ -206,7 +206,7 @@ class DmtOfdmAudioAdapter(
         val peerNodeId = current.peerNodeId ?: return
         val sessionId = current.sessionId ?: return
         if (current.state != AcousticProtocolV2StateMachine.State.CONNECTED ||
-            retrainingRequestJob?.isActive == true
+            !channelTrainingFinalized || retrainingRequestJob?.isActive == true
         ) return
 
         AcousticV2SessionRegistry.clear(localNodeId)
@@ -277,6 +277,7 @@ class DmtOfdmAudioAdapter(
     private fun beginChannelRetraining(peerNodeId: String, sessionId: String, reason: String) {
         val current = protocolV2.snapshot()
         if (current.state != AcousticProtocolV2StateMachine.State.CONNECTED ||
+            !channelTrainingFinalized ||
             current.peerNodeId != peerNodeId || current.sessionId != sessionId
         ) return
         val retraining = runCatching { protocolV2.channelDegraded() }.getOrNull() ?: return
@@ -722,7 +723,8 @@ class DmtOfdmAudioAdapter(
                             medianGain = estimate.medianGain
                         )
                         if (connection.state == AcousticConnectionManager.State.RETRAINING &&
-                            protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.CONNECTED
+                            protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.CONNECTED &&
+                            channelTrainingFinalized
                         ) {
                             markConnectionRetraining()
                         }
@@ -2220,6 +2222,7 @@ class DmtOfdmAudioAdapter(
                 markAcousticConnected(peerNodeId, sessionId, "INITIATOR")
             }
             AcousticIdentityExchangeCodec.Type.RETRAIN_REQUEST -> {
+                if (current.state == AcousticProtocolV2StateMachine.State.CONNECTED && !channelTrainingFinalized) return
                 if (current.state !in setOf(
                         AcousticProtocolV2StateMachine.State.CONNECTED,
                         AcousticProtocolV2StateMachine.State.RETRAINING
@@ -2262,6 +2265,7 @@ class DmtOfdmAudioAdapter(
                 )))
             }
             AcousticIdentityExchangeCodec.Type.RETRAIN_ACCEPT -> {
+                if (current.state == AcousticProtocolV2StateMachine.State.CONNECTED && !channelTrainingFinalized) return
                 if (current.state !in setOf(
                         AcousticProtocolV2StateMachine.State.CONNECTED,
                         AcousticProtocolV2StateMachine.State.RETRAINING
