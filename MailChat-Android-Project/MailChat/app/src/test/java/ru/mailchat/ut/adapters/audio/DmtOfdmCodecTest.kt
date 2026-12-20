@@ -4,6 +4,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.random.Random
 
@@ -63,6 +64,27 @@ class DmtOfdmCodecTest {
             if (decoded == null) decoded = decoder.push(ShortArray(240))
         }
         assertArrayEquals(payload, decoded!!)
+    }
+
+    @Test
+    fun streamDecoderAdaptsReceiveGainBetweenFramesWithoutChangingGainMidFrame() {
+        val payload = "LOW LEVEL DMT".toByteArray()
+        val waveform = DmtOfdmCodec.modulate(payload, amplitude = 0.15)
+        val decoder = DmtOfdmStreamDecoder()
+        var decoded: ByteArray? = null
+        var offset = 0
+        while (offset < waveform.size && decoded == null) {
+            val count = minOf(240, waveform.size - offset)
+            decoded = decoder.push(waveform.copyOfRange(offset, offset + count))
+            offset += count
+        }
+        repeat(20) {
+            if (decoded == null) decoded = decoder.push(ShortArray(240))
+        }
+        assertArrayEquals(payload, decoded!!)
+        assertTrue(decoder.lastFrameRmsDbfs != null)
+        assertTrue(decoder.currentReceiveGain > 1.0)
+        assertTrue(decoder.currentReceiveGain <= 4.0)
     }
 
     @Test
