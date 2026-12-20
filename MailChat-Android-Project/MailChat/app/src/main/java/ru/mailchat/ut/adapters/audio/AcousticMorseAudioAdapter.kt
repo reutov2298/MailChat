@@ -575,7 +575,7 @@ class AcousticMorseAudioAdapter(
         private const val SAMPLE_RATE = 48_000
         private const val BLOCK_SAMPLES = 240
         private const val MAX_PULSES = 600_000
-        private const val MAX_TRANSMISSION_TIME_MS = 20L * 60L * 1_000L
+        private const val MAX_TRANSMISSION_TIME_MS = 30L * 60L * 1_000L
         private const val PACKET_DATA = 1 // Legacy JSON/Base64 receive compatibility.
         private const val PACKET_RECEIPT = 2
         private const val PACKET_DATA_COMPACT = 3
