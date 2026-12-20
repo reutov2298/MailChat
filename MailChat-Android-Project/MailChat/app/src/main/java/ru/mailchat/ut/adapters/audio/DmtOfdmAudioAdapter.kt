@@ -67,7 +67,8 @@ class DmtOfdmAudioAdapter(
     private val settingsProvider: () -> AudioAdapterSettings,
     private val localBootstrapNodeId: String? = null,
     private val broadcastNodeId: String = AcousticFirstContactMessageCodec.BROADCAST_NODE_ID,
-    private val discoveryBeaconProvider: (() -> ByteArray)? = null
+    private val discoveryBeaconProvider: (() -> ByteArray)? = null,
+    private val localIdentityProvider: (() -> AcousticLocalIdentity)? = null
 ) : ru.mailchat.ut.api.UtTransportAdapter {
     override val descriptor = AdapterDescriptor(
         adapterId = ADAPTER_ID,
@@ -113,6 +114,13 @@ class DmtOfdmAudioAdapter(
     @Volatile private var rendezvousExpiryJob: Job? = null
     @Volatile private var rendezvousAcceptResponses = 0
     private val trainingControlMutex = Mutex()
+    private val identityControlMutex = Mutex()
+    @Volatile private var identityExchangeJob: Job? = null
+    @Volatile private var identityContext: IdentityExchangeContext? = null
+    @Volatile private var identityKeyAckReceived = false
+    @Volatile private var identityConfirmAckReceived = false
+    @Volatile private var identityChannelAckReceived = false
+    @Volatile private var identityChannelFinalAckReceived = false
     @Volatile private var activeDmtProfile = DmtOfdmCodec.DEFAULT_PROFILE
     @Volatile private var candidateDmtProfile: DmtOfdmCodec.SubcarrierProfile? = null
     @Volatile private var trainingProbe1Job: Job? = null
@@ -142,6 +150,16 @@ class DmtOfdmAudioAdapter(
     @Volatile private var greetingPending = true
     @Volatile private var lastGreetingResponseAtMs = 0L
     @Volatile private var greetingResponsePending = false
+
+    private data class IdentityExchangeContext(
+        val peerEmail: String,
+        val peerEd25519PublicKey: String,
+        val peerX25519PublicKey: String,
+        val initiatorNonce: String,
+        val responderNonce: String,
+        val transcript: ByteArray,
+        val sessionKey: ByteArray
+    )
 
     init {
         require(localNodeId.isNotBlank() && localNodeId.length <= 256)
