@@ -112,7 +112,8 @@ class DmtOfdmAudioAdapter(
         require(broadcastNodeId.startsWith("mail:") && broadcastNodeId.length == 69)
     }
 
-    override fun acceptedRecipientNodeIds(): Set<String> = setOf(broadcastNodeId)
+    override fun acceptedRecipientNodeIds(): Set<String> =
+        listOfNotNull(localBootstrapNodeId, broadcastNodeId).toSet()
 
     fun signalSnapshots(): Flow<AcousticSignalSnapshot> = snapshots
     fun setSignalMonitoringEnabled(enabled: Boolean) { monitoringEnabled = enabled }
