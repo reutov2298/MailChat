@@ -46,4 +46,16 @@ class AcousticCallsignCodecTest {
             .joinToString("") { "%02x".format(it.toInt() and 0xff) }
         assertTrue(AcousticCallsignCodec.nodeId(publicKey).endsWith(expected))
     }
+    @Test fun fullPublicKeyCallsignFitsOneSecondDmtBurstAndRoundTrips() {
+        val publicKey = key(11)
+        val marked = AcousticTurnMarkerCodec.wrap(6, AcousticCallsignCodec.encode(publicKey))
+        val waveform = DmtOfdmCodec.modulate(marked)
+        val durationMs = waveform.size * 1_000L / DmtOfdmCodec.SAMPLE_RATE
+        assertTrue("Callsign DMT burst must fit the one-second target: ${durationMs}ms", durationMs < 1_000L)
+        val decoded = DmtOfdmCodec.demodulate(waveform)
+        val packet = decoded?.let(AcousticTurnMarkerCodec::unwrap)
+        assertEquals(6, packet?.type)
+        assertEquals(publicKey, packet?.payload?.let(AcousticCallsignCodec::decode)?.publicKey)
+    }
+
 }
