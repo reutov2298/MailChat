@@ -1,11 +1,13 @@
 {
   "schemaVersion": 1,
-  "versionName": "1.1.93",
-  "versionCode": 126,
+  "versionName": "1.1.94",
+  "versionCode": 127,
   "added": [
-    "Temporary per-profile UT adapter switches for Gmail, direct P2P and acoustic audio transport."
+    "Temporary per-profile UT adapter switches for Gmail, direct P2P and acoustic audio transport.",
+    "A dedicated control in Audio adapter settings stops only the currently active acoustic transmission."
   ],
   "fixed": [
+    "Acoustic AudioTrack transmission now waits for the playback head to consume every queued PCM sample before reporting frame acceptance; early stop no longer truncates buffered audio.",
     "Acoustic receiver startup, AudioRecord failures, carrier detection, pulse progress and packet decode failures are now explicitly diagnosed.",
     "Acoustic transmissions can be cancelled by UT frame ID and have a hard transmission timeout; receiver shutdown stops AudioRecord before joining its reader.",
     "Acoustic pulse timing uses shorter inter-pulse silence and finer receive sampling to improve throughput and pulse boundary detection.",
@@ -19,13 +21,15 @@
     "The existing Gmail technical-information setting continues to control the optional technical block in the human-readable UT email body.",
     "Disabling a UT adapter now restarts the profile runtime and refreshes MC integration collectors.",
     "Gmail fast polling is restricted to Gmail deliveries; acoustic delivery is reflected in message transport status.",
-    "Adapter selection is rolled back if the UT runtime cannot restart successfully."
+    "Adapter selection is rolled back if the UT runtime cannot restart successfully.",
+    "Acoustic transmission diagnostics now record expected duration, submitted and played sample counts, elapsed time, playback drain timeout and low-level write/drain errors."
   ],
   "changed": [
     "Acoustic adapter remains a single-frequency dot/dash duration modem; no alternate transport or relay fallback was introduced.",
     "Gmail UT service messages use one typed ut_payload MIME attachment per transfer; obsolete direct Gmail message and receipt paths are no longer generated.",
     "P2P peer acknowledgement and retry semantics remain unchanged.",
     "Gmail and P2P remain enabled by default; acoustic audio remains disabled by default. Adapter settings and durable queues are preserved when switching.",
-    "UT settings now expose temporary per-profile Gmail, P2P and Audio adapter enable switches; disabled adapters are not registered in the profile runtime."
+    "UT settings now expose temporary per-profile Gmail, P2P and Audio adapter enable switches; disabled adapters are not registered in the profile runtime.",
+    "Disabling the Audio adapter stops its active transmission and shuts down its receiver; the existing UT adapter checkbox remains the global emergency stop."
   ]
 }
