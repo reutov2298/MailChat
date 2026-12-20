@@ -404,7 +404,7 @@ class AcousticMorseAudioAdapter(
                     continue
                 }
                 signalFrameCounter++
-                if (signalMonitoringEnabled && signalFrameCounter % 50 == 0) {
+                if (signalMonitoringEnabled && signalFrameCounter % 3 == 0) {
                     val waveform = buildString {
                         for (point in 0 until 48) {
                             if (point > 0) append(',')
