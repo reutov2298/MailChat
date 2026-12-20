@@ -29,8 +29,6 @@ class McUtInboundAuthenticator(
             ) publicKey else null
         }
 
-    private fun isKnownPeerNodeId(nodeId: String): Boolean = publicKeyForNodeId(nodeId) != null
-
     override fun nodeIdForAddress(emailAddress: String): String? {
         val pinned = identity.trustedPeerPublicKey(emailAddress)
             ?: identity.peerKeyCandidate(emailAddress)
@@ -49,7 +47,8 @@ class McUtInboundAuthenticator(
                 endpoint.opaqueAddress != frame.senderNodeId
             ) return false
             val knownPublicKey = publicKeyForNodeId(frame.senderNodeId) ?: return false
-            val handshake = AcousticHandshakeMessageCodec.decode(frame.payload) ?: return true
+            if (!AcousticHandshakeMessageCodec.isMessage(frame.payload)) return true
+            val handshake = AcousticHandshakeMessageCodec.decode(frame.payload) ?: return false
             if (handshake.senderNodeId != frame.senderNodeId ||
                 handshake.recipientNodeId != localNodeId ||
                 handshake.senderPublicKey != knownPublicKey
