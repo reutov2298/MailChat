@@ -271,19 +271,8 @@ class McIdentity private constructor(
      * Ambiguous mappings are rejected rather than selecting an arbitrary email.
      */
     @Synchronized
-    fun trustedPeerIdentityForNodeId(nodeId: String): McTrustedPeerIdentity? {
-        if (!nodeId.matches(Regex("ed25519:[0-9a-f]{64}"))) return null
-        val prefix = "trusted_peer_ed25519:"
-        val matches = prefs.all.entries.mapNotNull { entry ->
-            val email = entry.key.takeIf { it.startsWith(prefix) }?.removePrefix(prefix) ?: return@mapNotNull null
-            val publicKey = entry.value as? String ?: return@mapNotNull null
-            val matchesNode = runCatching {
-                McUtNodeIdentity.fromPublicKey(publicKey) == nodeId
-            }.getOrDefault(false)
-            if (matchesNode) McTrustedPeerIdentity(email, publicKey) else null
-        }
-        return matches.singleOrNull()
-    }
+    fun trustedPeerIdentityForNodeId(nodeId: String): McTrustedPeerIdentity? =
+        McTrustedPeerIdentityResolver.find(nodeId, prefs.all)
 
     private fun peerKeyPreference(email: String) = "trusted_peer_ed25519:" + email
     private fun peerCandidatePreference(email: String) = "candidate_peer_ed25519:" + email
@@ -314,3 +303,19 @@ internal object McIdentityStoragePolicy {
 /** Resolves nullable profile context without exposing the storage constructor. */
 internal fun mcIdentityForProfile(context: Context, profileContext: ProfileContext?): McIdentity =
     if (profileContext == null) McIdentity(context) else McIdentity(context, profileContext)
+
+
+/** Pure resolver kept separate so trust-store lookup remains covered by fast unit tests. */
+internal object McTrustedPeerIdentityResolver {
+    fun find(nodeId: String, entries: Map<String, *>): McTrustedPeerIdentity? {
+        if (!nodeId.matches(Regex("ed25519:[0-9a-f]{64}"))) return null
+        val prefix = "trusted_peer_ed25519:"
+        val matches = entries.entries.mapNotNull { entry ->
+            val email = entry.key.takeIf { it.startsWith(prefix) }?.removePrefix(prefix) ?: return@mapNotNull null
+            val publicKey = entry.value as? String ?: return@mapNotNull null
+            val matchesNode = runCatching { McUtNodeIdentity.fromPublicKey(publicKey) == nodeId }.getOrDefault(false)
+            if (matchesNode) McTrustedPeerIdentity(email, publicKey) else null
+        }
+        return matches.singleOrNull()
+    }
+}
