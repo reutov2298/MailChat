@@ -2112,18 +2112,14 @@ class MainActivity : ComponentActivity() {
                         continue
                     }
 
-                    if (identity.isEncryptionEnabled() && parsed.messageType in setOf("text", "edit", "delete")) {
-                        repo.recordRejectedIncoming(
-                            parsed.sender,
-                            mail.id,
-                            "MC_E2E_REQUIRED",
-                            "Для этого профиля включено E2E; открытое входящее сообщение отклонено.",
-                            "Legacy direct Gmail import is disabled for user content while MC E2E is enabled."
-                        )
+                    if (parsed.messageType in setOf("text", "edit", "delete")) {
+                        // Current user content must arrive as a signed UT payload. Consume old
+                        // direct-Gmail user messages without importing them into the chat.
                         repo.markProcessed(mail.id)
                         repo.removePendingHistoryIds(listOf(mail.id))
+                        repo.removeDeferredUtTransportMessages(listOf(mail.id))
+                        logger.warn("LEGACY_GMAIL_DIRECT_USER_MESSAGE_IGNORED type=${parsed.messageType} messageId=${parsed.messageId} gmailId=${mail.id}")
                         skipped++
-                        logger.error("MC_E2E_PLAINTEXT_INCOMING_REJECTED messageId=${parsed.messageId} gmailId=${mail.id}")
                         continue
                     }
 

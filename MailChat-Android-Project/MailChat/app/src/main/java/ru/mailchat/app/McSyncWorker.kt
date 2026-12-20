@@ -363,6 +363,17 @@ class McSyncWorker(
                     continue
                 }
 
+                if (isMcCandidate && messageType in setOf("text", "edit", "delete")) {
+                    // Legacy direct-Gmail user content is no longer a valid MC ingress path.
+                    repo.markProcessed(gmailId)
+                    repo.markNotificationSeen(gmailId)
+                    repo.removePendingHistoryIds(listOf(gmailId))
+                    repo.removeDeferredUtTransportMessages(listOf(gmailId))
+                    logger.warn("LEGACY_GMAIL_DIRECT_USER_MESSAGE_IGNORED source=background type=$messageType gmailId=$gmailId")
+                    skippedTransportControl++
+                    continue
+                }
+
                 if (isMcCandidate && messageType == "p2p_report_request") {
                     // P2P signaling is the only background event for which the worker
                     // downloads the full body; ordinary chat content remains metadata-only.
