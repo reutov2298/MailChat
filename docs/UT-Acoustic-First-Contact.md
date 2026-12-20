@@ -1,9 +1,9 @@
 # UT Acoustic First-Contact Key Exchange
 
-**Status:** Approved; automatic TOFU plus acoustic discovery/session manager implementation in progress  
+**Status:** Approved; build 145 implementation committed, pending CI and two-phone validation  
 **Target:** MC 1.2.12, build 145  
 **Base:** `feature/acoustic-chat-transport-20261220` at `03dfae6d1d2b4dd7899a0582e169c24875469bce`  
-**Working branch:** `feature/acoustic-first-contact-keys-20261220`
+**Working branch:** `feature/acoustic-connection-manager-20261220`
 
 ## Goal
 
