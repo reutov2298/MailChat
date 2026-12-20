@@ -1152,13 +1152,21 @@ class MainActivity : ComponentActivity() {
         when (message.type) {
             AcousticFirstContactMessageCodec.Type.KEY_OFFER -> {
                 updateAcousticPeerModemState("Рукопожатие · отправляет KEY_OFFER", "KEY_OFFER")
-                if (message.recipientNodeId != McUtNodeIdentity.forGmailAddress(localEmail) ||
-                    !identity.pinPeerKeysAfterAcousticConfirmation(
-                        message.senderEmail, message.ed25519PublicKey, message.x25519PublicKey
-                    ) || !repo.ensureChat(message.senderEmail)
-                ) {
+                if (message.recipientNodeId != McUtNodeIdentity.forGmailAddress(localEmail)) {
                     runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
-                    logger.warn("ACOUSTIC_FIRST_CONTACT_REJECTED reason=tofu_pin_or_chat_failed peer=${message.senderEmail}")
+                    logger.warn("ACOUSTIC_FIRST_CONTACT_REJECTED reason=offer_bootstrap_recipient_mismatch")
+                    return true
+                }
+                if (!identity.pinPeerKeysAfterAcousticConfirmation(
+                        message.senderEmail, message.ed25519PublicKey, message.x25519PublicKey
+                    )) {
+                    runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+                    logger.warn("ACOUSTIC_FIRST_CONTACT_REJECTED reason=offer_tofu_key_conflict peer=${message.senderEmail}")
+                    return true
+                }
+                if (!repo.ensureChat(message.senderEmail)) {
+                    runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+                    logger.warn("ACOUSTIC_FIRST_CONTACT_REJECTED reason=offer_chat_creation_failed")
                     return true
                 }
                 runOnUiThread { chats = repo.chats() }
@@ -1205,12 +1213,17 @@ class MainActivity : ComponentActivity() {
                 appendAcousticMonitorEvent("↓ KEY_OFFER / ↑ KEY_ACK · код сформирован")
             }
             AcousticFirstContactMessageCodec.Type.KEY_ACK -> {
-                if (!acousticFirstContactInitiator || message.sessionId != acousticFirstContactSession ||
-                    message.peerNonce != acousticFirstContactLocalNonce ||
-                    message.recipientEmail != localEmail ||
-                    message.senderEmail != acousticFirstContactPeer
-                ) {
+                val keyAckRejection = when {
+                    !acousticFirstContactInitiator -> "unexpected_key_ack_role"
+                    message.sessionId != acousticFirstContactSession -> "key_ack_session_mismatch"
+                    message.peerNonce != acousticFirstContactLocalNonce -> "key_ack_nonce_mismatch"
+                    message.recipientEmail != localEmail -> "key_ack_recipient_email_mismatch"
+                    message.senderEmail != acousticFirstContactPeer -> "key_ack_sender_email_mismatch"
+                    else -> null
+                }
+                if (keyAckRejection != null) {
                     runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+                    logger.warn("ACOUSTIC_FIRST_CONTACT_REJECTED reason=$keyAckRejection")
                     return true
                 }
                 if (!identity.pinPeerKeysAfterAcousticConfirmation(
