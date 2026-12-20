@@ -357,6 +357,11 @@ class MainActivity : ComponentActivity() {
         auth = McAuth(this, profileContext)
         repo = McRepository(this, profileContext)
         identity = McIdentity(this, profileContext)
+        logger.info(
+            "MC_CRYPTO_IDENTITY profileId=${profileContext.profileId.value} " +
+                "localNodeId=${McUtNodeIdentity.local(applicationContext, profileContext)} " +
+                "ed25519Fingerprint=${McPeerTrustPolicy.fingerprint(identity.publicKey())}"
+        )
         diagnostics = McDiagnostics(this)
         networkDiagnostics = McNetworkDiagnostics(this)
         p2pDiagnostics = McP2PRuntime.diagnostics(profileContext) { logger.info(it) }
@@ -1124,7 +1129,11 @@ class MainActivity : ComponentActivity() {
         val pinned = identity.trustedPeerPublicKey(message.senderEmail)
         if (pinned != null && pinned != message.ed25519PublicKey) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
-            logger.warn("ACOUSTIC_FIRST_CONTACT_REJECTED reason=pinned_key_changed")
+            logger.warn(
+                "ACOUSTIC_FIRST_CONTACT_REJECTED reason=pinned_key_changed peer=${message.senderEmail} " +
+                    "pinnedFingerprint=${McPeerTrustPolicy.fingerprint(pinned)} " +
+                    "candidateFingerprint=${McPeerTrustPolicy.fingerprint(message.ed25519PublicKey)}"
+            )
             return true
         }
         if (broadcastOffer) {
