@@ -985,6 +985,41 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
+    private fun testAcousticAudioOutput() {
+        acousticReceiverStatus = "Проверяем выход звука: воспроизводим тестовый тон 1 кГц…"
+        if (acousticUiSessionId.isNotBlank()) acousticUiStatus = acousticReceiverStatus
+        logger.info("ACOUSTIC_OUTPUT_TEST_REQUEST")
+        lifecycleScope.launch {
+            val runtime = try {
+                (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                logger.error("ACOUSTIC_OUTPUT_TEST_FAILED runtime=${error.javaClass.simpleName}: ${error.message}")
+                null
+            }
+            val adapter = runtime?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+            if (adapter == null) {
+                acousticReceiverStatus = "Аудиоадаптер UT не запущен."
+                if (acousticUiSessionId.isNotBlank()) acousticUiStatus = acousticReceiverStatus
+                logger.error("ACOUSTIC_OUTPUT_TEST_FAILED reason=adapter_not_registered")
+                return@launch
+            }
+            try {
+                adapter.playAudioOutputTest()
+                acousticReceiverStatus = "Тестовый тон отправлен в аудиовыход. Слышен ли короткий сигнал?"
+                if (acousticUiSessionId.isNotBlank()) acousticUiStatus = acousticReceiverStatus
+                logger.info("ACOUSTIC_OUTPUT_TEST_FINISHED result=playback_head_completed")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                acousticReceiverStatus = "Ошибка аудиовыхода: ${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+                if (acousticUiSessionId.isNotBlank()) acousticUiStatus = acousticReceiverStatus
+                logger.error("ACOUSTIC_OUTPUT_TEST_FAILED type=${error.javaClass.simpleName} message=${error.message}")
+            }
+        }
+    }
+
     private fun startAcousticListener(peerEmail: String) {
         acousticMonitorVisible = true
         acousticUiSessionId = ""
@@ -2969,6 +3004,7 @@ class MainActivity : ComponentActivity() {
                         graphMode = acousticGraphMode,
                         onGraphModeChange = { acousticGraphMode = it },
                         onListen = { startAcousticListener(selectedChat.email) },
+                        onOutputTest = { testAcousticAudioOutput() },
                         onStart = { startAcousticHelloSender(selectedChat.email) },
                         onCancel = { stopAcousticHelloTest() },
                         onDismiss = {
@@ -4580,6 +4616,7 @@ class MainActivity : ComponentActivity() {
         graphMode: String,
         onGraphModeChange: (String) -> Unit,
         onListen: () -> Unit,
+        onOutputTest: () -> Unit,
         onStart: () -> Unit,
         onCancel: () -> Unit,
         onDismiss: () -> Unit,
@@ -4722,6 +4759,11 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                    OutlinedButton(
+                        onClick = onOutputTest,
+                        enabled = !active,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Проверить звук · тон 1 кГц") }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedButton(onClick = onListen, enabled = !active, modifier = Modifier.weight(1f)) {
                             Text("Ожидать HELLO")
