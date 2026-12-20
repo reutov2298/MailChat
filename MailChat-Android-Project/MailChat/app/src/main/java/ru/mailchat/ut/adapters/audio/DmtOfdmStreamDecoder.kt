@@ -29,6 +29,8 @@ class DmtOfdmStreamDecoder(
         private set
     @Volatile var lastFrameRmsDbfs: Double? = null
         private set
+    @Volatile var completedFrames: Long = 0L
+        private set
 
     val currentReceiveGain: Double get() = autoGain.receiveGain
 
@@ -82,6 +84,7 @@ class DmtOfdmStreamDecoder(
 
         val captured = samples.copyOf(size)
         lastChannelEstimate = DmtOfdmCodec.analyzeChannel(captured)
+        completedFrames++
         val decoded = DmtOfdmCodec.demodulate(captured)
         resetFrame()
         return decoded
