@@ -475,6 +475,7 @@ class DmtOfdmAudioAdapter(
             val block = ShortArray(READ_BLOCK_SAMPLES)
             var monitorSamples = ShortArray(0)
             var lastMonitorAt = System.nanoTime()
+            var observedCompletedFrames = 0L
             while (currentCoroutineContext().isActive && !receiverStopping) {
                 val count = input.read(block, 0, block.size, AudioRecord.READ_BLOCKING)
                 if (count < 0) throw IllegalStateException("AudioRecord read failed: $count")
@@ -491,16 +492,8 @@ class DmtOfdmAudioAdapter(
                     }
                 }
                 val decoded = decoder.push(block, count)
-                if (monitoringEnabled) {
-                    monitorSamples = appendMonitorSamples(monitorSamples, block, count)
-                    val now = System.nanoTime()
-                    if (now - lastMonitorAt >= MONITOR_INTERVAL_NS) {
-                        snapshots.tryEmit(buildSnapshot(monitorSamples))
-                        monitorSamples = ShortArray(0)
-                        lastMonitorAt = now
-                    }
-                }
-                if (decoded != null) {
+                if (decoder.completedFrames != observedCompletedFrames) {
+                    observedCompletedFrames = decoder.completedFrames
                     val estimate = decoder.lastChannelEstimate
                     if (estimate != null) {
                         decoder.lastFrameRmsDbfs?.let { level ->
@@ -526,6 +519,17 @@ class DmtOfdmAudioAdapter(
                             "connectionState" to connection.state.name
                         )))
                     }
+                }
+                if (monitoringEnabled) {
+                    monitorSamples = appendMonitorSamples(monitorSamples, block, count)
+                    val now = System.nanoTime()
+                    if (now - lastMonitorAt >= MONITOR_INTERVAL_NS) {
+                        snapshots.tryEmit(buildSnapshot(monitorSamples))
+                        monitorSamples = ShortArray(0)
+                        lastMonitorAt = now
+                    }
+                }
+                if (decoded != null) {
                     if (helloTestMode && decoded.contentEquals("HELLO".toByteArray(Charsets.US_ASCII))) {
                         events.emit(AdapterEvent.Diagnostic("audio_morse_hello_decoded", mapOf("text" to "HELLO", "modem" to "DMT_OFDM")))
                         events.emit(AdapterEvent.Diagnostic("audio_dmt_hello_decoded", mapOf("text" to "HELLO")))
