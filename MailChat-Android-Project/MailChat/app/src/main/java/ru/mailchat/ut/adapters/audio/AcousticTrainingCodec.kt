@@ -55,6 +55,15 @@ internal object AcousticTrainingCodec {
         require((message.type == Type.REPORT) == (message.metrics != null)) {
             "Only REPORT frames carry channel metrics"
         }
+        val metrics = message.metrics?.let { source ->
+            require(source.totalSubcarriers == SUBCARRIER_COUNT)
+            require(source.activeSubcarriers in 0..source.totalSubcarriers)
+            require(source.snrDb.isFinite() && source.snrDb in -300.0..300.0)
+            require(source.medianGain.isFinite() && source.medianGain in 0.0..MAX_GAIN)
+            require(source.subcarrierGains.size == SUBCARRIER_COUNT)
+            require(source.subcarrierGains.all { it.isFinite() && it in 0.0..MAX_SUBCARRIER_GAIN })
+            quantize(source)
+        }
         val output = ByteArray(if (message.type == Type.REPORT) REPORT_BYTES else HEADER_BYTES)
         output[0] = (MAGIC ushr 24).toByte()
         output[1] = (MAGIC ushr 16).toByte()
@@ -66,14 +75,7 @@ internal object AcousticTrainingCodec {
         sender.copyInto(output, 7)
         recipient.copyInto(output, 7 + NODE_BYTES)
         session.copyInto(output, 7 + NODE_BYTES * 2)
-        message.metrics?.let { metrics ->
-            require(metrics.totalSubcarriers in 1..255)
-            require(metrics.activeSubcarriers in 0..metrics.totalSubcarriers)
-            require(metrics.snrDb.isFinite() && metrics.snrDb in -300.0..300.0)
-            require(metrics.medianGain.isFinite() && metrics.medianGain in 0.0..MAX_GAIN)
-            require(metrics.totalSubcarriers == SUBCARRIER_COUNT)
-            require(metrics.subcarrierGains.size == SUBCARRIER_COUNT)
-            require(metrics.subcarrierGains.all { it.isFinite() && it in 0.0..MAX_SUBCARRIER_GAIN })
+        metrics?.let { metrics ->
             output[HEADER_BYTES] = metrics.activeSubcarriers.toByte()
             output[HEADER_BYTES + 1] = metrics.totalSubcarriers.toByte()
             val snr = (metrics.snrDb * 10.0).roundToInt()
@@ -129,19 +131,30 @@ internal object AcousticTrainingCodec {
                     (bytes[offset + 1].toInt() and 0xff)
                 raw / 4_096.0
             }
-            Metrics(active, total, snr / 10.0, gainRaw / 1_000_000.0, subcarrierGains)
+            val medianGain = gainRaw / 1_000_000.0
+            val measuredActive = subcarrierGains.count {
+                it > 1e-7 && it >= medianGain * 0.15
+            }
+            if (measuredActive != active) return null
+            Metrics(active, total, snr / 10.0, medianGain, subcarrierGains)
         } else null
         return Message(type, sequence, sender, recipient, session, metrics)
     }
 
     /** Quantize local measurements before state storage so both peers select an identical profile. */
-    fun quantize(metrics: Metrics): Metrics = metrics.copy(
-        snrDb = (metrics.snrDb * 10.0).roundToInt() / 10.0,
-        medianGain = (metrics.medianGain * 1_000_000.0).roundToInt() / 1_000_000.0,
-        subcarrierGains = metrics.subcarrierGains.map {
+    fun quantize(metrics: Metrics): Metrics {
+        val gains = metrics.subcarrierGains.map {
             (it * 4_096.0).roundToInt().coerceIn(0, 65_535) / 4_096.0
         }
-    )
+        val median = gains.sorted()[gains.size / 2]
+        val active = gains.count { it > 1e-7 && it >= median * 0.15 }
+        return metrics.copy(
+            activeSubcarriers = active,
+            snrDb = (metrics.snrDb * 10.0).roundToInt() / 10.0,
+            medianGain = (median * 1_000_000.0).roundToInt() / 1_000_000.0,
+            subcarrierGains = gains
+        )
+    }
 
     private fun nodeBytes(value: String): ByteArray {
         require(value.matches(Regex("ed25519:[0-9a-f]{64}"))) { "Invalid Ed25519 Node ID" }
