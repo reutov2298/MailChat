@@ -916,6 +916,18 @@ class MainActivity : ComponentActivity() {
                 sendAcousticHandshakeTransfer(runtime, response)
                 acousticUiStage = "waiting_greeting"
                 acousticUiStatus = "Параметры согласованы. Ожидаем приветственное сообщение."
+                lifecycleScope.launch {
+                    delay(90_000L)
+                    if (acousticUiSessionId == message.sessionId &&
+                        acousticUiStage in setOf("waiting_greeting", "waiting_complete", "responding")
+                    ) {
+                        acousticUiStage = "failed"
+                        acousticUiStatus = "Тайм-аут акустического handshake. Продолжение не получено."
+                        appendAcousticMonitorEvent("× Тайм-аут ожидания следующего кадра")
+                        (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter)
+                            ?.clearNegotiatedProfile(message.sessionId)
+                    }
+                }
             }
             AcousticHandshakeMessage.Type.HELLO_ACK -> {
                 if (acousticUiSessionId != message.sessionId) return true
