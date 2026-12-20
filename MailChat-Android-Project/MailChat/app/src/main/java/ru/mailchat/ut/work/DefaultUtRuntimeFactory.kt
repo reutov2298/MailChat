@@ -29,7 +29,7 @@ fun interface UtTransportAdapterFactory {
 /**
  * Concrete application composition. Identity and sender authentication are
  * mandatory inputs; no permissive authentication or synthetic node ID exists.
- * At least one real adapter factory must be supplied.
+ * The user may temporarily disable all adapters; an empty registry is supported.
  */
 class DefaultUtRuntimeFactory(
     private val localNodeId: String,
