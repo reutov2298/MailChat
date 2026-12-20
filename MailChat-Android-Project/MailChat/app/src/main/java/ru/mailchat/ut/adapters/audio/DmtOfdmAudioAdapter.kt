@@ -125,6 +125,15 @@ class DmtOfdmAudioAdapter(
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf(
             "state" to snapshot.state.name,
             "peerNodeId" to (snapshot.peerNodeId ?: ""),
+            "reason" to "channel_quality"
+        )))
+    }
+
+    fun markConnectionLost() {
+        val snapshot = connectionManager.connectionLost()
+        events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf(
+            "state" to snapshot.state.name,
+            "peerNodeId" to (snapshot.peerNodeId ?: ""),
             "reason" to "keepalive_timeout"
         )))
     }
