@@ -2064,8 +2064,10 @@ class DmtOfdmAudioAdapter(
                     local, AcousticIdentityExchangeCodec.Type.CHANNEL_ACK, peerNodeId, sessionId,
                     proof = AcousticSessionKeyDerivation.proof(active.sessionKey, "CHANNEL_ACK", active.transcript)
                 )
-                runCatching { sendIdentityMessage(ack) }.onFailure { error ->
-                    if (error is CancellationException) throw error
+                scope?.launch {
+                    runCatching { sendIdentityMessage(ack) }.onFailure { error ->
+                        if (error is CancellationException) throw error
+                    }
                 }
             }
             AcousticIdentityExchangeCodec.Type.CHANNEL_ACK -> {
@@ -2102,8 +2104,16 @@ class DmtOfdmAudioAdapter(
                     local, AcousticIdentityExchangeCodec.Type.CHANNEL_FINAL_ACK, peerNodeId, sessionId,
                     proof = AcousticSessionKeyDerivation.proof(active.sessionKey, "CHANNEL_FINAL_ACK", active.transcript)
                 )
-                sendIdentityMessage(ack)
-                markAcousticConnected(peerNodeId, sessionId, "RESPONDER")
+                scope?.launch {
+                    runCatching { sendIdentityMessage(ack) }
+                        .onSuccess { markAcousticConnected(peerNodeId, sessionId, "RESPONDER") }
+                        .onFailure { error ->
+                            if (error is CancellationException) throw error
+                            events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_final_ack_failed", mapOf(
+                                "reason" to error.javaClass.simpleName
+                            )))
+                        }
+                }
             }
             AcousticIdentityExchangeCodec.Type.CHANNEL_FINAL_ACK -> {
                 if (current.role != AcousticRendezvousPolicy.Role.INITIATOR ||
