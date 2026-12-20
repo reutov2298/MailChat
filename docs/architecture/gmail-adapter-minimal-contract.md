@@ -11,7 +11,7 @@
 - UT owns Gmail transport framing, dispatch, adapter acceptance, and transport-specific errors.
 - Gmail OAuth, Gmail API, labels, History cursor, spam/trash handling, and mailbox deduplication remain supported.
 
-The Gmail History synchronizer coordinates cursor and repository state, but all Gmail API operations (profile, History, message fetch, labels, and send) are exposed through GmailAdapter/GmailTransportUtGateway inside UT. It verifies the MC envelope and forwards a verified ut_payload to GmailAdapter, which constructs the single UT frame. The UT runtime authenticates and durably stores the incoming transfer; MC imports the transfer from the UT Inbox. Raw Gmail text/edit/delete messages are no longer imported as a parallel chat path.
+The Gmail History synchronizer coordinates cursor and repository state, but all Gmail API operations (profile, History, message fetch, labels, and send) are exposed through GmailAdapter/GmailTransportUtGateway inside UT. It verifies the MC envelope and forwards a verified ut_payload to GmailAdapter, which constructs the single UT frame. The UT runtime authenticates and durably stores the incoming transfer; MC imports the transfer from the UT Inbox. Raw Gmail text/edit/delete messages are no longer imported as a parallel chat path. The background notification worker uses the same GmailAdapter for metadata, History, and message fetch; it has no separate GmailTransport instance. Its legacy direct P2P report-request compatibility handler submits its response as a UT transfer.
 
 ## 2. Outbound messages
 
