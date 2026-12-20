@@ -26,7 +26,7 @@ class AcousticChannelProfileSelectorTest {
         val a = AcousticChannelProfileSelector.select(first, second)
         val b = AcousticChannelProfileSelector.select(second, first)
         assertEquals(a?.indices, b?.indices)
-        assertEquals(a?.indices?.size, 20)
+        assertEquals(20, a?.indices?.size ?: -1)
     }
 
     @Test fun refusesUnusableDirectionOrLessThanSixteenCarriers() {
