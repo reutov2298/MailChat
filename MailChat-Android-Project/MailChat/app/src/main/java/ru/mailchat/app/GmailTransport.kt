@@ -72,6 +72,9 @@ class GmailTransport(context: Context? = null) {
             ).any(reason::contains)
         }
 
+        internal fun isQuotaRateLimitResponse(statusCode: Int, responseBody: String): Boolean =
+            isQuotaLimitResponse(statusCode, responseBody)
+
         internal fun nextQuotaCooldownMs(currentBackoffMs: Long, retryAfterSeconds: Long?): Long {
             val retryAfterMs = retryAfterSeconds?.coerceAtLeast(0L)?.let {
                 if (it > Long.MAX_VALUE / 1000L) Long.MAX_VALUE else it * 1000L
