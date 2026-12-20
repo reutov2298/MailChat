@@ -858,7 +858,10 @@ class MainActivity : ComponentActivity() {
         if (message.type == AcousticHandshakeMessage.Type.HELLO_ACK) {
             acousticCompletionTransferIds[transferId] = message.sessionId
         }
+        val measuredReceiveLevel = (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID)
+            as? AcousticMorseAudioAdapter)?.lastReceiveLevelDbfsX10() ?: -1200
         val unsignedMessage = message.copy(
+            receiveLevelDbfsX10 = if (message.automaticTuning) measuredReceiveLevel else -1200,
             senderPublicKey = identity.publicKey(),
             signature = ""
         )
