@@ -755,14 +755,16 @@ class MainActivity : ComponentActivity() {
     private suspend fun finalizeGmailIncomingTransfer(
         runtime: ru.mailchat.ut.core.UtRuntime,
         transfer: ru.mailchat.ut.api.IncomingTransfer
-    ) {
-        if (transfer.adapterId != GmailAdapter.ADAPTER_ID) return
-        val adapter = runtime.adapter(GmailAdapter.ADAPTER_ID) as? GmailAdapter ?: return
-        if (!adapter.markIncomingPersisted(transfer.senderNodeId, transfer.transferId)) {
+    ): Boolean {
+        if (transfer.adapterId != GmailAdapter.ADAPTER_ID) return true
+        val adapter = runtime.adapter(GmailAdapter.ADAPTER_ID) as? GmailAdapter ?: return false
+        val finalized = adapter.markIncomingPersisted(transfer.senderNodeId, transfer.transferId)
+        if (!finalized) {
             logger.error("UT_GMAIL_HISTORY_FINALIZE_FAILED transferId=${transfer.transferId} senderNodeId=${transfer.senderNodeId}")
         } else {
             logger.info("UT_GMAIL_HISTORY_FINALIZED transferId=${transfer.transferId} senderNodeId=${transfer.senderNodeId}")
         }
+        return finalized
     }
 
     private fun startUtIntegration() {
@@ -823,9 +825,12 @@ class MainActivity : ComponentActivity() {
                                 )
                             ) {
                                 handleP2PControlEvent(parsed)
+                                if (!finalizeGmailIncomingTransfer(runtime, transfer)) {
+                                    logger.warn("MC_UT_INBOX_LEFT_PENDING reason=GMAIL_HISTORY_FINALIZE_FAILED transferId=${transfer.transferId}")
+                                    return@collect
+                                }
                                 val committed = runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
                                 if (!committed) logger.warn("MC_UT_INBOX_MARK_DELIVERED_NOT_CHANGED transferId=${transfer.transferId}")
-                                finalizeGmailIncomingTransfer(runtime, transfer)
                                 logger.info("MC_UT_P2P_CONTROL_ACCEPTED type=${parsed.messageType} transferId=${transfer.transferId} adapter=${transfer.adapterId}")
                             } else if (parsed.messageType == "receipt") {
                                 val receipt = JSONObject(parsed.text)
@@ -854,9 +859,12 @@ class MainActivity : ComponentActivity() {
                                 } else {
                                     logger.info("message_status_transition source=MC_RECEIPT messageId=$originalMessageId version=$originalVersion state=DELIVERED transport=$transport")
                                 }
+                                if (!finalizeGmailIncomingTransfer(runtime, transfer)) {
+                                    logger.warn("MC_UT_INBOX_LEFT_PENDING reason=GMAIL_HISTORY_FINALIZE_FAILED transferId=${transfer.transferId}")
+                                    return@collect
+                                }
                                 val committed = runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
                                 if (!committed) logger.warn("MC_UT_INBOX_MARK_DELIVERED_NOT_CHANGED transferId=${transfer.transferId}")
-                                finalizeGmailIncomingTransfer(runtime, transfer)
                                 runOnUiThread { chats = repo.chats() }
                                 logger.info("MC_UT_IMPORT_RECEIPT_ACCEPTED transferId=${transfer.transferId} messageId=$originalMessageId version=$originalVersion adapter=${transfer.adapterId}")
                             } else {
@@ -866,9 +874,12 @@ class MainActivity : ComponentActivity() {
                                 if (transfer.adapterId != GmailAdapter.ADAPTER_ID) {
                                     sendUtImportReceipt(runtime, transfer, parsed)
                                 }
+                                if (!finalizeGmailIncomingTransfer(runtime, transfer)) {
+                                    logger.warn("MC_UT_INBOX_LEFT_PENDING reason=GMAIL_HISTORY_FINALIZE_FAILED transferId=${transfer.transferId}")
+                                    return@collect
+                                }
                                 val committed = runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
                                 if (!committed) logger.warn("MC_UT_INBOX_MARK_DELIVERED_NOT_CHANGED transferId=${transfer.transferId}")
-                                finalizeGmailIncomingTransfer(runtime, transfer)
                                 runOnUiThread {
                                     chats = repo.chats()
                                     if (changed && parsed.messageType == "text") playIncomingSound()
