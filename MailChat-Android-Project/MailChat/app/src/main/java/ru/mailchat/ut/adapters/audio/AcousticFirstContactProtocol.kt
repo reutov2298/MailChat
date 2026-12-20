@@ -29,16 +29,15 @@ internal object AcousticFirstContactProtocol {
         val responderNonce: String
     )
 
-    /** Same result on both devices because roles and field ordering are fixed. */
-    fun verificationCode(transcript: Transcript): String {
+    /** Canonical transcript shared by signatures, X25519 key derivation and diagnostics. */
+    fun canonicalTranscriptBytes(transcript: Transcript): ByteArray {
         require(transcript.sessionId.isNotBlank() && transcript.sessionId.length <= 128)
         val initiator = normalize(transcript.initiator)
         val responder = normalize(transcript.responder)
         require(initiator.email != responder.email)
         require(transcript.initiatorNonce.isNotBlank() && transcript.initiatorNonce.length <= 128)
         require(transcript.responderNonce.isNotBlank() && transcript.responderNonce.length <= 128)
-
-        val canonical = listOf(
+        return listOf(
             DOMAIN,
             transcript.sessionId,
             initiator.email,
@@ -50,7 +49,11 @@ internal object AcousticFirstContactProtocol {
             transcript.initiatorNonce,
             transcript.responderNonce
         ).joinToString("\u0000").toByteArray(StandardCharsets.UTF_8)
+    }
 
+    /** Same result on both devices because roles and field ordering are fixed. */
+    fun verificationCode(transcript: Transcript): String {
+        val canonical = canonicalTranscriptBytes(transcript)
         val digest = MessageDigest.getInstance("SHA-256").digest(canonical)
         // Six decimal digits are easy to compare verbally; the UI must also
         // display both full account addresses to prevent contact confusion.
