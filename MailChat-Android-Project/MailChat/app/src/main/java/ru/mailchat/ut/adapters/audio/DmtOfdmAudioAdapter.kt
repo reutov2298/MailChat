@@ -2222,7 +2222,6 @@ class DmtOfdmAudioAdapter(
                 markAcousticConnected(peerNodeId, sessionId, "INITIATOR")
             }
             AcousticIdentityExchangeCodec.Type.RETRAIN_REQUEST -> {
-                if (current.state == AcousticProtocolV2StateMachine.State.CONNECTED && !channelTrainingFinalized) return
                 if (current.state !in setOf(
                         AcousticProtocolV2StateMachine.State.CONNECTED,
                         AcousticProtocolV2StateMachine.State.RETRAINING
@@ -2265,7 +2264,6 @@ class DmtOfdmAudioAdapter(
                 )))
             }
             AcousticIdentityExchangeCodec.Type.RETRAIN_ACCEPT -> {
-                if (current.state == AcousticProtocolV2StateMachine.State.CONNECTED && !channelTrainingFinalized) return
                 if (current.state !in setOf(
                         AcousticProtocolV2StateMachine.State.CONNECTED,
                         AcousticProtocolV2StateMachine.State.RETRAINING
