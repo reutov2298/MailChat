@@ -4690,11 +4690,11 @@ class MainActivity : ComponentActivity() {
         val label = when (stage) {
             "starting_listener" -> "Запускаем акустический приёмник"
             "listening" -> "Акустический приёмник активен · ожидаем сигнал"
-            "sending_hello" -> "Отправляем HELLO"
+            "sending_hello" -> "Устанавливаем акустический чат"
             "waiting_hello_ack" -> "Ожидаем ответ"
             "responding" -> "Согласуем параметры"
-            "waiting_peer_ack" -> "Ожидаем подтверждение ответного приветствия"
-            "completed" -> "Двусторонний обмен завершён"
+            "waiting_peer_ack" -> "Ожидаем подтверждение соединения"
+            "completed" -> "Акустический P2P-чат подключён"
             "cancelled" -> "Тест остановлен"
             "failed" -> "Ошибка акустического обмена"
             else -> "Ожидание акустического канала"
@@ -4816,12 +4816,12 @@ class MainActivity : ComponentActivity() {
                     ) { Text("Проверить звук · тон 1 кГц") }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedButton(onClick = onListen, enabled = !active, modifier = Modifier.weight(1f)) {
-                            Text("Ожидать HELLO")
+                            Text("Включить приём")
                         }
                         Button(onClick = onStart, enabled = !active, modifier = Modifier.weight(1f)) {
-                            Text("Передать HELLO")
+                            Text("Подключить чат")
                         }
-                        OutlinedButton(onClick = onCancel, enabled = active || stage == "listening") { Text("Прервать") }
+                        OutlinedButton(onClick = onCancel, enabled = active || stage == "listening" || complete) { Text(if (complete) "Отключить" else "Прервать") }
                     }
                     Text("Сеанс ${sessionId.take(8)} · только акустический адаптер; резервный транспорт не используется.",
                         color = Color(0xFF91A9BA), fontSize = 8.sp)
