@@ -13,7 +13,8 @@ class AcousticProtocolV2StateMachineTest {
         activeSubcarriers = 32,
         totalSubcarriers = 32,
         snrDb = 18.0,
-        medianGain = 0.75
+        medianGain = 0.75,
+        subcarrierGains = List(32) { 0.75 }
     )
 
     private fun trainingReady(machine: AcousticProtocolV2StateMachine) {
