@@ -690,13 +690,23 @@ class DmtOfdmAudioAdapter(
                 ) return
                 lastReceivedTddPollSequence = poll.sequence
                 if (pendingTddSends.get() > 0) {
-                    tddGrant.trySend(poll.sequence)
-                    events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_grant_received", mapOf(
-                        "peerNodeId" to poll.senderNodeId, "sequence" to poll.sequence.toString()
-                    )))
+                    scope?.launch {
+                        // The MASTER needs time to restart AudioRecord after its POLL TX.
+                        // Granting immediately can make the SLAVE start TX while MASTER RX is still down.
+                        delay(TDD_PEER_TURN_GUARD_MS)
+                        if (lastReceivedTddPollSequence == poll.sequence && tddPeerNodeId == poll.senderNodeId) {
+                            tddGrant.trySend(poll.sequence)
+                            events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_grant_received", mapOf(
+                                "peerNodeId" to poll.senderNodeId,
+                                "sequence" to poll.sequence.toString(),
+                                "guardMs" to TDD_PEER_TURN_GUARD_MS.toString()
+                            )))
+                        }
+                    }
                 } else {
                     scope?.launch {
-                        delay(250)
+                        delay(TDD_PEER_TURN_GUARD_MS)
+                        if (lastReceivedTddPollSequence != poll.sequence || tddPeerNodeId != poll.senderNodeId) return@launch
                         runCatching {
                             transmitPacket(
                                 AcousticTddPollCodec.encodeAck(localNodeId, poll.senderNodeId, poll.sequence),
@@ -1160,6 +1170,7 @@ class DmtOfdmAudioAdapter(
         private const val DISCOVERY_BEACON_TTL_MS = 60_000L
         private const val GREETING_RESPONSE_DELAY_MS = 120L
         private const val GREETING_RESPONSE_COOLDOWN_MS = 5_000L
+        private const val TDD_PEER_TURN_GUARD_MS = 600L
         private const val TDD_POLL_INTERVAL_MS = 1_500L
         private const val TDD_RESPONSE_TIMEOUT_MS = 26_000L
         private const val TDD_GRANT_TIMEOUT_MS = 35_000L
