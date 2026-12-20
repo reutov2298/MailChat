@@ -4485,7 +4485,7 @@ class MainActivity : ComponentActivity() {
                                         if (message.version > 1L) {
                                             Text("изменено   ", fontSize = chatMetadataFontSizeSp.sp, color = dateTimeColor, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
                                         }
-                                        if (message.transport == "p2p" || message.transport == "gmail") {
+                                        if (message.transport == "p2p" || message.transport == "gmail" || message.transport == "audio") {
                                             Text(
                                                 message.transport.uppercase(Locale.ROOT) + "  ",
                                                 fontSize = chatMetadataFontSizeSp.sp,
