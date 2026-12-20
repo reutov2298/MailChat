@@ -250,7 +250,7 @@ class AcousticMorseAudioAdapter(
     }
 
     override suspend fun onIncomingPersisted(endpoint: AdapterEndpoint, frame: UtFrame) {
-        val message = AcousticHandshakeMessageCodec.decode(frame.payload) ?: return
+        val message = AcousticHandshakeMessageCodec.decode(frame.payload, frame.senderNodeId, frame.recipientNodeId) ?: return
         if (message.type !in setOf(
                 AcousticHandshakeMessage.Type.HELLO,
                 AcousticHandshakeMessage.Type.HELLO_ACK
