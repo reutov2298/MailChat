@@ -407,7 +407,7 @@ class DmtOfdmAudioAdapter(
         ) return false
         // Deterministic stagger prevents both half-duplex peers from transmitting
         // their Roger at the same instant after simultaneous inbound transfers.
-        val turnDelayMs = if (localNodeId <= endpoint.endpointId) 120L else 360L
+        val turnDelayMs = if (localNodeId <= endpoint.endpointId) 400L else 1_200L
         delay(turnDelayMs)
         repeat(3) { attempt ->
             try {
@@ -640,6 +640,9 @@ class DmtOfdmAudioAdapter(
             )))
             return
         }
+        events.emit(AdapterEvent.Diagnostic("audio_dmt_turn_end_received", mapOf(
+            "packetType" to marked.type.toString()
+        )))
         when (marked.type) {
             PACKET_DATA -> {
                 val frame = AcousticUtFrameCodec.decode(marked.payload)
@@ -691,7 +694,9 @@ class DmtOfdmAudioAdapter(
                 events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_paused_for_tx", mapOf("frameId" to frameId)))
             }
             try {
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_turn_started", mapOf("frameId" to frameId)))
                 withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(packet, includeGreeting) }
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_turn_ended", mapOf("frameId" to frameId)))
             } finally {
                 activeSendJob = null
                 activeFrameId = null
