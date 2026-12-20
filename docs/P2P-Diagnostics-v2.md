@@ -172,7 +172,7 @@ The monitor is driven by actual protocol transitions and measured samples; it do
 
 - `McP2PDiagnostics` открывает UDP/TCP listeners, выполняет STUN, challenge/echo, synthetic data ACK и периодический UDP liveness monitor.
 - UDP listener распознаёт только диагностические префиксы `MC-P2P|` и `MC-P2P-DATA|`; неизвестный пакет не передаётся в обработчик чата.
-- `MainActivity.sendMessage()` по-прежнему вызывает `GmailTransport.send()` для обычных сообщений и изменений/удалений.
+- `MainActivity.sendMessage()` формирует MC-сообщение и передаёт его в UT Runtime; Gmail-отправка выполняется только зарегистрированным GmailAdapter. Прямого вызова `GmailTransport.send()` из MC больше нет.
 - `sendP2PEvent()` также отправляет события через Gmail.
 - Входящая обработка сообщений находится в Gmail History/full-sync pipeline; фоновой обработчик `McSyncWorker` также получает события из Gmail.
 - `McMessage` и сериализация `McRepository` пока не сохраняют фактический транспорт доставки.
