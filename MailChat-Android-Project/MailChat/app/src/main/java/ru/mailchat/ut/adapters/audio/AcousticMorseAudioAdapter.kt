@@ -95,6 +95,7 @@ class AcousticMorseAudioAdapter(
     @Volatile private var activeSessionId: String? = null
     @Volatile private var activeSessionSettings: AudioAdapterSettings? = null
     private var signalFrameCounter = 0
+    @Volatile private var receiverStopping = false
 
     /** Applies a negotiated profile only to the active acoustic session; user defaults are untouched. */
     fun applyNegotiatedProfile(sessionId: String, settings: AudioAdapterSettings): Boolean {
@@ -160,6 +161,7 @@ class AcousticMorseAudioAdapter(
     }
 
     override suspend fun startReceiving() = receiverLifecycleMutex.withLock {
+        receiverStopping = false
         if (!settingsProvider().enabled) {
             events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_start_skipped", mapOf("reason" to "disabled")))
             return@withLock
@@ -178,6 +180,7 @@ class AcousticMorseAudioAdapter(
     }
 
     override suspend fun stopReceiving() = receiverLifecycleMutex.withLock {
+        receiverStopping = true
         // Stop the blocking platform read before joining its coroutine.
         val job = receiverJob
         val input = recording
@@ -382,7 +385,7 @@ class AcousticMorseAudioAdapter(
                 if (count <= 0) {
                     // AudioRecord.stop() can unblock read() with a negative status during
                     // an intentional half-duplex transition. Do not report that as a device fault.
-                    if (count < 0 && currentCoroutineContext().isActive && scope?.isActive == true) {
+                    if (count < 0 && !receiverStopping && currentCoroutineContext().isActive && scope?.isActive == true) {
                         events.emit(AdapterEvent.Diagnostic("audio_morse_input_read_error", mapOf("readCode" to count.toString())))
                     }
                     delay(5)
