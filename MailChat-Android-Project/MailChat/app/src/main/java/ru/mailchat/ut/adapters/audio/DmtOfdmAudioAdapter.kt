@@ -1748,6 +1748,10 @@ class DmtOfdmAudioAdapter(
     ): Boolean {
         if (AcousticCallsignCodec.nodeId(ed25519) != protocolV2.snapshot().peerNodeId) return false
         if (!local.validateX25519PublicKey(x25519)) return false
+        val pinnedByNodeId = local.trustedPeerIdentityForNodeId(protocolV2.snapshot().peerNodeId ?: return false)
+        if (pinnedByNodeId != null &&
+            (pinnedByNodeId.first != email || pinnedByNodeId.second != ed25519)
+        ) return false
         val pinnedEd = local.trustedPeerEd25519PublicKey(email)
         val pinnedX = local.trustedPeerX25519PublicKey(email)
         return (pinnedEd == null || pinnedEd == ed25519) &&
@@ -1983,9 +1987,9 @@ class DmtOfdmAudioAdapter(
                 }
                 if (!local.pinPeerKeysAfterConfirmation(
                         active.peerEmail, active.peerEd25519PublicKey, active.peerX25519PublicKey
-                    )
+                    ) || !local.ensurePeerChat(active.peerEmail)
                 ) {
-                    failIdentityExchange(peerNodeId, sessionId, "peer_trust_pin_rejected")
+                    failIdentityExchange(peerNodeId, sessionId, "peer_trust_or_chat_commit_rejected")
                     return
                 }
                 val ack = identityMessage(
