@@ -1,0 +1,353 @@
+package ru.mailchat.ut.adapters.audio
+
+import java.util.zip.CRC32
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.log10
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * First DMT physical-layer prototype.
+ *
+ * 32 QPSK subcarriers are transmitted concurrently in each OFDM symbol.
+ * The two known training symbols estimate the complex channel response;
+ * payload bits use rate-1/3 repetition coding for a deliberately robust
+ * first physical experiment. This is a DSP core, not yet an Android audio
+ * I/O adapter. All input/output samples are signed mono PCM16 at 48 kHz.
+ */
+object DmtOfdmCodec {
+    const val SAMPLE_RATE = 48_000
+    const val FFT_SIZE = 512
+    const val CYCLIC_PREFIX_SAMPLES = 64
+    const val SUBCARRIER_COUNT = 32
+    const val MAX_PAYLOAD_BYTES = 2_048
+    const val SYMBOL_SAMPLES = FFT_SIZE + CYCLIC_PREFIX_SAMPLES
+
+    private const val FIRST_BIN = 16
+    private const val BIN_STEP = 2
+    private const val PREAMBLE_SILENCE_SAMPLES = SAMPLE_RATE / 10
+    private const val TAIL_SILENCE_SAMPLES = SAMPLE_RATE / 20
+    private const val FRAME_MAGIC_0 = 0xD3
+    private const val FRAME_MAGIC_1 = 0x4D
+    private const val QPSK_SCALE = 4.0
+    private const val DEFAULT_AMPLITUDE = 0.78
+    private const val SYNC_THRESHOLD = 0.22
+
+    private val bins = IntArray(SUBCARRIER_COUNT) { FIRST_BIN + it * BIN_STEP }
+    private val pilot = makePilot()
+
+    data class ChannelEstimate(
+        val activeSubcarriers: Int,
+        val totalSubcarriers: Int,
+        val gains: List<Double>,
+        val medianGain: Double,
+        val estimatedSnrDb: Double
+    )
+
+    /** Modulates an opaque byte payload into a framed DMT/OFDM PCM16 waveform. */
+    fun modulate(payload: ByteArray, amplitude: Double = DEFAULT_AMPLITUDE): ShortArray {
+        require(payload.size <= MAX_PAYLOAD_BYTES) { "DMT payload exceeds $MAX_PAYLOAD_BYTES bytes" }
+        require(amplitude in 0.05..1.0) { "Amplitude must be in 0.05..1.0" }
+
+        val crc = CRC32().apply { update(payload) }.value
+        val frame = ByteArray(4 + payload.size + 4)
+        frame[0] = FRAME_MAGIC_0.toByte()
+        frame[1] = FRAME_MAGIC_1.toByte()
+        frame[2] = (payload.size ushr 8).toByte()
+        frame[3] = payload.size.toByte()
+        payload.copyInto(frame, 4)
+        for (i in 0 until 4) frame[4 + payload.size + i] = (crc ushr (24 - i * 8)).toByte()
+
+        val encodedBits = repeatEachBit(bytesToBits(frame), 3)
+        val dataSymbolCount = ceil(encodedBits.size.toDouble() / (SUBCARRIER_COUNT * 2)).toInt()
+        val output = ShortArray(
+            PREAMBLE_SILENCE_SAMPLES + SYMBOL_SAMPLES * (2 + dataSymbolCount) + TAIL_SILENCE_SAMPLES
+        )
+        var offset = PREAMBLE_SILENCE_SAMPLES
+        val pilotSymbol = buildOfdmSymbol(pilot, amplitude)
+        pilotSymbol.copyInto(output, offset)
+        offset += SYMBOL_SAMPLES
+        pilotSymbol.copyInto(output, offset)
+        offset += SYMBOL_SAMPLES
+
+        var bitOffset = 0
+        repeat(dataSymbolCount) {
+            val symbolBits = BooleanArray(SUBCARRIER_COUNT * 2)
+            for (i in symbolBits.indices) {
+                symbolBits[i] = encodedBits.getOrElse(bitOffset++) { false }
+            }
+            buildOfdmSymbol(symbolBits, amplitude).copyInto(output, offset)
+            offset += SYMBOL_SAMPLES
+        }
+        return output
+    }
+
+    /**
+     * Finds the known training sequence, estimates each subcarrier's complex
+     * gain, decodes the repeated-bit payload and verifies CRC32.
+     * Returns null for incomplete, unsynchronized or damaged frames.
+     */
+    fun demodulate(samples: ShortArray): ByteArray? {
+        val start = findPreamble(samples) ?: return null
+        val firstPilot = readSymbol(samples, start) ?: return null
+        val secondPilot = readSymbol(samples, start + SYMBOL_SAMPLES) ?: return null
+        val channel = estimateComplexChannel(firstPilot, secondPilot)
+
+        val dataStart = start + SYMBOL_SAMPLES * 2
+        val availableSymbols = (samples.size - dataStart) / SYMBOL_SAMPLES
+        if (availableSymbols <= 0) return null
+        val encodedBits = ArrayList<Boolean>(availableSymbols * SUBCARRIER_COUNT * 2)
+        repeat(availableSymbols) { symbolIndex ->
+            val symbol = readSymbol(samples, dataStart + symbolIndex * SYMBOL_SAMPLES) ?: return null
+            encodedBits.addAll(demodulateSymbol(symbol, channel).asList())
+        }
+
+        val headerBits = decodeRepeatedBits(encodedBits, 32) ?: return null
+        val header = bitsToBytes(headerBits)
+        if ((header[0].toInt() and 0xFF) != FRAME_MAGIC_0 ||
+            (header[1].toInt() and 0xFF) != FRAME_MAGIC_1
+        ) return null
+        val payloadLength = ((header[2].toInt() and 0xFF) shl 8) or (header[3].toInt() and 0xFF)
+        if (payloadLength !in 0..MAX_PAYLOAD_BYTES) return null
+
+        val frameByteCount = 4 + payloadLength + 4
+        val decodedBits = decodeRepeatedBits(encodedBits, frameByteCount * 8) ?: return null
+        val frame = bitsToBytes(decodedBits)
+        val payload = frame.copyOfRange(4, 4 + payloadLength)
+        val expectedCrc = ((frame[4 + payloadLength].toLong() and 0xFF) shl 24) or
+            ((frame[5 + payloadLength].toLong() and 0xFF) shl 16) or
+            ((frame[6 + payloadLength].toLong() and 0xFF) shl 8) or
+            (frame[7 + payloadLength].toLong() and 0xFF)
+        val actualCrc = CRC32().apply { update(payload) }.value
+        return payload.takeIf { expectedCrc == actualCrc }
+    }
+
+    /** Measures the channel from a captured DMT preamble for monitor/diagnostics. */
+    fun analyzeChannel(samples: ShortArray): ChannelEstimate? {
+        val start = findPreamble(samples) ?: return null
+        val a = readSymbol(samples, start) ?: return null
+        val b = readSymbol(samples, start + SYMBOL_SAMPLES) ?: return null
+        val channel = estimateComplexChannel(a, b)
+        val gains = channel.map { hypot(it.first, it.second) }
+        val sorted = gains.sorted()
+        val median = sorted[sorted.size / 2]
+        val active = gains.count { it >= median * 0.15 && it > 1e-7 }
+        val inactiveBins = (1 until FFT_SIZE / 2).filter { bin -> bins.none { it == bin } }
+        val noise = (fftReal(a.copyOfRange(CYCLIC_PREFIX_SAMPLES, SYMBOL_SAMPLES)).let { spectrum ->
+            inactiveBins.map { bin -> hypot(spectrum.first[bin], spectrum.second[bin]) }
+        }).sorted().let { it.getOrElse(it.size / 2) { 1e-9 } }
+        val signal = gains.average().coerceAtLeast(1e-9)
+        val snr = 20.0 * log10((signal / noise).coerceAtLeast(1e-9))
+        return ChannelEstimate(active, SUBCARRIER_COUNT, gains, median, snr)
+    }
+
+    internal fun decodeRepeatedBits(bits: List<Boolean>, outputBitCount: Int): List<Boolean>? {
+        val required = outputBitCount * 3
+        if (bits.size < required) return null
+        return List(outputBitCount) { index ->
+            val a = bits[index * 3]
+            val b = bits[index * 3 + 1]
+            val c = bits[index * 3 + 2]
+            (if (a) 1 else 0) + (if (b) 1 else 0) + (if (c) 1 else 0) >= 2
+        }
+    }
+
+    private fun findPreamble(samples: ShortArray): Int? {
+        if (samples.size < SYMBOL_SAMPLES * 2) return null
+        val reference = buildOfdmSymbol(pilot, 1.0)
+        val searchEnd = min(samples.size - SYMBOL_SAMPLES, SAMPLE_RATE / 2)
+        var bestOffset = -1
+        var bestScore = 0.0
+        var offset = 0
+        while (offset <= searchEnd) {
+            var dot = 0.0
+            var energy = 0.0
+            for (i in reference.indices) {
+                val value = samples[offset + i].toDouble() / Short.MAX_VALUE
+                dot += value * reference[i]
+                energy += value * value
+            }
+            val score = abs(dot) / sqrt((energy * reference.sumOf { it * it }).coerceAtLeast(1e-18))
+            if (score > bestScore) {
+                bestScore = score
+                bestOffset = offset
+            }
+            offset += 2
+        }
+        if (bestOffset < 0 || bestScore < SYNC_THRESHOLD) return null
+        // Refine the coarse two-sample scan around its strongest candidate.
+        val from = max(0, bestOffset - 2)
+        val to = min(searchEnd, bestOffset + 2)
+        for (candidate in from..to) {
+            var dot = 0.0
+            var energy = 0.0
+            for (i in reference.indices) {
+                val value = samples[candidate + i].toDouble() / Short.MAX_VALUE
+                dot += value * reference[i]
+                energy += value * value
+            }
+            val score = abs(dot) / sqrt((energy * reference.sumOf { it * it }).coerceAtLeast(1e-18))
+            if (score > bestScore) {
+                bestScore = score
+                bestOffset = candidate
+            }
+        }
+        return bestOffset
+    }
+
+    private fun estimateComplexChannel(first: DoubleArray, second: DoubleArray): Array<Pair<Double, Double>> {
+        val f1 = fftReal(first.copyOfRange(CYCLIC_PREFIX_SAMPLES, SYMBOL_SAMPLES))
+        val f2 = fftReal(second.copyOfRange(CYCLIC_PREFIX_SAMPLES, SYMBOL_SAMPLES))
+        return Array(SUBCARRIER_COUNT) { index ->
+            val bin = bins[index]
+            val expected = pilot[index]
+            val h1 = complexDivide(f1.first[bin], f1.second[bin], expected.first, expected.second)
+            val h2 = complexDivide(f2.first[bin], f2.second[bin], expected.first, expected.second)
+            Pair((h1.first + h2.first) / 2.0, (h1.second + h2.second) / 2.0)
+        }
+    }
+
+    private fun demodulateSymbol(samples: DoubleArray, channel: Array<Pair<Double, Double>>): BooleanArray {
+        val spectrum = fftReal(samples.copyOfRange(CYCLIC_PREFIX_SAMPLES, SYMBOL_SAMPLES))
+        val bits = BooleanArray(SUBCARRIER_COUNT * 2)
+        for (i in 0 until SUBCARRIER_COUNT) {
+            val bin = bins[i]
+            val h = channel[i]
+            val equalized = complexDivide(spectrum.first[bin], spectrum.second[bin], h.first, h.second)
+            bits[i * 2] = equalized.first >= 0.0
+            bits[i * 2 + 1] = equalized.second >= 0.0
+        }
+        return bits
+    }
+
+    private fun buildOfdmSymbol(bits: BooleanArray, amplitude: Double): ShortArray {
+        val real = DoubleArray(FFT_SIZE)
+        val imaginary = DoubleArray(FFT_SIZE)
+        for (i in 0 until SUBCARRIER_COUNT) {
+            val inPhase = if (bits[i * 2]) 1.0 else -1.0
+            val quadrature = if (bits[i * 2 + 1]) 1.0 else -1.0
+            val re = inPhase * QPSK_SCALE
+            val im = quadrature * QPSK_SCALE
+            val bin = bins[i]
+            real[bin] = re
+            imaginary[bin] = im
+            real[FFT_SIZE - bin] = re
+            imaginary[FFT_SIZE - bin] = -im
+        }
+        val time = fft(real, imaginary, inverse = true)
+        val output = ShortArray(SYMBOL_SAMPLES)
+        for (i in 0 until CYCLIC_PREFIX_SAMPLES) {
+            output[i] = toPcm(time.first[FFT_SIZE - CYCLIC_PREFIX_SAMPLES + i] * amplitude)
+        }
+        for (i in 0 until FFT_SIZE) output[CYCLIC_PREFIX_SAMPLES + i] = toPcm(time.first[i] * amplitude)
+        return output
+    }
+
+    private fun readSymbol(samples: ShortArray, offset: Int): DoubleArray? {
+        if (offset < 0 || offset + SYMBOL_SAMPLES > samples.size) return null
+        return DoubleArray(SYMBOL_SAMPLES) { samples[offset + it].toDouble() / Short.MAX_VALUE }
+    }
+
+    private fun makePilot(): Array<Pair<Double, Double>> {
+        var state = 0x5A3D
+        return Array(SUBCARRIER_COUNT) {
+            state = ((state shl 1) xor (if ((state and 0x4000) != 0) 0x100B else 0)) and 0x7FFF
+            val re = if ((state and 1) == 0) 1.0 else -1.0
+            state = ((state shl 1) xor (if ((state and 0x4000) != 0) 0x100B else 0)) and 0x7FFF
+            val im = if ((state and 1) == 0) 1.0 else -1.0
+            Pair(re, im)
+        }
+    }
+
+    private fun buildOfdmSymbol(values: Array<Pair<Double, Double>>, amplitude: Double): ShortArray {
+        val bits = BooleanArray(SUBCARRIER_COUNT * 2)
+        for (i in values.indices) {
+            bits[i * 2] = values[i].first > 0.0
+            bits[i * 2 + 1] = values[i].second > 0.0
+        }
+        return buildOfdmSymbol(bits, amplitude)
+    }
+
+    private fun bytesToBits(bytes: ByteArray): List<Boolean> =
+        bytes.flatMap { byte -> (7 downTo 0).map { bit -> ((byte.toInt() ushr bit) and 1) != 0 } }
+
+    private fun bitsToBytes(bits: List<Boolean>): ByteArray =
+        ByteArray(bits.size / 8) { index ->
+            var value = 0
+            for (bit in 0 until 8) if (bits[index * 8 + bit]) value = value or (1 shl (7 - bit))
+            value.toByte()
+        }
+
+    private fun repeatEachBit(bits: List<Boolean>, count: Int): List<Boolean> =
+        bits.flatMap { bit -> List(count) { bit } }
+
+    private fun complexDivide(ar: Double, ai: Double, br: Double, bi: Double): Pair<Double, Double> {
+        val denominator = br * br + bi * bi
+        if (denominator < 1e-18) return Pair(0.0, 0.0)
+        return Pair((ar * br + ai * bi) / denominator, (ai * br - ar * bi) / denominator)
+    }
+
+    private fun toPcm(value: Double): Short =
+        (value * Short.MAX_VALUE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+
+    private fun fftReal(values: DoubleArray): Pair<DoubleArray, DoubleArray> =
+        fft(values, DoubleArray(values.size), inverse = false)
+
+    /** Iterative radix-2 FFT; inverse output is normalized by N. */
+    private fun fft(inputReal: DoubleArray, inputImaginary: DoubleArray, inverse: Boolean): Pair<DoubleArray, DoubleArray> {
+        val n = inputReal.size
+        require(n == FFT_SIZE && n and (n - 1) == 0)
+        val real = inputReal.copyOf()
+        val imaginary = inputImaginary.copyOf()
+        var j = 0
+        for (i in 1 until n) {
+            var bit = n shr 1
+            while ((j and bit) != 0) {
+                j = j xor bit
+                bit = bit shr 1
+            }
+            j = j xor bit
+            if (i < j) {
+                val tr = real[i]; real[i] = real[j]; real[j] = tr
+                val ti = imaginary[i]; imaginary[i] = imaginary[j]; imaginary[j] = ti
+            }
+        }
+        var length = 2
+        while (length <= n) {
+            val angle = (if (inverse) 2.0 else -2.0) * PI / length
+            val wLenR = cos(angle)
+            val wLenI = sin(angle)
+            var start = 0
+            while (start < n) {
+                var wr = 1.0
+                var wi = 0.0
+                for (k in 0 until length / 2) {
+                    val even = start + k
+                    val odd = even + length / 2
+                    val oddR = real[odd] * wr - imaginary[odd] * wi
+                    val oddI = real[odd] * wi + imaginary[odd] * wr
+                    real[odd] = real[even] - oddR
+                    imaginary[odd] = imaginary[even] - oddI
+                    real[even] += oddR
+                    imaginary[even] += oddI
+                    val nextWr = wr * wLenR - wi * wLenI
+                    wi = wr * wLenI + wi * wLenR
+                    wr = nextWr
+                }
+                start += length
+            }
+            length = length shl 1
+        }
+        if (inverse) for (i in 0 until n) {
+            real[i] /= n
+            imaginary[i] /= n
+        }
+        return Pair(real, imaginary)
+    }
+}
