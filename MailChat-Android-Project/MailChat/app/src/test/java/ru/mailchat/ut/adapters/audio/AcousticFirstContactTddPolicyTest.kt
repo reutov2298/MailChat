@@ -60,11 +60,12 @@ class AcousticFirstContactTddPolicyTest {
         assertFalse(AcousticFirstContactTddPolicy.shouldBindPeerForOutbound(
             directedOffer, "mail:local-bootstrap", broadcast
         ))
+        val confirmedPeer = "ed25519:" + "b".repeat(64)
         assertTrue(AcousticFirstContactTddPolicy.shouldBindPeerForOutbound(
-            ack, "ed25519:peer", broadcast
+            ack, confirmedPeer, broadcast
         ))
         assertTrue(AcousticFirstContactTddPolicy.shouldBindPeerForOutbound(
-            null, "ed25519:peer", broadcast
+            null, confirmedPeer, broadcast
         ))
     }
 
