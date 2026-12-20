@@ -692,7 +692,7 @@ class AcousticMorseAudioAdapter(
         }
     }
 
-    private fun writeFully(track: AudioTrack, samples: ShortArray) {
+    private suspend fun writeFully(track: AudioTrack, samples: ShortArray) {
         var offset = 0
         while (offset < samples.size) {
             currentCoroutineContext().ensureActive()
