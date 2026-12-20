@@ -82,10 +82,14 @@ class GmailTransport {
             }
         }
 
-        internal fun encodeUtAttachmentPayload(messageType: String, signedTransportText: String): ByteArray =
-            if (isUtFrameMessageType(messageType)) java.util.Base64.getUrlDecoder().decode(signedTransportText)
-            else throw IllegalArgumentException("Gmail UT adapter sends payload frames only; peer receipts are unsupported")
-                .also { require(it.isNotEmpty() && it.size <= 2_100_000) { "UT MIME payload size is invalid" } }
+        internal fun encodeUtAttachmentPayload(messageType: String, signedTransportText: String): ByteArray {
+            require(isUtFrameMessageType(messageType)) {
+                "Gmail UT adapter sends payload frames only; peer receipts are unsupported"
+            }
+            return java.util.Base64.getUrlDecoder().decode(signedTransportText).also {
+                require(it.isNotEmpty() && it.size <= 2_100_000) { "UT MIME payload size is invalid" }
+            }
+        }
 
         internal fun decodeUtAttachmentPayload(messageType: String, payloadBytes: ByteArray): String {
             require(payloadBytes.isNotEmpty() && payloadBytes.size <= 2_100_000) { "UT MIME payload size is invalid" }
