@@ -336,13 +336,15 @@ class TransferCoordinator(
                         )
                     }
                     if (result is AdapterSendResult.Rejected) {
-                        latestError = result.error
-                        adapterAcceptedAllFrames = false
                         if (result.error.code == TransportErrorCode.AMBIGUOUS) {
                             // The provider may have accepted the send even though its response
-                            // was lost. Do not try another route and risk a duplicate delivery.
-                            break
+                            // was lost. Stop route fallback/retry to avoid a duplicate delivery.
+                            record = record.copy(updatedAtMs = nowMs(), lastError = result.error)
+                            check(outbox.update(record)) { "UT Outbox transfer disappeared after ambiguous adapter result" }
+                            return@withLock scheduleFailure(record, result.error)
                         }
+                        latestError = result.error
+                        adapterAcceptedAllFrames = false
                         break
                     }
                 }
