@@ -26,6 +26,6 @@ class MorseTextCodecTest {
 
     @Test fun decoderRejectsUnknownOrOversizedLetter() {
         assertNull(MorseTextCodec.decodeLetter(listOf(120, 120, 120, 120, 120), 120))
-        assertNull(MorseTextCodec.decodeLetter(listOf(120, 120, 120), 120).takeIf { it == 'S' }?.let { null })
+        assertNull(MorseTextCodec.decodeLetter(listOf(360, 360, 360, 360), 120))
     }
 }
