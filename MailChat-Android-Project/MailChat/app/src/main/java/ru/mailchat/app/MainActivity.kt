@@ -610,8 +610,8 @@ class MainActivity : ComponentActivity() {
         val acousticSessionActive = isAcousticSessionActiveFor(peerEmail)
         val pinnedPublicKey = identity.trustedPeerPublicKey(peerEmail)
         val candidatePublicKey = identity.peerKeyCandidate(peerEmail)
-        if (acousticSessionActive && pinnedPublicKey == null) {
-            throw SecurityException("Для акустического чата требуется подтверждённая идентичность собеседника.")
+        if (acousticSessionActive && pinnedPublicKey == null && candidatePublicKey == null) {
+            throw SecurityException("Для акустического чата требуется проверенный ключ собеседника.")
         }
         if (p2pSessionActive && pinnedPublicKey == null) {
             throw SecurityException("Для P2P UT требуется подтверждённая идентичность собеседника.")
