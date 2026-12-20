@@ -265,10 +265,10 @@ class AcousticMorseAudioAdapter(
             AudioFormat.ENCODING_PCM_16BIT
         )
         if (minimum <= 0) {
-            events.emit(AdapterEvent.Diagnostic("audio_morse_input_unavailable"))
+            events.emit(AdapterEvent.Diagnostic("audio_morse_input_unavailable", mapOf("minBufferBytes" to minimum.toString())))
             return@withContext
         }
-        val bufferSize = max(minimum, BLOCK_SAMPLES * 4)
+        val bufferSize = max(minimum, BLOCK_SAMPLES * 8)
         val input = AudioRecord(
             MediaRecorder.AudioSource.MIC,
             SAMPLE_RATE,
@@ -278,8 +278,25 @@ class AcousticMorseAudioAdapter(
         )
         recording = input
         try {
+            if (input.state != AudioRecord.STATE_INITIALIZED) {
+                events.emit(AdapterEvent.Diagnostic("audio_morse_input_unavailable", mapOf(
+                    "state" to input.state.toString(), "bufferBytes" to bufferSize.toString()
+                )))
+                return@withContext
+            }
             input.startRecording()
-            events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_started"))
+            if (input.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_start_failed", mapOf(
+                    "recordingState" to input.recordingState.toString()
+                )))
+                return@withContext
+            }
+            events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_started", mapOf(
+                "sampleRate" to SAMPLE_RATE.toString(),
+                "blockSamples" to BLOCK_SAMPLES.toString(),
+                "bufferBytes" to bufferSize.toString(),
+                "frequencyHz" to settingsProvider().frequencyHz.toString()
+            )))
             val buffer = ShortArray(BLOCK_SAMPLES)
             val pulses = ArrayList<Boolean>()
             var inTone = false
@@ -313,18 +330,24 @@ class AcousticMorseAudioAdapter(
                         silenceDurationMs += blockMs
                     }
                     if (pulses.isNotEmpty() && silenceDurationMs >= current.dotDurationMs * 4) {
-                        MorsePulseCodec.decode(pulses)?.let { packet ->
+                        val pulseCount = pulses.size
+                        val packet = MorsePulseCodec.decode(pulses)
+                        if (packet == null) {
+                            events.emit(AdapterEvent.Diagnostic("audio_morse_packet_decode_failed", mapOf(
+                                "pulses" to pulseCount.toString(), "reason" to "sync_or_crc"
+                            )))
+                        } else {
+                            events.emit(AdapterEvent.Diagnostic("audio_morse_packet_decoded", mapOf(
+                                "pulses" to pulseCount.toString(), "packetBytes" to packet.size.toString()
+                            )))
                             try {
                                 handlePacket(packet)
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (error: Exception) {
-                                events.emit(
-                                    AdapterEvent.Diagnostic(
-                                        "audio_morse_packet_rejected",
-                                        mapOf("reason" to error.javaClass.simpleName)
-                                    )
-                                )
+                                events.emit(AdapterEvent.Diagnostic("audio_morse_packet_rejected", mapOf(
+                                    "reason" to error.javaClass.simpleName
+                                )))
                             }
                         }
                         pulses.clear()
@@ -332,6 +355,12 @@ class AcousticMorseAudioAdapter(
                     }
                 }
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_failed", mapOf(
+                "reason" to error.javaClass.simpleName
+            )))
         } finally {
             runCatching { input.stop() }
             runCatching { input.release() }
@@ -399,17 +428,28 @@ class AcousticMorseAudioAdapter(
             track.play()
             val dot = settings.dotDurationMs
             val pulses = MorsePulseCodec.encode(packet)
-            val gap = ShortArray((SAMPLE_RATE * dot / 1000).coerceAtLeast(1))
-            pulses.forEach { dash ->
+            val gap = ShortArray((SAMPLE_RATE * dot / 2000).coerceAtLeast(1))
+            events.emit(AdapterEvent.Diagnostic("audio_morse_waveform_started", mapOf(
+                "pulses" to pulses.size.toString(), "dotMs" to dot.toString()
+            )))
+            pulses.forEachIndexed { index, dash ->
                 currentCoroutineContext().ensureActive()
                 val durationMs = if (dash) dot * 3 else dot
                 val samples = toneSamples(settings.frequencyHz, durationMs, settings.transmitVolumePercent)
                 writeFully(track, samples)
                 writeFully(track, gap)
+                if (index > 0 && index % 512 == 0) {
+                    events.emit(AdapterEvent.Diagnostic("audio_morse_transmit_progress", mapOf(
+                        "pulses" to index.toString(), "totalPulses" to pulses.size.toString()
+                    )))
+                }
             }
             writeFully(track, ShortArray(SAMPLE_RATE * dot * 5 / 1000))
             track.stop()
+            events.emit(AdapterEvent.Diagnostic("audio_morse_waveform_completed", mapOf("pulses" to pulses.size.toString())))
         } finally {
+            if (activeTrack === track) activeTrack = null
+            runCatching { track.stop() }
             track.release()
         }
     }
@@ -494,8 +534,9 @@ class AcousticMorseAudioAdapter(
         const val MAX_FRAME_BYTES = 1_024
         const val MAX_TRANSFER_BYTES = 8L * 1024L * 1024L
         private const val SAMPLE_RATE = 48_000
-        private const val BLOCK_SAMPLES = 480
+        private const val BLOCK_SAMPLES = 240
         private const val MAX_PULSES = 600_000
+        private const val MAX_TRANSMISSION_TIME_MS = 20L * 60L * 1_000L
         private const val PACKET_DATA = 1
         private const val PACKET_RECEIPT = 2
     }
