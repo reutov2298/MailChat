@@ -898,6 +898,13 @@ class MainActivity : ComponentActivity() {
                 if (System.currentTimeMillis() - acousticLastKeepaliveAckMs > 65_000L) {
                     acousticUiStage = "retraining"
                     acousticUiStatus = "Контрольный сигнал не подтверждён. Повторно обучаем акустический канал."
+                    (application as? McApplication)?.let { app ->
+                        lifecycleScope.launch {
+                            (runCatching { app.ensureUtRuntimeStarted(profileContext) }.getOrNull()
+                                ?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter)
+                                ?.markConnectionRetraining()
+                        }
+                    }
                     appendAcousticMonitorEvent("! KEEPALIVE timeout · retraining")
                     logger.warn("ACOUSTIC_KEEPALIVE_TIMEOUT peer=$peerEmail session=$sessionId")
                     startAcousticHelloSender(peerEmail)
@@ -937,6 +944,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startAcousticFirstContactOffer(peerEmail: String) {
+        acousticKeepaliveJob?.cancel()
+        acousticKeepaliveJob = null
         val normalizedPeer = peerEmail.trim().lowercase(Locale.ROOT)
         acousticMonitorVisible = true
         acousticUiPeerEmail = normalizedPeer
@@ -1468,6 +1477,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startAcousticHelloSender(peerEmail: String) {
+        acousticKeepaliveJob?.cancel()
+        acousticKeepaliveJob = null
         val normalizedPeer = peerEmail.trim().lowercase(Locale.ROOT)
         acousticMonitorVisible = true
         val settings = AudioAdapterSettingsStore(applicationContext, profileContext).load()
@@ -3639,6 +3650,10 @@ class MainActivity : ComponentActivity() {
                         },
                         audioEnabled = audioSettings.enabled,
                         onAudioEnabledChange = { enabled ->
+                            if (!enabled) {
+                                acousticKeepaliveJob?.cancel()
+                                acousticKeepaliveJob = null
+                            }
                             lifecycleScope.launch {
                                 val changed = (application as? McApplication)?.setUtAdapterEnabled(
                                     AcousticMorseAudioAdapter.ADAPTER_ID, enabled, profileContext
