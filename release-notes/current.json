@@ -1,18 +1,19 @@
 {
   "schemaVersion": 1,
-  "versionName": "1.1.95",
-  "versionCode": 128,
+  "versionName": "1.1.96",
+  "versionCode": 129,
   "added": [
-    "Durable per-file acknowledgement receipts for diagnostic log uploads; acknowledged logs resume at local cleanup after process interruption."
+    "Application-level diagnostics scheduler recovery, independent of UT runtime and UI navigation.",
+    "Explicit diagnostics worker state and categorized upload failure events."
   ],
   "fixed": [
-    "Diagnostics upload workers are serialized so periodic and immediate runs cannot process the same queue file concurrently.",
-    "A queue file is never deleted before a durable acknowledgement bound to its exact SHA-256 content has been persisted.",
-    "Failed local deletion is diagnosed with file state and retried as cleanup only, without re-uploading an acknowledged log.",
-    "Queue progress is observed after each completed file, and queue recovery recognizes previously acknowledged files."
+    "Periodic diagnostics upload is now ensured at every application process start, including when UT is disabled.",
+    "The unique 15-minute periodic WorkManager job uses KEEP so app launches do not reset its schedule or create duplicate work.",
+    "GitHub HTTP failures are classified by status and reason category; pending logs remain preserved for retry.",
+    "MainActivity no longer owns the only registration point for periodic diagnostics uploads."
   ],
   "changed": [
-    "Diagnostics queue processing now records explicit acknowledgement, recovery, deletion and progress events.",
-    "The diagnostics uploader keeps the existing 15-minute periodic schedule, stable GitHub paths, bounded batches and retry policy."
+    "Diagnostics startup records queue state and scheduler registration; foreground launch still triggers a delayed immediate upload.",
+    "The existing durable SHA-256 acknowledgement and safe queue cleanup mechanism is preserved."
   ]
 }
