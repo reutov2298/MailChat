@@ -103,9 +103,10 @@ class McUtInboundAuthenticator(
 
 
 /**
- * UT normalizes an adapter-approved broadcast recipient alias to the local node ID
- * before authentication. The signed KEY_OFFER still carries the reserved broadcast
- * node ID; accept that one narrowly-scoped mapping without weakening directed packets.
+ * UT normalizes adapter-approved recipient aliases to the local node ID before
+ * authentication. A directed KEY_OFFER is signed for the recipient's bootstrap
+ * mail: Node ID, while its normalized UT frame is addressed to localNodeId.
+ * A broadcast KEY_OFFER carries the reserved broadcast ID in the signed message.
  */
 internal fun isAcousticFirstContactRecipientValid(
     message: AcousticFirstContactMessageCodec.Message,
@@ -113,17 +114,19 @@ internal fun isAcousticFirstContactRecipientValid(
     localEmail: String,
     localNodeId: String
 ): Boolean {
+    if (frameRecipientNodeId != localNodeId) return false
+
     val broadcastOffer = message.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER &&
         message.recipientEmail == "*" &&
         message.recipientNodeId == AcousticFirstContactMessageCodec.BROADCAST_NODE_ID
-    val messageRecipientMatchesFrame = message.recipientNodeId == frameRecipientNodeId ||
-        (broadcastOffer && frameRecipientNodeId == localNodeId)
-    if (!messageRecipientMatchesFrame) return false
-    val expectedFrameRecipient = when (message.type) {
+    if (broadcastOffer) return true
+
+    if (message.recipientEmail != localEmail) return false
+    return when (message.type) {
         AcousticFirstContactMessageCodec.Type.KEY_OFFER ->
-            if (broadcastOffer) localNodeId else McUtNodeIdentity.forGmailAddress(localEmail)
+            message.recipientNodeId == McUtNodeIdentity.forGmailAddress(localEmail)
         AcousticFirstContactMessageCodec.Type.KEY_ACK,
-        AcousticFirstContactMessageCodec.Type.KEY_CONFIRM -> localNodeId
+        AcousticFirstContactMessageCodec.Type.KEY_CONFIRM ->
+            message.recipientNodeId == localNodeId
     }
-    return frameRecipientNodeId == expectedFrameRecipient
 }

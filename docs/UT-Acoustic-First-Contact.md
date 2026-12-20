@@ -82,7 +82,9 @@ The current PHY still uses a fixed 32-subcarrier QPSK profile. It measures per-s
 
 ## Inbound authentication order
 
-UT frame fragments are first validated and assembled in bounded memory. Only after a complete transfer exists does UtInboundAuthenticator receive the full payload plus consistent envelope metadata. Ed25519 signature, sender/recipient binding, pinned-key/TOFU policy and TTL are checked before Inbox persistence. Rejected or incomplete transfers are not persisted and do not receive a peer receipt. Diagnostics distinguish auth_waiting_for_reassembly, auth_success and auth_rejected.
+UT frame fragments are first validated and assembled in bounded memory. Only after a complete transfer exists does UtInboundAuthenticator receive the full payload plus consistent envelope metadata.
+
+Before authentication, UtInboundProcessor normalizes adapter-approved recipient aliases to the local Node ID. For a directed first-contact KEY_OFFER, the signed message must still name the recipient's exact bootstrap mail: Node ID and normalized recipient email; the normalized UT frame recipient must equal the local Node ID. A broadcast KEY_OFFER may use only the reserved broadcast email/Node ID pair and must also normalize to the local Node ID. KEY_ACK and KEY_CONFIRM must name the local Node ID in both the signed message and normalized frame. This normalization rule does not relax sender identity, pinned-key, signature, nonce, session, or expiry checks. Ed25519 signature, sender/recipient binding, pinned-key/TOFU policy and TTL are checked before Inbox persistence. Rejected or incomplete transfers are not persisted and do not receive a peer receipt. Diagnostics distinguish auth_waiting_for_reassembly, auth_success and auth_rejected.
 
 
 ## Trust store lifecycle and deleted chats (build 153)
