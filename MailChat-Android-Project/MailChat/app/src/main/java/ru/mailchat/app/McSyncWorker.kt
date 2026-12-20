@@ -55,11 +55,6 @@ class McSyncWorker(
         var lockAcquired = false
         var lockHeartbeatJob: Job? = null
         return try {
-            val quotaWaitMs = GmailAdapter.globalQuotaCooldownRemainingMs()
-            if (quotaWaitMs > 0L) {
-                logger.warn("GMAIL_QUOTA_WORK_SKIPPED remainingSeconds=${(quotaWaitMs + 999L) / 1000L}; scheduler will resume after cooldown")
-                return Result.success(workDataOf(McProfileWorkPolicy.INPUT_PROFILE_ID to profileContext.profileId.value))
-            }
             if (repo.isAppForeground()) {
                 logger.info("WORK_SKIPPED worker=McSyncWorker reason=APP_FOREGROUND")
                 return Result.success(workDataOf(McProfileWorkPolicy.INPUT_PROFILE_ID to profileContext.profileId.value))
