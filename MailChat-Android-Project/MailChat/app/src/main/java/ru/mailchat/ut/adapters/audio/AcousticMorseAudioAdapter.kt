@@ -417,7 +417,8 @@ class AcousticMorseAudioAdapter(
                             }
                             events.emit(AdapterEvent.Diagnostic("audio_morse_gap_observed", mapOf(
                                 "gapMs" to silenceDurationMs.toString(),
-                                "gapKind" to gapKind
+                                "gapKind" to gapKind,
+                                "pulses" to detectedPulseCount.toString()
                             )))
                         }
                         if (!carrierEverDetected) {
