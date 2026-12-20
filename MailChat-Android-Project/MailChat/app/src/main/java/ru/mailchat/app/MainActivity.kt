@@ -1373,6 +1373,7 @@ class MainActivity : ComponentActivity() {
                                 "audio_morse_waveform_completed" -> "Передача: звуковая последовательность завершена"
                                 "audio_dmt_waveform_completed" -> "DMT/OFDM: аудиокадр передан"
                                 "audio_dmt_frame_received" -> "DMT/OFDM: UT-кадр принят (${diagnostic.attributes["bytes"] ?: "?"} Б)"
+                                "audio_dmt_channel_trained" -> "Обучение канала: ${diagnostic.attributes["activeSubcarriers"] ?: "?"}/${diagnostic.attributes["totalSubcarriers"] ?: "?"} поднесущих · SNR ${diagnostic.attributes["estimatedSnrDb"] ?: "?"} дБ"
                                 "audio_dmt_packet_rejected" -> "DMT/OFDM: кадр отклонён (${diagnostic.attributes["reason"] ?: "ошибка"})"
                                 "audio_dmt_transmit_cancelled" -> "DMT/OFDM: передача отменена"
                                 "audio_morse_receiver_failed" -> "Приёмник: ошибка"
