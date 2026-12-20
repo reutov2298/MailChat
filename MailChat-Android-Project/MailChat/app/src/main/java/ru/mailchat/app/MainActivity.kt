@@ -126,6 +126,7 @@ import ru.mailchat.ut.adapters.audio.AcousticHandshakeMessageCodec
 import ru.mailchat.ut.adapters.audio.AcousticHandshakeProfileNegotiator
 import ru.mailchat.ut.adapters.audio.AcousticFirstContactMessageCodec
 import ru.mailchat.ut.adapters.audio.AcousticFirstContactProtocol
+import ru.mailchat.ut.adapters.audio.AcousticFirstContactTddPolicy
 import ru.mailchat.ut.core.UtRuntime
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -1128,12 +1129,15 @@ class MainActivity : ComponentActivity() {
         if (broadcastOffer) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
             val previousAttempt = acousticDiscoveryAttempts[message.senderEmail] ?: 0L
+            val localIsInitiator = AcousticFirstContactTddPolicy.shouldInitiateDiscovery(
+                localEmail, message.senderEmail, localNode, message.senderNodeId
+            )
             val samePeerSessionActive = acousticUiPeerEmail.equals(message.senderEmail, true) &&
                 acousticUiStage !in setOf("idle", "failed", "cancelled")
             val busyWithAnotherPeer = acousticUiPeerEmail.isNotBlank() &&
                 !acousticUiPeerEmail.equals(message.senderEmail, true) &&
                 acousticUiStage !in setOf("idle", "failed", "cancelled")
-            if (localEmail < message.senderEmail && !samePeerSessionActive && !busyWithAnotherPeer &&
+            if (localIsInitiator && !samePeerSessionActive && !busyWithAnotherPeer &&
                 System.currentTimeMillis() - previousAttempt >= 60_000L
             ) {
                 acousticDiscoveryAttempts[message.senderEmail] = System.currentTimeMillis()
@@ -1141,7 +1145,7 @@ class MainActivity : ComponentActivity() {
                 if (pinned != null) startAcousticHelloSender(message.senderEmail)
                 else startAcousticFirstContactOffer(message.senderEmail)
             } else {
-                logger.info("ACOUSTIC_DISCOVERY_BEACON_RX peer=${message.senderEmail} role=${if (localEmail < message.senderEmail) "initiator" else "responder_wait"}")
+                logger.info("ACOUSTIC_DISCOVERY_BEACON_RX peer=${message.senderEmail} role=${if (localIsInitiator) "initiator" else "responder_wait"}")
             }
             return true
         }
