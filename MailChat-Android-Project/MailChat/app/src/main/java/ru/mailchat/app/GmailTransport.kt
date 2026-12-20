@@ -82,11 +82,10 @@ class GmailTransport {
             }
         }
 
-        internal fun encodeUtAttachmentPayload(messageType: String, signedTransportText: String): ByteArray = when {
-            isUtFrameMessageType(messageType) -> java.util.Base64.getUrlDecoder().decode(signedTransportText)
-            messageType == "ut_receipt" -> signedTransportText.toByteArray(StandardCharsets.UTF_8)
-            else -> throw IllegalArgumentException("Unsupported UT service message type")
-        }.also { require(it.isNotEmpty() && it.size <= 2_100_000) { "UT MIME payload size is invalid" } }
+        internal fun encodeUtAttachmentPayload(messageType: String, signedTransportText: String): ByteArray =
+            if (isUtFrameMessageType(messageType)) java.util.Base64.getUrlDecoder().decode(signedTransportText)
+            else throw IllegalArgumentException("Gmail UT adapter sends payload frames only; peer receipts are unsupported")
+                .also { require(it.isNotEmpty() && it.size <= 2_100_000) { "UT MIME payload size is invalid" } }
 
         internal fun decodeUtAttachmentPayload(messageType: String, payloadBytes: ByteArray): String {
             require(payloadBytes.isNotEmpty() && payloadBytes.size <= 2_100_000) { "UT MIME payload size is invalid" }
@@ -127,10 +126,6 @@ class GmailTransport {
                 }.orEmpty()
                 description + readable
             }
-            "ut_receipt" -> "MC / UT — СЛУЖЕБНОЕ ПИСЬМО\n" +
-                "Тип: подтверждение получения.\n" +
-                "Назначение: сообщить отправителю, что принимающая сторона получила " +
-                "и обработала транспортные данные."
             else -> normalizedText
         }
     }
@@ -263,9 +258,9 @@ class GmailTransport {
             .encodeToString(normalizedText.toByteArray(StandardCharsets.UTF_8))
         val dataTechnical = technical.toMutableList()
         dataTechnical.add("X-MC-Text-Base64: " + textBase64.chunked(72).joinToString("\r\n "))
-        val isUtControl = isUtFrameMessageType(messageType) || messageType == "ut_receipt"
+        val isUtControl = isUtFrameMessageType(messageType)
         val utMimeType = expectedUtMimeType(messageType)
-        val utFileName = if (isUtFrameMessageType(messageType)) "mc-ut-frame.bin" else "mc-ut-receipt.json"
+        val utFileName = "mc-ut-frame.bin"
         val mimeBoundary = "mc_ut_" + UUID.randomUUID().toString().replace("-", "")
         // Store binary frame bytes in MIME; preserve the signed textual representation on receive.
         val attachmentBytes = if (isUtControl) encodeUtAttachmentPayload(messageType, normalizedText)

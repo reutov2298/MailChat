@@ -15,15 +15,6 @@ class GmailTransportServicePresentationTest {
     }
 
     @Test
-    fun utReceiptBodyExplainsWhyTheReceiptWasSent() {
-        val body = GmailTransport.visibleBody("ut_receipt", "{\"frameId\":\"abc\"}")
-        assertTrue(body.startsWith("MC / UT — СЛУЖЕБНОЕ ПИСЬМО"))
-        assertTrue(body.contains("Тип: подтверждение получения."))
-        assertTrue(body.contains("получила и обработала транспортные данные"))
-        assertTrue(!body.contains("frameId"))
-    }
-
-    @Test
     fun ordinaryUserMessageBodyIsPreservedExactly() {
         val message = "Привет!\nКак дела?"
         assertEquals(message, GmailTransport.visibleBody("text", message))
@@ -68,10 +59,11 @@ class GmailTransportServicePresentationTest {
     }
 
     @Test
-    fun utReceiptMimePayloadRoundTripsUtf8Json() {
-        val original = """{"senderNodeId":"a","recipientNodeId":"b","frameId":"f","level":"PEER_UT_RECEIVED"}"""
-        val attachment = GmailTransport.encodeUtAttachmentPayload("ut_receipt", original)
-        assertEquals(original, GmailTransport.decodeUtAttachmentPayload("ut_receipt", attachment))
+    fun legacyUtReceiptMimePayloadCanStillBeDecodedAndIgnored() {
+        val original = """{"frameId":"legacy-receipt","level":"PEER_UT_RECEIVED"}"""
+        val bytes = original.toByteArray(Charsets.UTF_8)
+        assertEquals("application/vnd.mc.ut-receipt", GmailTransport.expectedUtMimeType("ut_receipt"))
+        assertEquals(original, GmailTransport.decodeUtAttachmentPayload("ut_receipt", bytes))
     }
 
     @Test(expected = IllegalArgumentException::class)
