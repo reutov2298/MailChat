@@ -19,6 +19,7 @@ internal object AcousticUtFrameCodec {
     private const val LEGACY_VERSION = 1
     private const val MAX_PAYLOAD_BYTES = 1_024
     private const val NODE_PREFIX = "ed25519:"
+    private const val MAIL_NODE_PREFIX = "mail:"
     private const val NODE_HEX_LENGTH = 64
 
     fun encode(frame: UtFrame): ByteArray {
@@ -122,8 +123,12 @@ internal object AcousticUtFrameCodec {
     }
 
     private fun nodeIdBytes(nodeId: String): ByteArray {
-        require(nodeId.startsWith(NODE_PREFIX))
-        val hex = nodeId.removePrefix(NODE_PREFIX)
+        val prefix = when {
+            nodeId.startsWith(NODE_PREFIX) -> NODE_PREFIX
+            nodeId.startsWith(MAIL_NODE_PREFIX) -> MAIL_NODE_PREFIX
+            else -> throw IllegalArgumentException("Unsupported acoustic node ID namespace")
+        }
+        val hex = nodeId.removePrefix(prefix)
         require(hex.length == NODE_HEX_LENGTH && hex.all { it in "0123456789abcdefABCDEF" })
         return ByteArray(32) { index -> hex.substring(index * 2, index * 2 + 2).toInt(16).toByte() }
     }
