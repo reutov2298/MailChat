@@ -46,13 +46,11 @@ import ru.mailchat.ut.api.TransportCapabilities
 import ru.mailchat.ut.api.TransportError
 import ru.mailchat.ut.api.TransportErrorCode
 import ru.mailchat.ut.api.TransportFamily
-import ru.mailchat.ut.api.TransferId
 import ru.mailchat.ut.api.UtFrame
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
-import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
@@ -673,28 +671,20 @@ class DmtOfdmAudioAdapter(
                     state == AcousticConnectionManager.State.DISCOVERED
                 ) {
                     val payload = runCatching { discoveryBeaconProvider.invoke() }.getOrNull()
-                    if (payload != null && payload.isNotEmpty() && payload.size <= MAX_FRAME_BYTES) {
-                        val now = System.currentTimeMillis()
-                        val transferId = TransferId(UUID.randomUUID().toString())
-                        val frame = UtFrame(
-                            protocolVersion = 1,
-                            transferId = transferId,
-                            frameId = "${transferId.value}-0000",
-                            senderNodeId = localNodeId,
-                            recipientNodeId = broadcastNodeId,
-                            createdAtMs = now,
-                            expiresAtMs = now + DISCOVERY_BEACON_TTL_MS,
-                            chunkIndex = 0,
-                            chunkCount = 1,
-                            payload = payload
-                        )
+                    if (payload != null && payload.isNotEmpty() && payload.size <= MAX_CALLSIGN_BYTES) {
                         val result = runCatching {
-                            send(AdapterEndpoint(ADAPTER_ID, broadcastNodeId, broadcastNodeId), frame)
-                        }.getOrNull()
-                        events.emit(AdapterEvent.Diagnostic("audio_dmt_discovery_beacon_sent", mapOf(
-                            "result" to (result?.javaClass?.simpleName ?: "failed"),
-                            "bytes" to payload.size.toString()
-                        )))
+                            transmitPacket(
+                                AcousticTurnMarkerCodec.wrap(PACKET_CALLSIGN, payload),
+                                "CALLSIGN-${System.currentTimeMillis()}"
+                            )
+                        }.exceptionOrNull()
+                        events.emit(AdapterEvent.Diagnostic(
+                            if (result == null) "audio_dmt_callsign_transmitted" else "audio_dmt_callsign_transmit_failed",
+                            mapOf(
+                                "bytes" to payload.size.toString(),
+                                "reason" to (result?.javaClass?.simpleName ?: "none")
+                            )
+                        ))
                     }
                 }
                 delay(
@@ -718,6 +708,33 @@ class DmtOfdmAudioAdapter(
             "packetType" to marked.type.toString()
         )))
         when (marked.type) {
+            PACKET_CALLSIGN -> {
+                val callsign = AcousticCallsignCodec.decode(marked.payload)
+                if (callsign == null || callsign.nodeId == localNodeId) {
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_callsign_rejected", mapOf(
+                        "reason" to if (callsign == null) "invalid_callsign" else "self_callsign"
+                    )))
+                    return
+                }
+                discoveredPeers[callsign.nodeId] = System.currentTimeMillis() + DISCOVERY_BEACON_TTL_MS
+                val rendezvous = runCatching {
+                    AcousticRendezvousPolicy.selectNodeIds(localNodeId, callsign.nodeId)
+                }.getOrNull()
+                if (rendezvous == null) {
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_callsign_rejected", mapOf(
+                        "reason" to "rendezvous_identity_invalid",
+                        "peerNodeId" to callsign.nodeId
+                    )))
+                    return
+                }
+                val state = connectionManager.peerDiscovered(callsign.nodeId)
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_callsign_received", mapOf(
+                    "peerNodeId" to callsign.nodeId,
+                    "role" to rendezvous.localRole.name,
+                    "state" to state.state.name,
+                    "payloadBytes" to marked.payload.size.toString()
+                )))
+            }
             PACKET_TDD_POLL -> {
                 val poll = AcousticTddPollCodec.decodePayload(marked.payload)
                 val rejection = AcousticTddPollValidator.pollRejectionReason(
@@ -1260,16 +1277,18 @@ class DmtOfdmAudioAdapter(
         private const val READ_BLOCK_SAMPLES = 240
         private const val MONITOR_INTERVAL_NS = 33_333_333L
         private const val MAX_TRANSMISSION_TIME_MS = 30L * 60L * 1_000L
-        private const val DISCOVERY_INITIAL_DELAY_MS = 1_000L
-        private const val DISCOVERY_INITIAL_JITTER_MS = 5_000L
-        private const val DISCOVERY_INTERVAL_MS = 30_000L
-        private const val DISCOVERY_INTERVAL_JITTER_MS = 5_000L
+        private const val DISCOVERY_INITIAL_DELAY_MS = 0L
+        private const val DISCOVERY_INITIAL_JITTER_MS = 20_000L
+        private const val DISCOVERY_INTERVAL_MS = 17_500L
+        private const val DISCOVERY_INTERVAL_JITTER_MS = 2_500L
         private const val DISCOVERY_BEACON_TTL_MS = 60_000L
         private const val GREETING_RESPONSE_DELAY_MS = 120L
         private const val GREETING_RESPONSE_COOLDOWN_MS = 5_000L
         private const val PACKET_TDD_POLL = AcousticTddPollCodec.PACKET_TYPE
         private const val PACKET_TDD_ACK = AcousticTddPollCodec.ACK_PACKET_TYPE
         private const val PACKET_DATA = 3
+        private const val PACKET_CALLSIGN = 6
+        private const val MAX_CALLSIGN_BYTES = 64
         private const val PACKET_ROGER = 2
     }
 }
