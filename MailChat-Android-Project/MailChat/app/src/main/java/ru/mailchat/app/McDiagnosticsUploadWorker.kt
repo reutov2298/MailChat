@@ -68,10 +68,13 @@ class McDiagnosticsUploadWorker(
                 return Result.success()
             }
 
-            val batch = DiagnosticsUploadPolicy.batch(pendingSnapshot.map { it.name }).toSet()
-            val filesToProcess = pendingSnapshot
-                .filter { it.name in batch }
-                .filter { uploadConnected || logger.isPendingUploadAcknowledged(it) }
+            // When credentials are absent, prioritize every already-acknowledged file
+            // for local cleanup; unacknowledged payloads remain untouched.
+            val eligibleFiles = pendingSnapshot.filter {
+                uploadConnected || logger.isPendingUploadAcknowledged(it)
+            }
+            val batch = DiagnosticsUploadPolicy.batch(eligibleFiles.map { it.name }).toSet()
+            val filesToProcess = eligibleFiles.filter { it.name in batch }
             if (!uploadConnected && filesToProcess.isEmpty()) {
                 logger.warn("DIAGNOSTICS_UPLOAD_SKIPPED reason=GITHUB_TOKEN_NOT_CONFIGURED pendingFiles=${pendingSnapshot.size}")
                 return Result.success()
@@ -123,14 +126,18 @@ class McDiagnosticsUploadWorker(
                     }
                 }
 
+                val queueFilesBeforeDelete = logger.pendingUploadFiles().size
+                val queueBytesBeforeDelete = logger.pendingUploadBytes()
                 val fileWasAlreadyAbsent = !file.exists()
                 logger.info("DIAGNOSTICS_FILE_DELETE_ATTEMPT file=${file.name}")
-                if (logger.deletePendingUpload(file)) {
+                val deletionCompleted = logger.deletePendingUpload(file)
+                if (deletionCompleted) {
                     if (fileWasAlreadyAbsent) {
                         logger.info("DIAGNOSTICS_FILE_ALREADY_ABSENT file=${file.name}")
                     } else {
                         logger.info("DIAGNOSTICS_FILE_DELETE_SUCCESS file=${file.name}")
                     }
+                    completedFiles++
                 } else {
                     val exists = file.exists()
                     logger.warn(
@@ -140,15 +147,23 @@ class McDiagnosticsUploadWorker(
                             "parent=${file.parentFile?.absolutePath.orEmpty()}"
                     )
                 }
-                completedFiles++
 
                 val remainingCount = logger.pendingUploadFiles().size
                 val remainingSize = logger.pendingUploadBytes()
                 val progressAge = diagnostics.recordQueueObservation(remainingCount, remainingSize)
-                logger.info(
-                    "DIAGNOSTICS_QUEUE_PROGRESS completedFiles=$completedFiles pendingFiles=$remainingCount " +
-                        "pendingBytes=$remainingSize stalledAgeMs=$progressAge"
-                )
+                val queueActuallyChanged = remainingCount < queueFilesBeforeDelete ||
+                    remainingSize < queueBytesBeforeDelete
+                if (queueActuallyChanged) {
+                    logger.info(
+                        "DIAGNOSTICS_QUEUE_PROGRESS completedFiles=$completedFiles pendingFiles=$remainingCount " +
+                            "pendingBytes=$remainingSize stalledAgeMs=$progressAge"
+                    )
+                } else {
+                    logger.info(
+                        "DIAGNOSTICS_FILE_DELETE_PENDING file=${file.name} pendingFiles=$remainingCount " +
+                            "pendingBytes=$remainingSize stalledAgeMs=$progressAge"
+                    )
+                }
             }
 
             val remainingFiles = logger.pendingUploadFiles().size
