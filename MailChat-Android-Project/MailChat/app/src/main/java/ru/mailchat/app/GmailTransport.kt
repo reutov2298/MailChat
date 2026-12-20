@@ -65,6 +65,16 @@ class GmailTransport(context: Context? = null) {
             return maxOf(exponential, retryAfter)
         }
 
+        internal fun retryAfterSeconds(value: String?, nowMs: Long = System.currentTimeMillis()): Long? {
+            val header = value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            header.toLongOrNull()?.let { return it.coerceAtLeast(0L) }
+            val retryAtMs = runCatching {
+                java.time.ZonedDateTime.parse(header, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
+                    .toInstant().toEpochMilli()
+            }.getOrNull() ?: return null
+            return ((retryAtMs - nowMs).coerceAtLeast(0L) + 999L) / 1000L
+        }
+
         internal fun isQuotaRateLimitResponse(statusCode: Int, responseBody: String): Boolean {
             if (statusCode == 429) return true
             if (statusCode != 403) return false
@@ -204,7 +214,7 @@ class GmailTransport(context: Context? = null) {
                     }
                     http.newCall(builder.build()).execute().use { response ->
                         val text = response.body?.string().orEmpty()
-                        if (!response.isSuccessful) throw GmailApiException(response.code, text, response.header("Retry-After")?.toLongOrNull())
+                        if (!response.isSuccessful) throw GmailApiException(response.code, text, retryAfterSeconds(response.header("Retry-After")))
                         if (quotaBlockedUntilMs <= System.currentTimeMillis()) {
                             quotaBlockedUntilMs = 0L
                             quotaFailureCount = 0
