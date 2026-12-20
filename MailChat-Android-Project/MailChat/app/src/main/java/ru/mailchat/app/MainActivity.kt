@@ -991,8 +991,6 @@ class MainActivity : ComponentActivity() {
             }
             AcousticHandshakeMessage.Type.GREETING_REPLY -> {
                 if (acousticUiSessionId != message.sessionId) return true
-                acousticUiStage = "completed"
-                acousticUiStatus = "Двусторонний обмен завершён успешно."
                 sendAcousticHandshakeTransfer(
                     runtime,
                     message.copy(
@@ -1003,6 +1001,8 @@ class MainActivity : ComponentActivity() {
                         text = "COMPLETE"
                     )
                 )
+                acousticUiStage = "completed"
+                acousticUiStatus = "Двусторонний обмен завершён; ожидаем подтверждение UT."
                 appendAcousticMonitorEvent("✓ Оба приветственных сообщения доставлены; ждём UT ACK")
             }
             AcousticHandshakeMessage.Type.COMPLETE -> {
