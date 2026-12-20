@@ -3525,6 +3525,8 @@ class MainActivity : ComponentActivity() {
                             p2pSendBytesPerSecond = p2pUiSendBytesPerSecond,
                             p2pReceiveBytesPerSecond = p2pUiReceiveBytesPerSecond,
                             onStartP2P = { startP2PTest(it) },
+                            onStartAcoustic = { startAcousticHandshake(email) },
+                            audioAdapterEnabled = audioSettings.enabled,
                             onSend = { body, editing ->
                                 val outgoing = if (editing == null) {
                                     McMessage(
@@ -4640,6 +4642,8 @@ class MainActivity : ComponentActivity() {
         p2pSendBytesPerSecond: Long,
         p2pReceiveBytesPerSecond: Long,
         onStartP2P: (String) -> Unit,
+        onStartAcoustic: () -> Unit,
+        audioAdapterEnabled: Boolean,
         onSend: (String, McMessage?) -> Unit,
         onDeleteMessage: (McMessage) -> Unit
     ) {
@@ -4902,6 +4906,16 @@ class MainActivity : ComponentActivity() {
                             if (p2pConnected) Icons.Default.Link else Icons.Default.LinkOff,
                             contentDescription = if (p2pConnected) "Разорвать P2P-сессию" else "Установить P2P-соединение",
                             tint = when { p2pBusy && !p2pConnected -> Color(0xFF65A9F5); p2pConnected -> Color(0xFF35C98A); else -> Color(0xFFB8C6D3) }
+                        )
+                    }
+                    IconButton(
+                        onClick = onStartAcoustic,
+                        enabled = audioAdapterEnabled
+                    ) {
+                        Icon(
+                            Icons.Default.AudioFile,
+                            contentDescription = "Запустить акустический тест",
+                            tint = if (audioAdapterEnabled) Color(0xFF65C8E8) else Color(0xFF617181)
                         )
                     }
                     BasicTextField(
