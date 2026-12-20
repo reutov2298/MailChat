@@ -145,7 +145,7 @@ class UtRuntimeTest {
             f.runtime.handleIncomingFrame("adapter.test", f.endpoint, frame)
         }
         assertEquals(1, f.inbox.countPending())
-        assertEquals(listOf(parts.first().frameId), f.adapter.persistedFrames)
+        assertEquals(listOf(parts.last().frameId), f.adapter.persistedFrames)
         assertTrue(f.adapter.receipts.isEmpty())
     }
 
