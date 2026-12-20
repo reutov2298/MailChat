@@ -169,7 +169,7 @@ class GmailAdapterTest {
 
         assertTrue(adapter.acceptIncomingFrame(endpoint, incomingFrame, "gmail-history-fail"))
         assertFalse(adapter.markIncomingPersisted(peerNode, incomingFrame.transferId))
-        assertFalse(adapter.awaitDurablePersistence(peerNode, incomingFrame.frameId))
+        assertFalse(adapter.awaitDurablePersistence(peerNode, incomingFrame.transferId))
         adapter.shutdown()
     }
 
