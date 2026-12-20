@@ -124,6 +124,8 @@ import ru.mailchat.ut.core.UtRuntime
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import java.security.Security
+import java.security.KeyFactory
+import java.security.spec.X509EncodedKeySpec
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -809,10 +811,17 @@ class MainActivity : ComponentActivity() {
     ): TransferId {
         val suffix = message.type.name.lowercase(Locale.ROOT).replace('_', '-')
         val transferId = TransferId("audio-${message.sessionId}-$suffix")
+        val unsignedMessage = message.copy(
+            senderPublicKey = identity.publicKey(),
+            signature = ""
+        )
+        val signedMessage = unsignedMessage.copy(
+            signature = McCrypto.sign(identity.keyPair(), AcousticHandshakeMessageCodec.canonicalBytes(unsignedMessage))
+        )
         val transfer = OutboundTransfer(
             transferId = transferId,
             recipientNodeId = message.recipientNodeId,
-            payload = AcousticHandshakeMessageCodec.encode(message),
+            payload = AcousticHandshakeMessageCodec.encode(signedMessage),
             expiresAtMs = System.currentTimeMillis() + 120_000L,
             priority = TransferPriority.URGENT,
             policy = DeliveryPolicy.SINGLE,
@@ -862,10 +871,28 @@ class MainActivity : ComponentActivity() {
             logger.warn("AUDIO_HANDSHAKE_REJECTED reason=sequence_mismatch session=${message.sessionId} expected=$expectedSequence actual=${message.sequence}")
             return true
         }
-        val peerEmail = chats.firstOrNull { chat ->
+        val peerChat = chats.firstOrNull { chat ->
             val key = identity.trustedPeerPublicKey(chat.email) ?: identity.peerKeyCandidate(chat.email)
             !key.isNullOrBlank() && runCatching { McUtNodeIdentity.fromPublicKey(key) == message.senderNodeId }.getOrDefault(false)
-        }?.email ?: acousticUiPeerEmail
+        }
+        val peerEmail = peerChat?.email.orEmpty()
+        val peerPublicKey = peerChat?.let { identity.trustedPeerPublicKey(it.email) ?: identity.peerKeyCandidate(it.email) }
+        if (peerPublicKey.isNullOrBlank() || message.senderPublicKey != peerPublicKey) {
+            runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+            logger.warn("AUDIO_HANDSHAKE_REJECTED reason=sender_key_mismatch session=${message.sessionId}")
+            return true
+        }
+        val signatureValid = runCatching {
+            val publicKey = KeyFactory.getInstance("Ed25519", McCrypto.provider).generatePublic(
+                X509EncodedKeySpec(Base64.getDecoder().decode(peerPublicKey))
+            )
+            McCrypto.verify(publicKey, AcousticHandshakeMessageCodec.canonicalBytes(message), message.signature)
+        }.getOrDefault(false)
+        if (!signatureValid) {
+            runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+            logger.warn("AUDIO_HANDSHAKE_REJECTED reason=signature_invalid session=${message.sessionId}")
+            return true
+        }
         val settingsStore = AudioAdapterSettingsStore(applicationContext, profileContext)
         val adapter = runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
         val negotiated = settingsStore.load().copy(
