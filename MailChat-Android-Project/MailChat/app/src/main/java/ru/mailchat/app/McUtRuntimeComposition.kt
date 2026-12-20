@@ -42,7 +42,7 @@ object McUtRuntimeComposition {
             override fun showTechnicalInfo(): Boolean = repository.showTechnicalInfoEnabled()
         }
         val gmailLifecycle = object : GmailMessageLifecycle {
-            override suspend fun onPersisted(accessToken: String, gmailMessageIds: List<String>) {
+            override suspend fun onPersisted(gmailMessageIds: List<String>) {
                 gmailMessageIds.forEach(repository::markProcessed)
                 repository.removePendingHistoryIds(gmailMessageIds)
                 repository.removeDeferredUtTransportMessages(gmailMessageIds)
