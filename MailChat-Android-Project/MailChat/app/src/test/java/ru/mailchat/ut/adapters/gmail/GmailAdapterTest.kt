@@ -48,8 +48,7 @@ class GmailAdapterTest {
             assertEquals("test-token", accessToken)
             finalized += gmailMessageIds
         }
-        override suspend fun onSent(accessToken: String, gmailMessageId: String) {
-            assertEquals("test-token", accessToken)
+        override suspend fun onSent(gmailMessageId: String) {
             sent += gmailMessageId
         }
     }
