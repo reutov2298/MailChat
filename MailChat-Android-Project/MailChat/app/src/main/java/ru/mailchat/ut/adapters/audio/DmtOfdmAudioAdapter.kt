@@ -130,6 +130,7 @@ class DmtOfdmAudioAdapter(
     @Volatile private var trainingProbe2Job: Job? = null
     @Volatile private var trainingReport2Job: Job? = null
     @Volatile private var trainingAck2Job: Job? = null
+    @Volatile private var trainingFinalAck2Job: Job? = null
     @Volatile private var trainingTimeoutJob: Job? = null
     @Volatile private var trainingProbe1Metrics: AcousticTrainingCodec.Metrics? = null
     @Volatile private var trainingProbe2Metrics: AcousticTrainingCodec.Metrics? = null
@@ -1222,6 +1223,8 @@ class DmtOfdmAudioAdapter(
         trainingReport2Job = null
         trainingAck2Job?.cancel()
         trainingAck2Job = null
+        trainingFinalAck2Job?.cancel()
+        trainingFinalAck2Job = null
         trainingTimeoutJob?.cancel()
         trainingTimeoutJob = null
         trainingProbe1Metrics = null
@@ -1417,6 +1420,37 @@ class DmtOfdmAudioAdapter(
         if (!trainingAck2Received) failChannelTraining(peerNodeId, sessionId, "report2_no_ack")
     }
 
+    private suspend fun runInitiatorTrainingFinalAck2(peerNodeId: String, sessionId: String) {
+        var sentAny = false
+        repeat(TRAINING_MAX_ATTEMPTS) { attempt ->
+            if (channelTrainingFinalized) return
+            val state = protocolV2.snapshot()
+            if (state.peerNodeId != peerNodeId || state.sessionId != sessionId) return
+            try {
+                sendTrainingMessage(trainingMessage(
+                    AcousticTrainingCodec.Type.ACK, 2, peerNodeId, sessionId
+                ))
+                sentAny = true
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_training_final_ack_sent", mapOf(
+                    "sequence" to "2",
+                    "attempt" to (attempt + 1).toString(),
+                    "peerNodeId" to peerNodeId,
+                    "sessionId" to sessionId
+                )))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_training_final_ack_failed", mapOf(
+                    "attempt" to (attempt + 1).toString(),
+                    "reason" to error.javaClass.simpleName
+                )))
+            }
+            if (attempt < TRAINING_MAX_ATTEMPTS - 1) delay(TRAINING_RETRY_DELAY_MS)
+        }
+        if (sentAny) finishChannelTraining(peerNodeId, sessionId, "INITIATOR")
+        else failChannelTraining(peerNodeId, sessionId, "final_ack2_transmit_failed")
+    }
+
     private suspend fun runResponderTrainingAck2(peerNodeId: String, sessionId: String) {
         repeat(TRAINING_MAX_ATTEMPTS) { attempt ->
             if (trainingFinalAck2Received) return
@@ -1593,18 +1627,8 @@ class DmtOfdmAudioAdapter(
                     if (!trainingAck2Received) {
                         trainingAck2Received = true
                         trainingReport2Job?.cancel()
-                        scope?.launch {
-                            runCatching {
-                                sendTrainingMessage(trainingMessage(
-                                    AcousticTrainingCodec.Type.ACK, 2, peerNodeId, sessionId
-                                ))
-                            }.onSuccess {
-                                finishChannelTraining(peerNodeId, sessionId, "INITIATOR")
-                            }.onFailure { error ->
-                                events.emit(AdapterEvent.Diagnostic("audio_dmt_training_final_ack_failed", mapOf(
-                                    "reason" to error.javaClass.simpleName
-                                )))
-                            }
+                        trainingFinalAck2Job = scope?.launch {
+                            runInitiatorTrainingFinalAck2(peerNodeId, sessionId)
                         }
                     }
                 } else if (!trainingFinalAck2Received) {
