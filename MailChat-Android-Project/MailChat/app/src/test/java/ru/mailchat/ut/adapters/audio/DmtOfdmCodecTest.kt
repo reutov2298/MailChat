@@ -62,7 +62,7 @@ class DmtOfdmCodecTest {
         repeat(20) {
             if (decoded == null) decoded = decoder.push(ShortArray(240))
         }
-        assertArrayEquals(payload, decoded)
+        assertArrayEquals(payload, decoded!!)
     }
 
     @Test
