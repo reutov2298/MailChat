@@ -1248,6 +1248,12 @@ class MainActivity : ComponentActivity() {
             logger.warn("AUDIO_HANDSHAKE_REJECTED reason=identity_mismatch session=${message.sessionId}")
             return true
         }
+        val expectedSequence = when (message.type) {
+            AcousticHandshakeMessage.Type.HELLO -> "0"
+            AcousticHandshakeMessage.Type.HELLO_ACK -> "1"
+            AcousticHandshakeMessage.Type.KEEPALIVE,
+            AcousticHandshakeMessage.Type.KEEPALIVE_ACK -> "2..255"
+        }
         val sequenceValid = when (message.type) {
             AcousticHandshakeMessage.Type.HELLO -> message.sequence == 0
             AcousticHandshakeMessage.Type.HELLO_ACK -> message.sequence == 1
