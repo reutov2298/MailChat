@@ -989,7 +989,8 @@ class MainActivity : ComponentActivity() {
         acousticMonitorVisible = true
         acousticUiSessionId = ""
         acousticUiPeerEmail = peerEmail
-        acousticUiStage = "listening"
+        acousticUiStage = "starting_listener"
+        acousticReceiverStartedAt = System.currentTimeMillis()
         logger.info("ACOUSTIC_LISTENER_START_REQUEST peer=$peerEmail")
         val settings = AudioAdapterSettingsStore(applicationContext, profileContext).load()
         if (!settings.enabled) {
@@ -1022,6 +1023,7 @@ class MainActivity : ComponentActivity() {
             delay(300L)
             if (adapter.isReceiverRunning()) {
                 logger.info("AUDIO_LISTENER_READY receiverJob=active peer=$peerEmail")
+                acousticUiStage = "listening"
                 acousticReceiverStatus = "Приёмник запущен. Ожидаем HELLO от второго телефона."
             } else {
                 logger.warn("AUDIO_LISTENER_NOT_READY reason=receiver_job_inactive")
@@ -1317,6 +1319,7 @@ class MainActivity : ComponentActivity() {
                             when (diagnostic.code) {
                                 "audio_morse_receiver_started" -> {
                                     acousticReceiverRunning = true
+                                    if (acousticUiSessionId.isBlank()) acousticUiStage = "listening"
                                     acousticReceiverStartedAt = System.currentTimeMillis()
                                     acousticReceiverStatus = "Микрофон активен. Ожидаем входящий сигнал."
                                     acousticReceiverEvents = (acousticReceiverEvents + "Приёмник запущен").takeLast(8)
@@ -4595,6 +4598,7 @@ class MainActivity : ComponentActivity() {
         val seconds = ((now - startedAt).coerceAtLeast(0L) / 1000L)
         val timer = "%02d:%02d:%02d".format(Locale.US, seconds / 3600, (seconds / 60) % 60, seconds % 60)
         val label = when (stage) {
+            "starting_listener" -> "Запускаем акустический приёмник"
             "listening" -> "Акустический приёмник активен · ожидаем сигнал"
             "sending_hello" -> "Отправляем HELLO"
             "waiting_hello_ack" -> "Ожидаем ответ"
