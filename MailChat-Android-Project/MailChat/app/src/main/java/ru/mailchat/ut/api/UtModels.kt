@@ -57,8 +57,49 @@ enum class TransportErrorCode {
     EXPIRED,
     CANCELLED,
     SECURITY_REJECTED,
+    AMBIGUOUS,
     INTERNAL
 }
+
+/**
+ * Transport-neutral envelope metadata handed from a mail adapter to MC.
+ * It contains no Gmail API objects or transport operations.
+ */
+data class UtIncomingEnvelope(
+    val id: String,
+    val threadId: String?,
+    val from: String,
+    val to: String,
+    val subject: String,
+    val body: String,
+    val internalDate: Long,
+    val spam: Boolean,
+    val headers: Map<String, String>,
+    val senderName: String = "",
+    val mimeTypes: List<String> = emptyList(),
+    val trashed: Boolean = false,
+    val deliveryStatusText: String = "",
+    val embeddedMessageId: String = "",
+    val isDeliveryStatusNotification: Boolean = false
+)
+
+/** Lightweight, transport-neutral metadata used by background synchronization. */
+data class UtMessageMetadata(
+    val id: String,
+    val threadId: String?,
+    val from: String,
+    val headers: Map<String, String>,
+    val trashed: Boolean
+)
+
+/** Mailbox profile and History results exposed without Gmail-specific API types. */
+data class UtMailboxProfile(val email: String, val historyId: String)
+data class UtOwnProfile(val name: String?, val photoUrl: String?)
+data class UtHistoryChanges(
+    val historyId: String,
+    val messageIds: List<String>,
+    val deletedMessageIds: List<String> = emptyList()
+)
 
 /**
  * Opaque payload supplied by MC. UT must not interpret or mutate its contents.

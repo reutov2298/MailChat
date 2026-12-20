@@ -33,7 +33,7 @@ object McUtRuntimeComposition {
         val logger = McLogger(app)
         val identity = mcIdentityForProfile(app, profile)
         val repository = McRepository(app, profile)
-        val gmailTransport = GmailTransport()
+        val gmailTransport = GmailTransport(app)
         val gmailSigner = object : GmailUtEnvelopeSigner {
             override fun senderEmail(): String = repository.myEmail()
             override fun publicKey(): String = identity.publicKey()
@@ -42,7 +42,8 @@ object McUtRuntimeComposition {
             override fun showTechnicalInfo(): Boolean = repository.showTechnicalInfoEnabled()
         }
         val gmailLifecycle = object : GmailMessageLifecycle {
-            override suspend fun onPersisted(accessToken: String, gmailMessageIds: List<String>) {
+            override suspend fun onPersisted(gmailMessageIds: List<String>, mcLabelId: String) {
+                repository.setMcLabelId(mcLabelId)
                 // Label/archive the exact Gmail messages only after UT has durably committed
                 // the complete transfer. Removing INBOX preserves SPAM classification.
                 val labelId = repository.mcLabelId().ifBlank {
@@ -60,8 +61,11 @@ object McUtRuntimeComposition {
                 repository.removePendingHistoryIds(gmailMessageIds)
                 repository.removeDeferredUtTransportMessages(gmailMessageIds)
             }
-            override suspend fun onSent(accessToken: String, gmailMessageId: String) {
+            override suspend fun onSent(gmailMessageId: String) {
                 repository.markProcessed(gmailMessageId)
+                repository.markSelfSentImported(gmailMessageId)
+                repository.removePendingHistoryIds(listOf(gmailMessageId))
+                repository.removeDeferredUtTransportMessages(listOf(gmailMessageId))
             }
         }
         val audioSettingsStore = AudioAdapterSettingsStore(app, profile)

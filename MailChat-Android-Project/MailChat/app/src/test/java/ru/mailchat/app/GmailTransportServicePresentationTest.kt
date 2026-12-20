@@ -15,6 +15,42 @@ class GmailTransportServicePresentationTest {
     }
 
     @Test
+    fun utReceiptBodyExplainsWhyTheReceiptWasSent() {
+        val body = GmailTransport.visibleBody("ut_receipt", "{\"frameId\":\"abc\"}")
+        assertTrue(body.startsWith("MC / UT — СЛУЖЕБНОЕ ПИСЬМО"))
+        assertTrue(body.contains("Тип: подтверждение получения."))
+        assertTrue(body.contains("получила и обработала транспортные данные"))
+        assertTrue(!body.contains("frameId"))
+    }
+
+    @Test
+    fun quotaExceeded403IsRecognizedFromGoogleQuotaDescription() {
+        val body = "Quota exceeded for quota metric 'Total Query Cost' and limit 'Units per minute per user'"
+        assertTrue(GmailTransport.isQuotaRateLimitResponse(403, body))
+    }
+
+    @Test
+    fun quotaClassifierDoesNotTreatPermission403AsRateLimit() {
+        assertTrue(!GmailTransport.isQuotaRateLimitResponse(403, "insufficientPermissions"))
+        assertTrue(!GmailTransport.isQuotaRateLimitResponse(403, "forbidden"))
+    }
+
+    @Test
+    fun quotaBackoffIsExponentialAndHonorsRetryAfter() {
+        assertEquals(60_000L, GmailTransport.quotaBackoffDelayMs(0))
+        assertEquals(120_000L, GmailTransport.quotaBackoffDelayMs(1))
+        assertEquals(300_000L, GmailTransport.quotaBackoffDelayMs(0, 300L))
+        assertEquals(6L * 60L * 60L * 1000L, GmailTransport.quotaBackoffDelayMs(16))
+    }
+
+    @Test
+    fun retryAfterAcceptsSecondsAndRfc1123Date() {
+        val now = java.time.Instant.parse("2026-12-20T00:00:00Z").toEpochMilli()
+        assertEquals(300L, GmailTransport.retryAfterSeconds("300", now))
+        assertEquals(300L, GmailTransport.retryAfterSeconds("Sun, 20 Dec 2026 00:05:00 GMT", now))
+    }
+
+    @Test
     fun ordinaryUserMessageBodyIsPreservedExactly() {
         val message = "Привет!\nКак дела?"
         assertEquals(message, GmailTransport.visibleBody("text", message))
@@ -88,17 +124,17 @@ class GmailTransportServicePresentationTest {
         assertTrue(!body.contains("Содержимое сообщения"))
     }
 
-    @Test(expected = IllegalArgumentException::class)
-    fun directGmailTransportRejectsOrdinaryUserMessagesOutsideUt() {
-        GmailTransport().send(
-            token = "unused",
-            from = "a@example.com",
-            to = "b@example.com",
-            text = "Привет",
-            chatId = "chat",
-            publicKey = "key",
-            messageType = "text"
-        ) { "signature" }
+    @Test
+    fun utPayloadBodyShowsTechnicalBlockOnlyWhenSettingIsEnabled() {
+        val technical = listOf("X-MC-Message-ID: abc", "X-MC-Text-Base64: cGxhaW4=")
+        val shown = GmailTransport.visibleBody("ut_payload", "wire-payload", "Привет", technical, true)
+        assertTrue(shown.startsWith("MC / UT — СЛУЖЕБНОЕ ПИСЬМО"))
+        assertTrue(shown.contains("Содержимое сообщения"))
+        assertTrue(shown.contains("-----BEGIN MC DATA-----"))
+        assertTrue(shown.contains("X-MC-Message-ID: abc"))
+        val hidden = GmailTransport.visibleBody("ut_payload", "wire-payload", "Привет", technical, false)
+        assertTrue(!hidden.contains("BEGIN MC DATA"))
+        assertTrue(hidden.contains("Привет"))
     }
 
     @Test(expected = IllegalArgumentException::class)

@@ -172,9 +172,9 @@ The monitor is driven by actual protocol transitions and measured samples; it do
 
 - `McP2PDiagnostics` открывает UDP/TCP listeners, выполняет STUN, challenge/echo, synthetic data ACK и периодический UDP liveness monitor.
 - UDP listener распознаёт только диагностические префиксы `MC-P2P|` и `MC-P2P-DATA|`; неизвестный пакет не передаётся в обработчик чата.
-- Исходящие пользовательские сообщения и изменения/удаления передаются через `UtRuntime.submit`; прямой `GmailTransport.send()` из MC запрещён.
-- P2P signaling/control events передаются через UT с выбранным Gmail или P2P адаптером.
-- Gmail History/full-sync остаётся существующим ingress bridge: проверяет MC envelope и передаёт транспортные кадры в GmailAdapter; это не отдельный путь отправки в обход UT.
+- `MainActivity.sendMessage()` формирует MC-сообщение и передаёт его в UT Runtime; Gmail-отправка выполняется только зарегистрированным GmailAdapter. Прямого вызова `GmailTransport.send()` из MC больше нет.
+- `sendP2PEvent()` также отправляет события через Gmail.
+- Входящая обработка сообщений находится в Gmail History/full-sync pipeline; фоновой обработчик `McSyncWorker` также получает события из Gmail.
 - `McMessage` и сериализация `McRepository` пока не сохраняют фактический транспорт доставки.
 - `McCrypto` реализует Ed25519 подпись/проверку. Шифрования содержимого в текущем протоколе нет; настройки MC явно предупреждают об этом. Нельзя описывать подпись как шифрование.
 

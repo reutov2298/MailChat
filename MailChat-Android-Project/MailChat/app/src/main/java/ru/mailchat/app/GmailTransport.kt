@@ -1,5 +1,7 @@
 package ru.mailchat.app
 
+import android.content.Context
+import android.content.SharedPreferences
 import android.util.Base64
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -13,13 +15,41 @@ import java.time.format.DateTimeFormatter
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-class GmailTransport {
+class GmailTransport(context: Context? = null) {
     class GmailApiException(
         val statusCode: Int,
         val responseBody: String,
         val retryAfterSeconds: Long? = null
     ) : IllegalStateException("Gmail API $statusCode: ${responseBody.take(300)}")
+    init {
+        context?.applicationContext?.let { app ->
+            synchronized(requestMonitor) {
+                quotaPreferences = app.getSharedPreferences(QUOTA_PREFERENCES, Context.MODE_PRIVATE)
+                quotaBlockedUntilMs = maxOf(
+                    quotaBlockedUntilMs,
+                    quotaPreferences?.getLong(QUOTA_BLOCKED_UNTIL_KEY, 0L) ?: 0L
+                )
+                quotaFailureCount = maxOf(
+                    quotaFailureCount,
+                    quotaPreferences?.getInt(QUOTA_FAILURE_COUNT_KEY, 0) ?: 0
+                )
+            }
+        }
+    }
+
     companion object {
+        private const val QUOTA_PREFERENCES = "mc_gmail_api_quota"
+        private const val QUOTA_BLOCKED_UNTIL_KEY = "blocked_until_ms"
+        private const val QUOTA_FAILURE_COUNT_KEY = "failure_count"
+        @Volatile private var quotaPreferences: SharedPreferences? = null
+
+        private fun persistQuotaState() {
+            quotaPreferences?.edit()
+                ?.putLong(QUOTA_BLOCKED_UNTIL_KEY, quotaBlockedUntilMs)
+                ?.putInt(QUOTA_FAILURE_COUNT_KEY, quotaFailureCount)
+                ?.apply()
+        }
+
         // Serialize Gmail API calls across all transport instances and keep a
         // minimum gap between request starts to prevent bursts from sync/send/worker.
         private val requestMonitor = Any()
