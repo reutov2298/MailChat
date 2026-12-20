@@ -2021,9 +2021,9 @@ class DmtOfdmAudioAdapter(
                 }
                 if (!local.pinPeerKeysAfterConfirmation(
                         active.peerEmail, active.peerEd25519PublicKey, active.peerX25519PublicKey
-                    )
+                    ) || !local.ensurePeerChat(active.peerEmail)
                 ) {
-                    failIdentityExchange(peerNodeId, sessionId, "peer_trust_pin_rejected")
+                    failIdentityExchange(peerNodeId, sessionId, "peer_trust_or_chat_commit_rejected")
                     return
                 }
                 identityConfirmAckReceived = true
