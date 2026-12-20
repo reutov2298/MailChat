@@ -51,16 +51,20 @@ class McUtInboundAuthenticator(
                 val message = AcousticFirstContactMessageCodec.decode(frame.payload) ?: return false
                 val localEmail = repository.myEmail().trim().lowercase(java.util.Locale.ROOT)
                 val now = System.currentTimeMillis()
+                val broadcastOffer = message.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER &&
+                    message.recipientEmail == "*" &&
+                    message.recipientNodeId == AcousticFirstContactMessageCodec.BROADCAST_NODE_ID
                 if (message.senderNodeId != frame.senderNodeId ||
                     message.recipientNodeId != frame.recipientNodeId ||
-                    message.recipientEmail != localEmail ||
+                    (message.recipientEmail != localEmail && !broadcastOffer) ||
                     frame.createdAtMs > now + 60_000L ||
                     frame.expiresAtMs < now ||
                     now - frame.createdAtMs > 5 * 60_000L
                 ) return false
                 val expectedRecipient = when (message.type) {
                     AcousticFirstContactMessageCodec.Type.KEY_OFFER ->
-                        McUtNodeIdentity.forGmailAddress(localEmail)
+                        if (broadcastOffer) AcousticFirstContactMessageCodec.BROADCAST_NODE_ID
+                        else McUtNodeIdentity.forGmailAddress(localEmail)
                     AcousticFirstContactMessageCodec.Type.KEY_ACK,
                     AcousticFirstContactMessageCodec.Type.KEY_CONFIRM -> localNodeId
                 }
