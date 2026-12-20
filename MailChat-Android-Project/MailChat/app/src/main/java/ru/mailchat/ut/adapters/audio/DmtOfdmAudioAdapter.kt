@@ -677,11 +677,29 @@ class DmtOfdmAudioAdapter(
         )))
         when (marked.type) {
             PACKET_TDD_POLL -> {
-                val poll = AcousticTddPollCodec.decodePayload(marked.payload) ?: return
-                if (poll.senderNodeId != framePeerForTdd() || poll.recipientNodeId != localNodeId ||
-                    localNodeId <= poll.senderNodeId || poll.sequence <= lastReceivedTddPollSequence
-                ) return
-                lastReceivedTddPollSequence = poll.sequence
+                val poll = AcousticTddPollCodec.decodePayload(marked.payload)
+                val rejection = AcousticTddPollValidator.pollRejectionReason(
+                    poll = poll,
+                    expectedPeerNodeId = framePeerForTdd(),
+                    localNodeId = localNodeId,
+                    lastReceivedSequence = lastReceivedTddPollSequence
+                )
+                if (rejection != null) {
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_rejected", mapOf(
+                        "reason" to rejection,
+                        "senderNodeId" to (poll?.senderNodeId ?: "unknown"),
+                        "sequence" to (poll?.sequence?.toString() ?: "unknown"),
+                        "expectedPeerNodeId" to (framePeerForTdd() ?: "none")
+                    )))
+                    return
+                }
+                val acceptedPoll = requireNotNull(poll)
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_received", mapOf(
+                    "peerNodeId" to acceptedPoll.senderNodeId,
+                    "sequence" to acceptedPoll.sequence.toString(),
+                    "pendingSends" to pendingTddSends.get().toString()
+                )))
+                lastReceivedTddPollSequence = acceptedPoll.sequence
                 if (pendingTddSends.get() > 0) {
                     scope?.launch {
                         // The MASTER needs time to restart AudioRecord after its POLL TX.
@@ -711,17 +729,27 @@ class DmtOfdmAudioAdapter(
                 }
             }
             PACKET_TDD_ACK -> {
-                val ack = AcousticTddPollCodec.decodeAckPayload(marked.payload) ?: return
-                if (ack.senderNodeId != framePeerForTdd() || ack.recipientNodeId != localNodeId ||
-                    localNodeId >= ack.senderNodeId || !tddPollTracker.isAwaiting(ack.sequence)
-                ) {
+                val ack = AcousticTddPollCodec.decodeAckPayload(marked.payload)
+                val activeSequence = tddPollTracker.awaitingSequence()
+                val rejection = AcousticTddPollValidator.ackRejectionReason(
+                    ack = ack,
+                    expectedPeerNodeId = framePeerForTdd(),
+                    localNodeId = localNodeId,
+                    activeSequence = activeSequence
+                )
+                if (rejection != null) {
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_ack_rejected", mapOf(
-                        "senderNodeId" to ack.senderNodeId,
-                        "sequence" to ack.sequence.toString(),
-                        "awaitingSequence" to (tddPollTracker.awaitingSequence()?.toString() ?: "none")
+                        "reason" to rejection,
+                        "senderNodeId" to (ack?.senderNodeId ?: "unknown"),
+                        "sequence" to (ack?.sequence?.toString() ?: "unknown"),
+                        "awaitingSequence" to (activeSequence?.toString() ?: "none")
                     )))
                     return
                 }
+                val acceptedAck = requireNotNull(ack)
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_ack_received", mapOf(
+                    "peerNodeId" to acceptedAck.senderNodeId, "sequence" to acceptedAck.sequence.toString()
+                )))
                 tddResponseCompleted.trySend(Unit)
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_ack_received", mapOf(
                     "peerNodeId" to ack.senderNodeId, "sequence" to ack.sequence.toString()
@@ -740,7 +768,13 @@ class DmtOfdmAudioAdapter(
                         "authentication" to "pending"
                     )))
                 }
-                if (frame.senderNodeId == tddPeerNodeId && localNodeId < frame.senderNodeId) {
+                if (frame.senderNodeId == tddPeerNodeId && localNodeId < frame.senderNodeId &&
+                    tddPollTracker.awaitingSequence() != null
+                ) {
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_data_response_received", mapOf(
+                        "peerNodeId" to frame.senderNodeId,
+                        "activeSequence" to (tddPollTracker.awaitingSequence()?.toString() ?: "none")
+                    )))
                     tddResponseCompleted.trySend(Unit)
                 }
                 val endpoint = AdapterEndpoint(ADAPTER_ID, frame.senderNodeId, frame.senderNodeId)
@@ -756,7 +790,13 @@ class DmtOfdmAudioAdapter(
                 val recipientNodeId = input.readUTF()
                 val level = AdapterAcknowledgementLevel.valueOf(input.readUTF())
                 if (senderNodeId == recipientNodeId || recipientNodeId != localNodeId || input.available() != 0) return
-                if (senderNodeId == tddPeerNodeId && localNodeId < senderNodeId) {
+                if (senderNodeId == tddPeerNodeId && localNodeId < senderNodeId &&
+                    tddPollTracker.awaitingSequence() != null
+                ) {
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_roger_response_received", mapOf(
+                        "peerNodeId" to senderNodeId,
+                        "activeSequence" to (tddPollTracker.awaitingSequence()?.toString() ?: "none")
+                    )))
                     tddResponseCompleted.trySend(Unit)
                 }
                 events.emit(AdapterEvent.ReceiptObserved(frameId, level))
