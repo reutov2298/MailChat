@@ -444,7 +444,8 @@ class GmailTransport {
                             return@forEach
                         }
                         if (status != null && status !in 200..299) {
-                            val retryAfter = Regex("(?im)^Retry-After:\\s*(\\d+)").find(part)?.groupValues?.get(1)?.toLongOrNull()
+                            val retryAfterHeader = Regex("(?im)^Retry-After:\\s*(.+?)\\s*$").find(part)?.groupValues?.get(1)
+                            val retryAfter = GmailTransport.parseRetryAfterSeconds(retryAfterHeader)
                             throw GmailApiException(status, part.substring(httpStart).take(300), retryAfter)
                         }
                         val jsonStart = part.indexOf("{", httpStart)
