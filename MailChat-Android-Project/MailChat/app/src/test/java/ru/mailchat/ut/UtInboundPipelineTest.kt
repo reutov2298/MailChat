@@ -174,6 +174,31 @@ class UtInboundPipelineTest {
         assertTrue(rejected)
     }
 
+    @Test fun authenticatorReceivesNormalizedRecipientForApprovedBroadcastAlias() {
+        val inbox = FileUtInboxStore(temporaryFolder.newFolder("inbox-broadcast-auth"))
+        val dedup = FileDeduplicationStore(temporaryFolder.newFolder("dedup-broadcast-auth"))
+        val processor = UtInboundProcessor("node-local-0001", FrameReassembler(), inbox, dedup, clock = { now })
+        val original = frames(byteArrayOf(1, 2, 3, 4)).single()
+            .copy(recipientNodeId = "audio-broadcast-node")
+        var authenticatedRecipient: String? = null
+
+        val result = processor.accept(
+            original,
+            "audio.adapter",
+            acceptedRecipientNodeIds = setOf("audio-broadcast-node")
+        ) { complete, canonicalFrame ->
+            authenticatedRecipient = canonicalFrame.recipientNodeId
+            assertEquals("node-peer-0001", complete.senderNodeId)
+            assertArrayEquals(byteArrayOf(1, 2, 3, 4), complete.payload)
+            true
+        }
+
+        assertEquals(InboundResult.Persisted::class.java, result::class.java)
+        assertEquals("audio-broadcast-node", original.recipientNodeId)
+        assertEquals("node-local-0001", authenticatedRecipient)
+        assertEquals(1, inbox.countPending())
+    }
+
     @Test fun processorRejectsWrongRecipientAndReassemblerRejectsMalformedFrames() {
         val processor = UtInboundProcessor(
             "node-local-0001", FrameReassembler(),

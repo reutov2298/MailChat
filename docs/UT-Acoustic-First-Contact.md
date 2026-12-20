@@ -75,3 +75,14 @@ The current PHY still uses a fixed 32-subcarrier QPSK profile. It measures per-s
 ## Inbound authentication order
 
 UT frame fragments are first validated and assembled in bounded memory. Only after a complete transfer exists does UtInboundAuthenticator receive the full payload plus consistent envelope metadata. Ed25519 signature, sender/recipient binding, pinned-key/TOFU policy and TTL are checked before Inbox persistence. Rejected or incomplete transfers are not persisted and do not receive a peer receipt. Diagnostics distinguish auth_waiting_for_reassembly, auth_success and auth_rejected.
+
+
+## Trust store lifecycle and deleted chats (build 153)
+
+- Peer trust records are independent of chat rows. Deleting a chat does not delete the pinned Ed25519/X25519 identity.
+- Inbound acoustic handshake authentication resolves the pinned public key by the sender's Ed25519 Node ID directly from the encrypted identity store. It must not enumerate only current chats.
+- If discovery identifies an already pinned peer whose chat row was deleted, restore the chat using the same normalized email and existing pinned keys; do not initiate a new TOFU exchange and do not replace keys.
+- A different key for an already pinned email remains a hard authentication failure. Reinstalling the remote app cannot be distinguished cryptographically from impersonation using the acoustic channel alone.
+- Re-pairing after a remote identity reset requires an explicit local user action to forget the exact currently pinned key, with a warning that the next valid signed offer will establish a new TOFU identity. The reset operation is compare-and-remove guarded so it cannot erase a newer key.
+- Diagnostics log the local Node ID and public-key fingerprint at both MainActivity and UT Runtime startup, plus both old and candidate fingerprints on key-change rejection.
+- Acceptance tests cover Node ID lookup without chat metadata, rejection of ambiguous key-to-node mappings, ignoring candidate/untrusted keys, chat restoration, and guarded trust reset.

@@ -70,6 +70,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.round
 import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -124,6 +126,7 @@ import ru.mailchat.ut.adapters.audio.AcousticHandshakeMessageCodec
 import ru.mailchat.ut.adapters.audio.AcousticHandshakeProfileNegotiator
 import ru.mailchat.ut.adapters.audio.AcousticFirstContactMessageCodec
 import ru.mailchat.ut.adapters.audio.AcousticFirstContactProtocol
+import ru.mailchat.ut.adapters.audio.AcousticFirstContactTddPolicy
 import ru.mailchat.ut.core.UtRuntime
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -241,6 +244,7 @@ class MainActivity : ComponentActivity() {
     private data class PendingPeerTrust(val peerEmail: String, val publicKey: String, val previousPublicKey: String?)
     private var activeP2PTest: ActiveP2PTest? = null
     private var pendingPeerTrust by mutableStateOf<PendingPeerTrust?>(null)
+    private var pendingAcousticTrustResetPeer by mutableStateOf("")
     private var updateNotice by mutableStateOf<McUpdateResult?>(null)
     private var updateStatus by mutableStateOf("")
     private var updateCheckInProgress by mutableStateOf(false)
@@ -253,6 +257,8 @@ class MainActivity : ComponentActivity() {
     private var acousticUiPeerEmail by mutableStateOf("")
     private var acousticUiPeerNodeId by mutableStateOf("")
     private var acousticUiStage by mutableStateOf("idle")
+    private var acousticLocalModemState by mutableStateOf("DISCONNECTED")
+    private var acousticPeerModemState by mutableStateOf("Нет данных от собеседника")
     private var acousticUiStatus by mutableStateOf("")
     private var acousticUiStartedAt by mutableLongStateOf(0L)
     private var acousticUiProfile by mutableStateOf("")
@@ -351,6 +357,11 @@ class MainActivity : ComponentActivity() {
         auth = McAuth(this, profileContext)
         repo = McRepository(this, profileContext)
         identity = McIdentity(this, profileContext)
+        logger.info(
+            "MC_CRYPTO_IDENTITY profileId=${profileContext.profileId.value} " +
+                "localNodeId=${McUtNodeIdentity.local(applicationContext, profileContext)} " +
+                "ed25519Fingerprint=${McPeerTrustPolicy.fingerprint(identity.publicKey())}"
+        )
         diagnostics = McDiagnostics(this)
         networkDiagnostics = McNetworkDiagnostics(this)
         p2pDiagnostics = McP2PRuntime.diagnostics(profileContext) { logger.info(it) }
@@ -843,7 +854,27 @@ class MainActivity : ComponentActivity() {
 
     private fun appendAcousticMonitorEvent(value: String) {
         val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
-        acousticUiEvents = (acousticUiEvents + "$time  $value").takeLast(12)
+        acousticUiEvents = (acousticUiEvents + "$time  $value").takeLast(300)
+    }
+
+    private fun updateAcousticPeerModemState(state: String, source: String) {
+        if (state.isBlank() || state == acousticPeerModemState) return
+        acousticPeerModemState = state
+        appendAcousticMonitorEvent("СОБЕСЕДНИК: $state · источник $source")
+        logger.info("ACOUSTIC_MONITOR_PEER_STATE state=$state source=$source")
+    }
+
+    private fun acousticModemStateLabel(state: String): String = when (state) {
+        "DISCONNECTED" -> "Отключён"
+        "SCANNING" -> "Поиск абонента"
+        "DISCOVERED" -> "Абонент обнаружен"
+        "HANDSHAKE" -> "Обмен приветствием / ключами"
+        "TRAINING" -> "Обучение канала"
+        "SHOWTIME" -> "Канал готов · SHOWTIME"
+        "KEEPALIVE" -> "Проверка активности канала"
+        "RETRAINING" -> "Повторное обучение"
+        "RECONNECTING" -> "Восстановление соединения"
+        else -> state.ifBlank { "Состояние неизвестно" }
     }
 
     private suspend fun sendAcousticHandshakeTransfer(
@@ -984,6 +1015,8 @@ class MainActivity : ComponentActivity() {
         acousticKeepaliveJob?.cancel()
         acousticKeepaliveJob = null
         val normalizedPeer = peerEmail.trim().lowercase(Locale.ROOT)
+        acousticPeerModemState = "Нет данных от собеседника"
+        acousticUiEvents = emptyList()
         acousticMonitorVisible = true
         acousticUiPeerEmail = normalizedPeer
         acousticUiSessionId = UUID.randomUUID().toString()
@@ -1096,38 +1129,61 @@ class MainActivity : ComponentActivity() {
         val pinned = identity.trustedPeerPublicKey(message.senderEmail)
         if (pinned != null && pinned != message.ed25519PublicKey) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
-            logger.warn("ACOUSTIC_FIRST_CONTACT_REJECTED reason=pinned_key_changed")
+            logger.warn(
+                "ACOUSTIC_FIRST_CONTACT_REJECTED reason=pinned_key_changed peer=${message.senderEmail} " +
+                    "pinnedFingerprint=${McPeerTrustPolicy.fingerprint(pinned)} " +
+                    "candidateFingerprint=${McPeerTrustPolicy.fingerprint(message.ed25519PublicKey)}"
+            )
             return true
         }
         if (broadcastOffer) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
             val previousAttempt = acousticDiscoveryAttempts[message.senderEmail] ?: 0L
+            val localIsInitiator = AcousticFirstContactTddPolicy.shouldInitiateDiscovery(
+                localEmail, message.senderEmail, localNode, message.senderNodeId
+            )
             val samePeerSessionActive = acousticUiPeerEmail.equals(message.senderEmail, true) &&
                 acousticUiStage !in setOf("idle", "failed", "cancelled")
             val busyWithAnotherPeer = acousticUiPeerEmail.isNotBlank() &&
                 !acousticUiPeerEmail.equals(message.senderEmail, true) &&
                 acousticUiStage !in setOf("idle", "failed", "cancelled")
-            if (localEmail < message.senderEmail && !samePeerSessionActive && !busyWithAnotherPeer &&
+            if (localIsInitiator && !samePeerSessionActive && !busyWithAnotherPeer &&
                 System.currentTimeMillis() - previousAttempt >= 60_000L
             ) {
                 acousticDiscoveryAttempts[message.senderEmail] = System.currentTimeMillis()
                 logger.info("ACOUSTIC_DISCOVERY_PEER_FOUND peer=${message.senderEmail}; initiating deterministic connection")
-                if (pinned != null) startAcousticHelloSender(message.senderEmail)
-                else startAcousticFirstContactOffer(message.senderEmail)
+                if (pinned != null) {
+                    if (repo.ensureChat(message.senderEmail)) {
+                        runOnUiThread { chats = repo.chats() }
+                        logger.info("ACOUSTIC_TRUSTED_PEER_CHAT_RESTORED peer=${message.senderEmail} node=${message.senderNodeId}")
+                        startAcousticHelloSender(message.senderEmail)
+                    } else {
+                        logger.warn("ACOUSTIC_TRUSTED_PEER_CHAT_RESTORE_FAILED peer=${message.senderEmail}")
+                    }
+                } else startAcousticFirstContactOffer(message.senderEmail)
             } else {
-                logger.info("ACOUSTIC_DISCOVERY_BEACON_RX peer=${message.senderEmail} role=${if (localEmail < message.senderEmail) "initiator" else "responder_wait"}")
+                logger.info("ACOUSTIC_DISCOVERY_BEACON_RX peer=${message.senderEmail} role=${if (localIsInitiator) "initiator" else "responder_wait"}")
             }
             return true
         }
         when (message.type) {
             AcousticFirstContactMessageCodec.Type.KEY_OFFER -> {
-                if (message.recipientNodeId != McUtNodeIdentity.forGmailAddress(localEmail) ||
-                    !identity.pinPeerKeysAfterAcousticConfirmation(
-                        message.senderEmail, message.ed25519PublicKey, message.x25519PublicKey
-                    ) || !repo.ensureChat(message.senderEmail)
-                ) {
+                updateAcousticPeerModemState("Рукопожатие · отправляет KEY_OFFER", "KEY_OFFER")
+                if (message.recipientNodeId != McUtNodeIdentity.forGmailAddress(localEmail)) {
                     runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
-                    logger.warn("ACOUSTIC_FIRST_CONTACT_REJECTED reason=tofu_pin_or_chat_failed peer=${message.senderEmail}")
+                    logger.warn("ACOUSTIC_FIRST_CONTACT_REJECTED reason=offer_bootstrap_recipient_mismatch")
+                    return true
+                }
+                if (!identity.pinPeerKeysAfterAcousticConfirmation(
+                        message.senderEmail, message.ed25519PublicKey, message.x25519PublicKey
+                    )) {
+                    runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+                    logger.warn("ACOUSTIC_FIRST_CONTACT_REJECTED reason=offer_tofu_key_conflict peer=${message.senderEmail}")
+                    return true
+                }
+                if (!repo.ensureChat(message.senderEmail)) {
+                    runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+                    logger.warn("ACOUSTIC_FIRST_CONTACT_REJECTED reason=offer_chat_creation_failed")
                     return true
                 }
                 runOnUiThread { chats = repo.chats() }
@@ -1174,12 +1230,17 @@ class MainActivity : ComponentActivity() {
                 appendAcousticMonitorEvent("↓ KEY_OFFER / ↑ KEY_ACK · код сформирован")
             }
             AcousticFirstContactMessageCodec.Type.KEY_ACK -> {
-                if (!acousticFirstContactInitiator || message.sessionId != acousticFirstContactSession ||
-                    message.peerNonce != acousticFirstContactLocalNonce ||
-                    message.recipientEmail != localEmail ||
-                    message.senderEmail != acousticFirstContactPeer
-                ) {
+                val keyAckRejection = when {
+                    !acousticFirstContactInitiator -> "unexpected_key_ack_role"
+                    message.sessionId != acousticFirstContactSession -> "key_ack_session_mismatch"
+                    message.peerNonce != acousticFirstContactLocalNonce -> "key_ack_nonce_mismatch"
+                    message.recipientEmail != localEmail -> "key_ack_recipient_email_mismatch"
+                    message.senderEmail != acousticFirstContactPeer -> "key_ack_sender_email_mismatch"
+                    else -> null
+                }
+                if (keyAckRejection != null) {
                     runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+                    logger.warn("ACOUSTIC_FIRST_CONTACT_REJECTED reason=$keyAckRejection")
                     return true
                 }
                 if (!identity.pinPeerKeysAfterAcousticConfirmation(
@@ -1303,12 +1364,9 @@ class MainActivity : ComponentActivity() {
             logger.warn("AUDIO_HANDSHAKE_REJECTED reason=sequence_mismatch session=${message.sessionId} expected=$expectedSequence actual=${message.sequence}")
             return true
         }
-        val peerChat = repo.chats().firstOrNull { chat ->
-            val key = identity.trustedPeerPublicKey(chat.email) ?: identity.peerKeyCandidate(chat.email)
-            !key.isNullOrBlank() && runCatching { McUtNodeIdentity.fromPublicKey(key) == message.senderNodeId }.getOrDefault(false)
-        }
-        val peerEmail = peerChat?.email.orEmpty()
-        val peerPublicKey = peerChat?.let { identity.trustedPeerPublicKey(it.email) ?: identity.peerKeyCandidate(it.email) }
+        val trustedIdentity = identity.trustedPeerIdentityForNodeId(message.senderNodeId)
+        val peerPublicKey = trustedIdentity?.ed25519PublicKey
+        val peerEmail = trustedIdentity?.email.orEmpty()
         if (peerPublicKey.isNullOrBlank() || message.senderPublicKey != peerPublicKey) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
             logger.warn("AUDIO_HANDSHAKE_REJECTED reason=sender_key_mismatch session=${message.sessionId}")
@@ -1324,6 +1382,9 @@ class MainActivity : ComponentActivity() {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
             logger.warn("AUDIO_HANDSHAKE_REJECTED reason=signature_invalid session=${message.sessionId}")
             return true
+        }
+        if (peerEmail.isNotBlank() && repo.ensureChat(peerEmail)) {
+            runOnUiThread { chats = repo.chats() }
         }
         val settingsStore = AudioAdapterSettingsStore(applicationContext, profileContext)
         val adapter = runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
@@ -1361,6 +1422,7 @@ class MainActivity : ComponentActivity() {
         )
         when (message.type) {
             AcousticHandshakeMessage.Type.HELLO -> {
+                updateAcousticPeerModemState("Рукопожатие · отправил HELLO", "HELLO")
                 acousticUiStage = "responding"
                 acousticUiStatus = "Получено «Привет!». Согласуем профиль и отправляем ответ."
                 val response = AcousticHandshakeMessage(
@@ -1400,6 +1462,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             AcousticHandshakeMessage.Type.HELLO_ACK -> {
+                updateAcousticPeerModemState("Обучение · отправил HELLO_ACK", "HELLO_ACK")
                 if (acousticUiSessionId != message.sessionId) return true
                 val modemState = (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID)
                     as? AcousticMorseAudioAdapter)?.connectionSnapshot()?.state?.name
@@ -1415,6 +1478,7 @@ class MainActivity : ComponentActivity() {
                 startAcousticKeepalive(peerEmail, message.sessionId)
             }
             AcousticHandshakeMessage.Type.KEEPALIVE -> {
+                updateAcousticPeerModemState("Контроль канала · отправил KEEPALIVE", "KEEPALIVE")
                 val settings = AudioAdapterSettingsStore(applicationContext, profileContext).load()
                 val peerKey = identity.trustedPeerPublicKey(peerEmail)
                 if (!peerKey.isNullOrBlank()) {
@@ -1436,6 +1500,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             AcousticHandshakeMessage.Type.KEEPALIVE_ACK -> {
+                updateAcousticPeerModemState("SHOWTIME · подтвердил KEEPALIVE", "KEEPALIVE_ACK")
                 acousticLastKeepaliveAckMs = System.currentTimeMillis()
                 acousticUiStatus = "Акустический канал активен. Контрольный обмен подтверждён."
                 logger.info("ACOUSTIC_KEEPALIVE_ACK_RX peer=$peerEmail session=${message.sessionId} seq=${message.sequence}")
@@ -1480,6 +1545,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startAcousticListener(peerEmail: String) {
+        acousticPeerModemState = "Нет данных от собеседника"
+        acousticReceiverEvents = emptyList()
         acousticMonitorVisible = true
         if (acousticUiStage == "completed" && acousticUiSessionId.isNotBlank()) {
             if (acousticUiPeerEmail.equals(peerEmail, true)) {
@@ -1847,8 +1914,36 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         when (diagnostic.code) {
+                            "audio_dmt_tdd_bootstrap_reply_permit" ->
+                                appendAcousticMonitorEvent("TDD: разрешён ответ на первичный KEY_OFFER")
+                            "audio_dmt_tdd_bootstrap_wait_for_master" ->
+                                appendAcousticMonitorEvent("TDD: встречные KEY_OFFER · ожидание MASTER")
+                            "audio_dmt_tdd_role_selected" ->
+                                appendAcousticMonitorEvent("TDD: роль ${diagnostic.attributes["role"] ?: "?"} · собеседник ${diagnostic.attributes["peerNodeId"] ?: "?"}")
+                            "audio_dmt_tdd_poll_sent" ->
+                                appendAcousticMonitorEvent("TDD: POLL отправлен · seq ${diagnostic.attributes["sequence"] ?: "?"}")
+                            "audio_dmt_tdd_grant_received" ->
+                                appendAcousticMonitorEvent("TDD: разрешение на передачу получено · seq ${diagnostic.attributes["sequence"] ?: "?"}")
+                            "audio_dmt_tdd_ack_received" ->
+                                appendAcousticMonitorEvent("TDD: пустой ответ получен · seq ${diagnostic.attributes["sequence"] ?: "?"}")
+                            "audio_dmt_tdd_peer_turn_completed" ->
+                                appendAcousticMonitorEvent("TDD: ход собеседника завершён · возврат MASTER")
+                            "audio_dmt_tdd_response_timeout" ->
+                                appendAcousticMonitorEvent("TDD: ответ не получен · повторный опрос")
+                            "audio_dmt_tdd_poll_failed" ->
+                                appendAcousticMonitorEvent("TDD: ошибка опроса · ${diagnostic.attributes["reason"] ?: "unknown"}")
                             "audio_dmt_greeting_received" ->
                                 appendAcousticMonitorEvent("♪ Получено тональное приветствие · ${diagnostic.attributes["role"] ?: "unknown"}")
+                            "audio_dmt_turn_started" ->
+                                appendAcousticMonitorEvent("TX: начало передачи кадра ${diagnostic.attributes["frameId"] ?: "?"}")
+                            "audio_dmt_turn_ended" ->
+                                appendAcousticMonitorEvent("TX: конец передачи кадра ${diagnostic.attributes["frameId"] ?: "?"} · возврат к RX")
+                            "audio_dmt_turn_end_received" ->
+                                appendAcousticMonitorEvent("RX: получен маркер конца кадра")
+                            "audio_dmt_roger_sent" ->
+                                appendAcousticMonitorEvent("ROGER: отправлено подтверждение ${diagnostic.attributes["frameId"] ?: "?"}")
+                            "audio_dmt_roger_received" ->
+                                appendAcousticMonitorEvent("ROGER: подтверждение получено ${diagnostic.attributes["frameId"] ?: "?"}")
                             "audio_dmt_greeting_response_sent" ->
                                 appendAcousticMonitorEvent("♫ Отправлен ответный тональный сигнал")
                             "audio_dmt_auto_gain_rx_measured" ->
@@ -1868,60 +1963,71 @@ class MainActivity : ComponentActivity() {
                                 "transferId=${diagnostic.transferId ?: "none"} detail=${diagnostic.detail ?: "none"} attributes={$attributes}"
                         )
                         if (diagnostic.adapterId == AcousticMorseAudioAdapter.ADAPTER_ID) {
+                            if (diagnostic.code in setOf("audio_dmt_connection_state", "audio_dmt_channel_trained")) {
+                                val nextState = diagnostic.attributes["state"]
+                                    ?: diagnostic.attributes["connectionState"].orEmpty()
+                                if (nextState.isNotBlank() && nextState != acousticLocalModemState) {
+                                    acousticLocalModemState = nextState
+                                    val entry = "ЛОКАЛЬНО: $nextState"
+                                    if (acousticUiSessionId.isNotBlank()) appendAcousticMonitorEvent(entry)
+                                    else acousticReceiverEvents = (acousticReceiverEvents + entry).takeLast(300)
+                                    logger.info("ACOUSTIC_MONITOR_LOCAL_STATE state=$nextState peerNodeId=${diagnostic.attributes["peerNodeId"].orEmpty()}")
+                                }
+                            }
                             when (diagnostic.code) {
                                 "audio_morse_receiver_started" -> {
                                     acousticReceiverRunning = true
                                     if (acousticUiSessionId.isBlank()) acousticUiStage = "listening"
                                     acousticReceiverStartedAt = System.currentTimeMillis()
                                     acousticReceiverStatus = "Микрофон активен. Ожидаем входящий сигнал."
-                                    acousticReceiverEvents = (acousticReceiverEvents + "Приёмник запущен").takeLast(8)
+                                    acousticReceiverEvents = (acousticReceiverEvents + "Приёмник запущен").takeLast(300)
                                 }
                                 "audio_morse_receiver_stopped" -> {
                                     acousticReceiverRunning = false
                                     acousticReceiverStatus = "Приёмник остановлен."
-                                    acousticReceiverEvents = (acousticReceiverEvents + "Приёмник остановлен").takeLast(8)
+                                    acousticReceiverEvents = (acousticReceiverEvents + "Приёмник остановлен").takeLast(300)
                                 }
                                 "audio_morse_receiver_paused_for_tx" -> {
                                     acousticReceiverStatus = "Микрофон приостановлен на время локальной передачи."
-                                    acousticReceiverEvents = (acousticReceiverEvents + "TX: микрофон приостановлен").takeLast(8)
+                                    acousticReceiverEvents = (acousticReceiverEvents + "TX: микрофон приостановлен").takeLast(300)
                                 }
                                 "audio_morse_receiver_resumed_after_tx" -> {
                                     // This means start was requested, not that AudioRecord is recording.
                                     acousticReceiverStatus = if (acousticReceiverRunning)
                                         "Передача завершена. Микрофон снова слушает."
                                     else "Передача завершена. Микрофон запускается…"
-                                    acousticReceiverEvents = (acousticReceiverEvents + "RX: запуск микрофона").takeLast(8)
+                                    acousticReceiverEvents = (acousticReceiverEvents + "RX: запуск микрофона").takeLast(300)
                                 }
                                 "audio_morse_carrier_acquired" -> {
                                     acousticReceiverStatus = "Обнаружен звуковой сигнал."
-                                    acousticReceiverEvents = (acousticReceiverEvents + ("Несущая " + (diagnostic.attributes["frequencyHz"] ?: "?") + " Гц")).takeLast(8)
+                                    acousticReceiverEvents = (acousticReceiverEvents + ("Несущая " + (diagnostic.attributes["frequencyHz"] ?: "?") + " Гц")).takeLast(300)
                                 }
                                 "audio_morse_packet_decoded" -> {
                                     acousticReceiverStatus = "Кадр декодирован. Передаём его в UT."
-                                    acousticReceiverEvents = (acousticReceiverEvents + ("Кадр декодирован: " + (diagnostic.attributes["packetBytes"] ?: "?") + " Б")).takeLast(8)
+                                    acousticReceiverEvents = (acousticReceiverEvents + ("Кадр декодирован: " + (diagnostic.attributes["packetBytes"] ?: "?") + " Б")).takeLast(300)
                                 }
                                 "audio_morse_packet_decode_failed" -> {
                                     acousticReceiverStatus = "Сигнал обнаружен, но кадр не прошёл синхронизацию/CRC."
-                                    acousticReceiverEvents = (acousticReceiverEvents + "Ошибка декодирования").takeLast(8)
+                                    acousticReceiverEvents = (acousticReceiverEvents + "Ошибка декодирования").takeLast(300)
                                 }
                                 "audio_morse_hello_receiver_armed", "audio_dmt_hello_receiver_armed" -> {
                                     acousticReceiverStatus = "Ожидаем HELLO по DMT/OFDM."
-                                    acousticReceiverEvents = (acousticReceiverEvents + "Режим DMT/OFDM включён").takeLast(8)
+                                    acousticReceiverEvents = (acousticReceiverEvents + "Режим DMT/OFDM включён").takeLast(300)
                                 }
                                 "audio_morse_hello_letter_decoded" -> {
                                     val letter = diagnostic.attributes["letter"] ?: "?"
                                     acousticReceiverStatus = "Распознана буква: $letter"
-                                    acousticReceiverEvents = (acousticReceiverEvents + "Морзе: $letter").takeLast(8)
+                                    acousticReceiverEvents = (acousticReceiverEvents + "Морзе: $letter").takeLast(300)
                                 }
                                 "audio_morse_hello_decoded", "audio_dmt_hello_decoded" -> {
                                     val decoded = diagnostic.attributes["text"] ?: "?"
                                     acousticReceiverStatus = "Декодировано: $decoded"
-                                    acousticReceiverEvents = (acousticReceiverEvents + "✓ Получено $decoded").takeLast(8)
+                                    acousticReceiverEvents = (acousticReceiverEvents + "✓ Получено $decoded").takeLast(300)
                                 }
                                 "audio_morse_hello_unexpected_text" -> {
                                     val decoded = diagnostic.attributes["text"] ?: "?"
                                     acousticReceiverStatus = "Получен неожиданный текст: $decoded"
-                                    acousticReceiverEvents = (acousticReceiverEvents + "Ошибка: $decoded вместо HELLO").takeLast(8)
+                                    acousticReceiverEvents = (acousticReceiverEvents + "Ошибка: $decoded вместо HELLO").takeLast(300)
                                 }
                             }
                             val summary = when (diagnostic.code) {
@@ -1963,7 +2069,7 @@ class MainActivity : ComponentActivity() {
                                     appendAcousticMonitorEvent(summary)
                                 } else if (acousticReceiverRunning) {
                                     acousticReceiverStatus = summary
-                                    acousticReceiverEvents = (acousticReceiverEvents + summary).takeLast(8)
+                                    acousticReceiverEvents = (acousticReceiverEvents + summary).takeLast(300)
                                 }
                             }
                         }
@@ -3544,11 +3650,14 @@ class MainActivity : ComponentActivity() {
                         signalLevelDb = acousticSignalLevelDb,
                         graphMode = acousticGraphMode,
                         onGraphModeChange = { acousticGraphMode = it },
+                        localModemState = acousticModemStateLabel(acousticLocalModemState),
+                        peerModemState = acousticPeerModemState,
                         onListen = { startAcousticListener(selectedChat.email) },
                         onOutputTest = { testAcousticAudioOutput() },
                         onStart = { startAcousticHelloSender(selectedChat.email) },
                         onCancel = { stopAcousticHelloTest() },
                         onConfirmFirstContact = { confirmAcousticFirstContact() },
+                        onResetPeerTrust = { pendingAcousticTrustResetPeer = selectedChat.email },
                         onDismiss = {
                             acousticMonitorVisible = false
                             lifecycleScope.launch {
@@ -4860,6 +4969,48 @@ class MainActivity : ComponentActivity() {
                 }
             )
         }
+        pendingAcousticTrustResetPeer.takeIf { it.isNotBlank() }?.let { peerEmail ->
+            val pinnedKey = identity.trustedPeerPublicKey(peerEmail)
+            AlertDialog(
+                onDismissRequest = { pendingAcousticTrustResetPeer = "" },
+                title = { Text("Сбросить доверие к собеседнику?") },
+                text = {
+                    Text(
+                        "Будут удалены сохранённые Ed25519- и X25519-ключи для $peerEmail. " +
+                            "Текущий fingerprint: ${pinnedKey?.let(McPeerTrustPolicy::fingerprint) ?: "не найден"}. " +
+                            "Следующее акустическое подключение примет новый ключ только как новое TOFU-знакомство. " +
+                            "Делайте это лишь если вы лично подтвердили переустановку/сброс устройства собеседника. " +
+                            "Удаление ключа ослабляет защиту от подмены до повторного закрепления."
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = pinnedKey != null,
+                        onClick = {
+                            val expected = pinnedKey
+                            val cleared = expected != null && identity.forgetPeerKeys(peerEmail, expected)
+                            pendingAcousticTrustResetPeer = ""
+                            logger.info("ACOUSTIC_PEER_TRUST_RESET peer=$peerEmail cleared=$cleared")
+                            if (cleared) {
+                                acousticKeepaliveJob?.cancel()
+                                acousticKeepaliveJob = null
+                                acousticUiStage = "idle"
+                                acousticUiStatus = "Старый ключ удалён по явной команде. Запустите новое акустическое знакомство."
+                                acousticUiPeerNodeId = ""
+                                lifecycleScope.launch {
+                                    (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
+                                        ?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID)
+                                        ?.let { (it as? AcousticMorseAudioAdapter)?.markConnectionLost("peer_trust_reset") }
+                                }
+                            }
+                        }
+                    ) { Text("Удалить ключи") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingAcousticTrustResetPeer = "" }) { Text("Отмена") }
+                }
+            )
+        }
         updateNotice?.let { available ->
             AlertDialog(
                 onDismissRequest = { updateNotice = null },
@@ -5162,15 +5313,38 @@ class MainActivity : ComponentActivity() {
         signalLevelDb: Float,
         graphMode: String,
         onGraphModeChange: (String) -> Unit,
+        localModemState: String,
+        peerModemState: String,
+        fullscreen: Boolean = false,
+        onExitFullscreen: () -> Unit = {},
         onListen: () -> Unit,
         onOutputTest: () -> Unit,
         onStart: () -> Unit,
         onCancel: () -> Unit,
         onConfirmFirstContact: () -> Unit,
+        onResetPeerTrust: () -> Unit,
         onDismiss: () -> Unit,
         modifier: Modifier = Modifier
     ) {
         var collapsed by remember(sessionId) { mutableStateOf(false) }
+        var expanded by remember(sessionId) { mutableStateOf(false) }
+        if (expanded && !fullscreen) {
+            Dialog(onDismissRequest = { expanded = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+                AcousticMonitorCard(
+                    sessionId = sessionId, verificationCode = verificationCode, stage = stage,
+                    status = status, peer = peer, profile = profile, startedAt = startedAt,
+                    events = events, waveform = waveform, spectrumHistory = spectrumHistory,
+                    signalLevelDb = signalLevelDb, graphMode = graphMode,
+                    onGraphModeChange = onGraphModeChange,
+                    localModemState = localModemState, peerModemState = peerModemState,
+                    fullscreen = true, onExitFullscreen = { expanded = false },
+                    onListen = onListen, onOutputTest = onOutputTest, onStart = onStart,
+                    onCancel = onCancel, onConfirmFirstContact = onConfirmFirstContact,
+                    onResetPeerTrust = onResetPeerTrust,
+                    onDismiss = onDismiss, modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
         val active = stage in setOf(
             "sending_hello", "waiting_hello_ack", "responding", "waiting_peer_ack", "sending_key_offer", "waiting_peer_hello"
         )
@@ -5221,11 +5395,14 @@ class MainActivity : ComponentActivity() {
             }
         } else {
             Card(
-                modifier = modifier.fillMaxWidth(),
+                modifier = if (fullscreen) modifier.fillMaxSize() else modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF132B3C))
             ) {
-                Column(Modifier.fillMaxWidth().padding(11.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Column(
+                    Modifier.fillMaxWidth().then(if (fullscreen) Modifier.verticalScroll(rememberScrollState()) else Modifier).padding(11.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.AudioFile, contentDescription = null, tint = accent, modifier = Modifier.size(25.dp))
                         Spacer(Modifier.width(8.dp))
@@ -5236,7 +5413,11 @@ class MainActivity : ComponentActivity() {
                         }
                         Text(if (complete) "ГОТОВО" else if (failed) "СТОП" else "LIVE",
                             color = accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                        IconButton(onClick = { collapsed = true }, modifier = Modifier.size(30.dp)) {
+                        TextButton(onClick = { if (fullscreen) onExitFullscreen() else expanded = true },
+                            contentPadding = PaddingValues(horizontal = 5.dp)) {
+                            Text(if (fullscreen) "Свернуть" else "На весь экран", color = Color.White, fontSize = 10.sp)
+                        }
+                        if (!fullscreen) IconButton(onClick = { collapsed = true }, modifier = Modifier.size(30.dp)) {
                             Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Свернуть монитор", tint = Color.White)
                         }
                         TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 3.dp)) { Text("×") }
@@ -5254,13 +5435,23 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     Text(status.ifBlank { "Ожидаем звуковые события…" }, color = Color(0xFFD4E0E9), fontSize = 11.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Column(Modifier.weight(1f).background(Color(0xFF203D50), RoundedCornerShape(8.dp)).padding(8.dp)) {
+                            Text("ЭТОТ ТЕЛЕФОН", color = Color(0xFF8FA7B9), fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                            Text(localModemState, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Column(Modifier.weight(1f).background(Color(0xFF203D50), RoundedCornerShape(8.dp)).padding(8.dp)) {
+                            Text("СОБЕСЕДНИК · ПОСЛЕДНЕЕ НАБЛЮДЕНИЕ", color = Color(0xFF8FA7B9), fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                            Text(peerModemState, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(selected = graphMode == "spectrum", onClick = { onGraphModeChange("spectrum") }, label = { Text("Спектрограмма") })
                         FilterChip(selected = graphMode == "waveform", onClick = { onGraphModeChange("waveform") }, label = { Text("Осциллограмма") })
                     }
                     Text(if (graphMode == "spectrum") "Частотный спектр · 0–3,2 кГц" else "Форма сигнала · последние отсчёты",
                         color = Color(0xFF91A9BA), fontSize = 9.sp)
-                    Canvas(Modifier.fillMaxWidth().height(132.dp).background(Color(0xFF071827), RoundedCornerShape(8.dp)).padding(7.dp)) {
+                    Canvas(Modifier.fillMaxWidth().height(if (fullscreen) 230.dp else 132.dp).background(Color(0xFF071827), RoundedCornerShape(8.dp)).padding(7.dp)) {
                         val grid = Color(0xFF294253)
                         for (line in 1..3) {
                             val y = size.height * line / 4f
@@ -5317,9 +5508,13 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if (events.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            events.takeLast(8).forEach { line ->
-                                Text(line, color = Color(0xFFD4E0E9), fontSize = 9.sp, lineHeight = 12.sp)
+                        Column(
+                            Modifier.fillMaxWidth().background(Color(0xFF071827), RoundedCornerShape(8.dp)).padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text("ЖУРНАЛ СОБЫТИЙ · ${events.size}", color = Color(0xFF8FA7B9), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                            events.takeLast(if (fullscreen) 300 else 8).forEach { line ->
+                                Text(line, color = Color(0xFFD4E0E9), fontSize = if (fullscreen) 11.sp else 9.sp, lineHeight = if (fullscreen) 15.sp else 12.sp)
                             }
                         }
                     }
@@ -5336,6 +5531,11 @@ class MainActivity : ComponentActivity() {
                             Text("Подключить чат")
                         }
                         OutlinedButton(onClick = onCancel, enabled = active || stage == "listening" || complete) { Text(if (complete) "Отключить" else "Прервать") }
+                    }
+                    if (peer.contains("@")) {
+                        TextButton(onClick = onResetPeerTrust, modifier = Modifier.fillMaxWidth()) {
+                            Text("Сбросить доверенный ключ собеседника…", color = Color(0xFFFFC078))
+                        }
                     }
                     Text("Сеанс ${sessionId.take(8)} · только акустический адаптер; резервный транспорт не используется.",
                         color = Color(0xFF91A9BA), fontSize = 8.sp)

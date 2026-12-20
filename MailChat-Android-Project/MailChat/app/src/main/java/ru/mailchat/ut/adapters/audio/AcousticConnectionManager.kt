@@ -61,6 +61,17 @@ class AcousticConnectionManager(
     @Synchronized
     fun peerDiscovered(peerNodeId: String): Snapshot {
         require(peerNodeId.isNotBlank())
+        if (current.state !in setOf(State.SCANNING, State.DISCOVERED)) {
+            // A delayed/repeated broadcast beacon must never roll an active
+            // handshake, training session or SHOWTIME back to DISCOVERED.
+            if (current.peerNodeId == null || current.peerNodeId == peerNodeId) {
+                current = current.copy(
+                    peerNodeId = peerNodeId,
+                    lastActivityAtMs = clock()
+                )
+            }
+            return current
+        }
         return update(State.DISCOVERED, peerNodeId = peerNodeId, activity = true)
     }
 

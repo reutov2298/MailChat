@@ -66,6 +66,19 @@ class AcousticConnectionManagerTest {
         assertEquals(AcousticConnectionManager.State.HANDSHAKE, manager.beginHandshake("peer-4").state)
     }
 
+    @Test fun delayedDiscoveryBeaconCannotDowngradeHandshakeTrainingOrShowtime() {
+        val manager = AcousticConnectionManager { 8_000L }
+        manager.startDiscovery()
+        manager.peerDiscovered("peer-5")
+        assertEquals(AcousticConnectionManager.State.HANDSHAKE, manager.beginHandshake("peer-5").state)
+        assertEquals(AcousticConnectionManager.State.HANDSHAKE, manager.peerDiscovered("peer-5").state)
+        assertEquals(AcousticConnectionManager.State.TRAINING, manager.beginTraining("peer-5").state)
+        assertEquals(AcousticConnectionManager.State.TRAINING, manager.peerDiscovered("peer-5").state)
+        manager.onTrainingEstimate("peer-5", 32, 32, 18.0, 0.75)
+        assertEquals(AcousticConnectionManager.State.SHOWTIME, manager.enterShowtime("peer-5").state)
+        assertEquals(AcousticConnectionManager.State.SHOWTIME, manager.peerDiscovered("peer-5").state)
+    }
+
     @Test fun stopClearsPeerAndReturnsToDisconnected() {
         val manager = AcousticConnectionManager()
         manager.startDiscovery()

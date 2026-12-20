@@ -21,6 +21,8 @@ import java.util.Base64
  * No automatic migration is performed here: migration must be an explicit, verified,
  * idempotent operation so an existing identity can never be silently replaced.
  */
+data class McTrustedPeerIdentity(val email: String, val ed25519PublicKey: String)
+
 class McIdentity private constructor(
     context: Context,
     private val preferencesName: String,
@@ -245,6 +247,33 @@ class McIdentity private constructor(
             .commit()
     }
 
+    /**
+     * Explicitly forgets one peer identity after the user has independently verified
+     * that the peer intentionally re-created its identity. The expected key guards
+     * against clearing a newer trust decision racing with this request.
+     */
+    @Synchronized
+    fun forgetPeerKeys(email: String, expectedEd25519PublicKey: String): Boolean {
+        val normalized = normalizePeerEmail(email)
+        val edPreference = peerKeyPreference(normalized)
+        val current = prefs.getString(edPreference, null) ?: return false
+        if (current != expectedEd25519PublicKey) return false
+        return prefs.edit()
+            .remove(edPreference)
+            .remove(peerEncryptionKeyPreference(normalized))
+            .remove(peerCandidatePreference(normalized))
+            .commit()
+    }
+
+    /**
+     * Resolve a pinned peer by its cryptographic Node ID without depending on chat rows.
+     * Chat deletion must not make an existing trust decision undiscoverable.
+     * Ambiguous mappings are rejected rather than selecting an arbitrary email.
+     */
+    @Synchronized
+    fun trustedPeerIdentityForNodeId(nodeId: String): McTrustedPeerIdentity? =
+        McTrustedPeerIdentityResolver.find(nodeId, prefs.all)
+
     private fun peerKeyPreference(email: String) = "trusted_peer_ed25519:" + email
     private fun peerCandidatePreference(email: String) = "candidate_peer_ed25519:" + email
     private fun peerEncryptionKeyPreference(email: String) = "trusted_peer_x25519:" + email
@@ -274,3 +303,19 @@ internal object McIdentityStoragePolicy {
 /** Resolves nullable profile context without exposing the storage constructor. */
 internal fun mcIdentityForProfile(context: Context, profileContext: ProfileContext?): McIdentity =
     if (profileContext == null) McIdentity(context) else McIdentity(context, profileContext)
+
+
+/** Pure resolver kept separate so trust-store lookup remains covered by fast unit tests. */
+internal object McTrustedPeerIdentityResolver {
+    fun find(nodeId: String, entries: Map<String, *>): McTrustedPeerIdentity? {
+        if (!nodeId.matches(Regex("ed25519:[0-9a-f]{64}"))) return null
+        val prefix = "trusted_peer_ed25519:"
+        val matches = entries.entries.mapNotNull { entry ->
+            val email = entry.key.takeIf { it.startsWith(prefix) }?.removePrefix(prefix) ?: return@mapNotNull null
+            val publicKey = entry.value as? String ?: return@mapNotNull null
+            val matchesNode = runCatching { McUtNodeIdentity.fromPublicKey(publicKey) == nodeId }.getOrDefault(false)
+            if (matchesNode) McTrustedPeerIdentity(email, publicKey) else null
+        }
+        return matches.singleOrNull()
+    }
+}

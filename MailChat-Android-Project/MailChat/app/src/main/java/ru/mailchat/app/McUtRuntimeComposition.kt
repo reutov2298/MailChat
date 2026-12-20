@@ -32,9 +32,15 @@ object McUtRuntimeComposition {
 
     private fun createRuntime(app: Context, profile: ProfileContext): UtRuntime {
         val localNodeId = McUtNodeIdentity.local(app, profile)
-        val authenticator = McUtInboundAuthenticator(app, profile)
         val logger = McLogger(app)
+        val authenticator = McUtInboundAuthenticator(app, profile) { reason ->
+            logger.warn("UT_INBOUND_AUTH_REJECTED reason=$reason")
+        }
         val identity = mcIdentityForProfile(app, profile)
+        logger.info(
+            "UT_RUNTIME_CRYPTO_IDENTITY profileId=${profile.profileId.value} " +
+                "localNodeId=$localNodeId ed25519Fingerprint=${McPeerTrustPolicy.fingerprint(identity.publicKey())}"
+        )
         val repository = McRepository(app, profile)
         val gmailTransport = GmailTransport(app)
         val gmailSigner = object : GmailUtEnvelopeSigner {
