@@ -50,6 +50,21 @@ class AcousticHandshakeMessageCodecTest {
         ))
     }
 
+
+    @Test
+    fun keepaliveControlFramesRoundTripWithSequence() {
+        listOf(
+            AcousticHandshakeMessage.Type.KEEPALIVE,
+            AcousticHandshakeMessage.Type.KEEPALIVE_ACK
+        ).forEach { type ->
+            val original = sample().copy(type = type, sequence = 17)
+            val decoded = AcousticHandshakeMessageCodec.decode(
+                AcousticHandshakeMessageCodec.encode(original), sender, recipient
+            )
+            assertEquals(original, decoded)
+        }
+    }
+
     @Test
     fun malformedAndTruncatedMessagesAreRejected() {
         val encoded = AcousticHandshakeMessageCodec.encode(sample())
