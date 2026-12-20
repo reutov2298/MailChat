@@ -1880,6 +1880,10 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         when (diagnostic.code) {
+                            "audio_dmt_tdd_bootstrap_reply_permit" ->
+                                appendAcousticMonitorEvent("TDD: разрешён ответ на первичный KEY_OFFER")
+                            "audio_dmt_tdd_bootstrap_wait_for_master" ->
+                                appendAcousticMonitorEvent("TDD: встречные KEY_OFFER · ожидание MASTER")
                             "audio_dmt_tdd_role_selected" ->
                                 appendAcousticMonitorEvent("TDD: роль ${diagnostic.attributes["role"] ?: "?"} · собеседник ${diagnostic.attributes["peerNodeId"] ?: "?"}")
                             "audio_dmt_tdd_poll_sent" ->
