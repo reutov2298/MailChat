@@ -1109,7 +1109,7 @@ class MainActivity : ComponentActivity() {
             } catch (error: Exception) {
                 acousticUiStage = "failed"
                 acousticReceiverStatus = "Не удалось передать HELLO: ${error.javaClass.simpleName}"
-                logger.error("ACOUSTIC_HELLO_TEST_TX_FAILED type=${error.javaClass.simpleName}")
+                logger.error("ACOUSTIC_HELLO_TEST_TX_FAILED type=${error.javaClass.simpleName} message=${(error.message ?: "no_message").take(800)} stack=${error.stackTraceToString().take(3500)}")
             }
         }
     }
