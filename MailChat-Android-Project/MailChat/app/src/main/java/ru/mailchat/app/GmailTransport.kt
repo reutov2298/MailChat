@@ -164,12 +164,12 @@ class GmailTransport(context: Context? = null) {
         ): String {
             val body = when (messageType) {
                 "ut_frame", "ut_payload" -> {
-                    val description = "MC / UT — СЛУЖЕБНОЕ ПИСЬМО\\n" +
-                        "Тип: кадр передачи данных.\\n" +
+                    val description = "MC / UT — СЛУЖЕБНОЕ ПИСЬМО\n" +
+                        "Тип: кадр передачи данных.\n" +
                         "Назначение: передать транспортный пакет устройству-получателю MC. " +
                         "Это письмо участвует в доставке сообщения."
                     val readable = presentationText?.takeIf { it.isNotBlank() }?.let {
-                        "\\n\\nСодержимое сообщения (шифрование MC выключено):\\n" + McProtocol.normalizeText(it)
+                        "\n\nСодержимое сообщения (шифрование MC выключено):\n" + McProtocol.normalizeText(it)
                     }.orEmpty()
                     description + readable
                 }
@@ -178,8 +178,8 @@ class GmailTransport(context: Context? = null) {
             if (!showTechnicalInfo || technicalLines.isEmpty()) return body
             return buildString {
                 append(body)
-                append("\\n\\n-----BEGIN MC DATA-----\\n")
-                technicalLines.forEach { append(it).append('\\n') }
+                append("\n\n-----BEGIN MC DATA-----\n")
+                technicalLines.forEach { append(it).append('\n') }
                 append("-----END MC DATA-----")
             }
         }
