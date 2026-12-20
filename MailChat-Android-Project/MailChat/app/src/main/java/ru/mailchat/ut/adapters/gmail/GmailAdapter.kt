@@ -92,11 +92,15 @@ class GmailAdapter(
         }
     }
 
-    suspend fun profile(): GmailTransport.Profile = withGmailToken(gateway::profile)
-    suspend fun ownProfile(): GmailTransport.OwnProfile = withGmailToken(gateway::ownProfile)
+    suspend fun profile(): UtMailboxProfile =
+        withGmailToken(gateway::profile).let { UtMailboxProfile(it.email, it.historyId) }
+    suspend fun ownProfile(): UtOwnProfile =
+        withGmailToken(gateway::ownProfile).let { UtOwnProfile(it.name, it.photoUrl) }
     suspend fun ensureMcLabel(): String = withGmailToken(gateway::ensureMcLabel)
-    suspend fun history(startHistoryId: String): GmailTransport.HistoryChanges =
-        withGmailToken { gateway.history(it, startHistoryId) }
+    suspend fun history(startHistoryId: String): UtHistoryChanges =
+        withGmailToken { gateway.history(it, startHistoryId) }.let {
+            UtHistoryChanges(it.historyId, it.messageIds, it.deletedMessageIds)
+        }
     suspend fun getMessages(ids: List<String>): List<UtIncomingEnvelope> =
         withGmailToken { gateway.getMessages(it, ids) }.map { it.toUtIncomingEnvelope() }
     private fun GmailTransport.RemoteMessage.toUtIncomingEnvelope() = UtIncomingEnvelope(
