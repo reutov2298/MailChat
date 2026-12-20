@@ -74,7 +74,11 @@ object McUtRuntimeComposition {
                 },
                 trustedPeerEd25519PublicKey = identity::trustedPeerPublicKey,
                 trustedPeerX25519PublicKey = identity::trustedPeerEncryptionPublicKey,
-                pinPeerKeysAfterConfirmation = identity::pinPeerKeysAfterAcousticConfirmation
+                trustedPeerIdentityForNodeId = { nodeId ->
+                    identity.trustedPeerIdentityForNodeId(nodeId)?.let { it.email to it.ed25519PublicKey }
+                },
+                pinPeerKeysAfterConfirmation = identity::pinPeerKeysAfterAcousticConfirmation,
+                ensurePeerChat = repository::ensureChat
             )
         }
         logger.info(
