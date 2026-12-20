@@ -165,19 +165,21 @@ class GmailAdapter(
     override suspend fun startReceiving() = Unit
     override suspend fun stopReceiving() = Unit
 
-    override suspend fun getStatus(): AdapterStatus = try {
-        tokenProvider.accessToken()
-        AdapterStatus(AdapterAvailability.AVAILABLE, System.currentTimeMillis())
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (error: Exception) {
-        val mapped = mapError(error)
-        AdapterStatus(
-            if (mapped.code == TransportErrorCode.AUTH_REQUIRED)
-                AdapterAvailability.AUTH_REQUIRED else AdapterAvailability.DEGRADED,
-            System.currentTimeMillis(),
-            mapped
-        )
+    override suspend fun getStatus(): AdapterStatus = withContext(Dispatchers.IO) {
+        try {
+            tokenProvider.accessToken()
+            AdapterStatus(AdapterAvailability.AVAILABLE, System.currentTimeMillis())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            val mapped = mapError(error)
+            AdapterStatus(
+                if (mapped.code == TransportErrorCode.AUTH_REQUIRED)
+                    AdapterAvailability.AUTH_REQUIRED else AdapterAvailability.DEGRADED,
+                System.currentTimeMillis(),
+                mapped
+            )
+        }
     }
 
     override suspend fun discover(request: DiscoveryRequest): DiscoveryResult = DiscoveryResult.Unsupported
