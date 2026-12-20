@@ -60,20 +60,12 @@ class McUtInboundAuthenticator(
                     message.recipientEmail == "*" &&
                     message.recipientNodeId == AcousticFirstContactMessageCodec.BROADCAST_NODE_ID
                 if (message.senderNodeId != frame.senderNodeId ||
-                    message.recipientNodeId != frame.recipientNodeId ||
                     (message.recipientEmail != localEmail && !broadcastOffer) ||
+                    !isAcousticFirstContactRecipientValid(message, frame.recipientNodeId, localEmail, localNodeId) ||
                     frame.createdAtMs > now + 60_000L ||
                     frame.expiresAtMs < now ||
                     now - frame.createdAtMs > 5 * 60_000L
                 ) return false
-                val expectedRecipient = when (message.type) {
-                    AcousticFirstContactMessageCodec.Type.KEY_OFFER ->
-                        if (broadcastOffer) AcousticFirstContactMessageCodec.BROADCAST_NODE_ID
-                        else McUtNodeIdentity.forGmailAddress(localEmail)
-                    AcousticFirstContactMessageCodec.Type.KEY_ACK,
-                    AcousticFirstContactMessageCodec.Type.KEY_CONFIRM -> localNodeId
-                }
-                if (frame.recipientNodeId != expectedRecipient) return false
                 val pinned = identity.trustedPeerPublicKey(message.senderEmail)
                 if (pinned != null && pinned != message.ed25519PublicKey) return false
                 return runCatching {
@@ -100,4 +92,31 @@ class McUtInboundAuthenticator(
         }
         return nodeIdForAddress(endpoint.opaqueAddress) == frame.senderNodeId
     }
+}
+
+
+/**
+ * UT normalizes an adapter-approved broadcast recipient alias to the local node ID
+ * before authentication. The signed KEY_OFFER still carries the reserved broadcast
+ * node ID; accept that one narrowly-scoped mapping without weakening directed packets.
+ */
+internal fun isAcousticFirstContactRecipientValid(
+    message: AcousticFirstContactMessageCodec.Message,
+    frameRecipientNodeId: String,
+    localEmail: String,
+    localNodeId: String
+): Boolean {
+    val broadcastOffer = message.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER &&
+        message.recipientEmail == "*" &&
+        message.recipientNodeId == AcousticFirstContactMessageCodec.BROADCAST_NODE_ID
+    val messageRecipientMatchesFrame = message.recipientNodeId == frameRecipientNodeId ||
+        (broadcastOffer && frameRecipientNodeId == localNodeId)
+    if (!messageRecipientMatchesFrame) return false
+    val expectedFrameRecipient = when (message.type) {
+        AcousticFirstContactMessageCodec.Type.KEY_OFFER ->
+            if (broadcastOffer) localNodeId else McUtNodeIdentity.forGmailAddress(localEmail)
+        AcousticFirstContactMessageCodec.Type.KEY_ACK,
+        AcousticFirstContactMessageCodec.Type.KEY_CONFIRM -> localNodeId
+    }
+    return frameRecipientNodeId == expectedFrameRecipient
 }
