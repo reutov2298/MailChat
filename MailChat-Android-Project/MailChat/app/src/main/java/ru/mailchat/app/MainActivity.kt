@@ -4617,9 +4617,15 @@ class MainActivity : ComponentActivity() {
             var lastCheckStartedAt = 0L
             while (isActive && appForeground) {
                 val now = System.currentTimeMillis()
-                val fastInterval = repo.fastPollIntervalSeconds(now)
+                val quotaWaitMs = GmailTransport.quotaCooldownRemainingMs(now)
+                val fastInterval = if (quotaWaitMs > 0L) null else repo.fastPollIntervalSeconds(now)
+                if (quotaWaitMs > 0L) {
+                    logger.warn("GMAIL_QUOTA_FOREGROUND_POLL_PAUSED remainingSeconds=${(quotaWaitMs + 999L) / 1000L}; accelerated polling suspended")
+                }
                 if (fastInterval == null && repo.finishFastPollingIfExpired(now)) logger.info("FAST_POLL_FINISHED source=FOREGROUND")
-                val intervalSeconds = fastInterval ?: repo.openIntervalSeconds().coerceAtLeast(60)
+                val intervalSeconds = if (quotaWaitMs > 0L) {
+                    ((quotaWaitMs + 999L) / 1000L).coerceAtLeast(1L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                } else fastInterval ?: repo.openIntervalSeconds().coerceAtLeast(60)
                 if (fastInterval != null && repo.recordFastPollInterval(fastInterval)) {
                     logger.info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=${fastInterval} source=FOREGROUND")
                 }
@@ -4631,6 +4637,11 @@ class MainActivity : ComponentActivity() {
                 if (dueFastInterval == null && repo.finishFastPollingIfExpired()) logger.info("FAST_POLL_FINISHED source=FOREGROUND")
                 else if (dueFastInterval != null && repo.recordFastPollInterval(dueFastInterval)) {
                     logger.info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=${dueFastInterval} source=FOREGROUND")
+                }
+                val remainingQuotaWaitMs = GmailTransport.quotaCooldownRemainingMs()
+                if (remainingQuotaWaitMs > 0L) {
+                    logger.warn("GMAIL_QUOTA_FOREGROUND_CHECK_SKIPPED remainingSeconds=${(remainingQuotaWaitMs + 999L) / 1000L}")
+                    continue
                 }
                 if (token != null && appForeground) {
                     while (isActive && syncInProgress) delay(100)
