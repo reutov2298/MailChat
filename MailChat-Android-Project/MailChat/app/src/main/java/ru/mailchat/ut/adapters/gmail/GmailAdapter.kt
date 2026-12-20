@@ -340,8 +340,11 @@ class GmailAdapter(
     private fun mapApiError(statusCode: Int, responseBody: String, retryAfterSeconds: Long?): TransportError = when {
         statusCode == 401 || (statusCode == 403 && responseBody.contains("insufficient", true)) ->
             TransportError(TransportErrorCode.AUTH_REQUIRED, "Gmail authorization required")
-        statusCode == 429 || GmailTransport.isQuotaRateLimitResponse(statusCode, responseBody) || retryAfterSeconds != null ->
-            TransportError(TransportErrorCode.RATE_LIMITED, "Gmail rate limit", retryAfterSeconds?.times(1000L))
+        statusCode == 429 || GmailTransport.isQuotaRateLimitResponse(statusCode, responseBody) || retryAfterSeconds != null -> {
+            val retryAfterMs = retryAfterSeconds?.times(1000L)
+                ?: GmailTransport.quotaCooldownRemainingMs().takeIf { it > 0L }
+            TransportError(TransportErrorCode.RATE_LIMITED, "Gmail rate limit", retryAfterMs)
+        }
         statusCode >= 500 ->
             TransportError(TransportErrorCode.TEMPORARY, "Gmail service temporarily unavailable")
         statusCode == 404 ->
