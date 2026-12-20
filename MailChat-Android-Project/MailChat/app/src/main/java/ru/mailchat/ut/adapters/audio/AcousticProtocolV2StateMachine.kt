@@ -93,7 +93,7 @@ internal class AcousticProtocolV2StateMachine(
         require(sessionId.isNotBlank() && sessionId.length <= 128)
         val selection = AcousticRendezvousPolicy.selectNodeIds(localNodeId, peerNodeId)
         return transition(
-            State.CHANNEL_TRAINING,
+            State.RENDEZVOUS,
             peerNodeId = peerNodeId,
             role = selection.localRole,
             sessionId = sessionId,
@@ -102,6 +102,15 @@ internal class AcousticProtocolV2StateMachine(
             identityVerified = false,
             keysEstablished = false
         )
+    }
+
+    /** Move to early channel training only after the full REQUEST/ACCEPT/CONFIRM exchange. */
+    @Synchronized
+    fun rendezvousCompleted(peerNodeId: String, sessionId: String): Snapshot {
+        require(current.state == State.RENDEZVOUS)
+        require(current.peerNodeId == peerNodeId && current.sessionId == sessionId)
+        require(current.role != null)
+        return transition(State.CHANNEL_TRAINING)
     }
 
     @Synchronized
