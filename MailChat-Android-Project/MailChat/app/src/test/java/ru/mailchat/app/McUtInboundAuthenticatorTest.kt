@@ -15,14 +15,14 @@ class McUtInboundAuthenticatorTest {
         recipientNodeId: String = AcousticFirstContactMessageCodec.BROADCAST_NODE_ID
     ) = AcousticFirstContactMessageCodec.Message(
         type = AcousticFirstContactMessageCodec.Type.KEY_OFFER,
-        sessionId = "session-1",
+        sessionId = "00000000-0000-0000-0000-000000000001",
         senderEmail = "sender@example.com",
         recipientEmail = recipientEmail,
         senderNodeId = senderNodeId,
         recipientNodeId = recipientNodeId,
         ed25519PublicKey = "ed25519",
         x25519PublicKey = "x25519",
-        senderNonce = "nonce"
+        senderNonce = "0123456789abcdef"
     )
 
     @Test
