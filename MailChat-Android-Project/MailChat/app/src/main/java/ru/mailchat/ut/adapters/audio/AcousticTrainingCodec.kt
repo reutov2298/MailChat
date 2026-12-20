@@ -65,7 +65,7 @@ internal object AcousticTrainingCodec {
         message.metrics?.let { metrics ->
             require(metrics.totalSubcarriers in 1..255)
             require(metrics.activeSubcarriers in 0..metrics.totalSubcarriers)
-            require(metrics.snrDb.isFinite() && metrics.snrDb in -120.0..120.0)
+            require(metrics.snrDb.isFinite() && metrics.snrDb in -300.0..300.0)
             require(metrics.medianGain.isFinite() && metrics.medianGain in 0.0..MAX_GAIN)
             output[HEADER_BYTES] = metrics.activeSubcarriers.toByte()
             output[HEADER_BYTES + 1] = metrics.totalSubcarriers.toByte()
@@ -107,7 +107,7 @@ internal object AcousticTrainingCodec {
                 ((bytes[HEADER_BYTES + 5].toLong() and 0xff) shl 16) or
                 ((bytes[HEADER_BYTES + 6].toLong() and 0xff) shl 8) or
                 (bytes[HEADER_BYTES + 7].toLong() and 0xff)
-            if (total == 0 || active > total || snr !in -1_200..1_200 || gainRaw > 100_000_000L) return null
+            if (total == 0 || active > total || snr !in -3_000..3_000 || gainRaw > 100_000_000L) return null
             Metrics(active, total, snr / 10.0, gainRaw / 1_000_000.0)
         } else null
         return Message(type, sequence, sender, recipient, session, metrics)
