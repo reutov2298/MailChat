@@ -30,6 +30,11 @@ class GmailAdapterTest {
         override fun history(token: String, startHistoryId: String) =
             GmailTransport.HistoryChanges(startHistoryId, emptyList())
         override fun getMessages(token: String, ids: List<String>) = emptyList<GmailTransport.RemoteMessage>()
+        override fun getMessageMetadata(
+            token: String,
+            id: String,
+            requestedHeaders: List<String>
+        ): GmailTransport.RemoteMetadata = error("not used in this test")
         override fun list(token: String, query: String, max: Int, excludeIds: Set<String>) =
             emptyList<GmailTransport.RemoteMessage>()
         override fun labelIncoming(token: String, messageId: String, labelId: String) = messageId
