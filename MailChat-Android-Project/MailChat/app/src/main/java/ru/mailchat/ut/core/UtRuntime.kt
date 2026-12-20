@@ -125,7 +125,7 @@ class UtRuntime(
                                         )
                                     is AdapterEvent.Diagnostic -> {
                                         // Only non-secret correlation fields are allowed into diagnostics.
-                                        val safeKeys = setOf("transferId", "frameId", "sessionId", "chunkIndex", "chunkCount", "bytes", "result", "reason", "level", "frequencyHz", "sampleRate", "blockSamples", "bufferBytes", "recordingState", "state", "pulses", "totalPulses", "packetBytes", "dotMs", "minBufferBytes", "durationMs", "pulseKind", "dotMs", "dotEstimateMs", "endSilenceMs", "interPulseGapUnits", "interByteGapUnits", "endOfFrameGapUnits", "direction", "stage", "text", "sequence", "peerNodeId", "gapMs", "gapKind", "activeSubcarriers", "totalSubcarriers", "estimatedSnrDb", "medianGain", "connectionState", "expiresAtMs")
+                                        val safeKeys = setOf("transferId", "frameId", "sessionId", "chunkIndex", "chunkCount", "bytes", "result", "reason", "level", "frequencyHz", "sampleRate", "blockSamples", "bufferBytes", "recordingState", "state", "pulses", "totalPulses", "packetBytes", "dotMs", "minBufferBytes", "durationMs", "pulseKind", "dotMs", "dotEstimateMs", "endSilenceMs", "interPulseGapUnits", "interByteGapUnits", "endOfFrameGapUnits", "direction", "stage", "text", "sequence", "peerNodeId", "gapMs", "gapKind", "activeSubcarriers", "totalSubcarriers", "estimatedSnrDb", "medianGain", "connectionState", "expiresAtMs", "attempt", "turnDelayMs", "senderNodeId")
                                         runtimeDiagnostics.emit(
                                             UtRuntimeDiagnostic(
                                                 event.code, adapterId,
