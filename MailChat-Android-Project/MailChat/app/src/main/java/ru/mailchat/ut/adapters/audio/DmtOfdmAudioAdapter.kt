@@ -52,6 +52,7 @@ import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
 import kotlin.math.max
@@ -93,7 +94,7 @@ class DmtOfdmAudioAdapter(
     private val tddGrant = Channel<Long>(Channel.CONFLATED)
     @Volatile private var tddPeerNodeId: String? = null
     @Volatile private var tddPollJob: Job? = null
-    @Volatile private var tddPollSequence = 0L
+    private val tddPollSequence = AtomicLong(0L)
     private val lifecycleMutex = Mutex()
     private var appContext: Context? = null
     private var scope: CoroutineScope? = null
@@ -446,7 +447,6 @@ class DmtOfdmAudioAdapter(
     override suspend fun shutdown() {
         tddPollJob?.cancelAndJoin()
         tddPollJob = null
-        tddGrant.close()
         discoveryJob?.cancelAndJoin()
         discoveryJob = null
         stopReceiving()
@@ -729,7 +729,7 @@ class DmtOfdmAudioAdapter(
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_turn_started", mapOf("frameId" to frameId)))
                 withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(packet, includeGreeting) }
                 if (coordinated && !slave && !tddControl) {
-                    val sequence = ++tddPollSequence
+                    val sequence = tddPollSequence.incrementAndGet()
                     transmit(AcousticTddPollCodec.encode(localNodeId, peer!!, sequence))
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_sent", mapOf(
                         "peerNodeId" to peer, "sequence" to sequence.toString()
