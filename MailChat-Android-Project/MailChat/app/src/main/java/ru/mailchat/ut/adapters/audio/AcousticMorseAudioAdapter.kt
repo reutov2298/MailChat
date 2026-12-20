@@ -108,6 +108,7 @@ class AcousticMorseAudioAdapter(
     @Volatile private var activeSessionSettings: AudioAdapterSettings? = null
     private var signalFrameCounter = 0
     @Volatile private var receiverStopping = false
+    @Volatile private var helloTestMode = false
 
     /** Applies a negotiated profile only to the active acoustic session; user defaults are untouched. */
     fun applyNegotiatedProfile(sessionId: String, settings: AudioAdapterSettings): Boolean {
@@ -170,6 +171,35 @@ class AcousticMorseAudioAdapter(
         return DiscoveryResult.Found(
             listOf(AdapterEndpoint(ADAPTER_ID, target, target))
         )
+    }
+
+    suspend fun startHelloTestReceiver() {
+        helloTestMode = true
+        events.emit(AdapterEvent.Diagnostic("audio_morse_hello_receiver_armed", mapOf("expected" to "HELLO")))
+        startReceiving()
+    }
+
+    suspend fun stopHelloTestMode() {
+        helloTestMode = false
+        events.emit(AdapterEvent.Diagnostic("audio_morse_hello_test_disarmed"))
+    }
+
+    suspend fun sendHelloTest() {
+        if (!settingsProvider().enabled) throw IllegalStateException("Audio adapter is disabled")
+        val settings = currentSettings()
+        helloTestMode = true
+        val sendJob = currentCoroutineContext()[Job]
+        transmitMutex.withLock {
+            activeFrameId = "HELLO-TEST"
+            activeSendJob = sendJob
+            try {
+                withTimeout(60_000L) { transmitHelloHalfDuplex(settings) }
+            } finally {
+                activeFrameId = null
+                activeSendJob = null
+                activeTrack = null
+            }
+        }
     }
 
     override suspend fun startReceiving() = receiverLifecycleMutex.withLock {
@@ -255,6 +285,24 @@ class AcousticMorseAudioAdapter(
             events.emit(AdapterEvent.Diagnostic("audio_morse_transmit_failed", mapOf("reason" to error.javaClass.simpleName)))
             AdapterSendResult.Rejected(TransportError(TransportErrorCode.TEMPORARY, "Acoustic Morse transmission failed"))
         }
+    }
+
+    /**
+     * Last-resort stop used by the monitor control after cancelling tracked UT transfers.
+     * It deliberately does not require the caller to know the current frame identifier.
+     */
+    suspend fun cancelActiveTransmission(reason: String): Boolean {
+        val job = activeSendJob ?: return false
+        val frameId = activeFrameId.orEmpty()
+        runCatching { activeTrack?.pause() }
+        runCatching { activeTrack?.flush() }
+        runCatching { activeTrack?.stop() }
+        job.cancel(CancellationException("Acoustic transmission cancelled: $reason"))
+        events.emit(AdapterEvent.Diagnostic("audio_morse_transmit_cancelled", mapOf(
+            "frameId" to frameId,
+            "reason" to reason
+        )))
+        return true
     }
 
     override suspend fun cancel(frameId: String): Boolean {
@@ -383,6 +431,9 @@ class AcousticMorseAudioAdapter(
             )))
             val buffer = ShortArray(BLOCK_SAMPLES)
             val pulseDurations = ArrayList<Int>()
+            val helloPulseDurations = ArrayList<Int>()
+            val helloDecodedText = StringBuilder()
+            var helloLetterCount = 0
             var inTone = false
             var toneDurationMs = 0
             var silenceDurationMs = 0
@@ -507,6 +558,7 @@ class AcousticMorseAudioAdapter(
                         val pulseBoundaryMs = max(30, current.dotDurationMs / 2)
                         if (pendingSilenceMs >= pulseBoundaryMs) {
                             pulseDurations += toneDurationMs
+                            if (helloTestMode) helloPulseDurations += toneDurationMs
                             detectedPulseCount++
                             if (detectedPulseCount % 32 == 0) {
                                 events.emit(AdapterEvent.Diagnostic("audio_morse_receive_progress", mapOf(
@@ -524,6 +576,40 @@ class AcousticMorseAudioAdapter(
                     } else {
                         silenceDurationMs += blockMs
                     }
+                    if (helloTestMode) {
+                        val dotMs = current.dotDurationMs.coerceAtLeast(40)
+                        if (helloPulseDurations.isNotEmpty() && silenceDurationMs >= (dotMs * 2.2).toInt()) {
+                            val letter = MorseTextCodec.decodeLetter(helloPulseDurations, dotMs)
+                            if (letter != null) {
+                                helloDecodedText.append(letter)
+                                helloLetterCount++
+                                events.emit(AdapterEvent.Diagnostic("audio_morse_hello_letter_decoded", mapOf(
+                                    "letter" to letter.toString(), "letterIndex" to helloLetterCount.toString(),
+                                    "pattern" to MorseTextCodec.patternFor(letter).orEmpty(),
+                                    "toneCount" to helloPulseDurations.size.toString()
+                                )))
+                            } else {
+                                events.emit(AdapterEvent.Diagnostic("audio_morse_hello_letter_rejected", mapOf(
+                                    "toneCount" to helloPulseDurations.size.toString(),
+                                    "durationsMs" to helloPulseDurations.joinToString(",")
+                                )))
+                            }
+                            helloPulseDurations.clear()
+                        }
+                        if (helloDecodedText.isNotEmpty() && silenceDurationMs >= dotMs * 6) {
+                            val decoded = helloDecodedText.toString()
+                            events.emit(AdapterEvent.Diagnostic(
+                                if (decoded == "HELLO") "audio_morse_hello_decoded" else "audio_morse_hello_unexpected_text",
+                                mapOf("text" to decoded, "expected" to "HELLO", "letters" to helloLetterCount.toString(),
+                                    "endSilenceMs" to silenceDurationMs.toString())
+                            ))
+                            helloDecodedText.clear()
+                            helloLetterCount = 0
+                            silenceDurationMs = 0
+                            pulseDurations.clear()
+                            helloPulseDurations.clear()
+                        }
+                    } else {
                     val receiveDotEstimate = if (current.automaticTuning) {
                         pulseDurations.minOrNull()?.coerceAtLeast(1) ?: current.dotDurationMs
                     } else current.dotDurationMs
@@ -558,6 +644,7 @@ class AcousticMorseAudioAdapter(
                         }
                         pulseDurations.clear()
                         silenceDurationMs = 0
+                    }
                     }
                 }
             }
@@ -609,6 +696,67 @@ class AcousticMorseAudioAdapter(
                 events.emit(AdapterEvent.ReceiptObserved(frameId, level))
             }
             else -> events.emit(AdapterEvent.Diagnostic("audio_morse_unknown_packet_type"))
+        }
+    }
+
+    private suspend fun transmitHelloHalfDuplex(settings: AudioAdapterSettings) {
+        val resumeReceiver = receiverJob?.isActive == true
+        if (resumeReceiver) {
+            stopReceiving()
+            events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_paused_for_tx", mapOf("frameId" to "HELLO-TEST")))
+        }
+        try {
+            transmitHelloMorse(settings)
+        } finally {
+            if (resumeReceiver && settingsProvider().enabled) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    delay(250L)
+                    startReceiving()
+                    delay(200L)
+                    events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_resumed_after_tx", mapOf("frameId" to "HELLO-TEST")))
+                }
+            }
+        }
+    }
+
+    private suspend fun transmitHelloMorse(settings: AudioAdapterSettings) = withContext(Dispatchers.IO) {
+        val minimum = AudioTrack.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        require(minimum > 0) { "Audio output is unavailable" }
+        val track = AudioTrack(
+            AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build(),
+            AudioFormat.Builder().setSampleRate(SAMPLE_RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build(),
+            max(minimum, SAMPLE_RATE / 2), AudioTrack.MODE_STREAM, AudioManager.AUDIO_SESSION_ID_GENERATE
+        )
+        try {
+            activeTrack = track
+            track.setVolume((settings.transmitVolumePercent / 100f).coerceIn(0.1f, 1f))
+            track.play()
+            val unit = settings.dotDurationMs.coerceAtLeast(40)
+            val elements = MorseTextCodec.encode("HELLO")
+            events.emit(AdapterEvent.Diagnostic("audio_morse_hello_transmit_started", mapOf(
+                "text" to "HELLO", "elements" to elements.size.toString(), "dotMs" to unit.toString(),
+                "frequencyHz" to settings.frequencyHz.toString(), "encoding" to "international-morse"
+            )))
+            elements.forEachIndexed { index, element ->
+                currentCoroutineContext().ensureActive()
+                val duration = if (element.dash) unit * 3 else unit
+                writeFully(track, MorseAudioSignalCodec.toneSamples(settings.frequencyHz, duration,
+                    settings.transmitVolumePercent, SAMPLE_RATE))
+                if (element.gapUnits > 0) {
+                    writeFully(track, ShortArray((SAMPLE_RATE * unit * element.gapUnits / 1000).coerceAtLeast(1)))
+                }
+                if ((index + 1) % 4 == 0) events.emit(AdapterEvent.Diagnostic("audio_morse_hello_transmit_progress",
+                    mapOf("elements" to (index + 1).toString(), "totalElements" to elements.size.toString())))
+            }
+            writeFully(track, ShortArray((SAMPLE_RATE * unit * 7 / 1000).coerceAtLeast(1)))
+            track.stop()
+            events.emit(AdapterEvent.Diagnostic("audio_morse_hello_transmit_completed", mapOf("text" to "HELLO")))
+        } finally {
+            if (activeTrack === track) activeTrack = null
+            runCatching { track.stop() }
+            runCatching { track.release() }
         }
     }
 
