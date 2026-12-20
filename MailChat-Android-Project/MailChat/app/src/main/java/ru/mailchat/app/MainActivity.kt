@@ -15,6 +15,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -258,6 +259,11 @@ class MainActivity : ComponentActivity() {
     private var acousticReceiverStatus by mutableStateOf("Акустический приёмник запускается…")
     private var acousticReceiverStartedAt by mutableLongStateOf(0L)
     private var acousticReceiverEvents by mutableStateOf<List<String>>(emptyList())
+    private var acousticMonitorVisible by mutableStateOf(false)
+    private var acousticSignalWaveform by mutableStateOf<List<Float>>(emptyList())
+    private var acousticSpectrumHistory by mutableStateOf<List<List<Float>>>(emptyList())
+    private var acousticSignalLevelDb by mutableFloatStateOf(-90f)
+    private var acousticGraphMode by mutableStateOf("spectrum")
     private val acousticActiveTransferIds = ConcurrentHashMap.newKeySet<TransferId>()
     private val acousticCompletionTransferIds = ConcurrentHashMap<TransferId, String>()
     private var token: String? = null
@@ -977,6 +983,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startAcousticHandshake(peerEmail: String) {
+        acousticMonitorVisible = true
+        logger.info("ACOUSTIC_MONITOR_OPEN source=chat_button peer=$peerEmail")
         val settings = AudioAdapterSettingsStore(applicationContext, profileContext).load()
         if (!settings.enabled) {
             acousticUiStatus = "Сначала включите акустический адаптер в настройках UT."
@@ -1245,6 +1253,14 @@ class MainActivity : ComponentActivity() {
                                 "transferId=${diagnostic.transferId ?: "none"} detail=${diagnostic.detail ?: "none"} attributes={$attributes}"
                         )
                         if (diagnostic.adapterId == AcousticMorseAudioAdapter.ADAPTER_ID) {
+                            if (diagnostic.code == "audio_morse_signal_samples") {
+                                acousticSignalWaveform = diagnostic.attributes["waveform"].orEmpty()
+                                    .split(',').mapNotNull { it.toFloatOrNull() }.take(64)
+                                val bins = diagnostic.attributes["spectrum"].orEmpty()
+                                    .split(',').mapNotNull { it.toFloatOrNull() }.take(32)
+                                if (bins.isNotEmpty()) acousticSpectrumHistory = (acousticSpectrumHistory + listOf(bins)).takeLast(48)
+                                acousticSignalLevelDb = diagnostic.attributes["levelDb"]?.toFloatOrNull() ?: acousticSignalLevelDb
+                            }
                             when (diagnostic.code) {
                                 "audio_morse_receiver_started" -> {
                                     acousticReceiverRunning = true
@@ -2856,8 +2872,9 @@ class MainActivity : ComponentActivity() {
                 }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Navy))
                 if (!logs && !settings && !profileManagement && !chatAppearanceSettings && !networkSettings &&
                     selectedChat != null && (
+                        acousticMonitorVisible ||
                         (acousticUiSessionId.isNotBlank() && acousticUiPeerEmail.equals(selectedChat.email, true)) ||
-                            (acousticUiSessionId.isBlank() && acousticReceiverRunning)
+                        (acousticUiSessionId.isBlank() && acousticReceiverRunning)
                     )
                 ) {
                     val hasHandshakeSession = acousticUiSessionId.isNotBlank()
@@ -2869,9 +2886,18 @@ class MainActivity : ComponentActivity() {
                         profile = acousticUiProfile.ifBlank { "Профиль адаптера · " + AudioAdapterSettingsStore(applicationContext, profileContext).load().frequencyHz + " Гц" },
                         startedAt = if (hasHandshakeSession) acousticUiStartedAt else acousticReceiverStartedAt,
                         events = if (hasHandshakeSession) acousticUiEvents else acousticReceiverEvents,
+                        waveform = acousticSignalWaveform,
+                        spectrumHistory = acousticSpectrumHistory,
+                        signalLevelDb = acousticSignalLevelDb,
+                        graphMode = acousticGraphMode,
+                        onGraphModeChange = { acousticGraphMode = it },
                         onStart = { startAcousticHandshake(selectedChat.email) },
                         onCancel = { cancelAcousticHandshake() },
-                        onDismiss = { if (hasHandshakeSession) dismissAcousticMonitor() },
+                        onDismiss = {
+                            acousticMonitorVisible = false
+                            logger.info("ACOUSTIC_MONITOR_CLOSE source=user")
+                            if (hasHandshakeSession) dismissAcousticMonitor()
+                        },
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 } else if (!logs && !settings && !profileManagement && !chatAppearanceSettings && !networkSettings &&
@@ -4465,6 +4491,11 @@ class MainActivity : ComponentActivity() {
         profile: String,
         startedAt: Long,
         events: List<String>,
+        waveform: List<Float>,
+        spectrumHistory: List<List<Float>>,
+        signalLevelDb: Float,
+        graphMode: String,
+        onGraphModeChange: (String) -> Unit,
         onStart: () -> Unit,
         onCancel: () -> Unit,
         onDismiss: () -> Unit,
@@ -4550,6 +4581,54 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     Text(status.ifBlank { "Ожидаем звуковые события…" }, color = Color(0xFFD4E0E9), fontSize = 11.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = graphMode == "spectrum", onClick = { onGraphModeChange("spectrum") }, label = { Text("Спектрограмма") })
+                        FilterChip(selected = graphMode == "waveform", onClick = { onGraphModeChange("waveform") }, label = { Text("Осциллограмма") })
+                    }
+                    Text(if (graphMode == "spectrum") "Частотный спектр · 0–3,2 кГц" else "Форма сигнала · последние отсчёты",
+                        color = Color(0xFF91A9BA), fontSize = 9.sp)
+                    Canvas(Modifier.fillMaxWidth().height(132.dp).background(Color(0xFF071827), RoundedCornerShape(8.dp)).padding(7.dp)) {
+                        val grid = Color(0xFF294253)
+                        for (line in 1..3) {
+                            val y = size.height * line / 4f
+                            drawLine(grid, androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(size.width, y), 1.dp.toPx())
+                        }
+                        if (graphMode == "waveform") {
+                            if (waveform.size > 1) {
+                                val mid = size.height / 2f
+                                val step = size.width / (waveform.size - 1).toFloat()
+                                for (i in 0 until waveform.lastIndex) {
+                                    val y1 = mid - waveform[i].coerceIn(-1f, 1f) * mid * 0.9f
+                                    val y2 = mid - waveform[i + 1].coerceIn(-1f, 1f) * mid * 0.9f
+                                    drawLine(Color(0xFF20D6E8), androidx.compose.ui.geometry.Offset(i * step, y1),
+                                        androidx.compose.ui.geometry.Offset((i + 1) * step, y2), 2.dp.toPx())
+                                }
+                            }
+                        } else if (spectrumHistory.isNotEmpty()) {
+                            val rows = spectrumHistory.takeLast(48)
+                            val cellWidth = size.width / rows.size.coerceAtLeast(1)
+                            rows.forEachIndexed { x, bins ->
+                                bins.forEachIndexed { y, value ->
+                                    val intensity = value.coerceIn(0f, 1f)
+                                    val color = when {
+                                        intensity > 0.65f -> Color(0xFFFFD54F)
+                                        intensity > 0.30f -> Color(0xFF25D6A2)
+                                        intensity > 0.10f -> Color(0xFF1687E8)
+                                        else -> Color(0xFF0B2945)
+                                    }
+                                    val cellHeight = size.height / bins.size.coerceAtLeast(1)
+                                    drawRect(color.copy(alpha = 0.25f + intensity * 0.75f),
+                                        topLeft = androidx.compose.ui.geometry.Offset(x * cellWidth, size.height - (y + 1) * cellHeight),
+                                        size = androidx.compose.ui.geometry.Size(cellWidth + 1f, cellHeight + 1f))
+                                }
+                            }
+                        } else {
+                            drawLine(Color(0xFF537086), androidx.compose.ui.geometry.Offset(0f, size.height / 2f),
+                                androidx.compose.ui.geometry.Offset(size.width, size.height / 2f), 1.dp.toPx())
+                        }
+                    }
+                    Text("Уровень микрофона: ${"%.1f".format(Locale.US, signalLevelDb)} дБFS",
+                        color = Color(0xFFB9CDDE), fontSize = 10.sp)
                     Text("Профиль: $profile", color = Color(0xFF91A9BA), fontSize = 9.sp)
                     if (events.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
