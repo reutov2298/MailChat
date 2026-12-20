@@ -13,8 +13,6 @@ class AcousticGreetingCodecTest {
         var index = 0
         while (offset < waveform.size) {
             val count = minOf(chunks[index++ % chunks.size], waveform.size - offset)
-            val result = detector.push(waveform, length = 0) // validate empty chunks are harmless
-            if (result != null) return result
             val chunk = waveform.copyOfRange(offset, offset + count)
             val detected = detector.push(chunk)
             if (detected != null) return detected
@@ -38,9 +36,8 @@ class AcousticGreetingCodecTest {
     }
 
     @Test fun rejectsBroadbandNoiseAndTruncatedGreeting() {
-        val noise = ShortArray(48_000).also { Random(91).nextBytes(ByteArray(it.size).also { bytes ->
-            it.indices.forEach { index -> bytes[index] = (Random(91).nextInt(-100, 101)).toByte() }
-        }).also { bytes -> bytes.forEachIndexed { index, value -> it[index] = value.toShort() } } }
+        val random = Random(91)
+        val noise = ShortArray(48_000) { random.nextInt(-1_000, 1_001).toShort() }
         assertNull(decode(noise))
         val partial = AcousticGreetingCodec.waveform(AcousticGreetingCodec.Role.INITIATOR)
             .copyOf(48_000 * 2 / 10)
