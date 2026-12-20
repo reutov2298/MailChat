@@ -24,7 +24,8 @@ object AcousticGreetingCodec {
     private val initiatorNotes = doubleArrayOf(783.99, 987.77, 1174.66, 1567.98)
     private val responderNotes = doubleArrayOf(587.33, 783.99, 987.77, 1174.66)
 
-    fun waveform(role: Role): ShortArray {
+    fun waveform(role: Role, amplitude: Double = AMPLITUDE): ShortArray {
+        require(amplitude in 0.03..0.5)
         val notes = if (role == Role.INITIATOR) initiatorNotes else responderNotes
         val toneSamples = SAMPLE_RATE * TONE_MS / 1_000
         val gapSamples = SAMPLE_RATE * GAP_MS / 1_000
@@ -40,7 +41,7 @@ object AcousticGreetingCodec {
                 val phase = 2.0 * PI * frequency * i / SAMPLE_RATE
                 // A very quiet second harmonic softens the pure sine without
                 // compromising narrow-band detection of the fundamental.
-                val value = (sin(phase) + 0.035 * sin(phase * 2.0)) * AMPLITUDE * fade
+                val value = (sin(phase) + 0.035 * sin(phase * 2.0)) * amplitude * fade
                 output[offset + i] = (value * Short.MAX_VALUE).toInt().toShort()
             }
             offset += toneSamples
