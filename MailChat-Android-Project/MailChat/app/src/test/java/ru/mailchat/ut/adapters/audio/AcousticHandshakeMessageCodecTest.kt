@@ -58,7 +58,15 @@ class AcousticHandshakeMessageCodecTest {
             AcousticHandshakeMessage.Type.KEEPALIVE,
             AcousticHandshakeMessage.Type.KEEPALIVE_ACK
         ).forEach { type ->
-            val original = sample().copy(type = type, sequence = 17)
+            val original = sample().copy(
+                type = type,
+                sequence = 17,
+                text = if (type == AcousticHandshakeMessage.Type.KEEPALIVE) {
+                    "Контроль акустического канала"
+                } else {
+                    "Акустический канал активен"
+                }
+            )
             val decoded = AcousticHandshakeMessageCodec.decode(
                 AcousticHandshakeMessageCodec.encode(original), sender, recipient
             )
