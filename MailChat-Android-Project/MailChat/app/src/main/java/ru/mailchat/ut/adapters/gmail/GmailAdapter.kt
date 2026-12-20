@@ -159,6 +159,24 @@ class GmailAdapter(
             AdapterSendResult.Accepted(id)
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (error: GmailAdapterException) {
+            if (error.statusCode >= 500) {
+                AdapterSendResult.Rejected(
+                    TransportError(
+                        TransportErrorCode.AMBIGUOUS,
+                        "Gmail send outcome is unknown; automatic retry is disabled to prevent duplicate email"
+                    )
+                )
+            } else {
+                AdapterSendResult.Rejected(mapError(error))
+            }
+        } catch (error: IOException) {
+            AdapterSendResult.Rejected(
+                TransportError(
+                    TransportErrorCode.AMBIGUOUS,
+                    "Gmail send outcome is unknown; automatic retry is disabled to prevent duplicate email"
+                )
+            )
         } catch (error: Exception) {
             AdapterSendResult.Rejected(mapError(error))
         }
