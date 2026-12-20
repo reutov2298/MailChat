@@ -19,4 +19,10 @@ class GmailTransportQuotaPolicyTest {
         assertEquals(300_000L, GmailTransport.nextQuotaCooldownMs(60_000L, 300L))
         assertEquals(7L * 60L * 60L * 1000L, GmailTransport.nextQuotaCooldownMs(60_000L, 7L * 60L * 60L))
     }
+
+    @Test fun retryAfterAcceptsSecondsAndRfc1123Date() {
+        assertEquals(120L, GmailTransport.parseRetryAfterSeconds("120", 1_000L))
+        assertEquals(480L, GmailTransport.parseRetryAfterSeconds("Wed, 21 Oct 2015 07:28:00 GMT", 1_445_412_000L))
+        assertNull(GmailTransport.parseRetryAfterSeconds("not-a-date", 1_000L))
+    }
 }
