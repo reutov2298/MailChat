@@ -4503,7 +4503,7 @@ class MainActivity : ComponentActivity() {
                 else if (dueFastInterval != null && repo.recordFastPollInterval(dueFastInterval)) {
                     logger.info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=${dueFastInterval} source=FOREGROUND")
                 }
-                val remainingQuotaWaitMs = GmailTransport.quotaCooldownRemainingMs()
+                val remainingQuotaWaitMs = GmailAdapter.globalQuotaCooldownRemainingMs()
                 if (remainingQuotaWaitMs > 0L) {
                     logger.warn("GMAIL_QUOTA_FOREGROUND_CHECK_SKIPPED remainingSeconds=${(remainingQuotaWaitMs + 999L) / 1000L}")
                     continue
