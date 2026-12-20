@@ -11,7 +11,9 @@ internal object AcousticSessionKeyDerivation {
     private val domain = "MC-UT-ACOUSTIC-SESSION-v2".toByteArray(StandardCharsets.US_ASCII)
 
     fun derive(sharedSecret: ByteArray, transcript: ByteArray): ByteArray {
-        require(sharedSecret.size == 32) { "X25519 shared secret must be 32 bytes" }
+        require(sharedSecret.size == 32 && sharedSecret.any { it != 0.toByte() }) {
+            "X25519 shared secret must be 32 non-zero bytes"
+        }
         require(transcript.isNotEmpty() && transcript.size <= 4_096)
         val salt = MessageDigest.getInstance("SHA-256").digest(domain + transcript)
         val pseudorandomKey = hmac(salt, sharedSecret)
