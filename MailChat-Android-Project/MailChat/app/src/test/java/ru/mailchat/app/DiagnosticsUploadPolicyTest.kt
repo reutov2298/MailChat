@@ -8,7 +8,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import java.io.File
-import android.app.Application
 
 @RunWith(RobolectricTestRunner::class)
 class DiagnosticsUploadPolicyTest {
@@ -53,8 +52,9 @@ class DiagnosticsUploadPolicyTest {
 
     @Test
     fun queueFileCannotBeDeletedBeforeAcknowledgement() {
-        val logger = McLogger(RuntimeEnvironment.getApplication())
-        val pending = File(RuntimeEnvironment.getApplication<Application>().filesDir, "diagnostics-pending")
+        val context = RuntimeEnvironment.getApplication()
+        val logger = McLogger(context)
+        val pending = File(context.filesDir, "diagnostics-pending")
         pending.mkdirs()
         val file = File(pending, "test-unacked-${System.nanoTime()}.log")
         file.writeText("diagnostic payload")
@@ -68,8 +68,9 @@ class DiagnosticsUploadPolicyTest {
 
     @Test
     fun acknowledgedQueueFileIsDeletedAndNotUploadedAgain() {
-        val logger = McLogger(RuntimeEnvironment.getApplication())
-        val pending = File(RuntimeEnvironment.getApplication<Application>().filesDir, "diagnostics-pending")
+        val context = RuntimeEnvironment.getApplication()
+        val logger = McLogger(context)
+        val pending = File(context.filesDir, "diagnostics-pending")
         pending.mkdirs()
         val file = File(pending, "test-acked-${System.nanoTime()}.log")
         val payload = "diagnostic payload"
@@ -89,8 +90,9 @@ class DiagnosticsUploadPolicyTest {
 
     @Test
     fun acknowledgementDoesNotApplyToChangedFileContents() {
-        val logger = McLogger(RuntimeEnvironment.getApplication())
-        val pending = File(RuntimeEnvironment.getApplication<Application>().filesDir, "diagnostics-pending")
+        val context = RuntimeEnvironment.getApplication()
+        val logger = McLogger(context)
+        val pending = File(context.filesDir, "diagnostics-pending")
         pending.mkdirs()
         val file = File(pending, "test-changed-${System.nanoTime()}.log")
         file.writeText("original payload")
