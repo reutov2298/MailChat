@@ -1,5 +1,6 @@
 package ru.mailchat.app
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -31,6 +32,12 @@ import ru.mailchat.ut.adapters.audio.AudioAdapterSettings
 internal fun UtSettingsScreen(
     runtimeEnabled: Boolean,
     onRuntimeEnabledChange: (Boolean) -> Unit,
+    gmailEnabled: Boolean,
+    onGmailEnabledChange: (Boolean) -> Unit,
+    p2pEnabled: Boolean,
+    onP2pEnabledChange: (Boolean) -> Unit,
+    audioEnabled: Boolean,
+    onAudioEnabledChange: (Boolean) -> Unit,
     onAudioClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -60,6 +67,7 @@ internal fun UtSettingsScreen(
                 Text("Адаптер Gmail", fontWeight = FontWeight.Medium)
                 Text("Почтовый канал", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
+            Checkbox(checked = gmailEnabled, onCheckedChange = onGmailEnabledChange)
         }
         HorizontalDivider()
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -69,14 +77,20 @@ internal fun UtSettingsScreen(
                 Text("Адаптер P2P", fontWeight = FontWeight.Medium)
                 Text("Прямое IP-соединение", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
+            Checkbox(checked = p2pEnabled, onCheckedChange = onP2pEnabledChange)
         }
         HorizontalDivider()
-        OutlinedButton(onClick = onAudioClick, modifier = Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             androidx.compose.material3.Icon(Icons.Default.AudioFile, contentDescription = null)
-            Spacer(Modifier.width(10.dp))
-            Text("Адаптер Audio")
-            Spacer(Modifier.weight(1f))
-            androidx.compose.material3.Icon(Icons.Default.ChevronRight, contentDescription = null)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f).clickable(onClick = onAudioClick)) {
+                Text("Акустический адаптер", fontWeight = FontWeight.Medium)
+                Text("Динамик — микрофон · параметры", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
+            Checkbox(checked = audioEnabled, onCheckedChange = onAudioEnabledChange)
+            androidx.compose.material3.IconButton(onClick = onAudioClick) {
+                androidx.compose.material3.Icon(Icons.Default.ChevronRight, contentDescription = "Настройки аудиоадаптера")
+            }
         }
     }
 }
@@ -98,14 +112,6 @@ internal fun AudioAdapterSettingsScreen(
             "Первый режим — классическая азбука Морзе на одной частоте. Точка и тире отличаются только длительностью сигнала.",
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Адаптер включён", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
-            Switch(
-                checked = settings.enabled,
-                onCheckedChange = { onSettingsChange(settings.copy(enabled = it)) }
-            )
-        }
-        HorizontalDivider()
         Text("Частота несущего сигнала", fontWeight = FontWeight.Medium)
         Text("${settings.frequencyHz} Гц", color = MaterialTheme.colorScheme.primary)
         Slider(

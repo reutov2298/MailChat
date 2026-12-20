@@ -1,5 +1,8 @@
 # UT transport adapters v1: Gmail and direct P2P
 
+> **Current implementation decision (2026-12-20):** Gmail remains a registered UT adapter, but unlike P2P it advertises SERVICE_ACCEPTED. One complete transfer is one Gmail email; Gmail does not fragment messages, send ut_receipt/peer ACK emails, or wait for recipient-device acknowledgement. UT marks the transfer complete as SENT_TO_GMAIL when Gmail accepts the send. On receive, only signed ut_payload messages enter the Gmail adapter and UT Inbox; legacy direct Gmail chat imports and legacy ut_receipt messages are ignored. P2P peer acknowledgements and retry behavior remain unchanged. Any earlier description of Gmail peer receipts, fragment-level Gmail transport, or direct Gmail chat paths below is historical and superseded by this decision.
+
+
 Status: implemented in `feature/ut-inbound-pipeline-v1`; CI-verified on code SHA `81c337b0fd7365f3020cf3588becd2794a267b09`.
 
 ## 1. Common rules
@@ -13,10 +16,12 @@ Status: implemented in `feature/ut-inbound-pipeline-v1`; CI-verified on code SHA
 
 ## 2. Gmail adapter
 
-Implementation:
+Current implementation:
 - `ru.mailchat.ut.adapters.gmail.GmailAdapter`
 - `GmailTransportUtGateway`
-- Production MC signer and mailbox lifecycle are composed directly in `McUtRuntimeComposition`.
+- `McUtRuntimeComposition`
+
+The older standalone `McGmailUtEnvelopeSigner` and `McGmailUtMessageLifecycle` composition was removed; Gmail mailbox API access and local History lifecycle now run through the registered UT adapter.
 
 ### Outbound
 

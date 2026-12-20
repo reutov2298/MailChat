@@ -377,17 +377,20 @@ class UtRuntime(
             runtimeDiagnostics.emit(
                 UtRuntimeDiagnostic("inbox_committed", adapterId, frame.transferId, attributes = mapOf("durable" to "true"))
             )
-            // Re-emission is intentional: MC ingestion must be idempotent and can
-            // recover after a process death between Inbox commit and MC commit.
-            incoming.emit(result.transfer.copy(payload = result.transfer.payload.copyOf()))
+            // Notify the adapter only after the durable UT Inbox commit. Gmail's
+            // adapter uses SERVICE_ACCEPTED and deliberately does not send a peer receipt.
             try {
                 adapter.onIncomingPersisted(endpoint, frame)
-                runtimeDiagnostics.emit(UtRuntimeDiagnostic("adapter_incoming_persisted", adapterId, frame.transferId))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                runtimeDiagnostics.emit(UtRuntimeDiagnostic("adapter_incoming_finalize_failed", adapterId, frame.transferId, error.javaClass.simpleName))
+                runtimeDiagnostics.emit(
+                    UtRuntimeDiagnostic("adapter_incoming_persisted_callback_failed", adapterId, frame.transferId, error.javaClass.simpleName)
+                )
             }
+            // Re-emission is intentional: MC ingestion must be idempotent and can
+            // recover after a process death between Inbox commit and MC commit.
+            incoming.emit(result.transfer.copy(payload = result.transfer.payload.copyOf()))
             if (adapter.descriptor.capabilities.acknowledgementLevel == AdapterAcknowledgementLevel.PEER_UT_RECEIVED) {
                 val canonicalFrameId = "${frame.transferId.value}-0000"
                 val receiptSent = try {
@@ -395,13 +398,27 @@ class UtRuntime(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
-                    runtimeDiagnostics.emit(UtRuntimeDiagnostic("peer_receipt_send_failed", adapterId, frame.transferId, error.javaClass.simpleName))
+                    runtimeDiagnostics.emit(
+                        UtRuntimeDiagnostic("peer_receipt_send_failed", adapterId, frame.transferId, error.javaClass.simpleName)
+                    )
                     false
                 }
-                runtimeDiagnostics.emit(UtRuntimeDiagnostic(
-                    if (receiptSent) "peer_receipt_sent" else "peer_receipt_unsupported_or_failed",
-                    adapterId, frame.transferId
-                ))
+                runtimeDiagnostics.emit(
+                    UtRuntimeDiagnostic(
+                        if (receiptSent) "peer_receipt_sent" else "peer_receipt_unsupported_or_failed",
+                        adapterId,
+                        frame.transferId
+                    )
+                )
+            } else {
+                runtimeDiagnostics.emit(
+                    UtRuntimeDiagnostic(
+                        "peer_receipt_not_required",
+                        adapterId,
+                        frame.transferId,
+                        attributes = mapOf("acknowledgementLevel" to adapter.descriptor.capabilities.acknowledgementLevel.name)
+                    )
+                )
             }
         }
         return result

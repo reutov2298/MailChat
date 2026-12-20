@@ -29,7 +29,7 @@ fun interface UtTransportAdapterFactory {
 /**
  * Concrete application composition. Identity and sender authentication are
  * mandatory inputs; no permissive authentication or synthetic node ID exists.
- * At least one real adapter factory must be supplied.
+ * The user may temporarily disable all adapters; an empty registry is supported.
  */
 class DefaultUtRuntimeFactory(
     private val localNodeId: String,
@@ -40,7 +40,7 @@ class DefaultUtRuntimeFactory(
 ) {
     init {
         require(localNodeId.isNotBlank() && localNodeId.length <= 256)
-        require(adapterFactories.isNotEmpty()) { "UT runtime requires at least one real adapter factory" }
+        // An empty list is valid: the user may temporarily disable every adapter.
     }
 
     fun create(applicationContext: Context, profileContext: ProfileContext): UtRuntime {

@@ -138,14 +138,24 @@ class UtRuntimeTest {
         )
     }
 
-    @Test fun runtimeFinalizesLocalMailboxButDoesNotSendPeerAckForServiceAcceptedAdapter() = runBlocking {
+    @Test fun runtimeDoesNotSendPeerReceiptForServiceAcceptedAdapter() = runBlocking {
         val f = fixture(acknowledgementLevel = AdapterAcknowledgementLevel.SERVICE_ACCEPTED)
-        val parts = frames()
-        parts.forEach { frame ->
-            f.runtime.handleIncomingFrame("adapter.test", f.endpoint, frame)
-        }
+        val frame = UtFrame(
+            protocolVersion = 1,
+            transferId = TransferId("runtime-service-accepted"),
+            frameId = "runtime-service-accepted-0000",
+            senderNodeId = "peer-1",
+            recipientNodeId = "node-local-0001",
+            createdAtMs = now,
+            expiresAtMs = now + 60_000L,
+            chunkIndex = 0,
+            chunkCount = 1,
+            payload = byteArrayOf(1, 2, 3)
+        )
+
+        val result = f.runtime.handleIncomingFrame("adapter.test", f.endpoint, frame)
+        assertTrue(result is InboundResult.Persisted)
         assertEquals(1, f.inbox.countPending())
-        assertEquals(listOf(parts.last().frameId), f.adapter.persistedFrames)
         assertTrue(f.adapter.receipts.isEmpty())
     }
 

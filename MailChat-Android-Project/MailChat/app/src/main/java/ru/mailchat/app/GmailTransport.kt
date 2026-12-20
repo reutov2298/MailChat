@@ -1,5 +1,7 @@
 package ru.mailchat.app
 
+import android.content.Context
+import android.content.SharedPreferences
 import android.util.Base64
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -13,13 +15,41 @@ import java.time.format.DateTimeFormatter
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-class GmailTransport {
+class GmailTransport(context: Context? = null) {
     class GmailApiException(
         val statusCode: Int,
         val responseBody: String,
         val retryAfterSeconds: Long? = null
     ) : IllegalStateException("Gmail API $statusCode: ${responseBody.take(300)}")
+    init {
+        context?.applicationContext?.let { app ->
+            synchronized(requestMonitor) {
+                quotaPreferences = app.getSharedPreferences(QUOTA_PREFERENCES, Context.MODE_PRIVATE)
+                quotaBlockedUntilMs = maxOf(
+                    quotaBlockedUntilMs,
+                    quotaPreferences?.getLong(QUOTA_BLOCKED_UNTIL_KEY, 0L) ?: 0L
+                )
+                quotaFailureCount = maxOf(
+                    quotaFailureCount,
+                    quotaPreferences?.getInt(QUOTA_FAILURE_COUNT_KEY, 0) ?: 0
+                )
+            }
+        }
+    }
+
     companion object {
+        private const val QUOTA_PREFERENCES = "mc_gmail_api_quota"
+        private const val QUOTA_BLOCKED_UNTIL_KEY = "blocked_until_ms"
+        private const val QUOTA_FAILURE_COUNT_KEY = "failure_count"
+        @Volatile private var quotaPreferences: SharedPreferences? = null
+
+        private fun persistQuotaState() {
+            quotaPreferences?.edit()
+                ?.putLong(QUOTA_BLOCKED_UNTIL_KEY, quotaBlockedUntilMs)
+                ?.putInt(QUOTA_FAILURE_COUNT_KEY, quotaFailureCount)
+                ?.apply()
+        }
+
         // Serialize Gmail API calls across all transport instances and keep a
         // minimum gap between request starts to prevent bursts from sync/send/worker.
         private val requestMonitor = Any()
@@ -28,7 +58,7 @@ class GmailTransport {
         private const val QUOTA_BACKOFF_BASE_MS = 60_000L
         private const val QUOTA_BACKOFF_MAX_MS = 6L * 60L * 60L * 1000L
         @Volatile private var quotaBlockedUntilMs = 0L
-        @Volatile private var nextQuotaBackoffMs = QUOTA_BACKOFF_BASE_MS
+        @Volatile private var quotaFailureCount = 0
 
         internal fun isQuotaLimitResponse(statusCode: Int, responseBody: String): Boolean {
             if (statusCode == 429) return true
@@ -40,6 +70,15 @@ class GmailTransport {
                 "units per minute", "total query cost", "too many concurrent",
                 "rate limit exceeded"
             ).any(reason::contains)
+        }
+
+        internal fun isQuotaRateLimitResponse(statusCode: Int, responseBody: String): Boolean =
+            isQuotaLimitResponse(statusCode, responseBody)
+
+        internal fun quotaBackoffDelayMs(failureCount: Int, retryAfterSeconds: Long? = null): Long {
+            val exponent = failureCount.coerceIn(0, 16)
+            val backoffMs = (QUOTA_BACKOFF_BASE_MS * (1L shl exponent)).coerceAtMost(QUOTA_BACKOFF_MAX_MS)
+            return nextQuotaCooldownMs(backoffMs, retryAfterSeconds)
         }
 
         internal fun nextQuotaCooldownMs(currentBackoffMs: Long, retryAfterSeconds: Long?): Long {
@@ -66,16 +105,18 @@ class GmailTransport {
 
         private fun activateQuotaCooldown(retryAfterSeconds: Long?): Long = synchronized(requestMonitor) {
             val now = System.currentTimeMillis()
-            val delayMs = nextQuotaCooldownMs(nextQuotaBackoffMs, retryAfterSeconds)
+            val delayMs = quotaBackoffDelayMs(quotaFailureCount, retryAfterSeconds)
             val deadline = if (delayMs > Long.MAX_VALUE - now) Long.MAX_VALUE else now + delayMs
             quotaBlockedUntilMs = maxOf(quotaBlockedUntilMs, deadline)
-            nextQuotaBackoffMs = (nextQuotaBackoffMs * 2L).coerceAtMost(QUOTA_BACKOFF_MAX_MS)
+            quotaFailureCount = (quotaFailureCount + 1).coerceAtMost(16)
+            persistQuotaState()
             (quotaBlockedUntilMs - now).coerceAtLeast(delayMs)
         }
 
         private fun clearQuotaCooldown() = synchronized(requestMonitor) {
             quotaBlockedUntilMs = 0L
-            nextQuotaBackoffMs = QUOTA_BACKOFF_BASE_MS
+            quotaFailureCount = 0
+            persistQuotaState()
         }
 
         internal fun isUtFrameMessageType(messageType: String): Boolean =
@@ -121,18 +162,37 @@ class GmailTransport {
             }
         }
 
-        internal fun visibleBody(messageType: String, normalizedText: String, presentationText: String? = null): String = when (messageType) {
-            "ut_frame", "ut_payload" -> {
-                val description = "MC / UT — СЛУЖЕБНОЕ ПИСЬМО\n" +
-                    "Тип: кадр передачи данных.\n" +
-                    "Назначение: передать транспортный пакет устройству-получателю MC. " +
-                    "Это письмо участвует в доставке сообщения."
-                val readable = presentationText?.takeIf { it.isNotBlank() }?.let {
-                    "\n\nСодержимое сообщения (шифрование MC выключено):\n" + McProtocol.normalizeText(it)
-                }.orEmpty()
-                description + readable
+        internal fun visibleBody(
+            messageType: String,
+            normalizedText: String,
+            presentationText: String? = null,
+            technicalLines: List<String> = emptyList(),
+            showTechnicalInfo: Boolean = false
+        ): String {
+            val body = when (messageType) {
+                "ut_frame", "ut_payload" -> {
+                    val description = "MC / UT — СЛУЖЕБНОЕ ПИСЬМО\n" +
+                        "Тип: кадр передачи данных.\n" +
+                        "Назначение: передать транспортный пакет устройству-получателю MC. " +
+                        "Это письмо участвует в доставке сообщения."
+                    val readable = presentationText?.takeIf { it.isNotBlank() }?.let {
+                        "\n\nСодержимое сообщения (шифрование MC выключено):\n" + McProtocol.normalizeText(it)
+                    }.orEmpty()
+                    description + readable
+                }
+                "ut_receipt" ->
+                    "MC / UT — СЛУЖЕБНОЕ ПИСЬМО\n" +
+                        "Тип: подтверждение получения.\n" +
+                        "Назначение: сообщить отправителю, что принимающая сторона получила и обработала транспортные данные."
+                else -> normalizedText
             }
-            else -> normalizedText
+            if (!showTechnicalInfo || technicalLines.isEmpty()) return body
+            return buildString {
+                append(body)
+                append("\n\n-----BEGIN MC DATA-----\n")
+                technicalLines.forEach { append(it).append('\n') }
+                append("-----END MC DATA-----")
+            }
         }
     }
 
@@ -228,7 +288,6 @@ class GmailTransport {
         val id = messageId
         val ts = messageTimestamp ?: System.currentTimeMillis() / 1000
         val normalizedText = McProtocol.normalizeText(text)
-        val visibleBody = visibleBody(messageType, normalizedText, presentationText)
         val senderId = "android-${android.os.Build.MODEL}"
         val version = "1.0.0-prototype"
         val sequenceValue = sequence.toString()
@@ -255,6 +314,7 @@ class GmailTransport {
         val avatarHeader = Base64.encodeToString(senderAvatarUrl.orEmpty().take(700).toByteArray(StandardCharsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
         technical.add("X-MC-Sender-Name: $nameHeader")
         technical.add("X-MC-Sender-Avatar: $avatarHeader")
+        val visibleBody = visibleBody(messageType, normalizedText, presentationText, technical, showTechnicalInfo)
         val utMimeType = expectedUtMimeType(messageType)
         val utFileName = "mc-ut-frame.bin"
         val mimeBoundary = "mc_ut_" + UUID.randomUUID().toString().replace("-", "")

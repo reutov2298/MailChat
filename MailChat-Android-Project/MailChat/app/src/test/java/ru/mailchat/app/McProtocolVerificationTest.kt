@@ -5,6 +5,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 import java.util.Base64
+import ru.mailchat.ut.api.UtIncomingEnvelope
 
 class McProtocolVerificationTest {
     private val sender = "sender@example.com"
@@ -15,7 +16,7 @@ class McProtocolVerificationTest {
         publicKeyHeader: String? = null,
         signatureHeader: String? = null,
         textBase64Header: String? = null
-    ): GmailTransport.RemoteMessage {
+    ): UtIncomingEnvelope {
         val pair = keyPair
         val publicKey = McCrypto.publicKey(pair)
         val messageId = "message-1"
@@ -60,7 +61,7 @@ class McProtocolVerificationTest {
             "x-mc-signature" to (signatureHeader ?: signature),
             "x-mc-text-base64" to (textBase64Header ?: encodedText)
         )
-        return GmailTransport.RemoteMessage(
+        return UtIncomingEnvelope(
             id = "gmail-1",
             threadId = null,
             from = "Sender <$sender>",
@@ -169,7 +170,7 @@ class McProtocolVerificationTest {
                 "x-mc-signature" to signature,
                 "x-mc-text-base64" to encodedText
             )
-            val mail = GmailTransport.RemoteMessage(
+            val mail = UtIncomingEnvelope(
                 id = "gmail-" + type,
                 threadId = null,
                 from = sender,

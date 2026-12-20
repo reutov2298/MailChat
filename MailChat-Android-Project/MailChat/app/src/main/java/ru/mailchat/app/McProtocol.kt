@@ -4,6 +4,7 @@ import java.security.KeyFactory
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 import java.util.Locale
+import ru.mailchat.ut.api.UtIncomingEnvelope
 
 object McProtocol {
     data class Parsed(
@@ -55,7 +56,7 @@ object McProtocol {
         return compact
     }
 
-    fun senderAddress(mail: GmailTransport.RemoteMessage): String? =
+    fun senderAddress(mail: UtIncomingEnvelope): String? =
         Regex("[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}", RegexOption.IGNORE_CASE)
             .find(mail.from)?.value?.lowercase(Locale.ROOT)
 
@@ -112,13 +113,13 @@ object McProtocol {
         "x-mc-signature-algorithm", "x-mc-signature"
     )
 
-    fun isMcCandidate(mail: GmailTransport.RemoteMessage): Boolean =
+    fun isMcCandidate(mail: UtIncomingEnvelope): Boolean =
         mail.subject.equals("[MC] Message", ignoreCase = true) ||
             mail.headers.keys.any { it.startsWith("x-mc-", ignoreCase = true) } ||
             mail.body.contains("-----BEGIN MC DATA-----") ||
             mail.body.contains("X-MC-Message-ID:", ignoreCase = true)
 
-    fun verify(mail: GmailTransport.RemoteMessage, ownEmail: String): Parsed? {
+    fun verify(mail: UtIncomingEnvelope, ownEmail: String): Parsed? {
         return verifyDetailed(mail, ownEmail).parsed
     }
 
@@ -161,7 +162,7 @@ object McProtocol {
 
 
     fun verifyDetailed(
-        mail: GmailTransport.RemoteMessage,
+        mail: UtIncomingEnvelope,
         ownEmail: String
     ): Verification {
         try {

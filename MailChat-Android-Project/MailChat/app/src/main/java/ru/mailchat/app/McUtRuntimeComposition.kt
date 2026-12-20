@@ -33,7 +33,7 @@ object McUtRuntimeComposition {
         val logger = McLogger(app)
         val identity = mcIdentityForProfile(app, profile)
         val repository = McRepository(app, profile)
-        val gmailTransport = GmailTransport()
+        val gmailTransport = GmailTransport(app)
         val gmailSigner = object : GmailUtEnvelopeSigner {
             override fun senderEmail(): String = repository.myEmail()
             override fun publicKey(): String = identity.publicKey()
@@ -42,31 +42,24 @@ object McUtRuntimeComposition {
             override fun showTechnicalInfo(): Boolean = repository.showTechnicalInfoEnabled()
         }
         val gmailLifecycle = object : GmailMessageLifecycle {
-            override suspend fun onPersisted(accessToken: String, gmailMessageIds: List<String>) {
-                // Label/archive the exact Gmail messages only after UT has durably committed
-                // the complete transfer. Removing INBOX preserves SPAM classification.
-                val labelId = repository.mcLabelId().ifBlank {
-                    gmailTransport.ensureMcLabel(accessToken).also(repository::setMcLabelId)
-                }
-                gmailMessageIds.forEach { gmailId ->
-                    try {
-                        val actualLabelId = gmailTransport.labelIncoming(accessToken, gmailId, labelId)
-                        if (actualLabelId != labelId) repository.setMcLabelId(actualLabelId)
-                    } catch (error: GmailTransport.GmailApiException) {
-                        if (!GmailHistorySyncPolicy.isConfirmedDeletionStatus(error.statusCode)) throw error
-                    }
-                    repository.markProcessed(gmailId)
-                }
+            override suspend fun onPersisted(gmailMessageIds: List<String>, mcLabelId: String) {
+                repository.setMcLabelId(mcLabelId)
+                gmailMessageIds.forEach(repository::markProcessed)
                 repository.removePendingHistoryIds(gmailMessageIds)
                 repository.removeDeferredUtTransportMessages(gmailMessageIds)
             }
-            override suspend fun onSent(accessToken: String, gmailMessageId: String) {
+            override suspend fun onSent(gmailMessageId: String) {
                 repository.markProcessed(gmailMessageId)
+                repository.markSelfSentImported(gmailMessageId)
+                repository.removePendingHistoryIds(listOf(gmailMessageId))
+                repository.removeDeferredUtTransportMessages(listOf(gmailMessageId))
             }
         }
         val audioSettingsStore = AudioAdapterSettingsStore(app, profile)
-        val factories = listOf(
-            UtTransportAdapterFactory { _ ->
+        val selection = UtAdapterSelectionStore(app, profile).load()
+        val audioEnabled = audioSettingsStore.load().enabled
+        val factories = buildList {
+            if (selection.gmailEnabled) add(UtTransportAdapterFactory { _ ->
                 GmailAdapter(
                     localNodeId = localNodeId,
                     tokenProvider = McAuthGmailAccessTokenProvider(app, profile),
@@ -74,15 +67,15 @@ object McUtRuntimeComposition {
                     peerIdentityResolver = authenticator,
                     messageLifecycle = gmailLifecycle
                 )
-            },
-            UtTransportAdapterFactory { _ ->
+            })
+            if (selection.p2pEnabled) add(UtTransportAdapterFactory { _ ->
                 val diagnostics = McP2PRuntime.diagnostics(profile) { logger.info(it) }
                 IpP2pAdapter(localNodeId, McP2pDiagnosticsBridge(diagnostics))
-            },
-            UtTransportAdapterFactory { _ ->
+            })
+            if (audioEnabled) add(UtTransportAdapterFactory { _ ->
                 AcousticMorseAudioAdapter(localNodeId) { audioSettingsStore.load() }
-            }
-        )
+            })
+        }
         return DefaultUtRuntimeFactory(
             localNodeId = localNodeId,
             authenticator = authenticator,

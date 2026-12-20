@@ -106,6 +106,7 @@ import ru.mailchat.ut.api.TransferId
 import ru.mailchat.ut.api.UtFrame
 import ru.mailchat.ut.adapters.UtFrameWireCodec
 import ru.mailchat.ut.adapters.gmail.GmailAdapter
+import ru.mailchat.ut.adapters.gmail.GmailAdapterException
 import kotlinx.coroutines.flow.collect
 import ru.mailchat.ut.api.DeliveryPolicy
 import ru.mailchat.ut.api.OutboundTransfer
@@ -114,6 +115,7 @@ import ru.mailchat.ut.api.TransferPriority
 import ru.mailchat.ut.api.TransferState
 import ru.mailchat.ut.adapters.p2p.IpP2pAdapter
 import ru.mailchat.ut.adapters.audio.AudioAdapterSettings
+import ru.mailchat.ut.adapters.audio.AcousticMorseAudioAdapter
 import ru.mailchat.ut.adapters.audio.AudioAdapterSettingsStore
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -237,7 +239,6 @@ class MainActivity : ComponentActivity() {
     private var updateDownloadStarted by mutableStateOf(false)
     private var updateDownloadReady by mutableStateOf(false)
     private var audioPermissionGranted by mutableStateOf(false)
-    private val gmail = GmailTransport()
     private var token: String? = null
     private var accountEmail: String = ""
     private var errorText by mutableStateOf("")
@@ -326,9 +327,6 @@ class MainActivity : ComponentActivity() {
         if (previousAppVersion != null) {
             logger.warn("Обновление приложения: $previousAppVersion -> ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})")
         }
-        gmail.onRequestStarted = { if (repo.diagnosticClickEnabled()) playDiagnosticClick() }
-        gmail.onServerRequest = { logger.server("Запрос Gmail API: $it") }
-        gmail.onDiagnostic = { logger.debug(it) }
         McSyncScheduler.schedule(this, repo.closedIntervalSeconds(), profileContext)
         McDiagnosticsScheduler.schedule(this)
         updateManager.schedulePeriodic()
@@ -402,17 +400,22 @@ class MainActivity : ComponentActivity() {
         }
 
     // Refresh once on HTTP 401. Transient failures must not clear the persisted OAuth session.
-    private suspend fun <T> gmailRequest(block: suspend (String) -> T): T {
-        val current = freshAccessToken()
-        return try {
-            block(current)
-        } catch (e: GmailTransport.GmailApiException) {
-            if (e.statusCode != 401) throw e
-            logger.error("Gmail вернул HTTP 401; выполняется принудительное обновление токена")
-            val renewed = freshAccessToken(forceRefresh = true)
-            logger.add("Токен Google обновлён после HTTP 401; запрос повторяется один раз")
-            block(renewed)
+    private suspend fun activeGmailAdapter(): GmailAdapter {
+        if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
+            throw IllegalStateException("UT выключен: операции Gmail недоступны, поскольку все транспорты работают через UT")
         }
+        val app = application as? McApplication
+            ?: throw IllegalStateException("UT Runtime недоступен")
+        val runtime = app.ensureUtRuntimeStarted(profileContext)
+            ?: throw IllegalStateException("Не удалось запустить UT Runtime")
+        val adapter = runtime.adapter(GmailAdapter.ADAPTER_ID) as? GmailAdapter
+            ?: throw IllegalStateException("Gmail UT adapter не зарегистрирован")
+        adapter.configureDiagnostics(
+            onRequestStarted = { if (::repo.isInitialized && repo.diagnosticClickEnabled()) playDiagnosticClick() },
+            onServerRequest = { logger.server("Запрос Gmail API: $it") },
+            onDiagnostic = { logger.debug(it) }
+        )
+        return adapter
     }
 
     private fun checkForMcUpdate(source: String = "manual") {
@@ -506,13 +509,21 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun loadProfileAndSetBaseline() {
-        val t = token ?: return
+        if (token == null) return
+        if (!UtAdapterSelectionStore(applicationContext, profileContext).load().gmailEnabled) {
+            accountEmail = repo.myEmail()
+            authResolving = false
+            logger.info("GMAIL_PROFILE_SKIPPED reason=ADAPTER_DISABLED")
+            authChanged++
+            return
+        }
         lifecycleScope.launch {
             try {
                 logger.add("Запрос профиля Gmail")
-                val profile = gmailRequest { fresh -> withContext(Dispatchers.IO) { gmail.profile(fresh) } }
+                val gmailAdapter = activeGmailAdapter()
+                val profile = gmailAdapter.profile()
                 val ownProfile = try {
-                    gmailRequest { fresh -> withContext(Dispatchers.IO) { gmail.ownProfile(fresh) } }
+                    gmailAdapter.ownProfile()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -525,7 +536,7 @@ class MainActivity : ComponentActivity() {
                 }
                 accountEmail = profile.email
                 repo.setEmail(profile.email)
-                val labelId = gmailRequest { fresh -> withContext(Dispatchers.IO) { gmail.ensureMcLabel(fresh) } }
+                val labelId = gmailAdapter.ensureMcLabel()
                 repo.setMcLabelId(labelId)
                 authResolving = false
                 if (repo.baseline() == 0L) {
@@ -582,7 +593,16 @@ class MainActivity : ComponentActivity() {
         val recipientNodeId = pinnedPublicKey?.let(McUtNodeIdentity::fromPublicKey)
             ?: candidatePublicKey?.let(McUtNodeIdentity::fromPublicKey)
             ?: McUtNodeIdentity.forGmailAddress(peerEmail)
-        val adapterId = if (p2pSessionActive) IpP2pAdapter.ADAPTER_ID else GmailAdapter.ADAPTER_ID
+        val adapterSelection = UtAdapterSelectionStore(applicationContext, profileContext).load()
+        val audioEnabled = AudioAdapterSettingsStore(applicationContext, profileContext).load().enabled
+        val adapterId = when {
+            p2pSessionActive && adapterSelection.p2pEnabled -> IpP2pAdapter.ADAPTER_ID
+            adapterSelection.gmailEnabled -> GmailAdapter.ADAPTER_ID
+            audioEnabled -> AcousticMorseAudioAdapter.ADAPTER_ID
+            p2pSessionActive -> throw IllegalStateException("Адаптер P2P отключён в настройках UT, а другие адаптеры недоступны.")
+            adapterSelection.p2pEnabled -> throw IllegalStateException("P2P включён, но прямое соединение с собеседником не установлено; Gmail и Audio отключены.")
+            else -> throw IllegalStateException("Нет включённых транспортных адаптеров UT.")
+        }
         if (adapterId == GmailAdapter.ADAPTER_ID) {
             ru.mailchat.ut.work.EncryptedUtEndpointDirectory(applicationContext, profileContext)
                 .put(recipientNodeId, AdapterEndpoint(adapterId, recipientNodeId, peerEmail))
@@ -627,7 +647,7 @@ class MainActivity : ComponentActivity() {
                 presentationText = if (!encryptionEnabled && messageTypeForPresentation(message)) message.text else null
             )
         )
-        if (!p2pSessionActive && message.version == 1L && !message.deleted) {
+        if (adapterId == GmailAdapter.ADAPTER_ID && message.version == 1L && !message.deleted) {
             val wasFastPolling = repo.startFastPolling()
             if (wasFastPolling) logger.info("FAST_POLL_RESET reason=UT_OUTGOING_TEXT messageId=${message.protocolMessageId}")
             else logger.info("FAST_POLL_STARTED reason=UT_OUTGOING_TEXT messageId=${message.protocolMessageId} durationSeconds=180")
@@ -667,6 +687,7 @@ class MainActivity : ComponentActivity() {
                 val transport = when (adapterId) {
                     McUtDeliveryStatePolicy.P2P_ADAPTER_ID -> "p2p"
                     McUtDeliveryStatePolicy.GMAIL_ADAPTER_ID -> "gmail"
+                    AcousticMorseAudioAdapter.ADAPTER_ID -> "audio"
                     else -> message.transport
                 }
                 val result = repo.applyDeliveryState(
@@ -749,6 +770,31 @@ class MainActivity : ComponentActivity() {
         logger.info("MC_UT_IMPORT_RECEIPT_QUEUED transferId=$receiptTransferId messageId=${parsed.messageId} version=${parsed.messageVersion} adapter=${incoming.adapterId}")
     }
 
+    private suspend fun finalizeGmailIncomingTransfer(
+        runtime: ru.mailchat.ut.core.UtRuntime,
+        transfer: ru.mailchat.ut.api.IncomingTransfer
+    ): Boolean {
+        if (transfer.adapterId != GmailAdapter.ADAPTER_ID) return true
+        val adapter = runtime.adapter(GmailAdapter.ADAPTER_ID) as? GmailAdapter ?: return false
+        val finalized = adapter.markIncomingPersisted(transfer.senderNodeId, transfer.transferId)
+        if (!finalized) {
+            logger.error("UT_GMAIL_HISTORY_FINALIZE_FAILED transferId=${transfer.transferId} senderNodeId=${transfer.senderNodeId}")
+        } else {
+            logger.info("UT_GMAIL_HISTORY_FINALIZED transferId=${transfer.transferId} senderNodeId=${transfer.senderNodeId}")
+        }
+        return finalized
+    }
+
+    private fun restartUtIntegrationCollectors() {
+        utInboxJob?.cancel()
+        utEventsJob?.cancel()
+        utDiagnosticsJob?.cancel()
+        utInboxJob = null
+        utEventsJob = null
+        utDiagnosticsJob = null
+        if (McUtFeatureFlags.isRuntimeEnabled(applicationContext)) startUtIntegration()
+    }
+
     private fun startUtIntegration() {
         if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) return
         if (utInboxJob?.isActive == true && utEventsJob?.isActive == true) return
@@ -800,13 +846,22 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 throw SecurityException("MC peer X25519 key changed or could not be pinned")
                             }
-                            val transport = if (transfer.adapterId == GmailAdapter.ADAPTER_ID) "gmail" else "p2p"
+                            val transport = when (transfer.adapterId) {
+                                GmailAdapter.ADAPTER_ID -> "gmail"
+                                IpP2pAdapter.ADAPTER_ID -> "p2p"
+                                AcousticMorseAudioAdapter.ADAPTER_ID -> "audio"
+                                else -> "ut"
+                            }
                             if (parsed.messageType in setOf(
                                     "p2p_report_request", "p2p_report_response", "p2p_disconnect",
                                     "p2p_handshake_offer", "p2p_handshake_response"
                                 )
                             ) {
                                 handleP2PControlEvent(parsed)
+                                if (!finalizeGmailIncomingTransfer(runtime, transfer)) {
+                                    logger.warn("MC_UT_INBOX_LEFT_PENDING reason=GMAIL_HISTORY_FINALIZE_FAILED transferId=${transfer.transferId}")
+                                    return@collect
+                                }
                                 val committed = runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
                                 if (!committed) logger.warn("MC_UT_INBOX_MARK_DELIVERED_NOT_CHANGED transferId=${transfer.transferId}")
                                 logger.info("MC_UT_P2P_CONTROL_ACCEPTED type=${parsed.messageType} transferId=${transfer.transferId} adapter=${transfer.adapterId}")
@@ -837,6 +892,10 @@ class MainActivity : ComponentActivity() {
                                 } else {
                                     logger.info("message_status_transition source=MC_RECEIPT messageId=$originalMessageId version=$originalVersion state=DELIVERED transport=$transport")
                                 }
+                                if (!finalizeGmailIncomingTransfer(runtime, transfer)) {
+                                    logger.warn("MC_UT_INBOX_LEFT_PENDING reason=GMAIL_HISTORY_FINALIZE_FAILED transferId=${transfer.transferId}")
+                                    return@collect
+                                }
                                 val committed = runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
                                 if (!committed) logger.warn("MC_UT_INBOX_MARK_DELIVERED_NOT_CHANGED transferId=${transfer.transferId}")
                                 runOnUiThread { chats = repo.chats() }
@@ -847,6 +906,10 @@ class MainActivity : ComponentActivity() {
                                 // the inbound Inbox item; replay after a crash is idempotent.
                                 if (transfer.adapterId != GmailAdapter.ADAPTER_ID) {
                                     sendUtImportReceipt(runtime, transfer, parsed)
+                                }
+                                if (!finalizeGmailIncomingTransfer(runtime, transfer)) {
+                                    logger.warn("MC_UT_INBOX_LEFT_PENDING reason=GMAIL_HISTORY_FINALIZE_FAILED transferId=${transfer.transferId}")
+                                    return@collect
                                 }
                                 val committed = runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
                                 if (!committed) logger.warn("MC_UT_INBOX_MARK_DELIVERED_NOT_CHANGED transferId=${transfer.transferId}")
@@ -893,6 +956,7 @@ class MainActivity : ComponentActivity() {
                         val transport = when (event.adapterId) {
                             McUtDeliveryStatePolicy.P2P_ADAPTER_ID -> "p2p"
                             McUtDeliveryStatePolicy.GMAIL_ADAPTER_ID -> "gmail"
+                            AcousticMorseAudioAdapter.ADAPTER_ID -> "audio"
                             else -> if (event.state == TransferState.FAILED || event.state == TransferState.EXPIRED) {
                                 target.second.transport.ifBlank { "ut" }
                             } else null
@@ -928,8 +992,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun sendMessage(to: String, message: McMessage, messageType: String, done: (String?) -> Unit) {
-        val p2pSessionActive = messageType == "text" && p2pUiPeer.equals(to, true) &&
-            McP2PConnectionStatePolicy.isActive(p2pUiStage)
+        val p2pSessionActive = messageType == "text" &&
+            UtAdapterSelectionStore(applicationContext, profileContext).load().p2pEnabled &&
+            p2pUiPeer.equals(to, true) && McP2PConnectionStatePolicy.isActive(p2pUiStage)
         if (p2pSessionActive) {
             val channelReady = p2pDiagnostics.hasDirectDataChannel(p2pUiSessionId)
             if (!McP2PConnectionStatePolicy.shouldSendDirect(p2pUiStage, channelReady)) {
@@ -1812,12 +1877,18 @@ class MainActivity : ComponentActivity() {
     }
 
     private suspend fun performSync(source: String, done: (String) -> Unit) {
-        val t = token ?: run { done("Нет подключения Gmail"); return }
-        val quotaWaitMs = GmailTransport.quotaCooldownRemainingMs()
+        if (token == null) { done("Нет подключения Gmail"); return }
+        if (!UtAdapterSelectionStore(applicationContext, profileContext).load().gmailEnabled) {
+            done("Адаптер Gmail отключён в настройках UT")
+            return
+        }
+        val gmailAdapter = activeGmailAdapter()
+        val quotaWaitMs = gmailAdapter.quotaCooldownRemainingMs()
         if (quotaWaitMs > 0L) {
-            val waitSeconds = (quotaWaitMs + 999L) / 1000L
-            logger.warn("GMAIL_QUOTA_SYNC_PAUSED source=$source remainingSeconds=$waitSeconds; accelerated sync skipped")
-            done("Проверка Gmail отложена из-за ограничения Google. Повтор через $waitSeconds сек.")
+            val seconds = (quotaWaitMs + 999L) / 1000L
+            val message = "Синхронизация Gmail приостановлена из-за лимита API. Повтор через $seconds сек."
+            logger.warn("GMAIL_QUOTA_SYNC_SKIPPED source=$source retryAfterSeconds=$seconds")
+            done(message)
             return
         }
         val lockOwner = UUID.randomUUID().toString()
@@ -1858,17 +1929,16 @@ class MainActivity : ComponentActivity() {
             val since = repo.baseline().coerceAtLeast(1L)
             logger.info("Начата $source проверка почты. Точка синхронизации: " + repo.historyId().ifBlank { since.toString() })
                 val labelId = repo.mcLabelId().ifBlank {
-                    gmailRequest { fresh -> withContext(Dispatchers.IO) { gmail.ensureMcLabel(fresh) } }.also(repo::setMcLabelId)
+                    gmailAdapter.ensureMcLabel().also(repo::setMcLabelId)
                 }
                 logger.add("Получение изменений Gmail через History API")
-                val historyIncoming = gmailRequest { fresh ->
-                    withContext(Dispatchers.IO) {
+                val historyIncoming = withContext(Dispatchers.IO) {
                         val completedPending = repo.pendingHistoryIds().filter(repo::isProcessed)
                         repo.removePendingHistoryIds(completedPending)
                         val cursor = repo.historyId()
                         if (cursor.isNotBlank()) {
                             try {
-                                val changes = gmail.history(fresh, cursor)
+                                val changes = gmailAdapter.history(cursor)
                                 nextHistoryId = changes.historyId
                                 val plan = GmailHistorySyncPolicy.plan(changes.messageIds, changes.deletedMessageIds)
                                 plan.deletedIds.forEach { id ->
@@ -1905,7 +1975,7 @@ class MainActivity : ComponentActivity() {
                                         "в очереди всего=${allPending.size}; ожидают повтора=$waitingRetry; " +
                                         "к загрузке сейчас=${pendingIds.size}"
                                 )
-                                val fetched = gmail.getMessages(fresh, pendingIds)
+                                val fetched = gmailAdapter.getMessages(pendingIds)
                                 val fetchedIds = fetched.map { it.id }.toSet()
                                 val disappeared = GmailHistorySyncPolicy.confirmedNotFoundIds(pendingIds, fetchedIds)
                                 disappeared.forEach { id ->
@@ -1928,35 +1998,29 @@ class MainActivity : ComponentActivity() {
                                     repo.removeDeferredUtTransportMessages(trashedIds)
                                 }
                                 fetched.filterNot { it.trashed }
-                            } catch (e: GmailTransport.GmailApiException) {
+                            } catch (e: GmailAdapterException) {
                                 if (e.statusCode != 404) throw e
                                 logger.error("Gmail historyId устарел; выполняется восстановительная синхронизация")
-                                nextHistoryId = gmail.profile(fresh).historyId
-                                val recovered = gmail.list(fresh, "after:$since {in:inbox in:spam}", 50, repo.processedIds())
+                                nextHistoryId = gmailAdapter.profile().historyId
+                                val recovered = gmailAdapter.list("after:$since {in:inbox in:spam}", 50, repo.processedIds())
                                 repo.addPendingHistoryIds(recovered.map { it.id })
                                 recovered
                             }
                         } else {
                             logger.info("Для этого аккаунта ещё нет History cursor; выполняется первичная выборка после контрольной даты")
-                            nextHistoryId = gmail.profile(fresh).historyId
-                            val recovered = gmail.list(fresh, "after:$since {in:inbox in:spam}", 50, repo.processedIds())
+                            nextHistoryId = gmailAdapter.profile().historyId
+                            val recovered = gmailAdapter.list("after:$since {in:inbox in:spam}", 50, repo.processedIds())
                             repo.addPendingHistoryIds(recovered.map { it.id })
                             recovered
                         }
                     }
-                }
                 val recoveryIncoming = if (!repo.dsnRecoveryCompleted()) {
                     logger.info("Выполняется однократное восстановление уведомлений Gmail о недоставке за последние 30 дней")
-                    gmailRequest { fresh ->
-                        withContext(Dispatchers.IO) {
-                            gmail.list(
-                                fresh,
-                                "newer_than:30d {from:mailer-daemon from:postmaster}",
-                                50,
-                                emptySet()
-                            )
-                        }
-                    }.also {
+                    gmailAdapter.list(
+                        "newer_than:30d {from:mailer-daemon from:postmaster}",
+                        50,
+                        emptySet()
+                    ).also {
                         repo.markDsnRecoveryCompleted()
                         logger.info("Однократная выборка уведомлений о недоставке завершена; найдено писем: ${it.size}")
                     }
@@ -1964,10 +2028,8 @@ class MainActivity : ComponentActivity() {
                 val incoming = (historyIncoming + recoveryIncoming).distinctBy { it.id }
                 suspend fun labelIncomingOrAcceptDeletion(messageId: String): String? {
                     return try {
-                        withContext(Dispatchers.IO) {
-                            gmailRequest { fresh -> gmail.labelIncoming(fresh, messageId, labelId) }
-                        }
-                    } catch (e: GmailTransport.GmailApiException) {
+                        gmailAdapter.labelIncoming(messageId, labelId)
+                    } catch (e: GmailAdapterException) {
                         if (!GmailHistorySyncPolicy.isConfirmedDeletionStatus(e.statusCode)) throw e
                         logger.debug("Gmail: письмо удалено до установки метки MC; локальная копия сохранена; ID=$messageId")
                         null
@@ -1976,12 +2038,11 @@ class MainActivity : ComponentActivity() {
 
                 logger.add("Gmail: получено новых сообщений для проверки: ${incoming.size}")
 
-                var accepted = 0
-                var acceptedReplies = 0
+                var utPayloadsQueued = 0
                 var skipped = 0
-                // Submit every Gmail fragment in this History batch before waiting
-                // for a transfer-level durable Inbox receipt.
-                val utPersistenceWaiters = linkedMapOf<Pair<String, String>, Triple<GmailAdapter, String, String>>()
+                // Submit each single-email UT payload before waiting for MC import
+                // and local Gmail History finalization.
+                val utPersistenceWaiters = linkedMapOf<Pair<String, String>, Triple<GmailAdapter, String, TransferId>>()
 
                 for (mail in incoming) {
                     if (repo.isProcessed(mail.id) && !repo.isSelfSentGmailId(mail.id) &&
@@ -2087,194 +2148,39 @@ class MainActivity : ComponentActivity() {
                             }
                         require(peerKey == parsed.senderPublicKey) { "Gmail UT sender key differs from MC identity" }
                         val senderNodeId = McUtNodeIdentity.fromPublicKey(peerKey)
-                        val localNodeId = McUtNodeIdentity.local(this@MainActivity, profileContext)
                         val transferId = TransferId(parsed.messageId)
                         val createdAtMs = parsed.timestamp * 1000L
-                        val frame = UtFrame(
-                            protocolVersion = 1,
-                            transferId = transferId,
-                            frameId = "${transferId.value}-0000",
+                        require(gmailAdapter.acceptVerifiedIncomingPayload(
+                            senderAddress = parsed.sender,
                             senderNodeId = senderNodeId,
-                            recipientNodeId = localNodeId,
+                            transferId = transferId,
                             createdAtMs = createdAtMs,
-                            expiresAtMs = maxOf(createdAtMs + 24L * 60L * 60L * 1000L, System.currentTimeMillis() + 60_000L),
-                            chunkIndex = 0,
-                            chunkCount = 1,
-                            payload = parsed.text.toByteArray(Charsets.UTF_8)
-                        )
-                        val endpoint = AdapterEndpoint(GmailAdapter.ADAPTER_ID, senderNodeId, parsed.sender)
-                        require(gmailAdapter.acceptIncomingFrame(endpoint, frame, mail.id)) {
+                            payload = parsed.text.toByteArray(Charsets.UTF_8),
+                            gmailMessageId = mail.id
+                        )) {
                             "Gmail UT adapter rejected verified incoming payload"
                         }
                         utPersistenceWaiters[senderNodeId to transferId.value] =
-                            Triple(gmailAdapter, senderNodeId, frame.frameId)
+                            Triple(gmailAdapter, senderNodeId, transferId)
+                        utPayloadsQueued++
                         logger.info("UT_GMAIL_FRAME_ACCEPTED gmailId=${mail.id} transferId=${transferId.value} senderNodeId=$senderNodeId")
                         continue
                     }
 
-                    if (parsed.messageType in setOf("text", "edit", "delete")) {
-                        // Current user content must arrive as a signed UT payload. Consume old
-                        // direct-Gmail user messages without importing them into the chat.
-                        repo.markProcessed(mail.id)
-                        repo.removePendingHistoryIds(listOf(mail.id))
-                        repo.removeDeferredUtTransportMessages(listOf(mail.id))
-                        logger.warn("LEGACY_GMAIL_DIRECT_USER_MESSAGE_IGNORED type=${parsed.messageType} messageId=${parsed.messageId} gmailId=${mail.id}")
-                        skipped++
-                        continue
-                    }
-
-                    if (parsed.messageType == "ut_frame" || parsed.messageType == "ut_receipt") {
-                        // Gmail no longer carries UT frames or peer receipts. Consume legacy
-                        // service messages without importing, reassembling, or replying to them.
-                        repo.markProcessed(mail.id)
-                        repo.removePendingHistoryIds(listOf(mail.id))
-                        repo.removeDeferredUtTransportMessages(listOf(mail.id))
-                        val ownAccount = (accountEmail.ifBlank { repo.myEmail() }).trim()
-                        if (parsed.sender.trim().equals(ownAccount, true)) {
-                            repo.markSelfSentImported(mail.id)
-                        }
-                        logger.info("LEGACY_GMAIL_UT_SERVICE_MESSAGE_IGNORED type=${parsed.messageType} gmailId=${mail.id}")
-                        skipped++
-                        continue
-                    }
-
-                    if (parsed.messageType in setOf("p2p_report_request", "p2p_report_response", "p2p_disconnect", "p2p_handshake_offer", "p2p_handshake_response")) {
-                        try {
-                            when (parsed.messageType) {
-                                "p2p_report_request" -> handleP2PReportRequest(parsed)
-                                "p2p_report_response" -> handleP2PReportResponse(parsed)
-                                "p2p_disconnect" -> handleP2PDisconnect(parsed)
-                                "p2p_handshake_offer" -> handleP2PHandshakeOffer(parsed)
-                                "p2p_handshake_response" -> handleP2PHandshakeResponse(parsed)
-                            }
-                        } catch (e: Exception) {
-                            val failedSessionId = runCatching { JSONObject(parsed.text).optString("sessionId") }.getOrDefault("")
-                            if (parsed.messageType == "p2p_report_request") {
-                                McP2PSessionStore(this, profileContext).releaseRequest(failedSessionId)
-                                p2pDiagnostics.traceLifecycle(failedSessionId, "P2P_SESSION_FAILED", "responder", diagnostics.installationId, "request_failed", e.message)
-                            }
-                            if (parsed.messageType == "p2p_report_response") {
-                                McP2PSessionStore(this, profileContext).releaseResponse(failedSessionId)
-                                p2pDiagnostics.traceLifecycle(failedSessionId, "P2P_SESSION_FAILED", "initiator", diagnostics.installationId, "response_failed", e.message)
-                            }
-                            logger.error("P2P_EVENT_REJECTED type=" + parsed.messageType + " id=" + parsed.messageId + ": " + e.javaClass.simpleName + ": " + e.message.orEmpty().take(220))
-                            if (parsed.messageType == "p2p_report_response" ||
-                                parsed.messageType == "p2p_handshake_offer" ||
-                                parsed.messageType == "p2p_handshake_response") {
-                                if (parsed.messageType == "p2p_handshake_response") pendingP2PHandshakes.remove(failedSessionId)
-                                p2pDiagnostics.clearDirectDataChannel(failedSessionId)
-                                activeP2PTest = null
-                                p2pUiStage = "failed"
-                                p2pUiStatus = "P2P handshake отклонён: " + (e.message ?: "ошибка проверки")
-                                persistP2PUiState()
-                                p2pStatus = p2pUiStatus
-                            }
-                        }
-                        labelIncomingOrAcceptDeletion(mail.id)?.let(repo::setMcLabelId)
-                        repo.markProcessed(mail.id)
-                        repo.removePendingHistoryIds(listOf(mail.id))
-                        skipped++
-                        continue
-                    }
-
-                    val current = repo.chats().toMutableList()
-                    val ownEmail = (accountEmail.ifBlank { repo.myEmail() }).trim().lowercase()
-                    val isSelfSend = parsed.sender.trim().equals(ownEmail, true) &&
-                        parsed.recipient.trim().equals(ownEmail, true)
-                    val chatEmail = if (isSelfSend) ownEmail else parsed.sender
-                    if (isSelfSend) {
-                        logger.info("SELF_CHAT_HISTORY_DETECTED protocolMessageId=${parsed.messageId}")
-                        logger.info("SELF_CHAT_SIGNATURE_VERIFIED protocolMessageId=${parsed.messageId}")
-                    }
-                    val index = current.indexOfFirst { it.email.equals(chatEmail, true) }
-                    val incomingLocalId = if (isSelfSend) "self-copy:${mail.id}" else parsed.messageId
-                    val message = McMessage(
-                        id = incomingLocalId,
-                        chatId = chatEmail.lowercase(),
-                        sender = parsed.sender,
-                        recipient = parsed.recipient,
-                        text = if (parsed.messageType == "delete") "" else parsed.text,
-                        timestamp = parsed.timestamp,
-                        incoming = true,
-                        state = DeliveryState.DELIVERED,
-                        recoveredFromSpam = mail.spam,
-                        sequence = parsed.sequence,
-                        version = parsed.messageVersion,
-                        deleted = parsed.messageType == "delete",
-                        gmailId = mail.id,
-                        protocolMessageId = parsed.messageId,
-                        transport = "gmail",
-                        senderPublicKey = parsed.senderPublicKey
-                    )
-                    var addIncomingCopy = index < 0
-                    if (index >= 0) {
-                        val linked = current[index].messages.filter { it.protocolMessageId == parsed.messageId }
-                        val incomingCopy = linked.firstOrNull { it.incoming }
-                        if (isSelfSend && incomingCopy != null && parsed.messageVersion <= incomingCopy.version) {
-                            repo.saveGmailThread(accountEmail.ifBlank { repo.myEmail() }, chatEmail, mail.threadId, mail.headers["message-id"])
-                            labelIncomingOrAcceptDeletion(mail.id)?.let(repo::setMcLabelId)
-                            repo.markProcessed(mail.id)
-                            repo.markSelfSentImported(mail.id)
-                            repo.removePendingHistoryIds(listOf(mail.id))
-                            skipped++
-                            logger.info("SELF_CHAT_DUPLICATE_SKIPPED protocolMessageId=${parsed.messageId}")
-                            continue
-                        }
-                        if (!isSelfSend && linked.isNotEmpty() && parsed.messageVersion <= linked.maxOf { it.version }) {
-                            repo.saveGmailThread(accountEmail.ifBlank { repo.myEmail() }, chatEmail, mail.threadId, mail.headers["message-id"])
-                            labelIncomingOrAcceptDeletion(mail.id)?.let(repo::setMcLabelId)
-                            repo.markProcessed(mail.id)
-                            repo.removePendingHistoryIds(listOf(mail.id))
-                            skipped++
-                            continue
-                        }
-                        val updatedMessages = current[index].messages.map { existing ->
-                            if (existing.protocolMessageId == parsed.messageId && parsed.messageVersion > existing.version) {
-                                existing.copy(
-                                    text = message.text,
-                                    timestamp = if (parsed.messageType == "edit") System.currentTimeMillis() / 1000L else existing.timestamp,
-                                    version = parsed.messageVersion,
-                                    sequence = parsed.sequence,
-                                    deleted = message.deleted,
-                                    state = if (existing.incoming) DeliveryState.DELIVERED else existing.state
-                                )
-                            } else existing
-                        }.toMutableList()
-                        addIncomingCopy = if (isSelfSend) incomingCopy == null else linked.isEmpty()
-                        if (addIncomingCopy) {
-                            updatedMessages.add(message)
-                        }
-                        current[index] = current[index].copy(messages = repo.orderedMessages(updatedMessages))
-                    }
-
-                    val incomingName = parsed.senderName.trim().takeIf { it.isNotBlank() }
-                    val incomingAvatar = parsed.senderAvatarUrl.trim().takeIf { it.startsWith("https://") }
-                    if (index >= 0) {
-                        val existing = current[index]
-                        current[index] = existing.copy(
-                            title = if (!existing.nameManuallySet && incomingName != null) incomingName else existing.title,
-                            senderName = incomingName ?: existing.senderName,
-                            avatarUrl = incomingAvatar ?: existing.avatarUrl,
-                            messages = existing.messages
-                        )
-                    } else {
-                        current.add(McChat(chatEmail, title = incomingName ?: chatEmail,
-                            messages = listOf(message), senderName = incomingName,
-                            avatarUrl = incomingAvatar))
-                    }
-
-                    repo.save(current)
-                    repo.saveGmailThread(accountEmail.ifBlank { repo.myEmail() }, parsed.sender, mail.threadId, mail.headers["message-id"])
+                    // All current MC user and control messages arrive as UT payloads.
+                    // Old direct Gmail messages and old receipt/control envelopes are
+                    // consumed for mailbox progress but never imported outside UT.
                     labelIncomingOrAcceptDeletion(mail.id)?.let(repo::setMcLabelId)
                     repo.markProcessed(mail.id)
-                    if (isSelfSend) {
-                        repo.markSelfSentImported(mail.id)
-                        logger.info("SELF_CHAT_IMPORTED protocolMessageId=${parsed.messageId}; gmailId=${mail.id}")
-                    }
                     repo.removePendingHistoryIds(listOf(mail.id))
-                    accepted++
-                    if (!isSelfSend) acceptedReplies++
-                    logger.info(if (isSelfSend) "SELF_CHAT_IMPORTED: входящая копия сохранена; protocolMessageId=${parsed.messageId}" else "Новое сообщение MC сохранено в локальном чате")
+                    repo.removeDeferredUtTransportMessages(listOf(mail.id))
+                    val ownAccount = (accountEmail.ifBlank { repo.myEmail() }).trim()
+                    if (parsed.sender.trim().equals(ownAccount, true)) {
+                        repo.markSelfSentImported(mail.id)
+                    }
+                    logger.info("LEGACY_GMAIL_DIRECT_MESSAGE_IGNORED type=${parsed.messageType} gmailId=${mail.id}")
+                    skipped++
+                    continue
                 }
 
                 utPersistenceWaiters.forEach { (transferKey, waiter) ->
@@ -2299,12 +2205,9 @@ class MainActivity : ComponentActivity() {
                 if (nextHistoryId.isNotBlank()) repo.setHistoryId(nextHistoryId)
                 chats = repo.chats()
                 logger.info("Синхронизация завершена. History cursor сохранён; обработка повторных Gmail ID исключена")
-                if (acceptedReplies > 0 && repo.fastPollIntervalSeconds() != null) {
-                    logger.info("FAST_POLL_REPLY_RECEIVED source=FOREGROUND count=${acceptedReplies}")
-                }
-                if (accepted > 0) playIncomingSound()
-                logger.add("Проверка Gmail завершена. Получено: $accepted; пропущено: $skipped; всего проверено: ${incoming.size}")
-                result = "Проверка завершена. Новых сообщений: $accepted"
+                logger.info("GMAIL_UT_PAYLOADS_SUBMITTED count=$utPayloadsQueued")
+                logger.add("Проверка Gmail завершена. Передано в UT: $utPayloadsQueued; пропущено: $skipped; всего проверено: ${incoming.size}")
+                result = "Проверка завершена. Передано в UT: $utPayloadsQueued"
             } catch (e: CancellationException) {
                 result = "Проверка отменена"
                 logger.info("Проверка почты отменена")
@@ -2323,6 +2226,7 @@ class MainActivity : ComponentActivity() {
             }
     }
     @OptIn(ExperimentalMaterial3Api::class)
+
     @Composable private fun McApp() {
         var selected by remember {
             mutableStateOf(repo.lastChat().takeIf { saved -> saved.isNotBlank() && chats.any { it.email.equals(saved, true) } })
@@ -2335,6 +2239,12 @@ class MainActivity : ComponentActivity() {
         }
         var audioSettings by remember(profileContext.profileId) {
             mutableStateOf(audioSettingsStore.load())
+        }
+        val adapterSelectionStore = remember(profileContext.profileId) {
+            UtAdapterSelectionStore(this@MainActivity, profileContext)
+        }
+        var adapterSelection by remember(profileContext.profileId) {
+            mutableStateOf(adapterSelectionStore.load())
         }
         var profileManagement by remember { mutableStateOf(false) }
         var profileRecords by remember { mutableStateOf(profileManager.profiles()) }
@@ -2684,6 +2594,55 @@ class MainActivity : ComponentActivity() {
                                 } else {
                                     utRuntimeEnabled = McUtFeatureFlags.isRuntimeEnabled(applicationContext)
                                     status = "Не удалось изменить состояние UT Runtime."
+                                }
+                            }
+                        },
+                        gmailEnabled = adapterSelection.gmailEnabled,
+                        onGmailEnabledChange = { enabled ->
+                            lifecycleScope.launch {
+                                val changed = (application as? McApplication)?.setUtAdapterEnabled(
+                                    GmailAdapter.ADAPTER_ID, enabled, profileContext
+                                ) == true
+                                if (changed) {
+                                    adapterSelection = adapterSelection.copy(gmailEnabled = enabled)
+                                    restartUtIntegrationCollectors()
+                                    if (enabled) loadProfileAndSetBaseline() else restartAutoSyncLoop()
+                                    status = "Настройка адаптера Gmail сохранена."
+                                } else {
+                                    adapterSelection = adapterSelectionStore.load()
+                                    status = "Не удалось изменить состояние адаптера Gmail."
+                                }
+                            }
+                        },
+                        p2pEnabled = adapterSelection.p2pEnabled,
+                        onP2pEnabledChange = { enabled ->
+                            lifecycleScope.launch {
+                                val changed = (application as? McApplication)?.setUtAdapterEnabled(
+                                    IpP2pAdapter.ADAPTER_ID, enabled, profileContext
+                                ) == true
+                                if (changed) {
+                                    adapterSelection = adapterSelection.copy(p2pEnabled = enabled)
+                                    restartUtIntegrationCollectors()
+                                    status = "Настройка адаптера P2P сохранена."
+                                } else {
+                                    adapterSelection = adapterSelectionStore.load()
+                                    status = "Не удалось изменить состояние адаптера P2P."
+                                }
+                            }
+                        },
+                        audioEnabled = audioSettings.enabled,
+                        onAudioEnabledChange = { enabled ->
+                            lifecycleScope.launch {
+                                val changed = (application as? McApplication)?.setUtAdapterEnabled(
+                                    AcousticMorseAudioAdapter.ADAPTER_ID, enabled, profileContext
+                                ) == true
+                                if (changed) {
+                                    audioSettings = audioSettings.copy(enabled = enabled)
+                                    restartUtIntegrationCollectors()
+                                    status = "Настройка акустического адаптера сохранена."
+                                } else {
+                                    audioSettings = audioSettingsStore.load()
+                                    status = "Не удалось изменить состояние акустического адаптера."
                                 }
                             }
                         },
@@ -3729,7 +3688,6 @@ class MainActivity : ComponentActivity() {
                     dismissButton = { TextButton(onClick = { showNew = false }) { Text("Отмена") } }
                 )
             }
-        }
         if (editContactProfile && selectedChat != null) {
             AlertDialog(
                 onDismissRequest = { editContactProfile = false },
@@ -3846,6 +3804,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+
+    }
 
     @Composable
     private fun NetworkDiagnosticsScreen(
@@ -4407,7 +4367,7 @@ class MainActivity : ComponentActivity() {
                                         if (message.version > 1L) {
                                             Text("изменено   ", fontSize = chatMetadataFontSizeSp.sp, color = dateTimeColor, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
                                         }
-                                        if (message.transport == "p2p" || message.transport == "gmail") {
+                                        if (message.transport == "p2p" || message.transport == "gmail" || message.transport == "audio") {
                                             Text(
                                                 message.transport.uppercase(Locale.ROOT) + "  ",
                                                 fontSize = chatMetadataFontSizeSp.sp,
@@ -4609,15 +4569,23 @@ class MainActivity : ComponentActivity() {
     private fun restartAutoSyncLoop() {
         autoSyncJob?.cancel()
         if (!::repo.isInitialized || !appForeground) return
+        if (!UtAdapterSelectionStore(applicationContext, profileContext).load().gmailEnabled) {
+            logger.info("GMAIL_FOREGROUND_POLL_DISABLED reason=ADAPTER_DISABLED")
+            return
+        }
         autoSyncJob = lifecycleScope.launch {
             var lastCheckStartedAt = 0L
             while (isActive && appForeground) {
                 val now = System.currentTimeMillis()
-                val quotaWaitMs = GmailTransport.quotaCooldownRemainingMs(now)
-                val fastInterval = if (quotaWaitMs > 0L) null else repo.fastPollIntervalSeconds(now)
+                val quotaWaitMs = GmailAdapter.globalQuotaCooldownRemainingMs(now)
                 if (quotaWaitMs > 0L) {
-                    logger.warn("GMAIL_QUOTA_FOREGROUND_POLL_PAUSED remainingSeconds=${(quotaWaitMs + 999L) / 1000L}; accelerated polling suspended")
+                    if (repo.fastPollIntervalSeconds(now) != null) {
+                        logger.warn("FAST_POLL_PAUSED reason=GMAIL_QUOTA_COOLDOWN remainingSeconds=${(quotaWaitMs + 999L) / 1000L}")
+                    }
+                    delay(quotaWaitMs)
+                    continue
                 }
+                val fastInterval = repo.fastPollIntervalSeconds(now)
                 if (fastInterval == null && repo.finishFastPollingIfExpired(now)) logger.info("FAST_POLL_FINISHED source=FOREGROUND")
                 val intervalSeconds = if (quotaWaitMs > 0L) {
                     ((quotaWaitMs + 999L) / 1000L).coerceAtLeast(1L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
@@ -4634,7 +4602,7 @@ class MainActivity : ComponentActivity() {
                 else if (dueFastInterval != null && repo.recordFastPollInterval(dueFastInterval)) {
                     logger.info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=${dueFastInterval} source=FOREGROUND")
                 }
-                val remainingQuotaWaitMs = GmailTransport.quotaCooldownRemainingMs()
+                val remainingQuotaWaitMs = GmailAdapter.globalQuotaCooldownRemainingMs()
                 if (remainingQuotaWaitMs > 0L) {
                     logger.warn("GMAIL_QUOTA_FOREGROUND_CHECK_SKIPPED remainingSeconds=${(remainingQuotaWaitMs + 999L) / 1000L}")
                     continue

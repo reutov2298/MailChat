@@ -11,6 +11,10 @@ import ru.mailchat.ut.work.UtRuntimeFactoryRegistry
 import ru.mailchat.ut.work.UtRuntimeProvider
 import ru.mailchat.ut.work.WorkManagerUtDispatchScheduler
 import ru.mailchat.ut.work.UtRecoveryProfilePolicy
+import ru.mailchat.ut.adapters.audio.AcousticMorseAudioAdapter
+import ru.mailchat.ut.adapters.audio.AudioAdapterSettingsStore
+import ru.mailchat.ut.adapters.gmail.GmailAdapter
+import ru.mailchat.ut.adapters.p2p.IpP2pAdapter
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -103,6 +107,48 @@ class McApplication : Application(), UtRuntimeProvider {
         WorkManagerUtDispatchScheduler.cancelPending(applicationContext)
         stopAllRuntimes()
         return true
+    }
+
+    /** Changes one adapter locally and restarts only this profile's UT runtime. */
+    suspend fun setUtAdapterEnabled(adapterId: String, enabled: Boolean, profile: ProfileContext): Boolean {
+        val selectionStore = UtAdapterSelectionStore(applicationContext, profile)
+        val previousSelection = selectionStore.load()
+        val audioStore = AudioAdapterSettingsStore(applicationContext, profile)
+        val previousAudio = audioStore.load()
+        val changed = when (adapterId) {
+            UtAdapterSelectionStore.GMAIL_ADAPTER_ID,
+            UtAdapterSelectionStore.P2P_ADAPTER_ID -> selectionStore.setEnabled(adapterId, enabled)
+            AcousticMorseAudioAdapter.ADAPTER_ID -> audioStore.save(previousAudio.copy(enabled = enabled))
+            else -> false
+        }
+        if (!changed) return false
+        if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) return true
+
+        WorkManagerUtDispatchScheduler.cancelProfile(applicationContext, profile)
+        val previousRuntime = synchronized(runtimeLock) { runtimes.remove(profile.profileId) }
+        try {
+            previousRuntime?.stop()
+            ensureUtRuntimeStarted(profile)
+                ?: throw IllegalStateException("UT Runtime factory returned null")
+            WorkManagerUtDispatchScheduler.enqueueRecovery(applicationContext, profile)
+            return true
+        } catch (error: Exception) {
+            when (adapterId) {
+                UtAdapterSelectionStore.GMAIL_ADAPTER_ID,
+                UtAdapterSelectionStore.P2P_ADAPTER_ID -> selectionStore.save(previousSelection)
+                AcousticMorseAudioAdapter.ADAPTER_ID -> audioStore.save(previousAudio)
+            }
+            WorkManagerUtDispatchScheduler.cancelProfile(applicationContext, profile)
+            val failedRuntime = synchronized(runtimeLock) { runtimes.remove(profile.profileId) }
+            runCatching { failedRuntime?.stop() }
+            runCatching {
+                ensureUtRuntimeStarted(profile)?.let {
+                    WorkManagerUtDispatchScheduler.enqueueRecovery(applicationContext, profile)
+                }
+            }
+            android.util.Log.e("MC_UT", "UT adapter change failed; previous setting restored", error)
+            return false
+        }
     }
 
     /** Called before a non-legacy profile is removed from the catalog. */
