@@ -128,6 +128,7 @@ import ru.mailchat.ut.adapters.audio.AcousticFirstContactMessageCodec
 import ru.mailchat.ut.adapters.audio.AcousticFirstContactProtocol
 import ru.mailchat.ut.adapters.audio.AcousticFirstContactTddPolicy
 import ru.mailchat.ut.adapters.audio.AcousticPeerTrustPolicy
+import ru.mailchat.ut.adapters.audio.AcousticSpectrumScale
 import ru.mailchat.ut.core.UtRuntime
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -1070,12 +1071,18 @@ class MainActivity : ComponentActivity() {
                         attempt < 18
                     ) {
                         attempt++
-                        sendAcousticFirstContactControl(runtime, offer)
-                        appendAcousticMonitorEvent(
-                            if (attempt == 1) "↑ KEY_OFFER · первая передача"
-                            else "↻ KEY_OFFER · повтор $attempt/18"
-                        )
-                        logger.info("ACOUSTIC_FIRST_CONTACT_OFFER_ATTEMPT session=${offer.sessionId} attempt=$attempt")
+                        try {
+                            sendAcousticFirstContactControl(runtime, offer)
+                            appendAcousticMonitorEvent(
+                                if (attempt == 1) "↑ KEY_OFFER · первая передача"
+                                else "↻ KEY_OFFER · повтор $attempt/18"
+                            )
+                            logger.info("ACOUSTIC_FIRST_CONTACT_OFFER_ATTEMPT session=${offer.sessionId} attempt=$attempt")
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            logger.warn("ACOUSTIC_FIRST_CONTACT_OFFER_ATTEMPT_FAILED session=${offer.sessionId} attempt=$attempt type=${error.javaClass.simpleName}")
+                        }
                         if (attempt < 18) delay(if (attempt <= 3) 5_000L else 12_000L)
                     }
                     if (acousticFirstContactSession == offer.sessionId && acousticUiStage == "waiting_key_ack") {
@@ -1263,6 +1270,7 @@ class MainActivity : ComponentActivity() {
             AcousticFirstContactMessageCodec.Type.KEY_ACK -> {
                 val keyAckRejection = when {
                     !acousticFirstContactInitiator -> "unexpected_key_ack_role"
+                    acousticFirstContactRemoteConfirmed -> "duplicate_key_ack_already_accepted"
                     message.sessionId != acousticFirstContactSession -> "key_ack_session_mismatch"
                     message.peerNonce != acousticFirstContactLocalNonce -> "key_ack_nonce_mismatch"
                     message.recipientEmail != localEmail -> "key_ack_recipient_email_mismatch"
@@ -1290,6 +1298,7 @@ class MainActivity : ComponentActivity() {
                 acousticFirstContactEdKey = message.ed25519PublicKey
                 acousticFirstContactXKey = message.x25519PublicKey
                 acousticFirstContactRemoteNonce = message.senderNonce
+                acousticFirstContactRemoteConfirmed = true
                 acousticFirstContactCode = message.verificationCode
                 acousticUiPeerNodeId = message.senderNodeId
                 acousticUiStage = "completed"
