@@ -4807,7 +4807,7 @@ class MainActivity : ComponentActivity() {
                         Button(onClick = onStart, enabled = !active, modifier = Modifier.weight(1f)) {
                             Text("Передать HELLO")
                         }
-                        OutlinedButton(onClick = onCancel, enabled = active) { Text("Прервать") }
+                        OutlinedButton(onClick = onCancel, enabled = active || stage == "listening") { Text("Прервать") }
                     }
                     Text("Сеанс ${sessionId.take(8)} · только акустический адаптер; резервный транспорт не используется.",
                         color = Color(0xFF91A9BA), fontSize = 8.sp)
