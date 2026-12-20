@@ -4,6 +4,9 @@ import java.util.Locale
 
 /** Keeps passive discovery separate from the directed first-contact TDD session. */
 internal object AcousticFirstContactTddPolicy {
+    fun shouldMasterPollAfterFrame(coordinated: Boolean, slave: Boolean, explicitPoll: Boolean): Boolean =
+        coordinated && !slave && !explicitPoll
+
     fun shouldBindPeerForOutbound(
         message: AcousticFirstContactMessageCodec.Message?,
         frameRecipientNodeId: String,

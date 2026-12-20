@@ -94,6 +94,21 @@ class AcousticFirstContactTddPolicyTest {
         ))
     }
 
+    @Test fun masterHandsOffAfterEveryAddressedFrameIncludingControlFrames() {
+        assertTrue(AcousticFirstContactTddPolicy.shouldMasterPollAfterFrame(
+            coordinated = true, slave = false, explicitPoll = false
+        ))
+        assertFalse(AcousticFirstContactTddPolicy.shouldMasterPollAfterFrame(
+            coordinated = true, slave = true, explicitPoll = false
+        ))
+        assertFalse(AcousticFirstContactTddPolicy.shouldMasterPollAfterFrame(
+            coordinated = false, slave = false, explicitPoll = false
+        ))
+        assertFalse(AcousticFirstContactTddPolicy.shouldMasterPollAfterFrame(
+            coordinated = true, slave = false, explicitPoll = true
+        ))
+    }
+
     @Test fun ackAndConfirmNeverReceiveBootstrapGrant() {
         val message = offer("local@example.com", "mail:local-bootstrap").copy(
             type = AcousticFirstContactMessageCodec.Type.KEY_ACK,
