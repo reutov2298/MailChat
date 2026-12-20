@@ -466,7 +466,7 @@ class DmtOfdmAudioAdapter(
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build(),
                 AudioFormat.Builder().setSampleRate(SAMPLE_RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build(),
-                max(minimum, SAMPLE_RATE / 2), AudioTrack.MODE_STREAM, AudioManager.AUDIO_SESSION_ID_GENERATE
+                max(minimum, minOf(SAMPLE_RATE / 4, samples.size)), AudioTrack.MODE_STREAM, AudioManager.AUDIO_SESSION_ID_GENERATE
             )
             try {
                 require(track.state == AudioTrack.STATE_INITIALIZED) {
@@ -495,7 +495,8 @@ class DmtOfdmAudioAdapter(
                     "streamVolume" to audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toString(),
                     "streamMaxVolume" to audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).toString(),
                     "routedDevice" to route,
-                    "availableOutputs" to outputs.take(1000)
+                    "availableOutputs" to outputs.take(1000),
+                    "bufferBytes" to max(minimum, minOf(SAMPLE_RATE / 4, samples.size)).toString()
                 )))
                 var offset = 0
                 while (offset < samples.size) {
@@ -513,14 +514,31 @@ class DmtOfdmAudioAdapter(
                 val playbackDeadline = System.nanoTime() +
                     ((samples.size * 1_000_000_000L / SAMPLE_RATE) + 3_000_000_000L)
                 var playbackHead = 0
+                var lastPlaybackDiagnosticNs = System.nanoTime()
+                val playbackStartedNs = lastPlaybackDiagnosticNs
                 while (playbackHead < expectedFrames) {
                     currentCoroutineContext().ensureActive()
                     playbackHead = track.playbackHeadPosition
-                    if (System.nanoTime() > playbackDeadline) {
-                        throw IllegalStateException(
-                            "AudioTrack playback timeout: head=$playbackHead expected=$expectedFrames " +
-                                "playState=${track.playState} state=${track.state}"
-                        )
+                    val nowNs = System.nanoTime()
+                    if (nowNs - lastPlaybackDiagnosticNs >= 250_000_000L) {
+                        events.emit(AdapterEvent.Diagnostic("audio_dmt_playback_progress", mapOf(
+                            "playbackHeadFrames" to playbackHead.toString(),
+                            "expectedFrames" to expectedFrames.toString(),
+                            "playState" to track.playState.toString(),
+                            "state" to track.state.toString(),
+                            "bufferBytes" to max(minimum, minOf(SAMPLE_RATE / 4, samples.size)).toString(),
+                            "elapsedMs" to ((nowNs - playbackStartedNs) / 1_000_000L).toString()
+                        )))
+                        lastPlaybackDiagnosticNs = nowNs
+                    }
+                    if (nowNs > playbackDeadline) {
+                        val message = "AudioTrack playback timeout: head=$playbackHead expected=$expectedFrames playState=${track.playState} state=${track.state} bufferFrames=${max(minimum, minOf(SAMPLE_RATE / 4, samples.size))} samples=${samples.size}"
+                        events.emit(AdapterEvent.Diagnostic("audio_dmt_playback_timeout", mapOf(
+                            "message" to message,
+                            "playbackHeadFrames" to playbackHead.toString(),
+                            "expectedFrames" to expectedFrames.toString()
+                        )))
+                        throw IllegalStateException(message)
                     }
                     delay(10)
                 }
