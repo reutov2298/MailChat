@@ -92,6 +92,8 @@ class DmtOfdmAudioAdapter(
     private val events = MutableSharedFlow<AdapterEvent>(extraBufferCapacity = 128)
     private val snapshots = MutableSharedFlow<AcousticSignalSnapshot>(extraBufferCapacity = 1)
     private val transmitMutex = Mutex()
+    // Serializes the complete half-duplex turn; transmitMutex protects only physical audio switching.
+    private val tddTurnMutex = Mutex()
     private val tddGrant = Channel<Long>(Channel.CONFLATED)
     private val tddResponseCompleted = Channel<Unit>(Channel.CONFLATED)
     private val pendingTddSends = AtomicInteger(0)
@@ -263,7 +265,7 @@ class DmtOfdmAudioAdapter(
                 firstContactMessage, frame.recipientNodeId, broadcastNodeId
             )
         ) {
-            bindTddPeer(frame.recipientNodeId)
+            bindTddPeer(frame.recipientNodeId, source = "outbound_frame")
         }
         firstContactMessage?.let { message ->
             if (message.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER &&
@@ -387,7 +389,8 @@ class DmtOfdmAudioAdapter(
 
             bindTddPeer(
                 frame.senderNodeId,
-                startPolling = firstContact.type != AcousticFirstContactMessageCodec.Type.KEY_OFFER
+                startPolling = firstContact.type != AcousticFirstContactMessageCodec.Type.KEY_OFFER,
+                source = "authenticated_inbound_first_contact"
             )
             val now = System.currentTimeMillis()
             if (AcousticFirstContactTddPolicy.shouldGrantBootstrapReply(
@@ -427,7 +430,7 @@ class DmtOfdmAudioAdapter(
             )))
             return
         }
-        bindTddPeer(frame.senderNodeId)
+        bindTddPeer(frame.senderNodeId, source = "authenticated_inbound_frame")
         val message = AcousticHandshakeMessageCodec.decode(frame.payload, frame.senderNodeId, frame.recipientNodeId)
             ?: return
         if (message.recipientNodeId != localNodeId || message.senderNodeId != frame.senderNodeId) return
@@ -851,97 +854,87 @@ class DmtOfdmAudioAdapter(
         val slave = coordinated && localNodeId > peer!!
         val grant = if (slave && !tddControl) {
             pendingTddSends.incrementAndGet()
-            try {
-                withTimeout(AcousticTddTiming.GRANT_TIMEOUT_MS) { tddGrant.receive() }
-            } finally {
-                pendingTddSends.decrementAndGet()
-            }
+            try { withTimeout(AcousticTddTiming.GRANT_TIMEOUT_MS) { tddGrant.receive() } }
+            finally { pendingTddSends.decrementAndGet() }
         } else null
         val sendJob = currentCoroutineContext()[Job]
         var waitForPeerTurn = false
         var ownedPollSequence: Long? = null
-        transmitMutex.withLock {
+        tddTurnMutex.withLock {
             try {
-                activeSendJob = sendJob
-                activeFrameId = frameId
-                val resumeReceiver = receiverJob?.isActive == true
-                if (resumeReceiver) {
-                    stopReceiving()
-                    events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_paused_for_tx", mapOf("frameId" to frameId)))
-                }
-                try {
-                    events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_tx_decision", mapOf(
-                        "role" to if (!coordinated) "UNCOORDINATED" else if (slave) "SLAVE" else "MASTER",
-                        "peerNodeId" to (peer ?: "none"),
-                        "grantSequence" to (grant?.toString() ?: "none"),
-                        "frameId" to frameId
-                    )))
-                    events.emit(AdapterEvent.Diagnostic("audio_dmt_turn_started", mapOf("frameId" to frameId)))
-
-                    // Assign a periodic POLL sequence only after owning the local TX mutex.
-                    val packetToTransmit = if (tddPollPeerNodeId != null) {
-                        require(coordinated && !slave && peer == tddPollPeerNodeId) {
-                            "Only the current acoustic MASTER may poll its bound peer"
+                transmitMutex.withLock {
+                    activeSendJob = sendJob
+                    activeFrameId = frameId
+                    val resumeReceiver = receiverJob?.isActive == true
+                    if (resumeReceiver) {
+                        stopReceiving()
+                        events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_paused_for_tx", mapOf("frameId" to frameId)))
+                    }
+                    try {
+                        events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_tx_decision", mapOf(
+                            "role" to if (!coordinated) "UNCOORDINATED" else if (slave) "SLAVE" else "MASTER",
+                            "peerNodeId" to (peer ?: "none"), "grantSequence" to (grant?.toString() ?: "none"),
+                            "frameId" to frameId
+                        )))
+                        events.emit(AdapterEvent.Diagnostic("audio_dmt_turn_started", mapOf("frameId" to frameId)))
+                        val packetToTransmit = if (tddPollPeerNodeId != null) {
+                            require(coordinated && !slave && peer == tddPollPeerNodeId) {
+                                "Only the current acoustic MASTER may poll its bound peer"
+                            }
+                            while (tddResponseCompleted.tryReceive().isSuccess) { }
+                            val sequence = tddPollTracker.begin()
+                            ownedPollSequence = sequence
+                            events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_tx_started", mapOf(
+                                "peerNodeId" to tddPollPeerNodeId, "sequence" to sequence.toString()
+                            )))
+                            AcousticTddPollCodec.encode(localNodeId, tddPollPeerNodeId, sequence)
+                        } else packet
+                        withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(packetToTransmit, includeGreeting) }
+                        if (coordinated && !slave && !tddControl) {
+                            while (tddResponseCompleted.tryReceive().isSuccess) { }
+                            val sequence = tddPollTracker.begin()
+                            ownedPollSequence = sequence
+                            transmit(AcousticTddPollCodec.encode(localNodeId, peer!!, sequence))
+                            events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_sent", mapOf(
+                                "peerNodeId" to peer, "sequence" to sequence.toString()
+                            )))
+                            waitForPeerTurn = true
+                        } else if (coordinated && tddControl && !slave) {
+                            waitForPeerTurn = true
                         }
-                        while (tddResponseCompleted.tryReceive().isSuccess) { }
-                        val sequence = tddPollTracker.begin()
-                        ownedPollSequence = sequence
-                        events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_tx_started", mapOf(
-                            "peerNodeId" to tddPollPeerNodeId, "sequence" to sequence.toString()
-                        )))
-                        AcousticTddPollCodec.encode(localNodeId, tddPollPeerNodeId, sequence)
-                    } else packet
-
-                    withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(packetToTransmit, includeGreeting) }
-                    if (coordinated && !slave && !tddControl) {
-                        while (tddResponseCompleted.tryReceive().isSuccess) { }
-                        val sequence = tddPollTracker.begin()
-                        ownedPollSequence = sequence
-                        transmit(AcousticTddPollCodec.encode(localNodeId, peer!!, sequence))
-                        events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_sent", mapOf(
-                            "peerNodeId" to peer, "sequence" to sequence.toString()
-                        )))
-                        waitForPeerTurn = true
-                    } else if (coordinated && tddControl && !slave) {
-                        waitForPeerTurn = true
-                    }
-                    if (tddPollPeerNodeId != null) {
-                        events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_sent", mapOf(
-                            "peerNodeId" to tddPollPeerNodeId,
-                            "sequence" to (ownedPollSequence?.toString() ?: "none")
-                        )))
-                        waitForPeerTurn = true
-                    }
-                    events.emit(AdapterEvent.Diagnostic("audio_dmt_turn_ended", mapOf("frameId" to frameId)))
-                } finally {
-                    activeSendJob = null
-                    activeFrameId = null
-                    activeTrack = null
-                    if (resumeReceiver && settingsProvider().enabled) {
-                        withContext(NonCancellable + Dispatchers.IO) {
-                            delay(250)
-                            startReceiving()
-                            events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_resumed_after_tx", mapOf("frameId" to frameId)))
+                        if (tddPollPeerNodeId != null) {
+                            events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_sent", mapOf(
+                                "peerNodeId" to tddPollPeerNodeId, "sequence" to (ownedPollSequence?.toString() ?: "none")
+                            )))
+                            waitForPeerTurn = true
+                        }
+                        events.emit(AdapterEvent.Diagnostic("audio_dmt_turn_ended", mapOf("frameId" to frameId)))
+                    } finally {
+                        activeSendJob = null
+                        activeFrameId = null
+                        activeTrack = null
+                        if (resumeReceiver && settingsProvider().enabled) {
+                            withContext(NonCancellable + Dispatchers.IO) {
+                                delay(250)
+                                startReceiving()
+                                events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_resumed_after_tx", mapOf("frameId" to frameId)))
+                            }
                         }
                     }
                 }
-                // Keep the local TX mutex while the microphone is active and the peer owns its response turn.
                 if (waitForPeerTurn) {
-                    val response = withTimeoutOrNull(AcousticTddTiming.RESPONSE_TIMEOUT_MS) {
-                        tddResponseCompleted.receive()
-                    }
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_waiting_peer_turn", mapOf(
+                        "peerNodeId" to (peer ?: tddPollPeerNodeId ?: "none"), "frameId" to frameId,
+                        "sequence" to (ownedPollSequence?.toString() ?: "none"), "transmitMutexReleased" to "true"
+                    )))
+                    val response = withTimeoutOrNull(AcousticTddTiming.RESPONSE_TIMEOUT_MS) { tddResponseCompleted.receive() }
                     events.emit(AdapterEvent.Diagnostic(
                         if (response != null) "audio_dmt_tdd_peer_turn_completed" else "audio_dmt_tdd_response_timeout",
-                        mapOf(
-                            "peerNodeId" to (peer ?: tddPollPeerNodeId ?: "none"),
-                            "frameId" to frameId,
-                            "sequence" to (ownedPollSequence?.toString() ?: "none")
-                        )
+                        mapOf("peerNodeId" to (peer ?: tddPollPeerNodeId ?: "none"), "frameId" to frameId,
+                            "sequence" to (ownedPollSequence?.toString() ?: "none"))
                     ))
                 }
             } finally {
-                // Complete the poll tracker before releasing the TX mutex so the next
-                // queued sender cannot start a new POLL against a still-active sequence.
                 ownedPollSequence?.let { sequence ->
                     tddPollTracker.complete(sequence)
                     ownedPollSequence = null
@@ -950,14 +943,24 @@ class DmtOfdmAudioAdapter(
         }
     }
 
-    private fun bindTddPeer(peerNodeId: String, startPolling: Boolean = true) {
+    private fun bindTddPeer(peerNodeId: String, startPolling: Boolean = true, source: String = "unknown") {
         if (peerNodeId.isBlank() || peerNodeId == localNodeId || peerNodeId == broadcastNodeId) return
+        if (!peerNodeId.matches(Regex("ed25519:[0-9a-f]{64}"))) {
+            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_tdd_peer_bind_rejected", mapOf(
+                "reason" to "peer_identity_not_confirmed_ed25519", "peerNodeId" to peerNodeId.take(80), "source" to source
+            )))
+            return
+        }
         val previous = tddPeerNodeId
-        if (previous != null && previous != peerNodeId) return
+        if (previous != null && previous != peerNodeId) {
+            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_tdd_peer_bind_rejected", mapOf(
+                "reason" to "peer_already_bound", "peerNodeId" to peerNodeId, "boundPeerNodeId" to previous, "source" to source
+            )))
+            return
+        }
         tddPeerNodeId = peerNodeId
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_tdd_role_selected", mapOf(
-            "peerNodeId" to peerNodeId,
-            "role" to if (localNodeId < peerNodeId) "MASTER" else "SLAVE"
+            "peerNodeId" to peerNodeId, "role" to if (localNodeId < peerNodeId) "MASTER" else "SLAVE", "source" to source
         )))
         if (startPolling && localNodeId < peerNodeId) startTddPolling(peerNodeId)
     }
