@@ -59,6 +59,8 @@ import kotlin.math.max
  * This is an experimental half-duplex modem. Physical two-device validation
  * is required before treating it as a production transport.
  */
+private class AcousticTransmissionCancelledException(message: String) : Exception(message)
+
 class AcousticMorseAudioAdapter(
     private val localNodeId: String,
     private val settingsProvider: () -> AudioAdapterSettings
@@ -89,7 +91,7 @@ class AcousticMorseAudioAdapter(
     @Volatile private var recording: AudioRecord? = null
     @Volatile private var activeTrack: AudioTrack? = null
     @Volatile private var activeFrameId: String? = null
-    @Volatile private var activeSendJob: Job? = null
+    @Volatile private var activeTransmissionCancelled = false
 
     init {
         require(localNodeId.isNotBlank() && localNodeId.length <= 256)
@@ -173,10 +175,9 @@ class AcousticMorseAudioAdapter(
         }
         return try {
             val packet = encodeDataPacket(frame)
-            val sendJob = currentCoroutineContext()[Job]
             transmitMutex.withLock {
                 activeFrameId = frame.frameId
-                activeSendJob = sendJob
+                activeTransmissionCancelled = false
                 events.emit(AdapterEvent.Diagnostic("audio_morse_transmit_started", mapOf(
                     "transferId" to frame.transferId.value,
                     "frameId" to frame.frameId,
@@ -187,7 +188,6 @@ class AcousticMorseAudioAdapter(
                     withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(packet, settingsProvider().normalized()) }
                 } finally {
                     activeFrameId = null
-                    activeSendJob = null
                     activeTrack = null
                 }
             }
@@ -198,6 +198,11 @@ class AcousticMorseAudioAdapter(
                 "frequencyHz" to settingsProvider().frequencyHz.toString()
             )))
             AdapterSendResult.Accepted(frame.frameId)
+        } catch (cancelled: AcousticTransmissionCancelledException) {
+            events.emit(AdapterEvent.Diagnostic("audio_morse_transmit_cancelled", mapOf(
+                "frameId" to frame.frameId, "reason" to cancelled.message.orEmpty()
+            )))
+            rejected(TransportErrorCode.CANCELLED, "Acoustic transmission cancelled")
         } catch (timeout: TimeoutCancellationException) {
             events.emit(AdapterEvent.Diagnostic("audio_morse_transmit_timeout", mapOf("frameId" to frame.frameId)))
             AdapterSendResult.Rejected(TransportError(TransportErrorCode.TEMPORARY, "Acoustic Morse transmission exceeded its time limit"))
@@ -211,12 +216,11 @@ class AcousticMorseAudioAdapter(
 
     override suspend fun cancel(frameId: String): Boolean {
         if (frameId.isBlank() || activeFrameId != frameId) return false
-        val job = activeSendJob ?: return false
+        activeTransmissionCancelled = true
         runCatching { activeTrack?.pause() }
         runCatching { activeTrack?.flush() }
         runCatching { activeTrack?.stop() }
-        job.cancel(CancellationException("Acoustic transmission cancelled by UT"))
-        events.emit(AdapterEvent.Diagnostic("audio_morse_transmit_cancelled", mapOf("frameId" to frameId)))
+        events.emit(AdapterEvent.Diagnostic("audio_morse_transmit_cancel_requested", mapOf("frameId" to frameId)))
         return true
     }
 
@@ -233,15 +237,13 @@ class AcousticMorseAudioAdapter(
         ) return false
         return try {
             val packet = encodeReceiptPacket(frameId, localNodeId, endpoint.endpointId, level)
-            val sendJob = currentCoroutineContext()[Job]
             transmitMutex.withLock {
                 activeFrameId = frameId
-                activeSendJob = sendJob
+                activeTransmissionCancelled = false
                 try {
                     withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(packet, settingsProvider().normalized()) }
                 } finally {
                     activeFrameId = null
-                    activeSendJob = null
                     activeTrack = null
                 }
             }
@@ -260,6 +262,7 @@ class AcousticMorseAudioAdapter(
     override fun observeEvents(): Flow<AdapterEvent> = events
 
     override suspend fun shutdown() {
+        activeFrameId?.let { cancel(it) }
         stopReceiving()
         scope?.cancel()
         scope = null
@@ -438,6 +441,7 @@ class AcousticMorseAudioAdapter(
     }
 
     private suspend fun transmit(packet: ByteArray, settings: AudioAdapterSettings) = withContext(Dispatchers.IO) {
+        val startedAtMs = android.os.SystemClock.elapsedRealtime()
         val minimum = AudioTrack.getMinBufferSize(
             SAMPLE_RATE,
             AudioFormat.CHANNEL_OUT_MONO,
@@ -465,24 +469,38 @@ class AcousticMorseAudioAdapter(
             val dot = settings.dotDurationMs
             val pulses = MorsePulseCodec.encode(packet)
             val gap = ShortArray((SAMPLE_RATE * dot / 2000).coerceAtLeast(1))
+            val estimatedDurationMs = pulses.sumOf { if (it) dot * 3L else dot.toLong() } + pulses.size * (dot / 2L)
             events.emit(AdapterEvent.Diagnostic("audio_morse_waveform_started", mapOf(
-                "pulses" to pulses.size.toString(), "dotMs" to dot.toString()
+                "pulses" to pulses.size.toString(), "dotMs" to dot.toString(),
+                "estimatedDurationMs" to estimatedDurationMs.toString(), "packetBytes" to packet.size.toString()
             )))
+            var samplesWritten = 0L
             pulses.forEachIndexed { index, dash ->
                 currentCoroutineContext().ensureActive()
                 val durationMs = if (dash) dot * 3 else dot
                 val samples = MorseAudioSignalCodec.toneSamples(settings.frequencyHz, durationMs, settings.transmitVolumePercent, SAMPLE_RATE)
-                writeFully(track, samples)
-                writeFully(track, gap)
+                samplesWritten += writeFully(track, samples)
+                samplesWritten += writeFully(track, gap)
                 if (index > 0 && index % 512 == 0) {
                     events.emit(AdapterEvent.Diagnostic("audio_morse_transmit_progress", mapOf(
                         "pulses" to index.toString(), "totalPulses" to pulses.size.toString()
                     )))
                 }
             }
-            writeFully(track, ShortArray(SAMPLE_RATE * dot * 5 / 1000))
+            samplesWritten += writeFully(track, ShortArray(SAMPLE_RATE * dot * 5 / 1000))
+            // WRITE_BLOCKING only queues PCM into AudioTrack's buffer. Wait until
+            // the hardware playback head consumes every submitted sample.
+            events.emit(AdapterEvent.Diagnostic("audio_morse_playback_drain_started", mapOf(
+                "samplesWritten" to samplesWritten.toString(),
+                "estimatedDurationMs" to (samplesWritten * 1_000L / SAMPLE_RATE).toString()
+            )))
+            awaitPlaybackDrain(track, samplesWritten)
             track.stop()
-            events.emit(AdapterEvent.Diagnostic("audio_morse_waveform_completed", mapOf("pulses" to pulses.size.toString())))
+            events.emit(AdapterEvent.Diagnostic("audio_morse_waveform_completed", mapOf(
+                "pulses" to pulses.size.toString(), "samplesWritten" to samplesWritten.toString(),
+                "playbackHead" to Integer.toUnsignedLong(track.playbackHeadPosition).toString(),
+                "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - startedAtMs).toString()
+            )))
         } finally {
             if (activeTrack === track) activeTrack = null
             runCatching { track.stop() }
@@ -490,13 +508,37 @@ class AcousticMorseAudioAdapter(
         }
     }
 
-    private fun writeFully(track: AudioTrack, samples: ShortArray) {
+    private suspend fun writeFully(track: AudioTrack, samples: ShortArray): Long {
         var offset = 0
         while (offset < samples.size) {
+            ensureTransmissionActive()
             val written = track.write(samples, offset, samples.size - offset, AudioTrack.WRITE_BLOCKING)
+            ensureTransmissionActive()
             check(written > 0) { "AudioTrack write failed: $written" }
             offset += written
         }
+        return offset.toLong()
+    }
+
+    private suspend fun awaitPlaybackDrain(track: AudioTrack, samplesWritten: Long) {
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        val drainTimeoutMs = max(5_000L, samplesWritten * 1_000L / SAMPLE_RATE + 10_000L)
+        while (!AudioPlaybackProgress.hasDrained(samplesWritten, track.playbackHeadPosition)) {
+            ensureTransmissionActive()
+            check(track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                "AudioTrack stopped before playback drain completed"
+            }
+            check(android.os.SystemClock.elapsedRealtime() - startedAt < drainTimeoutMs) {
+                "AudioTrack playback drain timeout: played=${Integer.toUnsignedLong(track.playbackHeadPosition)} written=$samplesWritten"
+            }
+            delay(10)
+        }
+        ensureTransmissionActive()
+    }
+
+    private suspend fun ensureTransmissionActive() {
+        if (activeTransmissionCancelled) throw AcousticTransmissionCancelledException("cancelled_by_ut")
+        currentCoroutineContext().ensureActive()
     }
 
     private fun encodeDataPacket(frame: UtFrame): ByteArray {
