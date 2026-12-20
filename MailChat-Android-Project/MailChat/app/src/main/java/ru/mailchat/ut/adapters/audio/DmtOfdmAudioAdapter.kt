@@ -921,7 +921,7 @@ class DmtOfdmAudioAdapter(
                             ownedPollSequence = sequence
                             transmit(AcousticTddPollCodec.encode(localNodeId, peer!!, sequence))
                             events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_sent", mapOf(
-                                "peerNodeId" to peer, "sequence" to sequence.toString(),
+                                "peerNodeId" to (peer ?: "none"), "sequence" to sequence.toString(),
                                 "afterFrameId" to frameId, "afterControl" to tddControl.toString()
                             )))
                             waitForPeerTurn = true
