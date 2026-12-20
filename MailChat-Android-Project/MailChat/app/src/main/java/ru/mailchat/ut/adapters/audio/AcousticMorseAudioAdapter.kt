@@ -381,6 +381,7 @@ class AcousticMorseAudioAdapter(
                 val blockMs = (count * 1000 / SAMPLE_RATE).coerceAtLeast(1)
                 val isTone = if (current.automaticTuning && activeSessionSettings == null) {
                     val match = (AudioAdapterSettings.MIN_FREQUENCY_HZ..AudioAdapterSettings.MAX_FREQUENCY_HZ step 100)
+                        .sortedBy { frequency -> kotlin.math.abs(frequency - current.frequencyHz) }
                         .firstOrNull { frequency ->
                             MorseAudioSignalCodec.detectCarrier(buffer, count, frequency, current.receiveThreshold, SAMPLE_RATE)
                         } ?: 0
