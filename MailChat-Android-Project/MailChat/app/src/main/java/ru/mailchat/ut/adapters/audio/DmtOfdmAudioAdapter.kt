@@ -2187,6 +2187,16 @@ class DmtOfdmAudioAdapter(
             "peerNodeId" to peerNodeId, "sessionId" to sessionId, "reason" to reason
         )))
         markConnectionLost("identity_exchange_${reason}")
+        scope?.launch {
+            delay(Random.nextLong(500L, 2_001L))
+            if (protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.RECOVERY) {
+                protocolV2.startDiscovery()
+                connectionManager.startDiscovery()
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_identity_recovery_to_discovery", mapOf(
+                    "peerNodeId" to peerNodeId, "sessionId" to sessionId
+                )))
+            }
+        }
     }
 
     private fun failChannelTraining(peerNodeId: String, sessionId: String, reason: String) {
