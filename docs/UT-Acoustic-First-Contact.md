@@ -43,6 +43,7 @@ The current PHY still uses a fixed 32-subcarrier QPSK profile. It measures per-s
 - Bind sender address, recipient address, session ID, message type, both public keys, nonce, negotiated profile, and transcript hash into the signature.
 - Reject stale/replayed sessions, malformed or oversized fields, wrong destination address, invalid key encodings, invalid signatures, and key changes.
 - The first valid signed Ed25519/X25519 key pair is accepted automatically (TOFU); never overwrite an already pinned key.
+- Normal HELLO/HELLO_ACK is allowed only with an already pinned Ed25519 peer key. An untrusted candidate key learned through Gmail, IP-P2P, or another source must never authorize the acoustic handshake; when no pinned key exists, start the acoustic KEY_OFFER/KEY_ACK TOFU exchange.
 - A valid signature proves control of the corresponding private key, not ownership of the claimed email address. During acoustic first contact the email address is self-asserted; this TOFU trade-off is intentional.
 - No Gmail, IP-P2P, or relay fallback during an acoustic-only bootstrap or session.
 - Bootstrap/control frames are UT control traffic and must never appear as chat messages.
