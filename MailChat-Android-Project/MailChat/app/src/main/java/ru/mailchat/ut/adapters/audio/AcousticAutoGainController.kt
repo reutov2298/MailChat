@@ -20,6 +20,10 @@ class AcousticAutoGainController(
     private val maxTransmitGain: Double = 1.5
 ) {
     @Volatile
+    var enabled: Boolean = true
+        private set
+
+    @Volatile
     var receiveGain: Double = 1.0
         private set
 
@@ -35,8 +39,13 @@ class AcousticAutoGainController(
     }
 
     @Synchronized
+    fun setEnabled(value: Boolean) {
+        enabled = value
+    }
+
+    @Synchronized
     fun observeReceiveLevel(dbfs: Double): Double {
-        if (!dbfs.isFinite() || dbfs !in -120.0..0.0) return receiveGain
+        if (!enabled || !dbfs.isFinite() || dbfs !in -120.0..0.0) return receiveGain
         val desired = (10.0.pow((targetReceiveDbfs - dbfs) / 20.0))
             .coerceIn(minReceiveGain, maxReceiveGain)
         receiveGain = (receiveGain * (1.0 - receiveSmoothing) + desired * receiveSmoothing)
@@ -46,7 +55,7 @@ class AcousticAutoGainController(
 
     @Synchronized
     fun observeRemoteReceiveLevel(dbfs: Double): Double {
-        if (!dbfs.isFinite() || dbfs !in -120.0..0.0) return transmitGain
+        if (!enabled || !dbfs.isFinite() || dbfs !in -120.0..0.0) return transmitGain
         val desired = (10.0.pow((targetTransmitDbfs - dbfs) / 20.0))
             .coerceIn(minTransmitGain, maxTransmitGain)
         transmitGain = (transmitGain * (1.0 - transmitSmoothing) + desired * transmitSmoothing)
