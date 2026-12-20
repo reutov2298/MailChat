@@ -1251,7 +1251,10 @@ class MainActivity : ComponentActivity() {
                                 }
                                 "audio_morse_waveform_started" -> "Передача: начата последовательность импульсов"
                                 "audio_morse_transmit_progress" -> "Передача: импульсов ${diagnostic.attributes["pulses"] ?: "…"}"
-                                "audio_morse_receive_progress" -> "Приём: распознано импульсов ${diagnostic.attributes["pulses"] ?: "…"}"
+                                "audio_morse_receive_progress" -> {
+                                    val pulses = diagnostic.attributes["pulses"]?.toIntOrNull() ?: 0
+                                    if (pulses % 256 == 0) "Приём: распознано импульсов $pulses" else null
+                                }
                                 "audio_morse_packet_decoded" -> "Приём: пакет декодирован (${diagnostic.attributes["packetBytes"] ?: "?"} Б)"
                                 "audio_morse_packet_decode_failed" -> "Приём: ошибка синхронизации/CRC"
                                 "audio_morse_waveform_completed" -> "Передача: звуковая последовательность завершена"
