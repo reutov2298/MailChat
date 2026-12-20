@@ -364,11 +364,10 @@ class DmtOfdmAudioAdapter(
         bindTddPeer(frame.senderNodeId)
         val firstContact = AcousticFirstContactMessageCodec.decode(frame.payload)
         if (firstContact != null) {
-            if (frame.recipientNodeId == broadcastNodeId &&
-                firstContact.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER
-            ) {
-                // A verified first-contact offer implicitly grants its receiver one reply turn.
-                // This breaks the bootstrap deadlock before the offer sender knows our node ID.
+            if (firstContact.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER) {
+                // UT normalizes the approved broadcast recipient to localNodeId before
+                // this callback. Do not inspect frame.recipientNodeId for the old alias.
+                // A one-sided first offer grants exactly one bootstrap reply turn.
                 val simultaneousOffer = System.currentTimeMillis() - localKeyOfferSentAtMs < DISCOVERY_BEACON_TTL_MS
                 if (localNodeId > frame.senderNodeId && !simultaneousOffer) {
                     tddGrant.trySend(0L)
@@ -381,19 +380,13 @@ class DmtOfdmAudioAdapter(
                     )))
                 }
                 discoveredPeers[frame.senderNodeId] = frame.expiresAtMs
-                val state = connectionManager.peerDiscovered(frame.senderNodeId)
+                val state = connectionManager.beginHandshake(frame.senderNodeId)
                 events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf(
                     "state" to state.state.name,
                     "peerNodeId" to frame.senderNodeId
                 )))
             } else {
-                val state = when (firstContact.type) {
-                    AcousticFirstContactMessageCodec.Type.KEY_OFFER ->
-                        connectionManager.beginHandshake(frame.senderNodeId)
-                    AcousticFirstContactMessageCodec.Type.KEY_ACK,
-                    AcousticFirstContactMessageCodec.Type.KEY_CONFIRM ->
-                        connectionManager.beginTraining(frame.senderNodeId)
-                }
+                val state = connectionManager.beginTraining(frame.senderNodeId)
                 events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf(
                     "state" to state.state.name,
                     "peerNodeId" to frame.senderNodeId
@@ -693,7 +686,7 @@ class DmtOfdmAudioAdapter(
                     scope?.launch {
                         // The MASTER needs time to restart AudioRecord after its POLL TX.
                         // Granting immediately can make the SLAVE start TX while MASTER RX is still down.
-                        delay(TDD_PEER_TURN_GUARD_MS)
+                        delay(AcousticTddTiming.PEER_TURN_GUARD_MS)
                         if (lastReceivedTddPollSequence == poll.sequence && tddPeerNodeId == poll.senderNodeId) {
                             tddGrant.trySend(poll.sequence)
                             events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_grant_received", mapOf(
@@ -788,7 +781,7 @@ class DmtOfdmAudioAdapter(
         val grant = if (slave && !tddControl) {
             pendingTddSends.incrementAndGet()
             try {
-                withTimeout(TDD_GRANT_TIMEOUT_MS) { tddGrant.receive() }
+                withTimeout(AcousticTddTiming.GRANT_TIMEOUT_MS) { tddGrant.receive() }
             } finally {
                 pendingTddSends.decrementAndGet()
             }
@@ -863,7 +856,7 @@ class DmtOfdmAudioAdapter(
                 }
                 // Keep the local TX mutex while the microphone is active and the peer owns its response turn.
                 if (waitForPeerTurn) {
-                    val response = withTimeoutOrNull(TDD_RESPONSE_TIMEOUT_MS) {
+                    val response = withTimeoutOrNull(AcousticTddTiming.RESPONSE_TIMEOUT_MS) {
                         tddResponseCompleted.receive()
                     }
                     events.emit(AdapterEvent.Diagnostic(
@@ -903,7 +896,7 @@ class DmtOfdmAudioAdapter(
         if (tddPollJob?.isActive == true) return
         tddPollJob = activeScope.launch {
             while (isActive && settingsProvider().enabled && tddPeerNodeId == peerNodeId) {
-                delay(TDD_POLL_INTERVAL_MS)
+                delay(AcousticTddTiming.POLL_INTERVAL_MS)
                 runCatching {
                     transmitPacket(
                         packet = byteArrayOf(0),
@@ -1175,10 +1168,6 @@ class DmtOfdmAudioAdapter(
         private const val DISCOVERY_BEACON_TTL_MS = 60_000L
         private const val GREETING_RESPONSE_DELAY_MS = 120L
         private const val GREETING_RESPONSE_COOLDOWN_MS = 5_000L
-        private const val TDD_PEER_TURN_GUARD_MS = 600L
-        private const val TDD_POLL_INTERVAL_MS = 1_500L
-        private const val TDD_RESPONSE_TIMEOUT_MS = 26_000L
-        private const val TDD_GRANT_TIMEOUT_MS = 35_000L
         private const val PACKET_TDD_POLL = AcousticTddPollCodec.PACKET_TYPE
         private const val PACKET_TDD_ACK = AcousticTddPollCodec.ACK_PACKET_TYPE
         private const val PACKET_DATA = 3
