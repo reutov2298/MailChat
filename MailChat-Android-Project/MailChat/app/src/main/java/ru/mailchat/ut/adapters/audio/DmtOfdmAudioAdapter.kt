@@ -893,7 +893,6 @@ class DmtOfdmAudioAdapter(
     ): ByteArray {
         val bytes = ByteArrayOutputStream()
         DataOutputStream(bytes).use { output ->
-            output.writeByte(PACKET_RECEIPT)
             output.writeUTF(frameId)
             output.writeUTF(senderNodeId)
             output.writeUTF(recipientNodeId)
