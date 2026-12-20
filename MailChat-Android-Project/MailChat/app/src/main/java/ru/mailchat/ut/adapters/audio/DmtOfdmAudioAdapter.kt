@@ -258,12 +258,20 @@ class DmtOfdmAudioAdapter(
             endpoint.opaqueAddress != frame.recipientNodeId || frame.senderNodeId != localNodeId
         ) return rejected(TransportErrorCode.SECURITY_REJECTED, "Audio endpoint/frame identity mismatch")
         if (frame.payload.size > MAX_FRAME_BYTES) return rejected(TransportErrorCode.TOO_LARGE, "DMT UT frame exceeds adapter limit")
-        if (frame.recipientNodeId != broadcastNodeId) bindTddPeer(frame.recipientNodeId)
-        AcousticFirstContactMessageCodec.decode(frame.payload)?.let { message ->
+        val firstContactMessage = AcousticFirstContactMessageCodec.decode(frame.payload)
+        if (AcousticFirstContactTddPolicy.shouldBindPeerForOutbound(
+                firstContactMessage, frame.recipientNodeId, broadcastNodeId
+            )
+        ) {
+            bindTddPeer(frame.recipientNodeId)
+        }
+        firstContactMessage?.let { message ->
             if (message.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER &&
                 message.recipientEmail != "*" &&
                 frame.recipientNodeId != broadcastNodeId
             ) {
+                // This destination is only the email bootstrap alias. Wait for KEY_ACK
+                // before binding the real Ed25519 peer ID and starting TDD arbitration.
                 localDirectedKeyOfferSentAtMs = System.currentTimeMillis()
                 connectionManager.beginHandshake(frame.recipientNodeId)
             }
