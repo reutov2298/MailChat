@@ -105,6 +105,8 @@ class DmtOfdmAudioAdapter(
     @Volatile private var helloTestMode = false
     @Volatile private var negotiatedSettings: AudioAdapterSettings? = null
     @Volatile private var negotiatedSessionId: String? = null
+    @Volatile private var greetingPending = true
+    @Volatile private var lastGreetingResponseAtMs = 0L
 
     init {
         require(localNodeId.isNotBlank() && localNodeId.length <= 256)
@@ -130,6 +132,7 @@ class DmtOfdmAudioAdapter(
     }
 
     fun markConnectionLost() {
+        greetingPending = true
         val snapshot = connectionManager.connectionLost()
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf(
             "state" to snapshot.state.name,
@@ -202,7 +205,10 @@ class DmtOfdmAudioAdapter(
         val previousState = connectionManager.snapshot()
         val state = if (previousState.state == AcousticConnectionManager.State.DISCONNECTED ||
             previousState.state == AcousticConnectionManager.State.RECONNECTING
-        ) connectionManager.startDiscovery() else previousState
+        ) {
+            greetingPending = true
+            connectionManager.startDiscovery()
+        } else previousState
         events.emit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf("state" to state.state.name)))
         startDiscoveryLoop(activeScope)
     }
@@ -240,18 +246,22 @@ class DmtOfdmAudioAdapter(
                 AcousticHandshakeMessage.Type.KEEPALIVE_ACK -> connectionManager.keepaliveAcknowledged()
             }
         }
+        val includeGreeting = frame.recipientNodeId == broadcastNodeId && greetingPending
         return try {
-            transmitPacket(encodeDataPacket(frame), frame.frameId)
+            transmitPacket(encodeDataPacket(frame), frame.frameId, includeGreeting)
+            if (includeGreeting) greetingPending = false
             events.emit(AdapterEvent.Diagnostic("audio_dmt_frame_transmitted", mapOf(
                 "frameId" to frame.frameId, "bytes" to frame.payload.size.toString()
             )))
             AdapterSendResult.Accepted(frame.frameId)
         } catch (timeout: TimeoutCancellationException) {
+            if (includeGreeting) greetingPending = true
             events.emit(AdapterEvent.Diagnostic("audio_dmt_transmit_timeout", mapOf("frameId" to frame.frameId)))
             AdapterSendResult.Rejected(TransportError(TransportErrorCode.TEMPORARY, "DMT audio transmission timed out"))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
+            if (includeGreeting) greetingPending = true
             events.emit(AdapterEvent.Diagnostic("audio_dmt_transmit_failed", mapOf(
                 "reason" to error.javaClass.simpleName,
                 "message" to (error.message ?: "").take(500),
@@ -423,6 +433,7 @@ class DmtOfdmAudioAdapter(
         )
         recording = input
         val decoder = DmtOfdmStreamDecoder()
+        val greetingDetector = AcousticGreetingDetector()
         try {
             if (input.state != AudioRecord.STATE_INITIALIZED) {
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_input_unavailable", mapOf("state" to input.state.toString())))
@@ -453,6 +464,20 @@ class DmtOfdmAudioAdapter(
                 val count = input.read(block, 0, block.size, AudioRecord.READ_BLOCKING)
                 if (count < 0) throw IllegalStateException("AudioRecord read failed: $count")
                 if (count == 0) continue
+                val greeting = greetingDetector.push(block, count)
+                if (greeting != null) {
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_greeting_received", mapOf("role" to greeting.name)))
+                    if (greeting == AcousticGreetingCodec.Role.INITIATOR) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastGreetingResponseAtMs >= GREETING_RESPONSE_COOLDOWN_MS) {
+                            lastGreetingResponseAtMs = now
+                            scope?.launch {
+                                delay(GREETING_RESPONSE_DELAY_MS)
+                                runCatching { transmitGreetingResponse() }
+                            }
+                        }
+                    }
+                }
                 val decoded = decoder.push(block, count)
                 if (monitoringEnabled) {
                     monitorSamples = appendMonitorSamples(monitorSamples, block, count)
@@ -586,7 +611,11 @@ class DmtOfdmAudioAdapter(
         }
     }
 
-    private suspend fun transmitPacket(packet: ByteArray, frameId: String) {
+    private suspend fun transmitPacket(
+        packet: ByteArray,
+        frameId: String,
+        includeGreeting: Boolean = false
+    ) {
         val sendJob = currentCoroutineContext()[Job]
         transmitMutex.withLock {
             activeSendJob = sendJob
@@ -597,7 +626,7 @@ class DmtOfdmAudioAdapter(
                 events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_paused_for_tx", mapOf("frameId" to frameId)))
             }
             try {
-                withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(packet) }
+                withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(packet, includeGreeting) }
             } finally {
                 activeSendJob = null
                 activeFrameId = null
@@ -613,13 +642,53 @@ class DmtOfdmAudioAdapter(
         }
     }
 
-    private suspend fun transmit(packet: ByteArray) {
+    private suspend fun transmit(packet: ByteArray, includeGreeting: Boolean = false) {
         require(packet.size <= DmtOfdmCodec.MAX_PAYLOAD_BYTES)
-        val samples = DmtOfdmCodec.modulate(
+        val modemSamples = DmtOfdmCodec.modulate(
             packet,
             (currentSettings().transmitVolumePercent / 100.0).coerceIn(0.1, 1.0)
         )
-        playPcm(samples, packet.size, "DMT_OFDM_QPSK")
+        val greetingSamples = if (includeGreeting) {
+            AcousticGreetingCodec.waveform(AcousticGreetingCodec.Role.INITIATOR)
+        } else ShortArray(0)
+        val samples = if (greetingSamples.isEmpty()) modemSamples else
+            ShortArray(greetingSamples.size + modemSamples.size).also {
+                greetingSamples.copyInto(it)
+                modemSamples.copyInto(it, greetingSamples.size)
+            }
+        playPcm(
+            samples,
+            packet.size,
+            if (includeGreeting) "ACOUSTIC_GREETING_THEN_DMT_OFDM" else "DMT_OFDM_QPSK"
+        )
+    }
+
+    private suspend fun transmitGreetingResponse() {
+        val sendJob = currentCoroutineContext()[Job]
+        transmitMutex.withLock {
+            activeSendJob = sendJob
+            activeFrameId = "ACOUSTIC-GREETING-RESPONSE"
+            val resumeReceiver = receiverJob?.isActive == true
+            if (resumeReceiver) stopReceiving()
+            try {
+                playPcm(
+                    AcousticGreetingCodec.waveform(AcousticGreetingCodec.Role.RESPONDER),
+                    payloadBytes = 0,
+                    modulation = "ACOUSTIC_GREETING_RESPONSE"
+                )
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_greeting_response_sent"))
+            } finally {
+                activeSendJob = null
+                activeFrameId = null
+                activeTrack = null
+                if (resumeReceiver && settingsProvider().enabled) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        delay(250)
+                        startReceiving()
+                    }
+                }
+            }
+        }
     }
 
     private suspend fun playPcm(samples: ShortArray, payloadBytes: Int, modulation: String) =
@@ -817,6 +886,8 @@ class DmtOfdmAudioAdapter(
         private const val DISCOVERY_INTERVAL_MS = 30_000L
         private const val DISCOVERY_INTERVAL_JITTER_MS = 5_000L
         private const val DISCOVERY_BEACON_TTL_MS = 60_000L
+        private const val GREETING_RESPONSE_DELAY_MS = 120L
+        private const val GREETING_RESPONSE_COOLDOWN_MS = 5_000L
         private const val PACKET_DATA = 3
         private const val PACKET_RECEIPT = 2
     }
