@@ -962,7 +962,8 @@ class DmtOfdmAudioAdapter(
         }
         tddPeerNodeId = peerNodeId
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_tdd_role_selected", mapOf(
-            "peerNodeId" to peerNodeId, "role" to if (localNodeId < peerNodeId) "MASTER" else "SLAVE", "source" to source
+            "peerNodeId" to peerNodeId, "localNodeId" to localNodeId,
+            "role" to if (localNodeId < peerNodeId) "MASTER" else "SLAVE", "source" to source
         )))
         if (startPolling && localNodeId < peerNodeId) startTddPolling(peerNodeId)
     }
