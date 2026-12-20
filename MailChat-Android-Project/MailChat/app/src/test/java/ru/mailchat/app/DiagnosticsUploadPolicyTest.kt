@@ -142,21 +142,34 @@ class DiagnosticsUploadPolicyTest {
 
  
     @Test
-    fun applicationStartupEnsuresOnePeriodicDiagnosticsWork() {
+    fun applicationStartupEnsuresOnePeriodicDiagnosticsWorkAndRecoversPendingQueue() {
         val context = RuntimeEnvironment.getApplication()
         WorkManagerTestInitHelper.initializeTestWorkManager(
             context,
             Configuration.Builder().setExecutor(SynchronousExecutor()).build()
         )
+        val pending = File(context.filesDir, "diagnostics-pending")
+        pending.mkdirs()
+        val queuedLog = File(pending, "startup-recovery.log")
+        queuedLog.writeText("pending diagnostic payload")
 
         McDiagnosticsScheduler.ensureOnApplicationStart(context)
         McDiagnosticsScheduler.ensureOnApplicationStart(context)
 
-        val work = WorkManager.getInstance(context)
+        val workManager = WorkManager.getInstance(context)
+        val periodic = workManager
             .getWorkInfosForUniqueWork(McDiagnosticsScheduler.PERIODIC_WORK)
             .get()
-        assertEquals(1, work.size)
-        assertEquals(WorkInfo.State.ENQUEUED, work.single().state)
+        assertEquals(1, periodic.size)
+        assertEquals(WorkInfo.State.ENQUEUED, periodic.single().state)
+
+        val immediate = workManager
+            .getWorkInfosForUniqueWork(McDiagnosticsScheduler.IMMEDIATE_WORK)
+            .get()
+        assertEquals(1, immediate.size)
+        assertTrue(immediate.single().state == WorkInfo.State.ENQUEUED ||
+            immediate.single().state == WorkInfo.State.SUCCEEDED)
+        queuedLog.delete()
     }
 
 }
