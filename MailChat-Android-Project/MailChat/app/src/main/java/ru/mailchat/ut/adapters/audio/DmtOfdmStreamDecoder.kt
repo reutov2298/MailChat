@@ -73,17 +73,18 @@ class DmtOfdmStreamDecoder(
         }
         if (quietSamples < sampleRate * trailingQuietMs / 1_000) return null
 
-        val rawRms = if (frameInputSamples > 0L) {
-            kotlin.math.sqrt(frameInputEnergy / frameInputSamples)
-        } else 0.0
-        val dbfs = if (rawRms > 0.0) {
-            20.0 * kotlin.math.log10(rawRms / Short.MAX_VALUE)
-        } else -120.0
-        lastFrameRmsDbfs = dbfs.coerceIn(-120.0, 0.0)
-        autoGain.observeReceiveLevel(lastFrameRmsDbfs!!)
-
         val captured = samples.copyOf(size)
         lastChannelEstimate = DmtOfdmCodec.analyzeChannel(captured)
+        if (lastChannelEstimate != null) {
+            val rawRms = if (frameInputSamples > 0L) {
+                kotlin.math.sqrt(frameInputEnergy / frameInputSamples)
+            } else 0.0
+            val dbfs = if (rawRms > 0.0) {
+                20.0 * kotlin.math.log10(rawRms / Short.MAX_VALUE)
+            } else -120.0
+            lastFrameRmsDbfs = dbfs.coerceIn(-120.0, 0.0)
+            autoGain.observeReceiveLevel(lastFrameRmsDbfs!!)
+        }
         completedFrames++
         val decoded = DmtOfdmCodec.demodulate(captured)
         resetFrame()
