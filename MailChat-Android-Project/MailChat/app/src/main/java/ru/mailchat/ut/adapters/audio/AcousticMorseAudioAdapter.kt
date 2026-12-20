@@ -432,11 +432,14 @@ class AcousticMorseAudioAdapter(
                     } else {
                         silenceDurationMs += blockMs
                     }
-                    if (pulseDurations.isNotEmpty() && silenceDurationMs >= current.dotDurationMs * current.endOfFrameGapUnits) {
+                    val receiveDotEstimate = if (current.automaticTuning) {
+                        pulseDurations.minOrNull()?.coerceAtLeast(1) ?: current.dotDurationMs
+                    } else current.dotDurationMs
+                    if (pulseDurations.isNotEmpty() &&
+                        silenceDurationMs >= receiveDotEstimate * current.endOfFrameGapUnits
+                    ) {
                         val pulseCount = pulseDurations.size
-                        val dotEstimate = if (current.automaticTuning) {
-                            pulseDurations.minOrNull()?.coerceAtLeast(1) ?: current.dotDurationMs
-                        } else current.dotDurationMs
+                        val dotEstimate = receiveDotEstimate
                         val pulses = pulseDurations.map { duration -> duration >= dotEstimate * 2 }
                         val packet = MorsePulseCodec.decode(pulses)
                         events.emit(AdapterEvent.Diagnostic(
