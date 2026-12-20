@@ -2032,9 +2032,9 @@ class DmtOfdmAudioAdapter(
                 }
                 if (!local.pinPeerKeysAfterConfirmation(
                         active.peerEmail, active.peerEd25519PublicKey, active.peerX25519PublicKey
-                    ) || !local.ensurePeerChat(active.peerEmail)
+                    )
                 ) {
-                    failIdentityExchange(peerNodeId, sessionId, "peer_trust_or_chat_commit_rejected")
+                    failIdentityExchange(peerNodeId, sessionId, "peer_trust_pin_rejected")
                     return
                 }
                 // The initiator binds only after it has verified the responder's
