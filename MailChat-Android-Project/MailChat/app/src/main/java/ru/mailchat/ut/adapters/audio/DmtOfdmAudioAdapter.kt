@@ -111,6 +111,7 @@ class DmtOfdmAudioAdapter(
     private val rendezvousControlMutex = Mutex()
     @Volatile private var rendezvousAttemptJob: Job? = null
     @Volatile private var rendezvousExpiryJob: Job? = null
+    @Volatile private var rendezvousAcceptResponses = 0
     private val autoGainController = AcousticAutoGainController()
     @Volatile private var lastReceiveLevelDbfs: Double? = null
     @Volatile private var recording: AudioRecord? = null
@@ -170,6 +171,7 @@ class DmtOfdmAudioAdapter(
         rendezvousAttemptJob = null
         rendezvousExpiryJob?.cancel()
         rendezvousExpiryJob = null
+        rendezvousAcceptResponses = 0
         runCatching {
             if (protocolV2.snapshot().state != AcousticProtocolV2StateMachine.State.DISCONNECTED) protocolV2.connectionLost()
         }
@@ -934,6 +936,7 @@ class DmtOfdmAudioAdapter(
                 "peerNodeId" to peerNodeId, "sessionId" to sessionId,
                 "attempts" to RENDEZVOUS_MAX_ATTEMPTS.toString()
             )))
+            delay(Random.nextLong(500L, 2_001L))
             protocolV2.connectionLost()
             protocolV2.startDiscovery()
             connectionManager.startDiscovery()
@@ -981,6 +984,7 @@ class DmtOfdmAudioAdapter(
                 val selected = protocolV2.snapshot()
                 if (selected.sessionId == null) {
                     protocolV2.selectRoles(localNodeId, message.senderNodeId, message.sessionId)
+                    rendezvousAcceptResponses = 0
                     rendezvousExpiryJob?.cancel()
                     rendezvousExpiryJob = scope?.launch {
                         delay(RENDEZVOUS_RESPONDER_TIMEOUT_MS)
@@ -1015,6 +1019,13 @@ class DmtOfdmAudioAdapter(
                                 AcousticProtocolV2StateMachine.State.CHANNEL_TRAINING
                             )
                         ) return@withLock
+                        if (rendezvousAcceptResponses >= RENDEZVOUS_MAX_ATTEMPTS) {
+                            events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_accept_rate_limited", mapOf(
+                                "peerNodeId" to message.senderNodeId, "sessionId" to message.sessionId
+                            )))
+                            return@withLock
+                        }
+                        rendezvousAcceptResponses += 1
                         delay(RENDEZVOUS_RESPONSE_GUARD_MS)
                         val accept = AcousticRendezvousCodec.Message(
                             AcousticRendezvousCodec.Type.CONNECT_ACCEPT,
