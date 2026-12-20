@@ -59,7 +59,8 @@ import kotlin.math.sqrt
  */
 class DmtOfdmAudioAdapter(
     private val localNodeId: String,
-    private val settingsProvider: () -> AudioAdapterSettings
+    private val settingsProvider: () -> AudioAdapterSettings,
+    private val localBootstrapNodeId: String? = null
 ) : ru.mailchat.ut.api.UtTransportAdapter {
     override val descriptor = AdapterDescriptor(
         adapterId = ADAPTER_ID,
@@ -96,7 +97,11 @@ class DmtOfdmAudioAdapter(
     @Volatile private var negotiatedSettings: AudioAdapterSettings? = null
     @Volatile private var negotiatedSessionId: String? = null
 
-    init { require(localNodeId.isNotBlank() && localNodeId.length <= 256) }
+    init {
+        require(localNodeId.isNotBlank() && localNodeId.length <= 256)
+        require(localBootstrapNodeId == null ||
+            (localBootstrapNodeId.startsWith("mail:") && localBootstrapNodeId.length == 69))
+    }
 
     fun signalSnapshots(): Flow<AcousticSignalSnapshot> = snapshots
     fun setSignalMonitoringEnabled(enabled: Boolean) { monitoringEnabled = enabled }
@@ -396,7 +401,9 @@ class DmtOfdmAudioAdapter(
         when (packet[0].toInt() and 0xFF) {
             PACKET_DATA -> {
                 val frame = AcousticUtFrameCodec.decode(packet.copyOfRange(1, packet.size))
-                if (frame.recipientNodeId != localNodeId || frame.senderNodeId == localNodeId) return
+                if (frame.recipientNodeId != localNodeId &&
+                    frame.recipientNodeId != localBootstrapNodeId) return
+                if (frame.senderNodeId == localNodeId) return
                 val endpoint = AdapterEndpoint(ADAPTER_ID, frame.senderNodeId, frame.senderNodeId)
                 events.emit(AdapterEvent.IncomingFrame(endpoint, frame))
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_frame_received", mapOf(

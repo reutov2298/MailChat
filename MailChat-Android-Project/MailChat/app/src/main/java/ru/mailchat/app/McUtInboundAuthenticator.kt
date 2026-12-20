@@ -7,6 +7,7 @@ import ru.mailchat.ut.core.UtInboundAuthenticator
 import ru.mailchat.ut.adapters.gmail.GmailPeerIdentityResolver
 import ru.mailchat.ut.adapters.audio.AcousticMorseAudioAdapter
 import ru.mailchat.ut.adapters.audio.AcousticHandshakeMessageCodec
+import ru.mailchat.ut.adapters.audio.AcousticFirstContactMessageCodec
 import java.security.KeyFactory
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
@@ -46,6 +47,34 @@ class McUtInboundAuthenticator(
             if (endpoint.endpointId != frame.senderNodeId ||
                 endpoint.opaqueAddress != frame.senderNodeId
             ) return false
+            if (AcousticFirstContactMessageCodec.isMessage(frame.payload)) {
+                val message = AcousticFirstContactMessageCodec.decode(frame.payload) ?: return false
+                val localEmail = repository.myEmail().trim().lowercase(java.util.Locale.ROOT)
+                val now = System.currentTimeMillis()
+                if (message.senderNodeId != frame.senderNodeId ||
+                    message.recipientNodeId != frame.recipientNodeId ||
+                    message.recipientEmail != localEmail ||
+                    frame.createdAtMs > now + 60_000L ||
+                    frame.expiresAtMs < now ||
+                    now - frame.createdAtMs > 5 * 60_000L
+                ) return false
+                val expectedRecipient = when (message.type) {
+                    AcousticFirstContactMessageCodec.Type.KEY_OFFER ->
+                        McUtNodeIdentity.forGmailAddress(localEmail)
+                    AcousticFirstContactMessageCodec.Type.KEY_ACK,
+                    AcousticFirstContactMessageCodec.Type.KEY_CONFIRM -> localNodeId
+                }
+                if (frame.recipientNodeId != expectedRecipient) return false
+                val pinned = identity.trustedPeerPublicKey(message.senderEmail)
+                if (pinned != null && pinned != message.ed25519PublicKey) return false
+                return runCatching {
+                    val publicKey = KeyFactory.getInstance("Ed25519", McCrypto.provider).generatePublic(
+                        X509EncodedKeySpec(Base64.getDecoder().decode(message.ed25519PublicKey))
+                    )
+                    McUtNodeIdentity.fromPublicKey(message.ed25519PublicKey) == frame.senderNodeId &&
+                        McCrypto.verify(publicKey, AcousticFirstContactMessageCodec.canonicalBytes(message), message.signature)
+                }.getOrDefault(false)
+            }
             val knownPublicKey = publicKeyForNodeId(frame.senderNodeId) ?: return false
             if (!AcousticHandshakeMessageCodec.isMessage(frame.payload)) return true
             val handshake = AcousticHandshakeMessageCodec.decode(frame.payload, frame.senderNodeId, frame.recipientNodeId) ?: return false

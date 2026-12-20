@@ -73,7 +73,12 @@ object McUtRuntimeComposition {
                 IpP2pAdapter(localNodeId, McP2pDiagnosticsBridge(diagnostics))
             })
             if (audioEnabled) add(UtTransportAdapterFactory { _ ->
-                AcousticMorseAudioAdapter(localNodeId) { audioSettingsStore.load() }
+                AcousticMorseAudioAdapter(
+                    localNodeId = localNodeId,
+                    settingsProvider = { audioSettingsStore.load() },
+                    localBootstrapNodeId = repository.myEmail().takeIf { it.isNotBlank() }
+                        ?.let(McUtNodeIdentity::forGmailAddress)
+                )
             })
         }
         return DefaultUtRuntimeFactory(

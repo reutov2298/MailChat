@@ -122,6 +122,8 @@ import ru.mailchat.ut.adapters.audio.AudioAdapterSettingsStore
 import ru.mailchat.ut.adapters.audio.AcousticHandshakeMessage
 import ru.mailchat.ut.adapters.audio.AcousticHandshakeMessageCodec
 import ru.mailchat.ut.adapters.audio.AcousticHandshakeProfileNegotiator
+import ru.mailchat.ut.adapters.audio.AcousticFirstContactMessageCodec
+import ru.mailchat.ut.adapters.audio.AcousticFirstContactProtocol
 import ru.mailchat.ut.core.UtRuntime
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -264,6 +266,16 @@ class MainActivity : ComponentActivity() {
     private var acousticSpectrumHistory by mutableStateOf<List<List<Float>>>(emptyList())
     private var acousticSignalLevelDb by mutableFloatStateOf(-90f)
     private var acousticGraphMode by mutableStateOf("spectrum")
+    private var acousticFirstContactCode by mutableStateOf("")
+    private var acousticFirstContactSession by mutableStateOf("")
+    private var acousticFirstContactPeer by mutableStateOf("")
+    private var acousticFirstContactEdKey by mutableStateOf("")
+    private var acousticFirstContactXKey by mutableStateOf("")
+    private var acousticFirstContactLocalNonce by mutableStateOf("")
+    private var acousticFirstContactRemoteNonce by mutableStateOf("")
+    private var acousticFirstContactInitiator by mutableStateOf(false)
+    private var acousticFirstContactLocalConfirmed by mutableStateOf(false)
+    private var acousticFirstContactRemoteConfirmed by mutableStateOf(false)
     private val acousticActiveTransferIds = ConcurrentHashMap.newKeySet<TransferId>()
     private val acousticCompletionTransferIds = ConcurrentHashMap<TransferId, String>()
     private var token: String? = null
@@ -868,6 +880,267 @@ class MainActivity : ComponentActivity() {
         return transferId
     }
 
+    private fun startAcousticFirstContactOffer(peerEmail: String) {
+        val normalizedPeer = peerEmail.trim().lowercase(Locale.ROOT)
+        acousticMonitorVisible = true
+        acousticUiPeerEmail = normalizedPeer
+        acousticUiSessionId = UUID.randomUUID().toString()
+        acousticUiStartedAt = System.currentTimeMillis()
+        acousticUiStage = "sending_key_offer"
+        acousticUiStatus = "Первичное знакомство: передаём подписанный Ed25519/X25519 KEY_OFFER по DMT/OFDM."
+        acousticUiEvents = emptyList()
+        acousticFirstContactSession = acousticUiSessionId
+        acousticFirstContactPeer = normalizedPeer
+        acousticFirstContactInitiator = true
+        acousticFirstContactLocalConfirmed = false
+        acousticFirstContactRemoteConfirmed = false
+        acousticFirstContactLocalNonce = UUID.randomUUID().toString()
+        acousticFirstContactRemoteNonce = ""
+        acousticFirstContactCode = ""
+        lifecycleScope.launch {
+            try {
+                val runtime = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
+                    ?: throw IllegalStateException("UT Runtime недоступен")
+                val adapter = runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+                    ?: throw IllegalStateException("DMT/OFDM адаптер не зарегистрирован")
+                adapter.setSignalMonitoringEnabled(true)
+                if (!adapter.isReceiverRunning()) adapter.startReceiving()
+                delay(300L)
+                if (!adapter.isReceiverRunning()) throw IllegalStateException("Микрофон не перешёл в режим приёма")
+                val localEmail = (accountEmail.ifBlank { repo.myEmail() }).trim().lowercase(Locale.ROOT)
+                val unsigned = AcousticFirstContactMessageCodec.Message(
+                    type = AcousticFirstContactMessageCodec.Type.KEY_OFFER,
+                    sessionId = acousticFirstContactSession,
+                    senderEmail = localEmail,
+                    recipientEmail = normalizedPeer,
+                    senderNodeId = McUtNodeIdentity.local(applicationContext, profileContext),
+                    recipientNodeId = McUtNodeIdentity.forGmailAddress(normalizedPeer),
+                    ed25519PublicKey = identity.publicKey(),
+                    x25519PublicKey = identity.encryptionPublicKey(),
+                    senderNonce = acousticFirstContactLocalNonce
+                )
+                sendAcousticFirstContactControl(runtime, unsigned)
+                acousticUiStatus = "KEY_OFFER передан. Ожидаем KEY_ACK и код сверки."
+                appendAcousticMonitorEvent("↑ KEY_OFFER: Ed25519 + X25519")
+            } catch (error: Exception) {
+                acousticUiStage = "failed"
+                acousticUiStatus = "Не удалось начать первичный обмен ключами: ${error.message ?: error.javaClass.simpleName}"
+                logger.error("ACOUSTIC_FIRST_CONTACT_START_FAILED type=${error.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private suspend fun sendAcousticFirstContactControl(
+        runtime: UtRuntime,
+        message: AcousticFirstContactMessageCodec.Message
+    ) {
+        val unsigned = message.copy(signature = "")
+        val signed = unsigned.copy(signature = McCrypto.sign(
+            identity.keyPair(), AcousticFirstContactMessageCodec.canonicalBytes(unsigned)
+        ))
+        val transferId = TransferId(UUID.nameUUIDFromBytes(
+            "mc-acoustic-first-contact:${signed.sessionId}:${signed.type.name}:${signed.senderNodeId}".toByteArray()
+        ).toString())
+        runtime.submit(OutboundTransfer(
+            transferId = transferId,
+            recipientNodeId = signed.recipientNodeId,
+            payload = AcousticFirstContactMessageCodec.encode(signed),
+            expiresAtMs = System.currentTimeMillis() + 5 * 60_000L,
+            priority = TransferPriority.URGENT,
+            policy = DeliveryPolicy.SINGLE,
+            preferredAdapterId = AcousticMorseAudioAdapter.ADAPTER_ID
+        ))
+        logger.info("ACOUSTIC_FIRST_CONTACT_TX type=${signed.type.name} session=${signed.sessionId} transferId=${transferId.value}")
+    }
+
+    private suspend fun handleAcousticFirstContactTransfer(
+        runtime: UtRuntime,
+        transfer: ru.mailchat.ut.api.IncomingTransfer
+    ): Boolean {
+        if (transfer.adapterId != AcousticMorseAudioAdapter.ADAPTER_ID ||
+            !AcousticFirstContactMessageCodec.isMessage(transfer.payload)
+        ) return false
+        val message = AcousticFirstContactMessageCodec.decode(transfer.payload)
+        if (message == null) {
+            runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+            logger.warn("ACOUSTIC_FIRST_CONTACT_REJECTED reason=malformed")
+            return true
+        }
+        val localEmail = (accountEmail.ifBlank { repo.myEmail() }).trim().lowercase(Locale.ROOT)
+        val localNode = McUtNodeIdentity.local(applicationContext, profileContext)
+        if (message.recipientEmail != localEmail || message.senderNodeId != transfer.senderNodeId ||
+            (message.type != AcousticFirstContactMessageCodec.Type.KEY_OFFER && message.recipientNodeId != localNode)
+        ) {
+            runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+            logger.warn("ACOUSTIC_FIRST_CONTACT_REJECTED reason=address_or_node_mismatch")
+            return true
+        }
+        val signatureValid = runCatching {
+            val publicKey = KeyFactory.getInstance("Ed25519", McCrypto.provider).generatePublic(
+                X509EncodedKeySpec(Base64.getDecoder().decode(message.ed25519PublicKey))
+            )
+            McUtNodeIdentity.fromPublicKey(message.ed25519PublicKey) == message.senderNodeId &&
+                McCrypto.verify(publicKey, AcousticFirstContactMessageCodec.canonicalBytes(message), message.signature)
+        }.getOrDefault(false)
+        if (!signatureValid) {
+            runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+            logger.warn("ACOUSTIC_FIRST_CONTACT_REJECTED reason=signature_invalid")
+            return true
+        }
+        val pinned = identity.trustedPeerPublicKey(message.senderEmail)
+        if (pinned != null && pinned != message.ed25519PublicKey) {
+            runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+            logger.warn("ACOUSTIC_FIRST_CONTACT_REJECTED reason=pinned_key_changed")
+            return true
+        }
+        when (message.type) {
+            AcousticFirstContactMessageCodec.Type.KEY_OFFER -> {
+                if (message.recipientNodeId != McUtNodeIdentity.forGmailAddress(localEmail) ||
+                    !identity.pinPeerKeysAfterAcousticConfirmation(
+                        message.senderEmail, message.ed25519PublicKey, message.x25519PublicKey
+                    ) || !repo.ensureChat(message.senderEmail)
+                ) {
+                    runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+                    logger.warn("ACOUSTIC_FIRST_CONTACT_REJECTED reason=tofu_pin_or_chat_failed peer=${message.senderEmail}")
+                    return true
+                }
+                runOnUiThread { chats = repo.chats() }
+                logger.info("ACOUSTIC_FIRST_CONTACT_TOFU_ACCEPTED peer=${message.senderEmail} node=${message.senderNodeId}")
+                val localNonce = UUID.randomUUID().toString()
+                val transcript = AcousticFirstContactProtocol.Transcript(
+                    message.sessionId,
+                    AcousticFirstContactProtocol.Identity(message.senderEmail, message.ed25519PublicKey, message.x25519PublicKey),
+                    AcousticFirstContactProtocol.Identity(localEmail, identity.publicKey(), identity.encryptionPublicKey()),
+                    message.senderNonce,
+                    localNonce
+                )
+                val code = AcousticFirstContactProtocol.verificationCode(transcript)
+                acousticFirstContactSession = message.sessionId
+                acousticFirstContactPeer = message.senderEmail
+                acousticFirstContactEdKey = message.ed25519PublicKey
+                acousticFirstContactXKey = message.x25519PublicKey
+                acousticFirstContactLocalNonce = localNonce
+                acousticFirstContactRemoteNonce = message.senderNonce
+                acousticFirstContactCode = code
+                acousticFirstContactInitiator = false
+                acousticFirstContactLocalConfirmed = true
+                acousticFirstContactRemoteConfirmed = true
+                acousticUiSessionId = message.sessionId
+                acousticUiPeerEmail = message.senderEmail
+                acousticUiPeerNodeId = message.senderNodeId
+                acousticUiStartedAt = System.currentTimeMillis()
+                acousticUiStage = "waiting_peer_hello"
+                acousticUiStatus = "Ключи приняты по TOFU. Собеседник добавлен автоматически. Ожидаем запуск чата."
+                acousticMonitorVisible = true
+                sendAcousticFirstContactControl(runtime, AcousticFirstContactMessageCodec.Message(
+                    type = AcousticFirstContactMessageCodec.Type.KEY_ACK,
+                    sessionId = message.sessionId,
+                    senderEmail = localEmail,
+                    recipientEmail = message.senderEmail,
+                    senderNodeId = localNode,
+                    recipientNodeId = message.senderNodeId,
+                    ed25519PublicKey = identity.publicKey(),
+                    x25519PublicKey = identity.encryptionPublicKey(),
+                    senderNonce = localNonce,
+                    peerNonce = message.senderNonce,
+                    verificationCode = code
+                ))
+                appendAcousticMonitorEvent("↓ KEY_OFFER / ↑ KEY_ACK · код сформирован")
+            }
+            AcousticFirstContactMessageCodec.Type.KEY_ACK -> {
+                if (!acousticFirstContactInitiator || message.sessionId != acousticFirstContactSession ||
+                    message.peerNonce != acousticFirstContactLocalNonce ||
+                    message.recipientEmail != localEmail ||
+                    message.senderEmail != acousticFirstContactPeer
+                ) {
+                    runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+                    return true
+                }
+                if (!identity.pinPeerKeysAfterAcousticConfirmation(
+                        message.senderEmail, message.ed25519PublicKey, message.x25519PublicKey
+                    ) || !repo.ensureChat(message.senderEmail)
+                ) {
+                    acousticUiStage = "failed"
+                    acousticUiStatus = "KEY_ACK получен, но ключи конфликтуют с уже сохранённой идентичностью."
+                    runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+                    logger.warn("ACOUSTIC_FIRST_CONTACT_REJECTED reason=ack_tofu_conflict peer=${message.senderEmail}")
+                    return true
+                }
+                runOnUiThread { chats = repo.chats() }
+                acousticFirstContactEdKey = message.ed25519PublicKey
+                acousticFirstContactXKey = message.x25519PublicKey
+                acousticFirstContactRemoteNonce = message.senderNonce
+                acousticFirstContactCode = message.verificationCode
+                acousticUiPeerNodeId = message.senderNodeId
+                acousticUiStage = "completed"
+                acousticUiStatus = "Ключи обменены и закреплены. Собеседник добавлен. Запускаем акустический чат."
+                appendAcousticMonitorEvent("↓ KEY_ACK · TOFU принят, ключи закреплены")
+                logger.info("ACOUSTIC_FIRST_CONTACT_TOFU_ACCEPTED peer=${message.senderEmail} node=${message.senderNodeId}")
+                startAcousticHelloSender(message.senderEmail)
+            }
+            AcousticFirstContactMessageCodec.Type.KEY_CONFIRM -> {
+                runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+                logger.warn("ACOUSTIC_FIRST_CONTACT_IGNORED reason=manual_confirmation_disabled")
+                return true
+            }
+        }
+        runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+        return true
+    }
+
+    private fun confirmAcousticFirstContact() {
+        if (acousticUiStage != "first_contact_verify" || acousticFirstContactCode.isBlank()) return
+        lifecycleScope.launch {
+            try {
+                val runtime = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
+                    ?: throw IllegalStateException("UT Runtime недоступен")
+                sendAcousticFirstContactControl(runtime, AcousticFirstContactMessageCodec.Message(
+                    type = AcousticFirstContactMessageCodec.Type.KEY_CONFIRM,
+                    sessionId = acousticFirstContactSession,
+                    senderEmail = (accountEmail.ifBlank { repo.myEmail() }).trim().lowercase(Locale.ROOT),
+                    recipientEmail = acousticFirstContactPeer,
+                    senderNodeId = McUtNodeIdentity.local(applicationContext, profileContext),
+                    recipientNodeId = McUtNodeIdentity.fromPublicKey(acousticFirstContactEdKey),
+                    ed25519PublicKey = identity.publicKey(),
+                    x25519PublicKey = identity.encryptionPublicKey(),
+                    senderNonce = acousticFirstContactLocalNonce,
+                    peerNonce = acousticFirstContactRemoteNonce,
+                    verificationCode = acousticFirstContactCode
+                ))
+                acousticFirstContactLocalConfirmed = true
+                acousticUiStatus = if (acousticFirstContactRemoteConfirmed)
+                    "Обе стороны подтвердили код. Закрепляем ключи."
+                else "Ваше подтверждение отправлено. Ожидаем подтверждение второго телефона."
+                appendAcousticMonitorEvent("↑ KEY_CONFIRM · локально подтверждено")
+                finishAcousticFirstContactIfConfirmed()
+            } catch (error: Exception) {
+                acousticUiStatus = "Не удалось отправить подтверждение: ${error.message ?: error.javaClass.simpleName}"
+            }
+        }
+    }
+
+    private fun finishAcousticFirstContactIfConfirmed() {
+        if (!acousticFirstContactLocalConfirmed || !acousticFirstContactRemoteConfirmed) return
+        val peer = acousticFirstContactPeer
+        val ed = acousticFirstContactEdKey
+        val x = acousticFirstContactXKey
+        if (!identity.pinPeerKeysAfterAcousticConfirmation(peer, ed, x)) {
+            acousticUiStage = "failed"
+            acousticUiStatus = "Не удалось закрепить ключи: обнаружен конфликт с уже сохранённой идентичностью."
+            logger.warn("ACOUSTIC_FIRST_CONTACT_PIN_REJECTED peer=$peer")
+            return
+        }
+        logger.info("ACOUSTIC_FIRST_CONTACT_KEYS_PINNED peer=$peer session=$acousticFirstContactSession")
+        acousticUiStatus = "Ключи подтверждены обеими сторонами. Запускаем акустический чат."
+        acousticUiStage = "completed"
+        if (acousticFirstContactInitiator) {
+            startAcousticHelloSender(peer)
+        } else {
+            acousticUiStage = "waiting_peer_hello"
+            acousticUiStatus = "Ключи подтверждены. Ожидаем HELLO от инициатора."
+        }
+    }
+
     private suspend fun handleAcousticHandshakeTransfer(
         runtime: UtRuntime,
         transfer: ru.mailchat.ut.api.IncomingTransfer
@@ -1105,9 +1378,7 @@ class MainActivity : ComponentActivity() {
         val peerPublicKey = identity.trustedPeerPublicKey(normalizedPeer)
             ?: identity.peerKeyCandidate(normalizedPeer)
         if (peerPublicKey.isNullOrBlank()) {
-            acousticUiStage = "failed"
-            acousticUiStatus = "Нет проверенного ключа собеседника. Сначала получите от него сообщение MC."
-            logger.warn("ACOUSTIC_CHAT_CONNECT_REJECTED reason=peer_key_missing peer=$normalizedPeer")
+            startAcousticFirstContactOffer(normalizedPeer)
             return
         }
         val sessionId = UUID.randomUUID().toString()
@@ -1252,6 +1523,7 @@ class MainActivity : ComponentActivity() {
                 utInboxJob = launch {
                     runtime.incomingTransfers().collect { transfer ->
                         try {
+                            if (handleAcousticFirstContactTransfer(runtime, transfer)) return@collect
                             if (handleAcousticHandshakeTransfer(runtime, transfer)) return@collect
                             val (senderEmail, envelopePublicKey) =
                                 McUtApplicationCodec.senderIdentity(transfer.payload)
@@ -3043,6 +3315,7 @@ class MainActivity : ComponentActivity() {
                     val hasHandshakeSession = acousticUiSessionId.isNotBlank()
                     AcousticMonitorCard(
                         sessionId = acousticUiSessionId.ifBlank { "listening" },
+                        verificationCode = acousticFirstContactCode,
                         stage = acousticUiStage.takeIf { hasHandshakeSession } ?: "listening",
                         status = if (hasHandshakeSession) acousticUiStatus else acousticReceiverStatus,
                         peer = if (hasHandshakeSession) acousticUiPeerEmail.ifBlank { acousticUiPeerNodeId } else "Ожидание входящего собеседника",
@@ -3058,6 +3331,7 @@ class MainActivity : ComponentActivity() {
                         onOutputTest = { testAcousticAudioOutput() },
                         onStart = { startAcousticHelloSender(selectedChat.email) },
                         onCancel = { stopAcousticHelloTest() },
+                        onConfirmFirstContact = { confirmAcousticFirstContact() },
                         onDismiss = {
                             acousticMonitorVisible = false
                             lifecycleScope.launch {
@@ -4655,6 +4929,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun AcousticMonitorCard(
         sessionId: String,
+        verificationCode: String,
         stage: String,
         status: String,
         peer: String,
@@ -4670,12 +4945,13 @@ class MainActivity : ComponentActivity() {
         onOutputTest: () -> Unit,
         onStart: () -> Unit,
         onCancel: () -> Unit,
+        onConfirmFirstContact: () -> Unit,
         onDismiss: () -> Unit,
         modifier: Modifier = Modifier
     ) {
         var collapsed by remember(sessionId) { mutableStateOf(false) }
         val active = stage in setOf(
-            "sending_hello", "waiting_hello_ack", "responding", "waiting_peer_ack"
+            "sending_hello", "waiting_hello_ack", "responding", "waiting_peer_ack", "sending_key_offer", "waiting_peer_hello"
         )
         val complete = stage == "completed"
         val failed = stage in setOf("failed", "cancelled")
@@ -4691,6 +4967,9 @@ class MainActivity : ComponentActivity() {
         val label = when (stage) {
             "starting_listener" -> "Запускаем акустический приёмник"
             "listening" -> "Акустический приёмник активен · ожидаем сигнал"
+            "sending_key_offer" -> "Передаём ключи по акустическому каналу"
+            "first_contact_verify" -> "Сверьте код безопасности на обоих телефонах"
+            "waiting_peer_hello" -> "Ключи подтверждены · ожидаем HELLO инициатора"
             "sending_hello" -> "Устанавливаем акустический чат"
             "waiting_hello_ack" -> "Ожидаем ответ"
             "responding" -> "Согласуем параметры"
@@ -4803,6 +5082,19 @@ class MainActivity : ComponentActivity() {
                     Text("Уровень микрофона: ${"%.1f".format(Locale.US, signalLevelDb)} дБFS",
                         color = Color(0xFFB9CDDE), fontSize = 10.sp)
                     Text("Профиль: $profile", color = Color(0xFF91A9BA), fontSize = 9.sp)
+                    if (stage == "first_contact_verify" && verificationCode.matches(Regex("[0-9]{6}"))) {
+                        Surface(color = Color(0xFF263F58), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("Код сверки ключей", color = Color(0xFFB9CDDE), fontSize = 11.sp)
+                                Text(verificationCode, color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                                Text("Сравните код с собеседником. Подтверждайте только при полном совпадении.",
+                                    color = Color(0xFFB9CDDE), fontSize = 10.sp, textAlign = TextAlign.Center)
+                                Button(onClick = onConfirmFirstContact, enabled = !active) {
+                                    Text(if (stage == "first_contact_verify") "Код совпадает — подтвердить" else "Подтвердить")
+                                }
+                            }
+                        }
+                    }
                     if (events.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             events.takeLast(8).forEach { line ->

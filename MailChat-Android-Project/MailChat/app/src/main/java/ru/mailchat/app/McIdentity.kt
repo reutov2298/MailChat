@@ -207,6 +207,44 @@ class McIdentity private constructor(
         return prefs.edit().putString(key, candidatePublicKey.trim()).commit()
     }
 
+    /**
+     * Applies trust-on-first-use for an authenticated acoustic first-contact message.
+     * The first valid signed offer/ack pins both keys; an existing identity is never replaced.
+     */
+    @Synchronized
+    fun pinPeerKeysAfterAcousticConfirmation(
+        email: String,
+        candidateEd25519PublicKey: String,
+        candidateX25519PublicKey: String
+    ): Boolean {
+        val normalized = normalizePeerEmail(email)
+        val ed = candidateEd25519PublicKey.trim()
+        val x = candidateX25519PublicKey.trim()
+
+        val validEd = McPeerTrustPolicy.evaluate(null, ed) == McPeerTrustPolicy.Decision.TRUST_REQUIRED
+        if (!validEd) return false
+        val validX = runCatching {
+            val encoded = Base64.getDecoder().decode(x)
+            val decoded = KeyFactory.getInstance("X25519", McCrypto.provider)
+                .generatePublic(X509EncodedKeySpec(encoded))
+            encoded.isNotEmpty() && decoded.encoded.contentEquals(encoded)
+        }.getOrDefault(false)
+        if (!validX) return false
+
+        val edPreference = peerKeyPreference(normalized)
+        val xPreference = peerEncryptionKeyPreference(normalized)
+        val currentEd = prefs.getString(edPreference, null)
+        val currentX = prefs.getString(xPreference, null)
+        if (currentEd != null && currentEd != ed) return false
+        if (currentX != null && currentX != x) return false
+
+        return prefs.edit()
+            .putString(edPreference, ed)
+            .putString(xPreference, x)
+            .remove(peerCandidatePreference(normalized))
+            .commit()
+    }
+
     private fun peerKeyPreference(email: String) = "trusted_peer_ed25519:" + email
     private fun peerCandidatePreference(email: String) = "candidate_peer_ed25519:" + email
     private fun peerEncryptionKeyPreference(email: String) = "trusted_peer_x25519:" + email

@@ -40,6 +40,16 @@ class AcousticUtFrameCodecTest {
     }
 
     @Test
+    fun addressRoutedFirstContactRecipientRoundTrips() {
+        val original = frame(byteArrayOf(7, 8, 9)).copy(
+            recipientNodeId = "mail:" + "33".repeat(32)
+        )
+        val decoded = AcousticUtFrameCodec.decode(AcousticUtFrameCodec.encode(original))
+        assertEquals(original.senderNodeId, decoded.senderNodeId)
+        assertEquals(original.recipientNodeId, decoded.recipientNodeId)
+    }
+
+    @Test
     fun compactEnvelopeIsSmallerThanGenericJsonBase64Envelope() {
         val original = frame(ByteArray(1_024) { index -> (index * 37).toByte() })
         val compactSize = AcousticUtFrameCodec.encode(original).size
