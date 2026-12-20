@@ -145,7 +145,10 @@ interface UtTransportAdapter {
 
     suspend fun cancel(frameId: String): Boolean
 
-    /** Sends a transport receipt. Return false when this adapter cannot send receipts. */
+    /** Called after UT durably commits a complete incoming transfer to its Inbox. */
+    suspend fun onIncomingPersisted(endpoint: AdapterEndpoint, frame: UtFrame) = Unit
+
+    /** Sends a peer receipt only when this transport can genuinely provide one. */
     suspend fun sendReceipt(
         endpoint: AdapterEndpoint,
         frameId: String,

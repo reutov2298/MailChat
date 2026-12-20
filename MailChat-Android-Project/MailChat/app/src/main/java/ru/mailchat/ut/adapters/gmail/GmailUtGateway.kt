@@ -1,12 +1,8 @@
 package ru.mailchat.ut.adapters.gmail
 
-import com.google.gson.Gson
-import com.google.gson.JsonObject
 import ru.mailchat.app.GmailTransport
-import ru.mailchat.ut.api.AdapterAcknowledgementLevel
 import ru.mailchat.ut.api.UtFrame
 import java.nio.charset.StandardCharsets
-import java.util.UUID
 
 fun interface GmailPeerIdentityResolver {
     fun nodeIdForAddress(emailAddress: String): String?
@@ -30,15 +26,6 @@ fun interface GmailMessageLifecycle {
 
 interface GmailUtGateway {
     fun sendFrame(token: String, to: String, frame: UtFrame): String
-    fun sendReceipt(
-        token: String,
-        to: String,
-        senderNodeId: String,
-        recipientNodeId: String,
-        frameId: String,
-        level: AdapterAcknowledgementLevel,
-        createdAtMs: Long
-    ): String
 }
 
 /**
@@ -66,34 +53,6 @@ class GmailTransportUtGateway(
             sequence = frame.createdAtMs,
             timestampSeconds = frame.createdAtMs / 1000L,
             messageType = MESSAGE_TYPE_PAYLOAD
-        )
-    }
-
-    override fun sendReceipt(
-        token: String,
-        to: String,
-        senderNodeId: String,
-        recipientNodeId: String,
-        frameId: String,
-        level: AdapterAcknowledgementLevel,
-        createdAtMs: Long
-    ): String {
-        require(level == AdapterAcknowledgementLevel.PEER_UT_RECEIVED && createdAtMs > 0L)
-        val payload = JsonObject().apply {
-            addProperty("senderNodeId", senderNodeId)
-            addProperty("recipientNodeId", recipientNodeId)
-            addProperty("frameId", frameId)
-            addProperty("level", level.name)
-            addProperty("createdAtMs", createdAtMs)
-        }
-        return sendEnvelope(
-            token = token,
-            to = to,
-            text = Gson().toJson(payload),
-            messageId = expectedReceiptMessageId(senderNodeId, recipientNodeId, frameId, level),
-            sequence = createdAtMs,
-            timestampSeconds = createdAtMs / 1000L,
-            messageType = MESSAGE_TYPE_RECEIPT
         )
     }
 
@@ -136,16 +95,7 @@ class GmailTransportUtGateway(
     companion object {
         const val MESSAGE_TYPE_PAYLOAD = "ut_payload"
         const val MESSAGE_TYPE_FRAME = "ut_frame"
-        const val MESSAGE_TYPE_RECEIPT = "ut_receipt"
 
-        fun expectedReceiptMessageId(
-            senderNodeId: String,
-            recipientNodeId: String,
-            frameId: String,
-            level: AdapterAcknowledgementLevel
-        ): String = UUID.nameUUIDFromBytes(
-            "ut-receipt:$senderNodeId:$recipientNodeId:$frameId:$level".toByteArray(StandardCharsets.UTF_8)
-        ).toString()
         private val EMAIL_PATTERN = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
     }
 }

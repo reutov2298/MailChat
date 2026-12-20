@@ -380,24 +380,29 @@ class UtRuntime(
             // Re-emission is intentional: MC ingestion must be idempotent and can
             // recover after a process death between Inbox commit and MC commit.
             incoming.emit(result.transfer.copy(payload = result.transfer.payload.copyOf()))
-            val canonicalFrameId = "${frame.transferId.value}-0000"
-            val receiptSent = try {
-                adapter.sendReceipt(endpoint, canonicalFrameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED)
+            try {
+                adapter.onIncomingPersisted(endpoint, frame)
+                runtimeDiagnostics.emit(UtRuntimeDiagnostic("adapter_incoming_persisted", adapterId, frame.transferId))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                runtimeDiagnostics.emit(
-                    UtRuntimeDiagnostic("peer_receipt_send_failed", adapterId, frame.transferId, error.javaClass.simpleName)
-                )
-                false
+                runtimeDiagnostics.emit(UtRuntimeDiagnostic("adapter_incoming_finalize_failed", adapterId, frame.transferId, error.javaClass.simpleName))
             }
-            runtimeDiagnostics.emit(
-                UtRuntimeDiagnostic(
+            if (adapter.descriptor.capabilities.acknowledgementLevel == AdapterAcknowledgementLevel.PEER_UT_RECEIVED) {
+                val canonicalFrameId = "${frame.transferId.value}-0000"
+                val receiptSent = try {
+                    adapter.sendReceipt(endpoint, canonicalFrameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    runtimeDiagnostics.emit(UtRuntimeDiagnostic("peer_receipt_send_failed", adapterId, frame.transferId, error.javaClass.simpleName))
+                    false
+                }
+                runtimeDiagnostics.emit(UtRuntimeDiagnostic(
                     if (receiptSent) "peer_receipt_sent" else "peer_receipt_unsupported_or_failed",
-                    adapterId,
-                    frame.transferId
-                )
-            )
+                    adapterId, frame.transferId
+                ))
+            }
         }
         return result
     }
