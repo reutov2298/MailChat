@@ -3595,7 +3595,6 @@ class MainActivity : ComponentActivity() {
                     dismissButton = { TextButton(onClick = { showNew = false }) { Text("Отмена") } }
                 )
             }
-        }
         if (editContactProfile && selectedChat != null) {
             AlertDialog(
                 onDismissRequest = { editContactProfile = false },
