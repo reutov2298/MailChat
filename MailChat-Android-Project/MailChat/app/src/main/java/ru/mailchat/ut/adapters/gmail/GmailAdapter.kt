@@ -43,6 +43,8 @@ class GmailAdapterException(
     val retryAfterSeconds: Long?
 ) : IllegalStateException("Gmail adapter HTTP $statusCode: ${responseBody.take(300)}")
 
+private class GmailTokenException(cause: Exception) : Exception(cause)
+
 class GmailAdapter(
     private val localNodeId: String,
     private val tokenProvider: GmailAccessTokenProvider,
@@ -81,14 +83,26 @@ class GmailAdapter(
     }
 
     private suspend fun <T> withGmailToken(block: (String) -> T): T = withContext(Dispatchers.IO) {
-        val token = tokenProvider.accessToken()
+        val token = try {
+            tokenProvider.accessToken()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            throw GmailTokenException(error)
+        }
         try {
             block(token)
         } catch (error: GmailTransport.GmailApiException) {
             if (error.statusCode != 401) {
                 throw GmailAdapterException(error.statusCode, error.responseBody, error.retryAfterSeconds)
             }
-            val refreshed = tokenProvider.accessToken(forceRefresh = true)
+            val refreshed = try {
+                tokenProvider.accessToken(forceRefresh = true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (refreshError: Exception) {
+                throw GmailTokenException(refreshError)
+            }
             try {
                 block(refreshed)
             } catch (retryError: GmailTransport.GmailApiException) {
@@ -376,6 +390,7 @@ class GmailAdapter(
         "$senderNodeId\u0000$transferId"
 
     private fun mapError(error: Exception): TransportError = when (error) {
+        is GmailTokenException -> mapError(error.cause as? Exception ?: error)
         is GmailAuthenticationException ->
             TransportError(TransportErrorCode.AUTH_REQUIRED, "Google account authorization required")
         is GmailAdapterException -> mapApiError(error.statusCode, error.responseBody, error.retryAfterSeconds)
