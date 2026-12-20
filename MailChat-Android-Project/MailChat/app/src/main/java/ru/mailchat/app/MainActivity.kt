@@ -254,7 +254,7 @@ class MainActivity : ComponentActivity() {
     private var acousticUiProfile by mutableStateOf("")
     private var acousticUiEvents by mutableStateOf<List<String>>(emptyList())
     private val acousticActiveTransferIds = ConcurrentHashMap.newKeySet<TransferId>()
-    private val acousticCompletionTransferIds = ConcurrentHashMap.newKeySet<TransferId>()
+    private val acousticCompletionTransferIds = ConcurrentHashMap<TransferId, String>()
     private var token: String? = null
     private var accountEmail: String = ""
     private var errorText by mutableStateOf("")
@@ -816,7 +816,7 @@ class MainActivity : ComponentActivity() {
             ).toString()
         )
         if (message.type == AcousticHandshakeMessage.Type.HELLO_ACK) {
-            acousticCompletionTransferIds.add(transferId)
+            acousticCompletionTransferIds[transferId] = message.sessionId
         }
         val unsignedMessage = message.copy(
             senderPublicKey = identity.publicKey(),
@@ -1262,14 +1262,17 @@ class MainActivity : ComponentActivity() {
                         ) {
                             acousticUiStatus = "UT подтвердил получение кадра собеседником"
                             appendAcousticMonitorEvent("✓ Подтверждение UT получено")
-                            if (diagnostic.transferId != null &&
-                                acousticCompletionTransferIds.remove(diagnostic.transferId)
-                            ) {
+                            val completedSessionId = diagnostic.transferId?.let {
+                                acousticCompletionTransferIds.remove(it)
+                            }
+                            if (!completedSessionId.isNullOrBlank()) {
                                 (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter)
-                                    ?.clearNegotiatedProfile(acousticUiSessionId)
-                                acousticUiStage = "completed"
-                                acousticUiStatus = "Ответное приветствие подтверждено вторым телефоном."
-                                appendAcousticMonitorEvent("✓ Ответное приветствие подтверждено")
+                                    ?.clearNegotiatedProfile(completedSessionId)
+                                if (acousticUiSessionId == completedSessionId) {
+                                    acousticUiStage = "completed"
+                                    acousticUiStatus = "Ответное приветствие подтверждено вторым телефоном."
+                                    appendAcousticMonitorEvent("✓ Ответное приветствие подтверждено")
+                                }
                             }
                         }
                     }
