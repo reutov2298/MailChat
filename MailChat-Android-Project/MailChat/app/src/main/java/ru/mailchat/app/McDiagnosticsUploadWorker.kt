@@ -38,10 +38,7 @@ class McDiagnosticsUploadWorker(
         val startedAt = System.currentTimeMillis()
         logger.info("UPLOAD_WORK_STARTED worker=McDiagnosticsUploadWorker attempt=$runAttemptCount id=$id networkConstraint=CONNECTED")
 
-        if (!diagnostics.isConnected()) {
-            logger.warn("DIAGNOSTICS_UPLOAD_SKIPPED reason=GITHUB_TOKEN_NOT_CONFIGURED pendingFiles=${logger.pendingUploadFiles().size}")
-            return Result.success()
-        }
+        val uploadConnected = diagnostics.isConnected()
 
         return try {
             // Rotate exactly once. Status events generated below remain in the active log.
@@ -72,7 +69,13 @@ class McDiagnosticsUploadWorker(
             }
 
             val batch = DiagnosticsUploadPolicy.batch(pendingSnapshot.map { it.name }).toSet()
-            val filesToProcess = pendingSnapshot.filter { it.name in batch }
+            val filesToProcess = pendingSnapshot
+                .filter { it.name in batch }
+                .filter { uploadConnected || logger.isPendingUploadAcknowledged(it) }
+            if (!uploadConnected && filesToProcess.isEmpty()) {
+                logger.warn("DIAGNOSTICS_UPLOAD_SKIPPED reason=GITHUB_TOKEN_NOT_CONFIGURED pendingFiles=${pendingSnapshot.size}")
+                return Result.success()
+            }
             var completedFiles = 0
 
             for (file in filesToProcess) {
@@ -128,6 +131,7 @@ class McDiagnosticsUploadWorker(
                     logger.warn(
                         "DIAGNOSTICS_FILE_DELETE_FAILED file=${file.name} exists=$exists " +
                             "acknowledged=${logger.isPendingUploadAcknowledged(file)} " +
+                            "fileWritable=${file.canWrite()} parentWritable=${file.parentFile?.canWrite()} " +
                             "parent=${file.parentFile?.absolutePath.orEmpty()}"
                     )
                 }
@@ -157,7 +161,11 @@ class McDiagnosticsUploadWorker(
                     "remainingFiles=$remainingFiles"
             )
 
-            if (remainingFiles > 0) {
+            if (remainingFiles > 0 && !uploadConnected &&
+                logger.pendingUploadFiles().none { logger.isPendingUploadAcknowledged(it) }) {
+                logger.warn("DIAGNOSTICS_UPLOAD_SKIPPED reason=GITHUB_TOKEN_NOT_CONFIGURED pendingFiles=$remainingFiles")
+                Result.success()
+            } else if (remainingFiles > 0) {
                 logger.warn("DIAGNOSTICS_UPLOAD_RETRY reason=QUEUE_REMAINS remainingFiles=$remainingFiles")
                 Result.retry()
             } else {
