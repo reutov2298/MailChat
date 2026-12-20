@@ -261,7 +261,11 @@ class DmtOfdmAudioAdapter(
                 }
                 if (attempt < RETRAIN_REQUEST_MAX_ATTEMPTS - 1) delay(RETRAIN_REQUEST_RETRY_MS)
             }
-            if (!retrainingRequestAccepted && protocolV2.snapshot().sessionId == sessionId) {
+            val finalState = protocolV2.snapshot()
+            if (!retrainingRequestAccepted &&
+                finalState.state == AcousticProtocolV2StateMachine.State.CONNECTED &&
+                finalState.sessionId == sessionId
+            ) {
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_retrain_request_timeout", mapOf(
                     "peerNodeId" to peerNodeId, "sessionId" to sessionId
                 )))
@@ -2822,6 +2826,8 @@ class DmtOfdmAudioAdapter(
         private val IDENTITY_SIGNATURE_PLACEHOLDER = java.util.Base64.getEncoder().encodeToString(ByteArray(64))
         private const val TRAINING_MAX_ATTEMPTS = 3
         private const val TRAINING_RETRY_DELAY_MS = 2_200L
+        private const val RETRAIN_REQUEST_MAX_ATTEMPTS = 3
+        private const val RETRAIN_REQUEST_RETRY_MS = 1_800L
         private const val TRAINING_TIMEOUT_MS = 45_000L
         private const val RENDEZVOUS_MAX_ATTEMPTS = 3
         private const val RENDEZVOUS_RETRY_DELAY_MS = 2_000L
