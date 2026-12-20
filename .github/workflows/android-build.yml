@@ -74,6 +74,7 @@ jobs:
             --tests "ru.mailchat.ut.adapters.audio.AcousticGreetingCodecTest" \
             --tests "ru.mailchat.ut.adapters.audio.AcousticTurnMarkerCodecTest" \
             --tests "ru.mailchat.ut.adapters.audio.AcousticTddPollCodecTest" \
+            --tests "ru.mailchat.ut.adapters.audio.AcousticTddPollTrackerTest" \
             --tests "ru.mailchat.ut.adapters.audio.AcousticAutoGainControllerTest" \
             --tests "ru.mailchat.ut.adapters.audio.AcousticHandshakeMessageCodecTest" \
             --tests "ru.mailchat.ut.UtInboundPipelineTest" \
@@ -115,7 +116,7 @@ jobs:
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@v4
         with:
-          name: MC-1.2.16-build149-signed-apk
+          name: MC-1.2.17-build150-signed-apk
           path: MailChat-Android-Project/MailChat/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 7
