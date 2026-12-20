@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.round
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -856,6 +857,19 @@ class MainActivity : ComponentActivity() {
         logger.info("ACOUSTIC_MONITOR_PEER_STATE state=$state source=$source")
     }
 
+    private fun acousticModemStateLabel(state: String): String = when (state) {
+        "DISCONNECTED" -> "Отключён"
+        "SCANNING" -> "Поиск абонента"
+        "DISCOVERED" -> "Абонент обнаружен"
+        "HANDSHAKE" -> "Обмен приветствием / ключами"
+        "TRAINING" -> "Обучение канала"
+        "SHOWTIME" -> "Канал готов · SHOWTIME"
+        "KEEPALIVE" -> "Проверка активности канала"
+        "RETRAINING" -> "Повторное обучение"
+        "RECONNECTING" -> "Восстановление соединения"
+        else -> state.ifBlank { "Состояние неизвестно" }
+    }
+
     private suspend fun sendAcousticHandshakeTransfer(
         runtime: UtRuntime,
         message: AcousticHandshakeMessage
@@ -1131,7 +1145,7 @@ class MainActivity : ComponentActivity() {
         }
         when (message.type) {
             AcousticFirstContactMessageCodec.Type.KEY_OFFER -> {
-                updateAcousticPeerModemState("HANDSHAKE · передаёт KEY_OFFER", "KEY_OFFER")
+                updateAcousticPeerModemState("Рукопожатие · отправляет KEY_OFFER", "KEY_OFFER")
                 if (message.recipientNodeId != McUtNodeIdentity.forGmailAddress(localEmail) ||
                     !identity.pinPeerKeysAfterAcousticConfirmation(
                         message.senderEmail, message.ed25519PublicKey, message.x25519PublicKey
@@ -1372,7 +1386,7 @@ class MainActivity : ComponentActivity() {
         )
         when (message.type) {
             AcousticHandshakeMessage.Type.HELLO -> {
-                updateAcousticPeerModemState("HANDSHAKE · HELLO получен", "HELLO")
+                updateAcousticPeerModemState("Рукопожатие · отправил HELLO", "HELLO")
                 acousticUiStage = "responding"
                 acousticUiStatus = "Получено «Привет!». Согласуем профиль и отправляем ответ."
                 val response = AcousticHandshakeMessage(
@@ -1412,7 +1426,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             AcousticHandshakeMessage.Type.HELLO_ACK -> {
-                updateAcousticPeerModemState("TRAINING · HELLO_ACK получен", "HELLO_ACK")
+                updateAcousticPeerModemState("Обучение · отправил HELLO_ACK", "HELLO_ACK")
                 if (acousticUiSessionId != message.sessionId) return true
                 val modemState = (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID)
                     as? AcousticMorseAudioAdapter)?.connectionSnapshot()?.state?.name
@@ -1428,7 +1442,7 @@ class MainActivity : ComponentActivity() {
                 startAcousticKeepalive(peerEmail, message.sessionId)
             }
             AcousticHandshakeMessage.Type.KEEPALIVE -> {
-                updateAcousticPeerModemState("KEEPALIVE · контрольный пакет получен", "KEEPALIVE")
+                updateAcousticPeerModemState("Контроль канала · отправил KEEPALIVE", "KEEPALIVE")
                 val settings = AudioAdapterSettingsStore(applicationContext, profileContext).load()
                 val peerKey = identity.trustedPeerPublicKey(peerEmail)
                 if (!peerKey.isNullOrBlank()) {
@@ -1450,7 +1464,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             AcousticHandshakeMessage.Type.KEEPALIVE_ACK -> {
-                updateAcousticPeerModemState("SHOWTIME · KEEPALIVE_ACK получен", "KEEPALIVE_ACK")
+                updateAcousticPeerModemState("SHOWTIME · подтвердил KEEPALIVE", "KEEPALIVE_ACK")
                 acousticLastKeepaliveAckMs = System.currentTimeMillis()
                 acousticUiStatus = "Акустический канал активен. Контрольный обмен подтверждён."
                 logger.info("ACOUSTIC_KEEPALIVE_ACK_RX peer=$peerEmail session=${message.sessionId} seq=${message.sequence}")
@@ -3579,7 +3593,7 @@ class MainActivity : ComponentActivity() {
                         signalLevelDb = acousticSignalLevelDb,
                         graphMode = acousticGraphMode,
                         onGraphModeChange = { acousticGraphMode = it },
-                        localModemState = acousticLocalModemState,
+                        localModemState = acousticModemStateLabel(acousticLocalModemState),
                         peerModemState = acousticPeerModemState,
                         onListen = { startAcousticListener(selectedChat.email) },
                         onOutputTest = { testAcousticAudioOutput() },
@@ -5214,7 +5228,7 @@ class MainActivity : ComponentActivity() {
         var collapsed by remember(sessionId) { mutableStateOf(false) }
         var expanded by remember(sessionId) { mutableStateOf(false) }
         if (expanded && !fullscreen) {
-            Dialog(onDismissRequest = { expanded = false }) {
+            Dialog(onDismissRequest = { expanded = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
                 AcousticMonitorCard(
                     sessionId = sessionId, verificationCode = verificationCode, stage = stage,
                     status = status, peer = peer, profile = profile, startedAt = startedAt,
