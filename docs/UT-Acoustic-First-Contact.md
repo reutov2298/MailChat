@@ -1,7 +1,7 @@
 # UT Acoustic First-Contact Key Exchange
 
 **Status:** Approved; automatic TOFU plus acoustic discovery/session manager implementation in progress  
-**Target:** MC 1.2.11, build 144  
+**Target:** MC 1.2.12, build 145  
 **Base:** `feature/acoustic-chat-transport-20261220` at `03dfae6d1d2b4dd7899a0582e169c24875469bce`  
 **Working branch:** `feature/acoustic-first-contact-keys-20261220`
 
@@ -63,3 +63,15 @@ The current PHY still uses a fixed 32-subcarrier QPSK profile. It measures per-s
 
 - Current implementation target: 1.2.10 build 143.
 - Do not publish until CI and APK version/signature verification pass. Physical two-device testing is still required before treating acoustic first contact as field-verified.
+
+## Acoustic greeting and gain training (build 145)
+
+- The first discovery DMT beacon in a scan cycle is prefixed by a short four-note melodic carrier greeting. A receiver that detects the initiator sequence responds with a distinct four-note answer after it has received/decoded the following DMT beacon, avoiding simultaneous transmission.
+- Tone detection is only physical-layer discovery. It does not authenticate a peer, create a contact, or pin a key. Signed KEY_OFFER/KEY_ACK and TOFU remain the only first-contact trust mechanism.
+- Receive AGC measures the raw RMS level of a complete captured frame and updates digital RX gain between frames. The selected gain is held constant for the entire OFDM frame.
+- Signed handshake v2 carries receiveLevelDbfsX10, a bounded received-level report. The peer uses it to adjust its own digital TX amplitude with smoothing and hard gain limits. Android system media volume is never changed.
+- The modem enters SHOWTIME only after directed handshake confirmation and a usable channel estimate (at least 16 active subcarriers and SNR >= 6 dB). Otherwise it remains in TRAINING/RETRAINING.
+
+## Inbound authentication order
+
+UT frame fragments are first validated and assembled in bounded memory. Only after a complete transfer exists does UtInboundAuthenticator receive the full payload plus consistent envelope metadata. Ed25519 signature, sender/recipient binding, pinned-key/TOFU policy and TTL are checked before Inbox persistence. Rejected or incomplete transfers are not persisted and do not receive a peer receipt. Diagnostics distinguish auth_waiting_for_reassembly, auth_success and auth_rejected.
