@@ -34,6 +34,12 @@ object McDiagnosticsScheduler {
             "DIAGNOSTICS_SCHEDULER_ENSURED source=APPLICATION_START periodicWork=$PERIODIC_WORK " +
                 "intervalMinutes=15 policy=KEEP"
         )
+        if (pending.isNotEmpty()) {
+            logger.info("DIAGNOSTICS_IMMEDIATE_RECOVERY_ENQUEUED source=APPLICATION_START pendingFiles=${pending.size}")
+            scheduleImmediate(appContext)
+        } else {
+            logger.info("DIAGNOSTICS_IMMEDIATE_RECOVERY_SKIPPED source=APPLICATION_START reason=EMPTY_QUEUE")
+        }
     }
 
     fun schedule(context: Context) {
