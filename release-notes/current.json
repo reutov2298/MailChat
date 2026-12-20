@@ -1,16 +1,18 @@
 {
   "schemaVersion": 1,
-  "versionName": "1.1.96",
-  "versionCode": 129,
+  "versionName": "1.1.97",
+  "versionCode": 130,
   "added": [
     "Application-level diagnostics scheduler recovery, independent of UT runtime and UI navigation.",
-    "Explicit diagnostics worker state and categorized upload failure events."
+    "Explicit diagnostics worker state and categorized upload failure events.",
+    "Pending diagnostics are enqueued for immediate recovery whenever the application process starts."
   ],
   "fixed": [
     "Periodic diagnostics upload is now ensured at every application process start, including when UT is disabled.",
     "The unique 15-minute periodic WorkManager job uses KEEP so app launches do not reset its schedule or create duplicate work.",
     "GitHub HTTP failures are classified by status and reason category; pending logs remain preserved for retry.",
-    "MainActivity no longer owns the only registration point for periodic diagnostics uploads."
+    "MainActivity no longer owns the only registration point for periodic diagnostics uploads.",
+    "An existing non-empty diagnostics queue now triggers a unique immediate upload job at application startup."
   ],
   "changed": [
     "Diagnostics startup records queue state and scheduler registration; foreground launch still triggers a delayed immediate upload.",
