@@ -94,6 +94,7 @@ class AcousticMorseAudioAdapter(
     @Volatile private var activeSendJob: Job? = null
     @Volatile private var activeSessionId: String? = null
     @Volatile private var activeSessionSettings: AudioAdapterSettings? = null
+    private var signalFrameCounter = 0
 
     /** Applies a negotiated profile only to the active acoustic session; user defaults are untouched. */
     fun applyNegotiatedProfile(sessionId: String, settings: AudioAdapterSettings): Boolean {
@@ -379,9 +380,51 @@ class AcousticMorseAudioAdapter(
             while (scope?.isActive == true && settingsProvider().enabled) {
                 val count = input.read(buffer, 0, buffer.size)
                 if (count <= 0) {
-                    if (count < 0) events.emit(AdapterEvent.Diagnostic("audio_morse_input_read_error"))
+                    // AudioRecord.stop() can unblock read() with a negative status during
+                    // an intentional half-duplex transition. Do not report that as a device fault.
+                    if (count < 0 && currentCoroutineContext().isActive && scope?.isActive == true) {
+                        events.emit(AdapterEvent.Diagnostic("audio_morse_input_read_error", mapOf("readCode" to count.toString())))
+                    }
                     delay(5)
                     continue
+                }
+                signalFrameCounter++
+                if (signalFrameCounter % 20 == 0) {
+                    val waveform = buildString {
+                        for (point in 0 until 48) {
+                            if (point > 0) append(',')
+                            val index = (point * (count - 1) / 47).coerceIn(0, count - 1)
+                            append((buffer[index].toFloat() / Short.MAX_VALUE).coerceIn(-1f, 1f))
+                        }
+                    }
+                    var squareSum = 0.0
+                    for (i in 0 until count) squareSum += buffer[i].toDouble() * buffer[i].toDouble()
+                    val rms = kotlin.math.sqrt(squareSum / count)
+                    val levelDb = if (rms <= 1.0) -90.0 else 20.0 * kotlin.math.log10(rms / Short.MAX_VALUE)
+                    val spectrum = buildString {
+                        for (bin in 1..32) {
+                            if (bin > 1) append(',')
+                            val frequency = bin * 100.0
+                            val omega = 2.0 * Math.PI * frequency / SAMPLE_RATE
+                            var real = 0.0
+                            var imaginary = 0.0
+                            for (i in 0 until count) {
+                                val window = 0.5 - 0.5 * kotlin.math.cos(2.0 * Math.PI * i / (count - 1).coerceAtLeast(1))
+                                val sample = buffer[i].toDouble() * window
+                                real += sample * kotlin.math.cos(omega * i)
+                                imaginary -= sample * kotlin.math.sin(omega * i)
+                            }
+                            val magnitude = (2.0 * kotlin.math.sqrt(real * real + imaginary * imaginary) / (count * Short.MAX_VALUE))
+                                .coerceIn(0.0, 1.0)
+                            append("%.3f".format(java.util.Locale.US, magnitude))
+                        }
+                    }
+                    events.emit(AdapterEvent.Diagnostic("audio_morse_signal_samples", mapOf(
+                        "waveform" to waveform,
+                        "spectrum" to spectrum,
+                        "levelDb" to "%.1f".format(java.util.Locale.US, levelDb),
+                        "sampleRate" to SAMPLE_RATE.toString()
+                    )))
                 }
                 val current = currentSettings()
                 val blockMs = (count * 1000 / SAMPLE_RATE).coerceAtLeast(1)
