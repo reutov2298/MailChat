@@ -11,8 +11,6 @@ import android.os.Build
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -31,8 +29,9 @@ import ru.mailchat.ut.api.OutboundTransfer
 import ru.mailchat.ut.api.TransferPriority
 
 /**
- * Background notification probe. Full message import/decryption remains in MainActivity's
- * existing sync path; this worker reads only Gmail History and selected message headers.
+ * Background notification probe. All Gmail API access is routed through GmailAdapter
+ * inside UT. Full MC import/decryption remains in the foreground UT Inbox consumer.
+ * The legacy P2P report-request compatibility handler also sends its response through UT.
  */
 class McSyncWorker(
     appContext: Context,
