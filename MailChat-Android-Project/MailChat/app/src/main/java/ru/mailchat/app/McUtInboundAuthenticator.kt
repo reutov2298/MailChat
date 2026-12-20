@@ -116,14 +116,17 @@ internal fun isAcousticFirstContactRecipientValid(
     val broadcastOffer = message.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER &&
         message.recipientEmail == "*" &&
         message.recipientNodeId == AcousticFirstContactMessageCodec.BROADCAST_NODE_ID
-    val messageRecipientMatchesFrame = message.recipientNodeId == frameRecipientNodeId ||
-        (broadcastOffer && frameRecipientNodeId == localNodeId)
-    if (!messageRecipientMatchesFrame) return false
-    val expectedFrameRecipient = when (message.type) {
-        AcousticFirstContactMessageCodec.Type.KEY_OFFER ->
-            if (broadcastOffer) localNodeId else McUtNodeIdentity.forGmailAddress(localEmail)
+    val directedOffer = message.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER &&
+        message.recipientEmail == localEmail &&
+        message.recipientNodeId == McUtNodeIdentity.forGmailAddress(localEmail)
+
+    // UT maps adapter-approved bootstrap aliases to localNodeId before this check.
+    // Validate the signed envelope independently, then require the normalized frame target.
+    val validSignedRecipient = when (message.type) {
+        AcousticFirstContactMessageCodec.Type.KEY_OFFER -> broadcastOffer || directedOffer
         AcousticFirstContactMessageCodec.Type.KEY_ACK,
-        AcousticFirstContactMessageCodec.Type.KEY_CONFIRM -> localNodeId
+        AcousticFirstContactMessageCodec.Type.KEY_CONFIRM ->
+            message.recipientEmail == localEmail && message.recipientNodeId == localNodeId
     }
-    return frameRecipientNodeId == expectedFrameRecipient
+    return validSignedRecipient && frameRecipientNodeId == localNodeId
 }
