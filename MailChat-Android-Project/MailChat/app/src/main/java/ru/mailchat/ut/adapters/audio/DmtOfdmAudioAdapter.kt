@@ -1,0 +1,514 @@
+package ru.mailchat.ut.adapters.audio
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaRecorder
+import android.os.Process
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.TimeoutCancellationException
+import ru.mailchat.ut.api.AdapterAcknowledgementLevel
+import ru.mailchat.ut.api.AdapterAvailability
+import ru.mailchat.ut.api.AdapterContext
+import ru.mailchat.ut.api.AdapterDescriptor
+import ru.mailchat.ut.api.AdapterEndpoint
+import ru.mailchat.ut.api.AdapterEvent
+import ru.mailchat.ut.api.AdapterSendResult
+import ru.mailchat.ut.api.AdapterStatus
+import ru.mailchat.ut.api.DiscoveryRequest
+import ru.mailchat.ut.api.DiscoveryResult
+import ru.mailchat.ut.api.TransportCapabilities
+import ru.mailchat.ut.api.TransportError
+import ru.mailchat.ut.api.TransportErrorCode
+import ru.mailchat.ut.api.TransportFamily
+import ru.mailchat.ut.api.UtFrame
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import kotlin.math.max
+import kotlin.math.sqrt
+
+data class AcousticSignalSnapshot(
+    val waveform: List<Float>,
+    val spectrum: List<Float>,
+    val levelDb: Float,
+    val sampleRate: Int
+)
+
+/**
+ * Half-duplex DMT/OFDM audio transport. UT frames remain opaque; only the
+ * physical-layer envelope, FEC and CRC are handled here. The MC payload
+ * encryption/authentication remains above this adapter.
+ */
+class DmtOfdmAudioAdapter(
+    private val localNodeId: String,
+    private val settingsProvider: () -> AudioAdapterSettings
+) : ru.mailchat.ut.api.UtTransportAdapter {
+    override val descriptor = AdapterDescriptor(
+        adapterId = ADAPTER_ID,
+        adapterVersion = 1,
+        family = TransportFamily.ACOUSTIC,
+        capabilities = TransportCapabilities(
+            canSend = true,
+            canReceive = true,
+            supportsDiscovery = true,
+            supportsPersistentSession = true,
+            requiresInternet = false,
+            requiresAccount = false,
+            maxFrameBytes = MAX_FRAME_BYTES,
+            maxTransferBytes = MAX_TRANSFER_BYTES,
+            requiredPermissions = listOf(Manifest.permission.RECORD_AUDIO),
+            acknowledgementLevel = AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+        )
+    )
+
+    private val events = MutableSharedFlow<AdapterEvent>(extraBufferCapacity = 128)
+    private val snapshots = MutableSharedFlow<AcousticSignalSnapshot>(extraBufferCapacity = 1)
+    private val transmitMutex = Mutex()
+    private val lifecycleMutex = Mutex()
+    private var appContext: Context? = null
+    private var scope: CoroutineScope? = null
+    private var receiverJob: Job? = null
+    @Volatile private var recording: AudioRecord? = null
+    @Volatile private var activeTrack: AudioTrack? = null
+    @Volatile private var activeSendJob: Job? = null
+    @Volatile private var activeFrameId: String? = null
+    @Volatile private var monitoringEnabled = false
+    @Volatile private var receiverStopping = false
+    @Volatile private var helloTestMode = false
+    @Volatile private var negotiatedSettings: AudioAdapterSettings? = null
+    @Volatile private var negotiatedSessionId: String? = null
+
+    init { require(localNodeId.isNotBlank() && localNodeId.length <= 256) }
+
+    fun signalSnapshots(): Flow<AcousticSignalSnapshot> = snapshots
+    fun setSignalMonitoringEnabled(enabled: Boolean) { monitoringEnabled = enabled }
+    fun isReceiverRunning(): Boolean = recording?.recordingState == AudioRecord.RECORDSTATE_RECORDING
+
+    fun applyNegotiatedProfile(sessionId: String, settings: AudioAdapterSettings): Boolean {
+        if (sessionId.isBlank()) return false
+        negotiatedSessionId = sessionId
+        negotiatedSettings = settings.normalized()
+        events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_profile_negotiated", mapOf("sessionId" to sessionId)))
+        return true
+    }
+
+    fun clearNegotiatedProfile(sessionId: String) {
+        if (negotiatedSessionId == sessionId) {
+            negotiatedSessionId = null
+            negotiatedSettings = null
+            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_profile_cleared", mapOf("sessionId" to sessionId)))
+        }
+    }
+
+    private fun currentSettings() = (negotiatedSettings ?: settingsProvider()).normalized()
+
+    override suspend fun initialize(context: AdapterContext) {
+        appContext = context.applicationContext.applicationContext
+        if (scope == null) scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    }
+
+    override suspend fun getStatus(): AdapterStatus {
+        val now = System.currentTimeMillis()
+        if (!settingsProvider().enabled) return AdapterStatus(
+            AdapterAvailability.UNAVAILABLE, now,
+            TransportError(TransportErrorCode.UNSUPPORTED, "DMT audio adapter is disabled")
+        )
+        if (!hasRecordPermission()) return AdapterStatus(
+            AdapterAvailability.PERMISSION_REQUIRED, now,
+            TransportError(TransportErrorCode.PERMISSION_REQUIRED, "Microphone permission is required")
+        )
+        return AdapterStatus(AdapterAvailability.AVAILABLE, now)
+    }
+
+    override suspend fun discover(request: DiscoveryRequest): DiscoveryResult {
+        if (!settingsProvider().enabled) return DiscoveryResult.NoEndpoints
+        val target = request.targetNodeId?.takeIf { it.isNotBlank() } ?: return DiscoveryResult.NoEndpoints
+        return DiscoveryResult.Found(listOf(AdapterEndpoint(ADAPTER_ID, target, target)))
+    }
+
+    override suspend fun startReceiving() = lifecycleMutex.withLock {
+        receiverStopping = false
+        if (!settingsProvider().enabled || !hasRecordPermission()) {
+            events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_start_skipped", mapOf(
+                "reason" to if (!settingsProvider().enabled) "disabled" else "record_permission_missing"
+            )))
+            return@withLock
+        }
+        if (receiverJob?.isActive == true) return@withLock
+        val activeScope = checkNotNull(scope) { "DmtOfdmAudioAdapter is not initialized" }
+        events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_start_requested"))
+        receiverJob = activeScope.launch { receiveLoop() }
+    }
+
+    override suspend fun stopReceiving() = lifecycleMutex.withLock {
+        receiverStopping = true
+        val job = receiverJob
+        val input = recording
+        runCatching { input?.stop() }
+        job?.cancelAndJoin()
+        if (receiverJob === job) receiverJob = null
+        if (recording === input) recording = null
+        runCatching { input?.release() }
+        Unit
+    }
+
+    override suspend fun send(endpoint: AdapterEndpoint, frame: UtFrame): AdapterSendResult {
+        if (!settingsProvider().enabled) return rejected(TransportErrorCode.UNSUPPORTED, "DMT audio adapter is disabled")
+        if (!hasRecordPermission()) return rejected(TransportErrorCode.PERMISSION_REQUIRED, "Microphone permission is required")
+        if (endpoint.adapterId != ADAPTER_ID || endpoint.endpointId != frame.recipientNodeId ||
+            endpoint.opaqueAddress != frame.recipientNodeId || frame.senderNodeId != localNodeId
+        ) return rejected(TransportErrorCode.SECURITY_REJECTED, "Audio endpoint/frame identity mismatch")
+        if (frame.payload.size > MAX_FRAME_BYTES) return rejected(TransportErrorCode.TOO_LARGE, "DMT UT frame exceeds adapter limit")
+        return try {
+            transmitPacket(encodeDataPacket(frame), frame.frameId)
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_frame_transmitted", mapOf(
+                "frameId" to frame.frameId, "bytes" to frame.payload.size.toString()
+            )))
+            AdapterSendResult.Accepted(frame.frameId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_transmit_failed", mapOf("reason" to error.javaClass.simpleName)))
+            AdapterSendResult.Rejected(TransportError(TransportErrorCode.TEMPORARY, "DMT audio transmission failed"))
+        }
+    }
+
+    suspend fun startHelloTestReceiver() {
+        helloTestMode = true
+        events.emit(AdapterEvent.Diagnostic("audio_dmt_hello_receiver_armed", mapOf("expected" to "HELLO")))
+        startReceiving()
+    }
+
+    suspend fun stopHelloTestMode() {
+        helloTestMode = false
+        events.emit(AdapterEvent.Diagnostic("audio_dmt_hello_test_disarmed"))
+    }
+
+    suspend fun sendHelloTest() {
+        if (!settingsProvider().enabled) throw IllegalStateException("DMT audio adapter is disabled")
+        transmitPacket("HELLO".toByteArray(Charsets.US_ASCII), "HELLO-TEST")
+    }
+
+    suspend fun cancelActiveTransmission(reason: String): Boolean {
+        val job = activeSendJob ?: return false
+        stopTrack()
+        job.cancel(CancellationException("DMT transmission cancelled: $reason"))
+        events.emit(AdapterEvent.Diagnostic("audio_dmt_transmit_cancelled", mapOf("reason" to reason)))
+        return true
+    }
+
+    override suspend fun cancel(frameId: String): Boolean {
+        if (frameId.isBlank() || activeFrameId != frameId) return false
+        val job = activeSendJob ?: return false
+        stopTrack()
+        job.cancel(CancellationException("DMT transmission cancelled by UT"))
+        events.emit(AdapterEvent.Diagnostic("audio_dmt_transmit_cancelled", mapOf("frameId" to frameId)))
+        return true
+    }
+
+    override suspend fun onIncomingPersisted(endpoint: AdapterEndpoint, frame: UtFrame) {
+        val message = AcousticHandshakeMessageCodec.decode(frame.payload, frame.senderNodeId, frame.recipientNodeId) ?: return
+        if (message.type !in setOf(AcousticHandshakeMessage.Type.HELLO, AcousticHandshakeMessage.Type.HELLO_ACK)) return
+        if (message.recipientNodeId != localNodeId || message.senderNodeId != frame.senderNodeId) return
+        applyNegotiatedProfile(message.sessionId, currentSettings())
+    }
+
+    override suspend fun sendReceipt(
+        endpoint: AdapterEndpoint,
+        frameId: String,
+        level: AdapterAcknowledgementLevel
+    ): Boolean {
+        if (!settingsProvider().enabled || !hasRecordPermission() || endpoint.adapterId != ADAPTER_ID ||
+            endpoint.endpointId.isBlank() || endpoint.opaqueAddress != endpoint.endpointId ||
+            level != AdapterAcknowledgementLevel.PEER_UT_RECEIVED ||
+            !frameId.matches(Regex("[A-Za-z0-9._:-]{1,256}"))
+        ) return false
+        return try {
+            transmitPacket(encodeReceiptPacket(frameId, localNodeId, endpoint.endpointId, level), frameId)
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) { false }
+    }
+
+    override fun observeEvents(): Flow<AdapterEvent> = events
+
+    override suspend fun shutdown() {
+        stopReceiving()
+        scope?.cancel()
+        scope = null
+        appContext = null
+    }
+
+    private suspend fun receiveLoop() = withContext(Dispatchers.IO) {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+        val context = appContext ?: return@withContext
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            events.emit(AdapterEvent.AvailabilityChanged(getStatus()))
+            return@withContext
+        }
+        val minimum = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        if (minimum <= 0) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_input_unavailable", mapOf("minBufferBytes" to minimum.toString())))
+            return@withContext
+        }
+        val bufferBytes = max(minimum, READ_BLOCK_SAMPLES * 8)
+        val input = AudioRecord(
+            MediaRecorder.AudioSource.MIC, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT, bufferBytes
+        )
+        recording = input
+        val decoder = DmtOfdmStreamDecoder()
+        try {
+            if (input.state != AudioRecord.STATE_INITIALIZED) {
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_input_unavailable", mapOf("state" to input.state.toString())))
+                return@withContext
+            }
+            input.startRecording()
+            if (input.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_start_failed"))
+                return@withContext
+            }
+            events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_started", mapOf(
+                "sampleRate" to SAMPLE_RATE.toString(), "blockSamples" to READ_BLOCK_SAMPLES.toString(),
+                "bufferBytes" to bufferBytes.toString(), "modem" to "DMT_OFDM",
+                "fftSize" to DmtOfdmCodec.FFT_SIZE.toString(),
+                "subcarriers" to DmtOfdmCodec.SUBCARRIER_COUNT.toString()
+            )))
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_started", mapOf("sampleRate" to SAMPLE_RATE.toString())))
+            val block = ShortArray(READ_BLOCK_SAMPLES)
+            var monitorSamples = ShortArray(0)
+            var lastMonitorAt = System.nanoTime()
+            while (currentCoroutineContext().isActive && !receiverStopping) {
+                val count = input.read(block, 0, block.size, AudioRecord.READ_BLOCKING)
+                if (count < 0) throw IllegalStateException("AudioRecord read failed: $count")
+                if (count == 0) continue
+                val decoded = decoder.push(block, count)
+                if (monitoringEnabled) {
+                    monitorSamples = appendMonitorSamples(monitorSamples, block, count)
+                    val now = System.nanoTime()
+                    if (now - lastMonitorAt >= MONITOR_INTERVAL_NS) {
+                        snapshots.tryEmit(buildSnapshot(monitorSamples))
+                        monitorSamples = ShortArray(0)
+                        lastMonitorAt = now
+                    }
+                }
+                if (decoded != null) {
+                    if (helloTestMode && decoded.contentEquals("HELLO".toByteArray(Charsets.US_ASCII))) {
+                        events.emit(AdapterEvent.Diagnostic("audio_morse_hello_decoded", mapOf("text" to "HELLO", "modem" to "DMT_OFDM")))
+                        events.emit(AdapterEvent.Diagnostic("audio_dmt_hello_decoded", mapOf("text" to "HELLO")))
+                    } else {
+                        try {
+                            handlePacket(decoded)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            events.emit(AdapterEvent.Diagnostic("audio_dmt_packet_rejected", mapOf("reason" to error.javaClass.simpleName)))
+                        }
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_failed", mapOf("reason" to error.javaClass.simpleName)))
+        } finally {
+            runCatching { input.stop() }
+            runCatching { input.release() }
+            if (recording === input) recording = null
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_stopped"))
+        }
+    }
+
+    private suspend fun handlePacket(packet: ByteArray) {
+        if (packet.isEmpty()) return
+        when (packet[0].toInt() and 0xFF) {
+            PACKET_DATA -> {
+                val frame = AcousticUtFrameCodec.decode(packet.copyOfRange(1, packet.size))
+                if (frame.recipientNodeId != localNodeId || frame.senderNodeId == localNodeId) return
+                val endpoint = AdapterEndpoint(ADAPTER_ID, frame.senderNodeId, frame.senderNodeId)
+                events.emit(AdapterEvent.IncomingFrame(endpoint, frame))
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_frame_received", mapOf(
+                    "frameId" to frame.frameId, "bytes" to frame.payload.size.toString()
+                )))
+            }
+            PACKET_RECEIPT -> {
+                val input = DataInputStream(ByteArrayInputStream(packet, 1, packet.size - 1))
+                val frameId = input.readUTF()
+                val senderNodeId = input.readUTF()
+                val recipientNodeId = input.readUTF()
+                val level = AdapterAcknowledgementLevel.valueOf(input.readUTF())
+                if (senderNodeId == recipientNodeId || recipientNodeId != localNodeId || input.available() != 0) return
+                events.emit(AdapterEvent.ReceiptObserved(frameId, level))
+            }
+            else -> events.emit(AdapterEvent.Diagnostic("audio_dmt_unknown_packet_type"))
+        }
+    }
+
+    private suspend fun transmitPacket(packet: ByteArray, frameId: String) {
+        val sendJob = currentCoroutineContext()[Job]
+        transmitMutex.withLock {
+            activeSendJob = sendJob
+            activeFrameId = frameId
+            val resumeReceiver = receiverJob?.isActive == true
+            if (resumeReceiver) stopReceiving()
+            try {
+                withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(packet) }
+            } finally {
+                activeSendJob = null
+                activeFrameId = null
+                activeTrack = null
+                if (resumeReceiver && settingsProvider().enabled) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        delay(250)
+                        startReceiving()
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun transmit(packet: ByteArray) = withContext(Dispatchers.IO) {
+        require(packet.size <= DmtOfdmCodec.MAX_PAYLOAD_BYTES)
+        val samples = DmtOfdmCodec.modulate(packet, (currentSettings().transmitVolumePercent / 100.0).coerceIn(0.1, 1.0))
+        val minimum = AudioTrack.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        require(minimum > 0) { "Audio output is unavailable" }
+        val track = AudioTrack(
+            AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build(),
+            AudioFormat.Builder().setSampleRate(SAMPLE_RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build(),
+            max(minimum, SAMPLE_RATE / 2), AudioTrack.MODE_STREAM, AudioManager.AUDIO_SESSION_ID_GENERATE
+        )
+        try {
+            activeTrack = track
+            track.play()
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_waveform_started", mapOf(
+                "payloadBytes" to packet.size.toString(), "samples" to samples.size.toString(),
+                "durationMs" to (samples.size * 1000L / SAMPLE_RATE).toString(),
+                "sampleRate" to SAMPLE_RATE.toString(), "fftSize" to DmtOfdmCodec.FFT_SIZE.toString(),
+                "cyclicPrefix" to DmtOfdmCodec.CYCLIC_PREFIX_SAMPLES.toString(),
+                "subcarriers" to DmtOfdmCodec.SUBCARRIER_COUNT.toString(), "modulation" to "QPSK"
+            )))
+            var offset = 0
+            while (offset < samples.size) {
+                currentCoroutineContext().ensureActive()
+                val count = track.write(samples, offset, minOf(2_048, samples.size - offset), AudioTrack.WRITE_BLOCKING)
+                if (count <= 0) throw IllegalStateException("AudioTrack write failed: $count")
+                offset += count
+            }
+            track.stop()
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_waveform_completed", mapOf("samplesWritten" to offset.toString())))
+        } finally {
+            if (activeTrack === track) activeTrack = null
+            runCatching { track.stop() }
+            runCatching { track.release() }
+        }
+    }
+
+    private fun stopTrack() {
+        runCatching { activeTrack?.pause() }
+        runCatching { activeTrack?.flush() }
+        runCatching { activeTrack?.stop() }
+    }
+
+    private fun encodeDataPacket(frame: UtFrame): ByteArray =
+        byteArrayOf(PACKET_DATA.toByte()) + AcousticUtFrameCodec.encode(frame)
+
+    private fun encodeReceiptPacket(
+        frameId: String, senderNodeId: String, recipientNodeId: String, level: AdapterAcknowledgementLevel
+    ): ByteArray {
+        val bytes = ByteArrayOutputStream()
+        DataOutputStream(bytes).use { output ->
+            output.writeByte(PACKET_RECEIPT)
+            output.writeUTF(frameId)
+            output.writeUTF(senderNodeId)
+            output.writeUTF(recipientNodeId)
+            output.writeUTF(level.name)
+        }
+        return bytes.toByteArray()
+    }
+
+    private fun hasRecordPermission(): Boolean =
+        appContext?.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private fun rejected(code: TransportErrorCode, message: String) =
+        AdapterSendResult.Rejected(TransportError(code, message))
+
+    private fun appendMonitorSamples(current: ShortArray, block: ShortArray, count: Int): ShortArray {
+        val keep = minOf(current.size, 4_096 - count)
+        return ShortArray(keep + count).also {
+            if (keep > 0) current.copyInto(it, 0, current.size - keep, current.size)
+            block.copyInto(it, keep, 0, count)
+        }
+    }
+
+    private fun buildSnapshot(samples: ShortArray): AcousticSignalSnapshot {
+        if (samples.isEmpty()) return AcousticSignalSnapshot(emptyList(), emptyList(), -120f, SAMPLE_RATE)
+        val waveform = (0 until 64).map { index ->
+            val sample = samples[(index * samples.size / 64).coerceAtMost(samples.lastIndex)]
+            sample.toFloat() / Short.MAX_VALUE
+        }
+        var energy = 0.0
+        samples.forEach { energy += it.toDouble() * it.toDouble() }
+        val rms = sqrt(energy / samples.size).coerceAtLeast(1.0)
+        val levelDb = (20.0 * kotlin.math.log10(rms / Short.MAX_VALUE)).toFloat()
+        val window = ShortArray(DmtOfdmCodec.FFT_SIZE)
+        val start = (samples.size - window.size).coerceAtLeast(0)
+        for (i in window.indices) window[i] = samples[start + i.coerceAtMost(samples.lastIndex)]
+        val spectrum = (0 until 32).map { index ->
+            val frequencyBin = 16 + index * 2
+            var re = 0.0
+            var im = 0.0
+            for (n in window.indices) {
+                val angle = 2.0 * Math.PI * frequencyBin * n / window.size
+                val value = window[n].toDouble() / Short.MAX_VALUE
+                re += value * kotlin.math.cos(angle)
+                im -= value * kotlin.math.sin(angle)
+            }
+            (20.0 * kotlin.math.log10(sqrt(re * re + im * im).coerceAtLeast(1e-9) / window.size))
+                .toFloat().coerceIn(-100f, 0f)
+        }
+        return AcousticSignalSnapshot(waveform, spectrum, levelDb, SAMPLE_RATE)
+    }
+
+    companion object {
+        const val ADAPTER_ID = "audio.acoustic.dmt.ofdm"
+        const val MAX_FRAME_BYTES = 1_024
+        const val MAX_TRANSFER_BYTES = 8L * 1024L * 1024L
+        private const val SAMPLE_RATE = DmtOfdmCodec.SAMPLE_RATE
+        private const val READ_BLOCK_SAMPLES = 240
+        private const val MONITOR_INTERVAL_NS = 33_333_333L
+        private const val MAX_TRANSMISSION_TIME_MS = 30L * 60L * 1_000L
+        private const val PACKET_DATA = 3
+        private const val PACKET_RECEIPT = 2
+    }
+}
+
+/** Preserve the app-facing adapter type while replacing the experimental Morse implementation. */
+typealias AcousticMorseAudioAdapter = DmtOfdmAudioAdapter
