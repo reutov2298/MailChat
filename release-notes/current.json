@@ -1,19 +1,10 @@
 {
-  "schemaVersion": 1,
-  "versionName": "1.1.99",
-  "versionCode": 132,
-  "added": [
-    "The acoustic monitor now appears on the receiving phone while the adapter is listening, before the first HELLO frame arrives.",
-    "The receiver monitor reports microphone state, carrier detection, frame decode results and half-duplex TX/RX transitions."
-  ],
-  "fixed": [
-    "UT transfer cancellation now interrupts the active adapter before waiting for the per-transfer dispatch lock.",
-    "Acoustic TX suspends AudioRecord during local AudioTrack playback and restores listening after transmission, including cancellation.",
-    "AudioRecord start/stop operations are serialized to prevent overlapping receiver instances.",
-    "The receiving phone exposes its passive listening state before an incoming handshake creates a session."
-  ],
-  "changed": [
-    "The acoustic adapter remains half-duplex and uses only the explicitly selected acoustic transport; Gmail/P2P fallback remains disabled.",
-    "P2P transport and monitor behavior remain unchanged."
+  "versionName": "1.2.0",
+  "versionCode": 133,
+  "title": "Акустический монитор: спектрограмма и осциллограмма",
+  "changes": [
+    "Добавлены живые графики сигнала микрофона: спектрограмма и осциллограмма.",
+    "Монитор можно открыть независимо от результата запуска акустического обмена.",
+    "Состояние микрофона подтверждается фактическим запуском AudioRecord."
   ]
 }
