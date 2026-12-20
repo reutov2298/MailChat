@@ -760,9 +760,9 @@ class DmtOfdmAudioAdapter(
                     }
                 }
             }
+            // Keep the local TX mutex while the microphone is active and the peer owns its response turn.
+            if (waitForPeerTurn) delay(TDD_RESPONSE_WINDOW_MS)
         }
-        // The microphone is active again before the slave's response window begins.
-        if (waitForPeerTurn) delay(TDD_RESPONSE_WINDOW_MS)
     }
 
     private fun bindTddPeer(peerNodeId: String) {
