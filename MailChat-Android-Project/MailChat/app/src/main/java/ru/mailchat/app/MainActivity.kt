@@ -282,6 +282,7 @@ class MainActivity : ComponentActivity() {
     private var acousticKeepaliveJob: Job? = null
     private var acousticKeepaliveSequence = 1
     private var acousticLastKeepaliveAckMs = 0L
+    private var acousticPoorQualitySamples = 0
     private var token: String? = null
     private var accountEmail: String = ""
     private var errorText by mutableStateOf("")
@@ -1247,7 +1248,7 @@ class MainActivity : ComponentActivity() {
             logger.warn("AUDIO_HANDSHAKE_REJECTED reason=sequence_mismatch session=${message.sessionId} expected=$expectedSequence actual=${message.sequence}")
             return true
         }
-        val peerChat = chats.firstOrNull { chat ->
+        val peerChat = repo.chats().firstOrNull { chat ->
             val key = identity.trustedPeerPublicKey(chat.email) ?: identity.peerKeyCandidate(chat.email)
             !key.isNullOrBlank() && runCatching { McUtNodeIdentity.fromPublicKey(key) == message.senderNodeId }.getOrDefault(false)
         }
@@ -1749,6 +1750,25 @@ class MainActivity : ComponentActivity() {
             if (utDiagnosticsJob?.isActive != true) {
                 utDiagnosticsJob = launch {
                     runtime.diagnostics().collect { diagnostic ->
+                        if (diagnostic.adapterId == AcousticMorseAudioAdapter.ADAPTER_ID &&
+                            diagnostic.code == "audio_dmt_channel_trained"
+                        ) {
+                            val active = diagnostic.attributes["activeSubcarriers"]?.toIntOrNull() ?: 0
+                            val total = diagnostic.attributes["totalSubcarriers"]?.toIntOrNull() ?: 0
+                            val snr = diagnostic.attributes["estimatedSnrDb"]?.toDoubleOrNull() ?: Double.NaN
+                            val weak = total > 0 && (active < minOf(16, total) || snr < 6.0)
+                            acousticPoorQualitySamples = if (weak) acousticPoorQualitySamples + 1 else 0
+                            if (acousticPoorQualitySamples >= 3 && acousticUiPeerEmail.isNotBlank() &&
+                                acousticUiStage == "completed"
+                            ) {
+                                acousticPoorQualitySamples = 0
+                                val peer = acousticUiPeerEmail
+                                logger.warn("ACOUSTIC_CHANNEL_DEGRADED peer=${peer} active=${active}/${total} snrDb=${snr}; retraining")
+                                (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter)
+                                    ?.markConnectionRetraining()
+                                startAcousticHelloSender(peer)
+                            }
+                        }
                         val attributes = diagnostic.attributes.toSortedMap().entries.joinToString(",") {
                             "${it.key}=${it.value}"
                         }
