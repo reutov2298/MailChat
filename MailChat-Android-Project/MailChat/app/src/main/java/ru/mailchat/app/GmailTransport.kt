@@ -8,6 +8,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -47,14 +49,28 @@ class GmailTransport {
             return maxOf(currentBackoffMs.coerceIn(QUOTA_BACKOFF_BASE_MS, QUOTA_BACKOFF_MAX_MS), retryAfterMs)
         }
 
+        internal fun parseRetryAfterSeconds(
+            value: String?,
+            nowEpochSeconds: Long = System.currentTimeMillis() / 1000L
+        ): Long? {
+            val header = value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            header.toLongOrNull()?.let { return it.coerceAtLeast(0L) }
+            val retryAt = runCatching {
+                ZonedDateTime.parse(header, DateTimeFormatter.RFC_1123_DATE_TIME).toEpochSecond()
+            }.getOrNull() ?: return null
+            return (retryAt - nowEpochSeconds).coerceAtLeast(0L)
+        }
+
         internal fun quotaCooldownRemainingMs(nowMs: Long = System.currentTimeMillis()): Long =
             (quotaBlockedUntilMs - nowMs).coerceAtLeast(0L)
 
         private fun activateQuotaCooldown(retryAfterSeconds: Long?): Long = synchronized(requestMonitor) {
+            val now = System.currentTimeMillis()
             val delayMs = nextQuotaCooldownMs(nextQuotaBackoffMs, retryAfterSeconds)
-            quotaBlockedUntilMs = maxOf(quotaBlockedUntilMs, System.currentTimeMillis() + delayMs)
+            val deadline = if (delayMs > Long.MAX_VALUE - now) Long.MAX_VALUE else now + delayMs
+            quotaBlockedUntilMs = maxOf(quotaBlockedUntilMs, deadline)
             nextQuotaBackoffMs = (nextQuotaBackoffMs * 2L).coerceAtMost(QUOTA_BACKOFF_MAX_MS)
-            (quotaBlockedUntilMs - System.currentTimeMillis()).coerceAtLeast(delayMs)
+            (quotaBlockedUntilMs - now).coerceAtLeast(delayMs)
         }
 
         private fun clearQuotaCooldown() = synchronized(requestMonitor) {
@@ -171,7 +187,7 @@ class GmailTransport {
                     }
                     http.newCall(builder.build()).execute().use { response ->
                         val text = response.body?.string().orEmpty()
-                        if (!response.isSuccessful) throw GmailApiException(response.code, text, response.header("Retry-After")?.toLongOrNull())
+                        if (!response.isSuccessful) throw GmailApiException(response.code, text, parseRetryAfterSeconds(response.header("Retry-After")))
                         clearQuotaCooldown()
                         text
                     }
