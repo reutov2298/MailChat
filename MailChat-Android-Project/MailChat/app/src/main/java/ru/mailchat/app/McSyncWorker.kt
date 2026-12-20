@@ -84,6 +84,11 @@ class McSyncWorker(
                 ?: throw IllegalStateException("Unable to start UT Runtime in background worker")
             val gmailAdapter = runtime.adapter(GmailAdapter.ADAPTER_ID) as? GmailAdapter
                 ?: throw IllegalStateException("Gmail UT adapter is not registered")
+            val quotaWaitMs = gmailAdapter.quotaCooldownRemainingMs()
+            if (quotaWaitMs > 0L) {
+                logger.info("WORK_SKIPPED worker=McSyncWorker reason=GMAIL_QUOTA_COOLDOWN remainingMs=$quotaWaitMs")
+                return Result.success(workDataOf(McProfileWorkPolicy.INPUT_PROFILE_ID to profileContext.profileId.value))
+            }
 
             val ownEmail = repo.myEmail().trim().lowercase()
 
