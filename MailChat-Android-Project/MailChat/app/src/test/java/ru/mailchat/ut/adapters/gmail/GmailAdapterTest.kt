@@ -121,7 +121,7 @@ class GmailAdapterTest {
         adapter.shutdown()
     }
 
-    @Test fun allFragmentsShareOneTransferLevelMailboxCommit() = runBlocking {
+    @Test fun legacyFragmentsShareOneTransferLevelMailboxCommit() = runBlocking {
         val lifecycle = Lifecycle()
         val adapter = adapter(lifecycle = lifecycle)
         val first = frame().copy(chunkCount = 2)
