@@ -67,7 +67,7 @@ data class AcousticSignalSnapshot(
  * This is an experimental half-duplex modem. Physical two-device validation
  * is required before treating it as a production transport.
  */
-class AcousticMorseAudioAdapter(
+class LegacyAcousticMorseAudioAdapter(
     private val localNodeId: String,
     private val settingsProvider: () -> AudioAdapterSettings
 ) : ru.mailchat.ut.api.UtTransportAdapter {
