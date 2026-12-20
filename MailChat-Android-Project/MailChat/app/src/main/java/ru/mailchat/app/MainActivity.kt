@@ -4982,23 +4982,27 @@ class MainActivity : ComponentActivity() {
                 text = {
                     Text(
                         "Будут удалены сохранённые Ed25519- и X25519-ключи для $peerEmail. " +
+                            "Текущий fingerprint: ${pinnedKey?.let(McPeerTrustPolicy::fingerprint) ?: "не найден"}. " +
                             "Следующее акустическое подключение примет новый ключ только как новое TOFU-знакомство. " +
                             "Делайте это лишь если вы лично подтвердили переустановку/сброс устройства собеседника. " +
                             "Удаление ключа ослабляет защиту от подмены до повторного закрепления."
                     )
                 },
                 confirmButton = {
-                    TextButton(onClick = {
-                        val expected = pinnedKey
-                        val cleared = expected != null && identity.forgetPeerKeys(peerEmail, expected)
-                        pendingAcousticTrustResetPeer = ""
-                        logger.info("ACOUSTIC_PEER_TRUST_RESET peer=$peerEmail cleared=$cleared")
-                        if (cleared) {
-                            acousticUiStage = "idle"
-                            acousticUiStatus = "Старый ключ удалён по явной команде. Запустите новое акустическое знакомство."
-                            acousticUiPeerNodeId = ""
+                    TextButton(
+                        enabled = pinnedKey != null,
+                        onClick = {
+                            val expected = pinnedKey
+                            val cleared = expected != null && identity.forgetPeerKeys(peerEmail, expected)
+                            pendingAcousticTrustResetPeer = ""
+                            logger.info("ACOUSTIC_PEER_TRUST_RESET peer=$peerEmail cleared=$cleared")
+                            if (cleared) {
+                                acousticUiStage = "idle"
+                                acousticUiStatus = "Старый ключ удалён по явной команде. Запустите новое акустическое знакомство."
+                                acousticUiPeerNodeId = ""
+                            }
                         }
-                    }) { Text("Удалить ключи") }
+                    ) { Text("Удалить ключи") }
                 },
                 dismissButton = {
                     TextButton(onClick = { pendingAcousticTrustResetPeer = "" }) { Text("Отмена") }
