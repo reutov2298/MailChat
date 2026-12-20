@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import ru.mailchat.app.GmailTransport
+import ru.mailchat.ut.api.AdapterAcknowledgementLevel
 import ru.mailchat.ut.api.AdapterAvailability
 import ru.mailchat.ut.api.AdapterContext
 import ru.mailchat.ut.api.AdapterDescriptor
