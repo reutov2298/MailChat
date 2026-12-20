@@ -49,10 +49,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
-import kotlin.math.PI
 import kotlin.math.max
-import kotlin.math.sin
-import kotlin.math.sqrt
 
 /**
  * First Acoustic Direct adapter: one carrier frequency, dot/dash represented
@@ -330,7 +327,7 @@ class AcousticMorseAudioAdapter(
                 }
                 val current = settingsProvider().normalized()
                 val blockMs = count * 1000 / SAMPLE_RATE
-                val isTone = detectCarrier(buffer, count, current.frequencyHz, current.receiveThreshold)
+                val isTone = MorseAudioSignalCodec.detectCarrier(buffer, count, current.frequencyHz, current.receiveThreshold, SAMPLE_RATE)
                 if (isTone) {
                     if (!inTone) {
                         inTone = true
@@ -474,7 +471,7 @@ class AcousticMorseAudioAdapter(
             pulses.forEachIndexed { index, dash ->
                 currentCoroutineContext().ensureActive()
                 val durationMs = if (dash) dot * 3 else dot
-                val samples = toneSamples(settings.frequencyHz, durationMs, settings.transmitVolumePercent)
+                val samples = MorseAudioSignalCodec.toneSamples(settings.frequencyHz, durationMs, settings.transmitVolumePercent, SAMPLE_RATE)
                 writeFully(track, samples)
                 writeFully(track, gap)
                 if (index > 0 && index % 512 == 0) {
@@ -500,44 +497,6 @@ class AcousticMorseAudioAdapter(
             check(written > 0) { "AudioTrack write failed: $written" }
             offset += written
         }
-    }
-
-    private fun toneSamples(frequencyHz: Int, durationMs: Int, volumePercent: Int): ShortArray {
-        val count = (SAMPLE_RATE * durationMs / 1000).coerceAtLeast(1)
-        val amplitude = 0.58 * (volumePercent / 100.0)
-        val fadeSamples = minOf(96, count / 4).coerceAtLeast(1)
-        return ShortArray(count) { index ->
-            val fade = minOf(1.0, index.toDouble() / fadeSamples, (count - 1 - index).toDouble() / fadeSamples)
-                .coerceAtLeast(0.0)
-            (sin(2.0 * PI * frequencyHz * index / SAMPLE_RATE) * amplitude * fade * Short.MAX_VALUE)
-                .toInt().toShort()
-        }
-    }
-
-    private fun detectCarrier(
-        samples: ShortArray,
-        count: Int,
-        frequencyHz: Int,
-        threshold: Int
-    ): Boolean {
-        var sumSquares = 0.0
-        var q0: Double
-        var q1 = 0.0
-        var q2 = 0.0
-        val omega = 2.0 * PI * frequencyHz / SAMPLE_RATE
-        val coefficient = 2.0 * kotlin.math.cos(omega)
-        for (index in 0 until count) {
-            val sample = samples[index].toDouble()
-            sumSquares += sample * sample
-            q0 = sample + coefficient * q1 - q2
-            q2 = q1
-            q1 = q0
-        }
-        val rms = sqrt(sumSquares / count)
-        if (rms < threshold * 120.0) return false
-        val power = q1 * q1 + q2 * q2 - coefficient * q1 * q2
-        val normalizedMagnitude = sqrt(power.coerceAtLeast(0.0)) / (count * rms)
-        return normalizedMagnitude > 0.12
     }
 
     private fun encodeDataPacket(frame: UtFrame): ByteArray {
