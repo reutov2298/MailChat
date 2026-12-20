@@ -4153,6 +4153,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    }
+
     private fun formatP2PBytes(bytes: Long): String = when {
         bytes >= 1024L * 1024L -> String.format(Locale.US, "%.2f МБ", bytes / (1024.0 * 1024.0))
         bytes >= 1024L -> String.format(Locale.US, "%.1f КБ", bytes / 1024.0)
