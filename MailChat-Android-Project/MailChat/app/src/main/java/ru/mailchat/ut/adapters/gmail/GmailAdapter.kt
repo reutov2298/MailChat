@@ -23,6 +23,11 @@ import ru.mailchat.ut.api.TransportError
 import ru.mailchat.ut.api.TransportErrorCode
 import ru.mailchat.ut.api.TransportFamily
 import ru.mailchat.ut.api.TransferId
+import ru.mailchat.ut.api.UtHistoryChanges
+import ru.mailchat.ut.api.UtIncomingEnvelope
+import ru.mailchat.ut.api.UtMailboxProfile
+import ru.mailchat.ut.api.UtMessageMetadata
+import ru.mailchat.ut.api.UtOwnProfile
 import ru.mailchat.ut.api.UtFrame
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
