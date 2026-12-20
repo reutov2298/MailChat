@@ -319,6 +319,8 @@ class AcousticMorseAudioAdapter(
             var inTone = false
             var toneDurationMs = 0
             var silenceDurationMs = 0
+            var carrierEverDetected = false
+            var detectedPulseCount = 0
             while (scope?.isActive == true && settingsProvider().enabled) {
                 val count = input.read(buffer, 0, buffer.size)
                 if (count <= 0) {
@@ -333,12 +335,27 @@ class AcousticMorseAudioAdapter(
                     if (!inTone) {
                         inTone = true
                         toneDurationMs = 0
+                        if (!carrierEverDetected) {
+                            carrierEverDetected = true
+                            events.emit(AdapterEvent.Diagnostic("audio_morse_carrier_acquired", mapOf(
+                                "frequencyHz" to current.frequencyHz.toString()
+                            )))
+                        }
                     }
                     toneDurationMs += blockMs
                     silenceDurationMs = 0
                 } else {
                     if (inTone) {
-                        pulses += toneDurationMs >= current.dotDurationMs * 2
+                        val isDash = toneDurationMs >= current.dotDurationMs * 2
+                        pulses += isDash
+                        detectedPulseCount++
+                        if (detectedPulseCount % 64 == 0) {
+                            events.emit(AdapterEvent.Diagnostic("audio_morse_receive_progress", mapOf(
+                                "pulses" to detectedPulseCount.toString(),
+                                "durationMs" to toneDurationMs.toString(),
+                                "pulseKind" to if (isDash) "dash" else "dot"
+                            )))
+                        }
                         inTone = false
                         toneDurationMs = 0
                         silenceDurationMs = 0
