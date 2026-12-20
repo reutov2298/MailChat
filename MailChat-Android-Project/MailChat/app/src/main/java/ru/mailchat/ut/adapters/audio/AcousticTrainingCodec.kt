@@ -132,6 +132,8 @@ internal object AcousticTrainingCodec {
                 raw / 4_096.0
             }
             val medianGain = gainRaw / 1_000_000.0
+            val measuredMedian = subcarrierGains.sorted()[SUBCARRIER_COUNT / 2]
+            if (kotlin.math.abs(measuredMedian - medianGain) > 0.0000011) return null
             val measuredActive = subcarrierGains.count {
                 it > 1e-7 && it >= medianGain * 0.15
             }
