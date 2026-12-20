@@ -116,4 +116,23 @@ class DiagnosticsUploadPolicyTest {
             DiagnosticsUploadPolicy.remotePath("../device/1", "../mc-1-abc.log")
         )
     }
+
+
+    @Test
+    fun diagnosticsUploadFailureIsClassifiedByHttpStatus() {
+        assertEquals("AUTHENTICATION", DiagnosticsUploadFailurePolicy.classify("GitHub HTTP 401: Bad credentials").category)
+        assertEquals("RATE_LIMIT", DiagnosticsUploadFailurePolicy.classify("GitHub HTTP 429: rate limit exceeded").category)
+        assertEquals("RATE_LIMIT", DiagnosticsUploadFailurePolicy.classify("GitHub HTTP 403: API rate limit exceeded").category)
+        assertEquals("FORBIDDEN", DiagnosticsUploadFailurePolicy.classify("GitHub HTTP 403: Resource not accessible").category)
+        assertEquals("CONTENTS_CONFLICT", DiagnosticsUploadFailurePolicy.classify("GitHub HTTP 422: sha mismatch").category)
+        assertEquals("GITHUB_SERVER", DiagnosticsUploadFailurePolicy.classify("GitHub HTTP 503: unavailable").category)
+    }
+
+    @Test
+    fun diagnosticsUploadFailureDistinguishesNetworkErrors() {
+        val failure = DiagnosticsUploadFailurePolicy.classify("timeout while connecting")
+        assertEquals(null, failure.httpCode)
+        assertEquals("NETWORK", failure.category)
+    }
+
 }
