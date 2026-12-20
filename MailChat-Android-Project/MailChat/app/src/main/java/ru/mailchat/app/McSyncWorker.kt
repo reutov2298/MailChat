@@ -121,6 +121,7 @@ class McSyncWorker(
             var skippedAlreadyScanned = 0
             var skippedNotMc = 0
             var skippedTransportControl = 0
+            var skippedLegacyDirectMessage = 0
             var missingBeforeMetadata = 0
             val distinctIds = changes.messageIds.distinct()
             val knownContacts = repo.chats().map { it.email.trim().lowercase() }.toSet()
@@ -181,6 +182,13 @@ class McSyncWorker(
                     continue
                 }
 
+                if (isMcCandidate && messageType in setOf("text", "edit", "delete")) {
+                    // Legacy direct Gmail chat messages are no longer an MC transport path.
+                    repo.markNotificationSeen(gmailId)
+                    skippedLegacyDirectMessage++
+                    continue
+                }
+
                 // Remember every inspected ID, not only MC candidates, so repeated history
                 // windows do not trigger duplicate metadata requests.
                 if (isMcCandidate) {
@@ -218,6 +226,7 @@ class McSyncWorker(
                 "Лёгкая проверка завершена: в окне History=${distinctIds.size}; уже проверено=$skippedAlreadyScanned; " +
                     "уже импортировано полной синхронизацией=$skippedAlreadyProcessed; " +
                     "не MC/корзина=$skippedNotMc; UT transport control=$skippedTransportControl; " +
+                    "legacy direct message skipped=$skippedLegacyDirectMessage; " +
                     "исчезло до metadata (404)=$missingBeforeMetadata; " +
                     "новых кандидатов MC=$notificationCount; тело писем не загружалось"
             )
