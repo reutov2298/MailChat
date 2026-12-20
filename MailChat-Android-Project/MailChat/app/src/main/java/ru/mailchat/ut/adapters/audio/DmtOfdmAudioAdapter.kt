@@ -1149,7 +1149,7 @@ class DmtOfdmAudioAdapter(
                                     "reason" to error.javaClass.simpleName
                                 )))
                             }
-                            if (attempt < RENDEZVOUS_MAX_ATTEMPTS - 1) delay(700L)
+                            if (attempt < RENDEZVOUS_MAX_ATTEMPTS - 1) delay(RENDEZVOUS_RETRY_DELAY_MS)
                         }
                         completeRendezvous(message.senderNodeId, message.sessionId)
                     }
@@ -1356,7 +1356,7 @@ class DmtOfdmAudioAdapter(
                     "reason" to error.javaClass.simpleName
                 )))
             }
-            if (attempt < TRAINING_MAX_ATTEMPTS - 1) delay(700L)
+            if (attempt < TRAINING_MAX_ATTEMPTS - 1) delay(TRAINING_RETRY_DELAY_MS)
         }
     }
 
@@ -1434,7 +1434,7 @@ class DmtOfdmAudioAdapter(
                     "reason" to error.javaClass.simpleName
                 )))
             }
-            if (attempt < TRAINING_MAX_ATTEMPTS - 1) delay(900L)
+            if (attempt < TRAINING_MAX_ATTEMPTS - 1) delay(TRAINING_RETRY_DELAY_MS)
         }
         if (!trainingFinalAck2Received) failChannelTraining(peerNodeId, sessionId, "ack2_no_final_ack")
     }
@@ -2655,10 +2655,10 @@ class DmtOfdmAudioAdapter(
         private const val PACKET_TRAINING_ACK = 12
         private const val PACKET_IDENTITY_EXCHANGE = 13
         private const val IDENTITY_MAX_ATTEMPTS = 3
-        private const val IDENTITY_RETRY_DELAY_MS = 1_800L
+        private const val IDENTITY_RETRY_DELAY_MS = 2_500L
         private val IDENTITY_SIGNATURE_PLACEHOLDER = java.util.Base64.getEncoder().encodeToString(ByteArray(64))
         private const val TRAINING_MAX_ATTEMPTS = 3
-        private const val TRAINING_RETRY_DELAY_MS = 1_800L
+        private const val TRAINING_RETRY_DELAY_MS = 2_200L
         private const val TRAINING_TIMEOUT_MS = 45_000L
         private const val RENDEZVOUS_MAX_ATTEMPTS = 3
         private const val RENDEZVOUS_RETRY_DELAY_MS = 2_000L
