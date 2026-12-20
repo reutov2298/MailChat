@@ -3,6 +3,7 @@ package ru.mailchat.app
 import android.content.Context
 import ru.mailchat.ut.api.AdapterEndpoint
 import ru.mailchat.ut.api.UtFrame
+import ru.mailchat.ut.api.IncomingTransfer
 import ru.mailchat.ut.core.UtInboundAuthenticator
 import ru.mailchat.ut.adapters.gmail.GmailPeerIdentityResolver
 import ru.mailchat.ut.adapters.audio.AcousticMorseAudioAdapter
@@ -37,18 +38,22 @@ class McUtInboundAuthenticator(
         return runCatching { McUtNodeIdentity.fromPublicKey(pinned) }.getOrNull()
     }
 
-    override suspend fun authenticate(
+    override fun authenticate(
         adapterId: String,
         endpoint: AdapterEndpoint,
+        transfer: IncomingTransfer,
         frame: UtFrame
     ): Boolean {
         if (endpoint.adapterId != adapterId || endpoint.opaqueAddress.isBlank()) return false
+        if (transfer.senderNodeId != frame.senderNodeId || transfer.transferId != frame.transferId ||
+            transfer.payload.isEmpty()
+        ) return false
         if (adapterId == AcousticMorseAudioAdapter.ADAPTER_ID) {
             if (endpoint.endpointId != frame.senderNodeId ||
                 endpoint.opaqueAddress != frame.senderNodeId
             ) return false
-            if (AcousticFirstContactMessageCodec.isMessage(frame.payload)) {
-                val message = AcousticFirstContactMessageCodec.decode(frame.payload) ?: return false
+            if (AcousticFirstContactMessageCodec.isMessage(transfer.payload)) {
+                val message = AcousticFirstContactMessageCodec.decode(transfer.payload) ?: return false
                 val localEmail = repository.myEmail().trim().lowercase(java.util.Locale.ROOT)
                 val now = System.currentTimeMillis()
                 val broadcastOffer = message.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER &&
@@ -80,8 +85,8 @@ class McUtInboundAuthenticator(
                 }.getOrDefault(false)
             }
             val knownPublicKey = publicKeyForNodeId(frame.senderNodeId) ?: return false
-            if (!AcousticHandshakeMessageCodec.isMessage(frame.payload)) return true
-            val handshake = AcousticHandshakeMessageCodec.decode(frame.payload, frame.senderNodeId, frame.recipientNodeId) ?: return false
+            if (!AcousticHandshakeMessageCodec.isMessage(transfer.payload)) return true
+            val handshake = AcousticHandshakeMessageCodec.decode(transfer.payload, frame.senderNodeId, frame.recipientNodeId) ?: return false
             if (handshake.senderNodeId != frame.senderNodeId ||
                 handshake.recipientNodeId != localNodeId ||
                 handshake.senderPublicKey != knownPublicKey
