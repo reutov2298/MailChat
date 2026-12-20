@@ -7,7 +7,9 @@ class AcousticTrainingCodecTest {
     private val a = "ed25519:" + "11".repeat(32)
     private val b = "ed25519:" + "22".repeat(32)
     private val session = "ab".repeat(16)
-    private val metrics = AcousticTrainingCodec.Metrics(29, 32, 18.4, 0.73542)
+    private val metrics = AcousticTrainingCodec.Metrics(
+        29, 32, 18.4, 0.73542, List(32) { 0.5 + it * 0.01 }
+    )
 
     @Test fun probeReportAndAckRoundTripWithSessionAndAddresses() {
         for (type in AcousticTrainingCodec.Type.entries) {
@@ -16,7 +18,7 @@ class AcousticTrainingCodecTest {
                 if (type == AcousticTrainingCodec.Type.REPORT) metrics else null
             )
             val encoded = AcousticTrainingCodec.encode(message)
-            assertEquals(if (type == AcousticTrainingCodec.Type.REPORT) 95 else 87, encoded.size)
+            assertEquals(if (type == AcousticTrainingCodec.Type.REPORT) 159 else 87, encoded.size)
             val decoded = AcousticTrainingCodec.decode(encoded)
             assertEquals(message.type, decoded?.type)
             assertEquals(message.sequence, decoded?.sequence)
@@ -28,6 +30,10 @@ class AcousticTrainingCodecTest {
                 assertEquals(metrics.totalSubcarriers, decoded?.metrics?.totalSubcarriers)
                 assertEquals(metrics.snrDb, decoded?.metrics?.snrDb ?: Double.NaN, 0.11)
                 assertEquals(metrics.medianGain, decoded?.metrics?.medianGain ?: Double.NaN, 0.000001)
+                assertEquals(32, decoded?.metrics?.subcarrierGains?.size)
+                metrics.subcarrierGains.forEachIndexed { index, gain ->
+                    assertEquals(gain, decoded?.metrics?.subcarrierGains?.get(index) ?: Double.NaN, 1.0 / 4_096.0)
+                }
             } else assertNull(decoded?.metrics)
         }
     }
@@ -69,6 +75,22 @@ class AcousticTrainingCodecTest {
             )
         }.isSuccess)
         assertNull(AcousticTrainingCodec.decode(ByteArray(95)))
+        assertFalse(runCatching {
+            AcousticTrainingCodec.encode(
+                AcousticTrainingCodec.Message(
+                    AcousticTrainingCodec.Type.REPORT, 1, a, b, session,
+                    metrics.copy(subcarrierGains = List(31) { 0.5 })
+                )
+            )
+        }.isSuccess)
+        assertFalse(runCatching {
+            AcousticTrainingCodec.encode(
+                AcousticTrainingCodec.Message(
+                    AcousticTrainingCodec.Type.REPORT, 1, a, b, session,
+                    metrics.copy(subcarrierGains = List(32) { if (it == 0) Double.NaN else 0.5 })
+                )
+            )
+        }.isSuccess)
     }
 
     @Test fun sequenceTwoAndSignedSnrRoundTrip() {
