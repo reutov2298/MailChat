@@ -1278,9 +1278,11 @@ class MainActivity : ComponentActivity() {
                                     acousticReceiverEvents = (acousticReceiverEvents + "TX: микрофон приостановлен").takeLast(8)
                                 }
                                 "audio_morse_receiver_resumed_after_tx" -> {
-                                    acousticReceiverRunning = true
-                                    acousticReceiverStatus = "Передача завершена. Микрофон снова слушает."
-                                    acousticReceiverEvents = (acousticReceiverEvents + "RX: микрофон возобновлён").takeLast(8)
+                                    // This means start was requested, not that AudioRecord is recording.
+                                    acousticReceiverStatus = if (acousticReceiverRunning)
+                                        "Передача завершена. Микрофон снова слушает."
+                                    else "Передача завершена. Микрофон запускается…"
+                                    acousticReceiverEvents = (acousticReceiverEvents + "RX: запуск микрофона").takeLast(8)
                                 }
                                 "audio_morse_carrier_acquired" -> {
                                     acousticReceiverStatus = "Обнаружен звуковой сигнал."
