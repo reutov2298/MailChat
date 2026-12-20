@@ -203,9 +203,7 @@ class McSyncWorker(
             if (cursor.isBlank()) {
                 cursor = repo.historyId()
                 if (cursor.isBlank()) {
-                    cursor = gmailCall { fresh ->
-                        withContext(Dispatchers.IO) { gmail.profile(fresh).historyId }
-                    }
+                    cursor = gmailAdapter.profile().historyId
                 }
                 if (cursor.isNotBlank()) repo.setNotificationHistoryId(cursor)
                 logger.info("Установлена начальная точка лёгкой проверки Gmail; старые письма не уведомляются")
@@ -214,12 +212,10 @@ class McSyncWorker(
             }
 
             val changes = try {
-                gmailCall { fresh -> withContext(Dispatchers.IO) { gmail.history(fresh, cursor) } }
-            } catch (e: GmailTransport.GmailApiException) {
+                gmailAdapter.history(cursor)
+            } catch (e: GmailAdapterException) {
                 if (e.statusCode != 404) throw e
-                val recoveredCursor = gmailCall { fresh ->
-                    withContext(Dispatchers.IO) { gmail.profile(fresh).historyId }
-                }
+                val recoveredCursor = gmailAdapter.profile().historyId
                 repo.setNotificationHistoryId(recoveredCursor)
                 logger.warn("Лёгкая проверка: notification historyId истёк; точка восстановлена без уведомлений о старых письмах")
                 logger.info("WORK_COMPLETED worker=McSyncWorker result=CURSOR_RECOVERED durationMs=${System.currentTimeMillis() - workStartedAt}")
@@ -250,10 +246,8 @@ class McSyncWorker(
                 }
 
                 val metadata = try {
-                    gmailCall { fresh ->
-                        withContext(Dispatchers.IO) { gmail.getMessageMetadata(fresh, gmailId) }
-                    }
-                } catch (e: GmailTransport.GmailApiException) {
+                    gmailAdapter.getMessageMetadata(gmailId)
+                } catch (e: GmailAdapterException) {
                     if (e.statusCode == 404) {
                         repo.markNotificationSeen(gmailId)
                         missingBeforeMetadata++
@@ -354,9 +348,71 @@ class McSyncWorker(
             logger.debug("WORK_FINALLY worker=McSyncWorker durationMs=${System.currentTimeMillis() - workStartedAt}")
             lockHeartbeatJob?.cancel()
             if (lockAcquired) repo.releaseSyncLock(lockOwner)
-            auth.close()
             McSyncScheduler.scheduleNext(applicationContext, profileContext)
         }
+    }
+
+    private suspend fun sendP2PEventViaUt(
+        to: String,
+        payload: String,
+        type: String,
+        repo: McRepository,
+        identity: McIdentity,
+        profileContext: ProfileContext,
+        runtime: ru.mailchat.ut.core.UtRuntime,
+        logger: McLogger
+    ): ru.mailchat.ut.api.TransferId {
+        require(type in setOf(
+            "p2p_report_request", "p2p_report_response", "p2p_disconnect",
+            "p2p_handshake_offer", "p2p_handshake_response"
+        )) { "Unsupported P2P control event type" }
+        val account = repo.myEmail().trim().lowercase(Locale.ROOT)
+        val peer = to.trim().lowercase(Locale.ROOT)
+        require(account.isNotBlank() && peer.isNotBlank()) { "Missing MC sender or recipient address" }
+        val recipientKey = identity.trustedPeerPublicKey(peer) ?: identity.peerKeyCandidate(peer)
+        val recipientNodeId = recipientKey?.let(McUtNodeIdentity::fromPublicKey)
+            ?: McUtNodeIdentity.forGmailAddress(peer)
+        ru.mailchat.ut.work.EncryptedUtEndpointDirectory(applicationContext, profileContext)
+            .put(recipientNodeId, AdapterEndpoint(GmailAdapter.ADAPTER_ID, recipientNodeId, peer))
+
+        val messageId = UUID.randomUUID().toString()
+        val message = McMessage(
+            id = messageId,
+            chatId = peer,
+            sender = account,
+            recipient = peer,
+            text = payload,
+            timestamp = System.currentTimeMillis() / 1000L,
+            incoming = false,
+            sequence = repo.nextSequence(peer, account),
+            version = 2L,
+            protocolMessageId = messageId
+        )
+        val encoded = McUtApplicationCodec.encode(
+            message = message,
+            sender = account,
+            recipient = peer,
+            senderPublicKey = identity.publicKey(),
+            senderId = "android-${Build.MODEL}",
+            senderName = repo.ownProfileName(),
+            senderAvatarUrl = repo.ownProfileAvatar(),
+            messageTypeOverride = type,
+            senderEncryptionPublicKey = identity.encryptionPublicKey(),
+            sign = { bytes -> McCrypto.sign(identity.keyPair(), bytes) }
+        )
+        val transferId = McUtApplicationCodec.transferIdFor(message, type)
+        runtime.submit(
+            OutboundTransfer(
+                transferId = transferId,
+                recipientNodeId = recipientNodeId,
+                payload = encoded,
+                priority = TransferPriority.HIGH,
+                policy = DeliveryPolicy.SINGLE,
+                preferredAdapterId = GmailAdapter.ADAPTER_ID
+            )
+        )
+        logger.info("P2P_CONTROL_UT_QUEUED source=background type=$type to=$peer transferId=$transferId")
+        return transferId
     }
 
     private fun extractEmailAddress(value: String): String {
