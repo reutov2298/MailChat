@@ -1739,7 +1739,7 @@ class DmtOfdmAudioAdapter(
         )
         val sharedSecret = local.deriveSharedSecret(peerX25519)
         val sessionKey = try {
-            require(sharedSecret.size == 32) { "Invalid X25519 shared secret" }
+            require(sharedSecret.size == 32 && sharedSecret.any { it != 0.toByte() }) { "Invalid X25519 shared secret" }
             AcousticSessionKeyDerivation.derive(sharedSecret, transcript)
         } finally {
             sharedSecret.fill(0)
@@ -1997,9 +1997,9 @@ class DmtOfdmAudioAdapter(
                 }
                 if (!local.pinPeerKeysAfterConfirmation(
                         active.peerEmail, active.peerEd25519PublicKey, active.peerX25519PublicKey
-                    ) || !local.ensurePeerChat(active.peerEmail)
+                    )
                 ) {
-                    failIdentityExchange(peerNodeId, sessionId, "peer_trust_or_chat_commit_rejected")
+                    failIdentityExchange(peerNodeId, sessionId, "peer_trust_pin_rejected")
                     return
                 }
                 val ack = identityMessage(
@@ -2202,6 +2202,12 @@ class DmtOfdmAudioAdapter(
         val state = protocolV2.snapshot()
         if (state.peerNodeId != peerNodeId || state.sessionId != sessionId) return
         if (state.state == AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION) {
+            val active = identityContext ?: return
+            val local = localAcousticIdentity()
+            if (local == null || !local.ensurePeerChat(active.peerEmail)) {
+                failIdentityExchange(peerNodeId, sessionId, "authenticated_chat_commit_failed")
+                return
+            }
             identityTimeoutJob?.cancel()
             identityTimeoutJob = null
             protocolV2.channelValidated(peerNodeId, sessionId)
