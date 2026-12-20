@@ -1,10 +1,20 @@
 package ru.mailchat.app
 
+import androidx.work.Configuration
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.testing.SynchronousExecutor
+import androidx.work.testing.WorkManagerTestInitHelper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import java.io.File
 
+@RunWith(RobolectricTestRunner::class)
 class DiagnosticsUploadPolicyTest {
     @Test
     fun batchIsBoundedAndPreservesOldestFirstOrder() {
@@ -46,10 +56,120 @@ class DiagnosticsUploadPolicyTest {
     }
 
     @Test
+    fun queueFileCannotBeDeletedBeforeAcknowledgement() {
+        val context = RuntimeEnvironment.getApplication()
+        val logger = McLogger(context)
+        val pending = File(context.filesDir, "diagnostics-pending")
+        pending.mkdirs()
+        val file = File(pending, "test-unacked-${System.nanoTime()}.log")
+        file.writeText("diagnostic payload")
+        try {
+            assertFalse(logger.deletePendingUpload(file))
+            assertTrue(file.exists())
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun acknowledgedQueueFileIsDeletedAndNotUploadedAgain() {
+        val context = RuntimeEnvironment.getApplication()
+        val logger = McLogger(context)
+        val pending = File(context.filesDir, "diagnostics-pending")
+        pending.mkdirs()
+        val file = File(pending, "test-acked-${System.nanoTime()}.log")
+        val payload = "diagnostic payload"
+        file.writeText(payload)
+        try {
+            assertTrue(logger.markPendingUploadAcknowledged(file, payload))
+            assertTrue(logger.isPendingUploadAcknowledged(file))
+            assertTrue(logger.deletePendingUpload(file))
+            assertFalse(file.exists())
+            assertFalse(logger.isPendingUploadAcknowledged(file))
+        } finally {
+            file.delete()
+            File(pending, file.name + ".uploaded").delete()
+            File(pending, file.name + ".uploaded.tmp").delete()
+        }
+    }
+
+    @Test
+    fun acknowledgementDoesNotApplyToChangedFileContents() {
+        val context = RuntimeEnvironment.getApplication()
+        val logger = McLogger(context)
+        val pending = File(context.filesDir, "diagnostics-pending")
+        pending.mkdirs()
+        val file = File(pending, "test-changed-${System.nanoTime()}.log")
+        file.writeText("original payload")
+        try {
+            assertTrue(logger.markPendingUploadAcknowledged(file, "original payload"))
+            file.writeText("changed payload")
+            assertFalse(logger.isPendingUploadAcknowledged(file))
+            assertFalse(logger.deletePendingUpload(file))
+            assertTrue(file.exists())
+        } finally {
+            file.delete()
+            File(pending, file.name + ".uploaded").delete()
+            File(pending, file.name + ".uploaded.tmp").delete()
+        }
+    }
+
+    @Test
     fun remotePathSanitizesPathSeparators() {
         assertEquals(
             "logs/device_1/mc-1-abc.log",
             DiagnosticsUploadPolicy.remotePath("../device/1", "../mc-1-abc.log")
         )
     }
+
+
+    @Test
+    fun diagnosticsUploadFailureIsClassifiedByHttpStatus() {
+        assertEquals("AUTHENTICATION", DiagnosticsUploadFailurePolicy.classify("GitHub HTTP 401: Bad credentials").category)
+        assertEquals("RATE_LIMIT", DiagnosticsUploadFailurePolicy.classify("GitHub HTTP 429: rate limit exceeded").category)
+        assertEquals("RATE_LIMIT", DiagnosticsUploadFailurePolicy.classify("GitHub HTTP 403: API rate limit exceeded").category)
+        assertEquals("FORBIDDEN", DiagnosticsUploadFailurePolicy.classify("GitHub HTTP 403: Resource not accessible").category)
+        assertEquals("CONTENTS_CONFLICT", DiagnosticsUploadFailurePolicy.classify("GitHub HTTP 422: sha mismatch").category)
+        assertEquals("GITHUB_SERVER", DiagnosticsUploadFailurePolicy.classify("GitHub HTTP 503: unavailable").category)
+    }
+
+    @Test
+    fun diagnosticsUploadFailureDistinguishesNetworkErrors() {
+        val failure = DiagnosticsUploadFailurePolicy.classify("timeout while connecting")
+        assertEquals(null, failure.httpCode)
+        assertEquals("NETWORK", failure.category)
+    }
+
+ 
+    @Test
+    fun applicationStartupEnsuresOnePeriodicDiagnosticsWorkAndRecoversPendingQueue() {
+        val context = RuntimeEnvironment.getApplication()
+        WorkManagerTestInitHelper.initializeTestWorkManager(
+            context,
+            Configuration.Builder().setExecutor(SynchronousExecutor()).build()
+        )
+        val pending = File(context.filesDir, "diagnostics-pending")
+        pending.mkdirs()
+        val queuedLog = File(pending, "startup-recovery.log")
+        queuedLog.writeText("pending diagnostic payload")
+
+        McDiagnosticsScheduler.ensureOnApplicationStart(context)
+        McDiagnosticsScheduler.ensureOnApplicationStart(context)
+
+        val workManager = WorkManager.getInstance(context)
+        val periodic = workManager
+            .getWorkInfosForUniqueWork(McDiagnosticsScheduler.PERIODIC_WORK)
+            .get()
+        assertEquals(1, periodic.size)
+        assertEquals(WorkInfo.State.ENQUEUED, periodic.single().state)
+
+        val immediate = workManager
+            .getWorkInfosForUniqueWork(McDiagnosticsScheduler.IMMEDIATE_WORK)
+            .get()
+        assertEquals(1, immediate.size)
+        assertTrue(immediate.single().state == WorkInfo.State.ENQUEUED ||
+            immediate.single().state == WorkInfo.State.SUCCEEDED)
+        queuedLog.delete()
+    }
+
 }

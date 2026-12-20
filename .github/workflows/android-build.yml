@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
   pull_request:
   push:
-    branches: [main, test/email-body-template, test/gmail-sync-v2, test/sync-lock-recovery, test/diagnostics-notifications-reliability, feature/automatic-diagnostics, fix/mc-diag-02-upload-reliability, feature/mc-auto-update, feature/mc-auto-update-settings, fix/mc-upd-03, test/chat-list-auto-scroll-build79, test/self-send-build80, test/network-diagnostics-live, recovery/mc-build86-adaptive-polling, test/p2p-diagnostics-v2, feature/ut-core-v1-foundation, feature/ut-inbound-pipeline-v1, fix/upd-04-release-prefilter, integration/mc-profiles-on-build111, merge/ut-audio-into-integration-20261220, fix/acoustic-ut-reliability-20261220]
+    branches: [main, test/email-body-template, test/gmail-sync-v2, test/sync-lock-recovery, test/diagnostics-notifications-reliability, feature/automatic-diagnostics, fix/mc-diag-02-upload-reliability, feature/mc-auto-update, feature/mc-auto-update-settings, fix/mc-upd-03, test/chat-list-auto-scroll-build79, test/self-send-build80, test/network-diagnostics-live, recovery/mc-build86-adaptive-polling, test/p2p-diagnostics-v2, feature/ut-core-v1-foundation, feature/ut-inbound-pipeline-v1, fix/upd-04-release-prefilter, integration/mc-profiles-on-build111, merge/ut-audio-into-integration-20261220, fix/acoustic-ut-reliability-20261220, fix/diagnostics-queue-reliability-20261220]
 
 jobs:
   build:
@@ -106,7 +106,7 @@ jobs:
           gh release upload "$TAG" "$COMPAT" --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: Prepare update manifest
-        if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test/p2p-diagnostics-v2' || github.ref == 'refs/heads/feature/ut-inbound-pipeline-v1' || github.ref == 'refs/heads/fix/upd-04-release-prefilter' || github.ref == 'refs/heads/integration/mc-profiles-on-build111' || github.ref == 'refs/heads/fix/acoustic-ut-reliability-20261220') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test/p2p-diagnostics-v2' || github.ref == 'refs/heads/feature/ut-inbound-pipeline-v1' || github.ref == 'refs/heads/fix/upd-04-release-prefilter' || github.ref == 'refs/heads/integration/mc-profiles-on-build111' || github.ref == 'refs/heads/fix/acoustic-ut-reliability-20261220' || github.ref == 'refs/heads/fix/diagnostics-queue-reliability-20261220') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         run: |
           set -euo pipefail
           APK="app/build/outputs/apk/debug/app-debug.apk"
@@ -123,7 +123,7 @@ jobs:
              app/build/outputs/apk/debug/mc-update.json
 
       - name: Publish APK and update manifest to private test release
-        if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test/p2p-diagnostics-v2' || github.ref == 'refs/heads/feature/ut-inbound-pipeline-v1' || github.ref == 'refs/heads/fix/upd-04-release-prefilter' || github.ref == 'refs/heads/integration/mc-profiles-on-build111' || github.ref == 'refs/heads/fix/acoustic-ut-reliability-20261220') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test/p2p-diagnostics-v2' || github.ref == 'refs/heads/feature/ut-inbound-pipeline-v1' || github.ref == 'refs/heads/fix/upd-04-release-prefilter' || github.ref == 'refs/heads/integration/mc-profiles-on-build111' || github.ref == 'refs/heads/fix/acoustic-ut-reliability-20261220' || github.ref == 'refs/heads/fix/diagnostics-queue-reliability-20261220') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

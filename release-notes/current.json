@@ -1,31 +1,21 @@
 {
   "schemaVersion": 1,
-  "versionName": "1.1.93",
-  "versionCode": 126,
+  "versionName": "1.1.97",
+  "versionCode": 130,
   "added": [
-    "Temporary per-profile UT adapter switches for Gmail, direct P2P and acoustic audio transport."
+    "Application-level diagnostics scheduler recovery, independent of UT runtime and UI navigation.",
+    "Explicit diagnostics worker state and categorized upload failure events.",
+    "Pending diagnostics are enqueued for immediate recovery whenever the application process starts."
   ],
   "fixed": [
-    "Acoustic receiver startup, AudioRecord failures, carrier detection, pulse progress and packet decode failures are now explicitly diagnosed.",
-    "Acoustic transmissions can be cancelled by UT frame ID and have a hard transmission timeout; receiver shutdown stops AudioRecord before joining its reader.",
-    "Acoustic pulse timing uses shorter inter-pulse silence and finer receive sampling to improve throughput and pulse boundary detection.",
-    "Morse packet length validation now matches its unsigned 16-bit length field.",
-    "Acoustic UT now sends compact binary frame envelopes, reducing Base64/JSON overhead while retaining receive compatibility with legacy acoustic frames.",
-    "All Gmail API operations in the app and background worker now pass through the registered Gmail UT adapter; direct MC Gmail send/receive paths were removed.",
-    "Gmail is a service-accepted transport: one email per UT transfer, no fragmentation, no peer ut_receipt/ACK, and SENT_TO_GMAIL is not recipient-device delivery.",
-    "Gmail incoming History IDs and MC labels are finalized only after successful UT Inbox import; malformed messages remain isolated per message.",
-    "HTTP 403 quota/rate-limit and HTTP 429 responses trigger a persisted exponential cooldown, honoring Retry-After seconds or HTTP-date values.",
-    "Ambiguous Gmail send outcomes stop automatic retry and route failover to prevent duplicate emails; explicit quota rejections remain retryable after cooldown.",
-    "The existing Gmail technical-information setting continues to control the optional technical block in the human-readable UT email body.",
-    "Disabling a UT adapter now restarts the profile runtime and refreshes MC integration collectors.",
-    "Gmail fast polling is restricted to Gmail deliveries; acoustic delivery is reflected in message transport status.",
-    "Adapter selection is rolled back if the UT runtime cannot restart successfully."
+    "Periodic diagnostics upload is now ensured at every application process start, including when UT is disabled.",
+    "The unique 15-minute periodic WorkManager job uses KEEP so app launches do not reset its schedule or create duplicate work.",
+    "GitHub HTTP failures are classified by status and reason category; pending logs remain preserved for retry.",
+    "MainActivity no longer owns the only registration point for periodic diagnostics uploads.",
+    "An existing non-empty diagnostics queue now triggers a unique immediate upload job at application startup."
   ],
   "changed": [
-    "Acoustic adapter remains a single-frequency dot/dash duration modem; no alternate transport or relay fallback was introduced.",
-    "Gmail UT service messages use one typed ut_payload MIME attachment per transfer; obsolete direct Gmail message and receipt paths are no longer generated.",
-    "P2P peer acknowledgement and retry semantics remain unchanged.",
-    "Gmail and P2P remain enabled by default; acoustic audio remains disabled by default. Adapter settings and durable queues are preserved when switching.",
-    "UT settings now expose temporary per-profile Gmail, P2P and Audio adapter enable switches; disabled adapters are not registered in the profile runtime."
+    "Diagnostics startup records queue state and scheduler registration; foreground launch still triggers a delayed immediate upload.",
+    "The existing durable SHA-256 acknowledgement and safe queue cleanup mechanism is preserved."
   ]
 }

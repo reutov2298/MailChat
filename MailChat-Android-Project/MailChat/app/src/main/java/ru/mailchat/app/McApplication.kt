@@ -28,6 +28,8 @@ class McApplication : Application(), UtRuntimeProvider {
 
     override fun onCreate() {
         super.onCreate()
+        runCatching { McDiagnosticsScheduler.ensureOnApplicationStart(applicationContext) }
+            .onFailure { error -> android.util.Log.e("MCDiagnostics", "DIAGNOSTICS_SCHEDULER_ENSURE_FAILED class=${error.javaClass.simpleName}", error) }
         if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
             WorkManagerUtDispatchScheduler.cancelPending(applicationContext)
             return
