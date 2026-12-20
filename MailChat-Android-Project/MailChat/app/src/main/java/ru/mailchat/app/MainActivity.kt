@@ -4992,9 +4992,16 @@ class MainActivity : ComponentActivity() {
                             pendingAcousticTrustResetPeer = ""
                             logger.info("ACOUSTIC_PEER_TRUST_RESET peer=$peerEmail cleared=$cleared")
                             if (cleared) {
+                                acousticKeepaliveJob?.cancel()
+                                acousticKeepaliveJob = null
                                 acousticUiStage = "idle"
                                 acousticUiStatus = "Старый ключ удалён по явной команде. Запустите новое акустическое знакомство."
                                 acousticUiPeerNodeId = ""
+                                lifecycleScope.launch {
+                                    (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
+                                        ?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID)
+                                        ?.let { (it as? AcousticMorseAudioAdapter)?.markConnectionLost("peer_trust_reset") }
+                                }
                             }
                         }
                     ) { Text("Удалить ключи") }
