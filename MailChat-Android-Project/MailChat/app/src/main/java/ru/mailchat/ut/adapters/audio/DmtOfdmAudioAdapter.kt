@@ -2258,6 +2258,10 @@ class DmtOfdmAudioAdapter(
                     return
                 }
                 pendingPeerRetrainingRequestProof = message.proof
+                if (current.state == AcousticProtocolV2StateMachine.State.CONNECTED) {
+                    AcousticV2SessionRegistry.clear(localNodeId)
+                    connectionManager.beginRetraining()
+                }
                 val acceptProof = AcousticSessionKeyDerivation.encrypt(
                     active.sessionKey, "RETRAIN_ACCEPT", active.transcript,
                     ("MC-UT-RETRAIN-ACCEPT-v2:" + message.proof).toByteArray(Charsets.US_ASCII)
