@@ -1088,21 +1088,24 @@ class MainActivity : ComponentActivity() {
             val runtime = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
             val adapter = runtime?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
 
-            acousticActiveTransferIds.toList().forEach { transferId ->
+            val transferIds = acousticActiveTransferIds.toList()
+            transferIds.forEach { transferId ->
                 val result = runCatching { runtime?.cancel(transferId) }.getOrNull()
                 logger.info(
                     "ACOUSTIC_TX_CANCEL_RESULT transferId=${transferId.value} result=${result ?: "unavailable"} source=monitor_button"
                 )
             }
             val helloTestCancelled = runCatching { adapter?.cancel("HELLO-TEST") }.getOrNull() ?: false
+            val forcedStop = runCatching { adapter?.cancelActiveTransmission("monitor_button") }.getOrNull() ?: false
             adapter?.stopHelloTestMode()
             if (sessionId.isNotBlank()) adapter?.clearNegotiatedProfile(sessionId)
 
             acousticActiveTransferIds.clear()
             acousticCompletionTransferIds.clear()
             logger.info(
-                "ACOUSTIC_TX_STOPPED source=monitor_button helloTestCancelled=$helloTestCancelled " +
-                    "trackedTransfers=${acousticActiveTransferIds.size} receiverStillRunning=${adapter?.isReceiverRunning() == true}"
+                "ACOUSTIC_TX_STOPPED source=monitor_button trackedTransfers=${transferIds.size} " +
+                    "helloTestCancelled=$helloTestCancelled forcedStop=$forcedStop " +
+                    "receiverStillRunning=${adapter?.isReceiverRunning() == true}"
             )
             logger.info("ACOUSTIC_HELLO_TEST_DISARMED")
         }
