@@ -1,7 +1,20 @@
 package ru.mailchat.ut.adapters.audio
 
+import java.util.Locale
+
 /** Keeps passive discovery separate from the directed first-contact TDD session. */
 internal object AcousticFirstContactTddPolicy {
+    fun shouldInitiateDiscovery(
+        localEmail: String,
+        peerEmail: String,
+        localNodeId: String,
+        peerNodeId: String
+    ): Boolean {
+        val local = localEmail.trim().lowercase(Locale.ROOT)
+        val peer = peerEmail.trim().lowercase(Locale.ROOT)
+        return if (local != peer) local < peer else localNodeId < peerNodeId
+    }
+
     fun isBroadcastDiscoveryOffer(
         message: AcousticFirstContactMessageCodec.Message,
         frameRecipientNodeId: String,
