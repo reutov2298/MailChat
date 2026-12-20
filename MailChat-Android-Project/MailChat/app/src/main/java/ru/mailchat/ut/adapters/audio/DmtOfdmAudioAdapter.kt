@@ -131,6 +131,9 @@ class DmtOfdmAudioAdapter(
     @Volatile private var trainingTimeoutJob: Job? = null
     @Volatile private var retrainingRequestJob: Job? = null
     @Volatile private var retrainingRequestAccepted = false
+    @Volatile private var activeRetrainingRequestProof: String? = null
+    @Volatile private var pendingPeerRetrainingRequestProof: String? = null
+    @Volatile private var lastCompletedPeerRetrainingRequestProof: String? = null
     @Volatile private var trainingProbe1Metrics: AcousticTrainingCodec.Metrics? = null
     @Volatile private var trainingProbe2Metrics: AcousticTrainingCodec.Metrics? = null
     @Volatile private var trainingReport1Received = false
@@ -235,6 +238,7 @@ class DmtOfdmAudioAdapter(
             local, AcousticIdentityExchangeCodec.Type.RETRAIN_REQUEST,
             peerNodeId, sessionId, proof = proof
         )
+        activeRetrainingRequestProof = proof
         retrainingRequestAccepted = false
         val activeScope = scope ?: return
         retrainingRequestJob = activeScope.launch {
@@ -1702,6 +1706,9 @@ class DmtOfdmAudioAdapter(
             channelTrainingFinalized = true
             activeDmtProfile = profile
             candidateDmtProfile = profile
+            pendingPeerRetrainingRequestProof?.let { lastCompletedPeerRetrainingRequestProof = it }
+            pendingPeerRetrainingRequestProof = null
+            activeRetrainingRequestProof = null
             trainingTimeoutJob?.cancel()
             identityTimeoutJob?.cancel()
             identityTimeoutJob = scope?.launch {
@@ -1770,6 +1777,9 @@ class DmtOfdmAudioAdapter(
         retrainingRequestJob?.cancel()
         retrainingRequestJob = null
         retrainingRequestAccepted = false
+        activeRetrainingRequestProof = null
+        pendingPeerRetrainingRequestProof = null
+        lastCompletedPeerRetrainingRequestProof = null
         identityTimeoutJob?.cancel()
         identityTimeoutJob = null
         identityContext?.sessionKey?.fill(0)
@@ -2238,9 +2248,19 @@ class DmtOfdmAudioAdapter(
                     )))
                     return
                 }
+                if (message.proof == lastCompletedPeerRetrainingRequestProof ||
+                    (pendingPeerRetrainingRequestProof != null &&
+                        pendingPeerRetrainingRequestProof != message.proof)
+                ) {
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_retrain_request_rejected", mapOf(
+                        "reason" to "duplicate_or_conflicting_request"
+                    )))
+                    return
+                }
+                pendingPeerRetrainingRequestProof = message.proof
                 val acceptProof = AcousticSessionKeyDerivation.encrypt(
                     active.sessionKey, "RETRAIN_ACCEPT", active.transcript,
-                    "MC-UT-RETRAIN-ACCEPT-v2".toByteArray(Charsets.US_ASCII)
+                    ("MC-UT-RETRAIN-ACCEPT-v2:" + message.proof).toByteArray(Charsets.US_ASCII)
                 )
                 val accept = identityMessage(
                     local, AcousticIdentityExchangeCodec.Type.RETRAIN_ACCEPT,
@@ -2270,9 +2290,11 @@ class DmtOfdmAudioAdapter(
                     )
                 ) return
                 val active = context ?: return
+                val requestProof = activeRetrainingRequestProof ?: return
                 if (!verifyIdentitySignature(local, message, active.peerEd25519PublicKey) ||
                     !verifyEncryptedChannelProof(
-                        active, "RETRAIN_ACCEPT", message.proof, "MC-UT-RETRAIN-ACCEPT-v2"
+                        active, "RETRAIN_ACCEPT", message.proof,
+                        "MC-UT-RETRAIN-ACCEPT-v2:" + requestProof
                     )
                 ) {
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_retrain_accept_rejected", mapOf(
