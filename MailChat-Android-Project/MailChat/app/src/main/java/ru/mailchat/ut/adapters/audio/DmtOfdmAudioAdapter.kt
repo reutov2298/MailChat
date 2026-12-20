@@ -2007,11 +2007,6 @@ class DmtOfdmAudioAdapter(
                     proof = AcousticSessionKeyDerivation.proof(active.sessionKey, "KEY_CONFIRM_ACK", active.transcript)
                 )
                 runCatching { sendIdentityMessage(ack) }
-                    .onSuccess {
-                        // Only bind the TDD peer after the responder has verified
-                        // both the Ed25519 signature and the X25519 session proof.
-                        bindTddPeer(peerNodeId, startPolling = true, source = "v2_identity_confirmed")
-                    }
                     .onFailure { error ->
                         if (error is CancellationException) throw error
                         events.emit(AdapterEvent.Diagnostic("audio_dmt_identity_confirm_ack_failed", mapOf(
@@ -2062,6 +2057,9 @@ class DmtOfdmAudioAdapter(
                         active.sessionKey, "CHANNEL_PROBE", active.transcript, message.proof
                     )
                 ) return
+                // Receiving the initiator's first post-confirmation frame proves
+                // it received KEY_CONFIRM_ACK; only now may the responder join TDD.
+                bindTddPeer(peerNodeId, startPolling = true, source = "v2_identity_confirmed")
                 val ack = identityMessage(
                     local, AcousticIdentityExchangeCodec.Type.CHANNEL_ACK, peerNodeId, sessionId,
                     proof = AcousticSessionKeyDerivation.proof(active.sessionKey, "CHANNEL_ACK", active.transcript)
