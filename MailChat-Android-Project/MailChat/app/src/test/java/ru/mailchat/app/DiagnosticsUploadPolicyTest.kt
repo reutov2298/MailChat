@@ -1,5 +1,10 @@
 package ru.mailchat.app
 
+import androidx.work.Configuration
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.testing.SynchronousExecutor
+import androidx.work.testing.WorkManagerTestInitHelper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -133,6 +138,25 @@ class DiagnosticsUploadPolicyTest {
         val failure = DiagnosticsUploadFailurePolicy.classify("timeout while connecting")
         assertEquals(null, failure.httpCode)
         assertEquals("NETWORK", failure.category)
+    }
+
+ 
+    @Test
+    fun applicationStartupEnsuresOnePeriodicDiagnosticsWork() {
+        val context = RuntimeEnvironment.getApplication()
+        WorkManagerTestInitHelper.initializeTestWorkManager(
+            context,
+            Configuration.Builder().setExecutor(SynchronousExecutor()).build()
+        )
+
+        McDiagnosticsScheduler.ensureOnApplicationStart(context)
+        McDiagnosticsScheduler.ensureOnApplicationStart(context)
+
+        val work = WorkManager.getInstance(context)
+            .getWorkInfosForUniqueWork(McDiagnosticsScheduler.PERIODIC_WORK)
+            .get()
+        assertEquals(1, work.size)
+        assertEquals(WorkInfo.State.ENQUEUED, work.single().state)
     }
 
 }
