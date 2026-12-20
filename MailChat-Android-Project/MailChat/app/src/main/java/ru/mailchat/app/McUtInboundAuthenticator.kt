@@ -48,7 +48,7 @@ class McUtInboundAuthenticator(
             ) return false
             val knownPublicKey = publicKeyForNodeId(frame.senderNodeId) ?: return false
             if (!AcousticHandshakeMessageCodec.isMessage(frame.payload)) return true
-            val handshake = AcousticHandshakeMessageCodec.decode(frame.payload) ?: return false
+            val handshake = AcousticHandshakeMessageCodec.decode(frame.payload, frame.senderNodeId, frame.recipientNodeId) ?: return false
             if (handshake.senderNodeId != frame.senderNodeId ||
                 handshake.recipientNodeId != localNodeId ||
                 handshake.senderPublicKey != knownPublicKey
