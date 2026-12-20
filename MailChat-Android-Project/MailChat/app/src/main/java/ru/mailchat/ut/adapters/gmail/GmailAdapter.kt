@@ -326,7 +326,7 @@ class GmailAdapter(
                     if (error.statusCode != 404) throw error
                 }
             }
-            messageLifecycle.onPersisted(messageIds, labelId)
+            withContext(Dispatchers.IO) { messageLifecycle.onPersisted(messageIds, labelId) }
             synchronized(pending) {
                 messageIds.forEach(pending::remove)
                 if (pending.isEmpty()) {
@@ -375,7 +375,7 @@ class GmailAdapter(
 
     private suspend fun finalizeSentMessage(gmailMessageId: String) {
         try {
-            messageLifecycle.onSent(gmailMessageId)
+            withContext(Dispatchers.IO) { messageLifecycle.onSent(gmailMessageId) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
