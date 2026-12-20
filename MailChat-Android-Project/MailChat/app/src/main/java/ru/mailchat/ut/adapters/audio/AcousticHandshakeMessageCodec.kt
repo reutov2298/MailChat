@@ -4,6 +4,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.nio.ByteBuffer
 
 /** Authenticated by the enclosing UT frame; never imported as an MC chat message. */
 data class AcousticHandshakeMessage(
@@ -54,11 +55,7 @@ object AcousticHandshakeMessageCodec {
     }
 
     fun isMessage(payload: ByteArray): Boolean =
-        payload.size >= 4 &&
-            ((payload[0].toInt() and 0xFF) shl 24 or
-                ((payload[1].toInt() and 0xFF) shl 16) or
-                ((payload[2].toInt() and 0xFF) shl 8) or
-                (payload[3].toInt() and 0xFF)) == MAGIC
+        payload.size >= 4 && ByteBuffer.wrap(payload, 0, 4).int == MAGIC
 
     fun decode(payload: ByteArray): AcousticHandshakeMessage? {
         if (payload.size !in 4..MAX_BYTES || !isMessage(payload)) return null
@@ -66,7 +63,7 @@ object AcousticHandshakeMessageCodec {
             DataInputStream(ByteArrayInputStream(payload)).use { data ->
                 require(data.readInt() == MAGIC)
                 require(data.readUnsignedByte() == VERSION)
-                val type = AcousticHandshakeMessage.Type.entries.getOrNull(data.readUnsignedByte())
+                val type = AcousticHandshakeMessage.Type.values().getOrNull(data.readUnsignedByte())
                     ?: return null
                 val message = AcousticHandshakeMessage(
                     type = type,
