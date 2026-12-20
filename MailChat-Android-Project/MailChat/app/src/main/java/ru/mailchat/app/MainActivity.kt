@@ -1831,7 +1831,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private suspend fun performSync(source: String, done: (String) -> Unit) {
-        val t = token ?: run { done("Нет подключения Gmail"); return }
+        if (token == null) { done("Нет подключения Gmail"); return }
         val gmailAdapter = activeGmailAdapter()
         val quotaWaitMs = gmailAdapter.quotaCooldownRemainingMs()
         if (quotaWaitMs > 0L) {
