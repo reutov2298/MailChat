@@ -255,3 +255,13 @@ KEY_ACK/KEY_CONFIRM/KEY_CONFIRM_ACK используют HMAC-SHA256 proofs с d
 10. Полный анализ свежих логов обеих установок после физического теста.
 
 Работать в отдельной feature-ветке. Не менять main и не публиковать production release без отдельного разрешения. После каждого завершённого этапа предоставлять отчёт с коммитом, изменёнными файлами, тестами и известными ограничениями.
+
+
+### 4.3 Отключение экспериментального bootstrap build157
+
+- В Acoustic v2 больше нет broadcast/email KEY_OFFER discovery, локального bootstrap alias или melodic greeting-tone обмена. Discovery выполняется только DMT callsign с полным Ed25519 public key.
+- Старые acoustic first-contact KEY_OFFER/KEY_ACK/KEY_CONFIRM кадры отклоняются inbound authenticator до durable persistence и отклоняются outbound adapter. Они не могут привязать TDD peer или перевести connection manager в handshake/training.
+- У адаптера остаётся ровно один принимаемый recipient Node ID — локальный Ed25519 Node ID. Broadcast alias и email-derived bootstrap alias удалены.
+- Post-authentication MASTER/SLAVE turn handoff вынесен в отдельную AcousticTddTurnPolicy; старые правила bootstrap grant больше не участвуют в live v2 path.
+- Старые codec/policy тестовые артефакты не используются в runtime v2; совместимость с build157 не поддерживается.
+

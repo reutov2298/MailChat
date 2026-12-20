@@ -628,3 +628,6 @@ CI для коммита `45b62d40` прошёл: полный unit suite, DMT m
 
 
 **CI подтверждение полного Acoustic v2 identity/validation этапа (2026-12-21):** commit 29bf30c13dc966e7d1e33bbe3273e0c4971b66ad прошёл оба GitHub Actions workflow: PR run 50689857075 и push run 50689850706. Успешны полный unit suite (включая AES-GCM и negotiated-profile stream decoder tests), DMT modem tests, acoustic first-contact tests, signed APK build, APK identity/signature verification и upload PR validation artifact. Шаги Test Release/update manifest пропущены для feature-ветки. Это не физическая проверка двух телефонов и не end-to-end проверка обычного MC сообщения.
+
+
+**Cutover Acoustic v2 — удалён старый acoustic bootstrap (2026-12-21):** live adapter и inbound authenticator больше не принимают/отправляют broadcast/email KEY_OFFER first-contact кадры build157. Email/bootstrap alias и broadcast recipient alias удалены; adapter принимает только локальный Ed25519 Node ID. Удалён melodic greeting-tone path, discovery использует только DMT public-key callsign. Post-authentication MASTER/SLAVE handoff выделен в AcousticTddTurnPolicy; старый bootstrap-grant policy не используется в runtime v2. Совместимость с build157 не требуется.

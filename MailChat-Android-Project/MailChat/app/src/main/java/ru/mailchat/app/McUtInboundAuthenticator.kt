@@ -25,7 +25,6 @@ class McUtInboundAuthenticator(
     }
 
     private val identity = mcIdentityForProfile(context.applicationContext, profileContext)
-    private val repository = McRepository(context.applicationContext, profileContext)
     private val localNodeId = McUtNodeIdentity.local(context.applicationContext, profileContext)
 
     private fun publicKeyForNodeId(nodeId: String): String? =
@@ -53,30 +52,7 @@ class McUtInboundAuthenticator(
                 endpoint.opaqueAddress != frame.senderNodeId
             ) return reject("acoustic_endpoint_identity_mismatch")
             if (AcousticFirstContactMessageCodec.isMessage(transfer.payload)) {
-                val message = AcousticFirstContactMessageCodec.decode(transfer.payload) ?: return reject("first_contact_malformed")
-                val localEmail = repository.myEmail().trim().lowercase(java.util.Locale.ROOT)
-                val now = System.currentTimeMillis()
-                val broadcastOffer = message.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER &&
-                    message.recipientEmail == "*" &&
-                    message.recipientNodeId == AcousticFirstContactMessageCodec.BROADCAST_NODE_ID
-                if (message.senderNodeId != frame.senderNodeId) return reject("first_contact_sender_node_mismatch")
-                if (message.recipientEmail != localEmail && !broadcastOffer) return reject("first_contact_recipient_email_mismatch")
-                if (!isAcousticFirstContactRecipientValid(message, frame.recipientNodeId, localEmail, localNodeId)) {
-                    return reject("first_contact_recipient_node_mismatch")
-                }
-                if (frame.createdAtMs > now + 60_000L) return reject("first_contact_created_in_future")
-                if (frame.expiresAtMs < now) return reject("first_contact_expired")
-                if (now - frame.createdAtMs > 5 * 60_000L) return reject("first_contact_too_old")
-                val pinned = identity.trustedPeerPublicKey(message.senderEmail)
-                if (pinned != null && pinned != message.ed25519PublicKey) return reject("first_contact_pinned_key_changed")
-                val signatureValid = runCatching {
-                    val publicKey = KeyFactory.getInstance("Ed25519", McCrypto.provider).generatePublic(
-                        X509EncodedKeySpec(Base64.getDecoder().decode(message.ed25519PublicKey))
-                    )
-                    McUtNodeIdentity.fromPublicKey(message.ed25519PublicKey) == frame.senderNodeId &&
-                        McCrypto.verify(publicKey, AcousticFirstContactMessageCodec.canonicalBytes(message), message.signature)
-                }.getOrDefault(false)
-                return if (signatureValid) true else reject("first_contact_signature_invalid")
+                return reject("acoustic_legacy_first_contact_disabled_v2")
             }
             if (!AcousticHandshakeMessageCodec.isMessage(transfer.payload)) {
                 return reject("acoustic_payload_unrecognized_bytes_${transfer.payload.size}")

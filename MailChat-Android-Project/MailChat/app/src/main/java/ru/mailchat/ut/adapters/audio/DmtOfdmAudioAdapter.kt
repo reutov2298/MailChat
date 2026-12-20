@@ -65,8 +65,6 @@ import kotlin.math.sqrt
 class DmtOfdmAudioAdapter(
     private val localNodeId: String,
     private val settingsProvider: () -> AudioAdapterSettings,
-    private val localBootstrapNodeId: String? = null,
-    private val broadcastNodeId: String = AcousticFirstContactMessageCodec.BROADCAST_NODE_ID,
     private val discoveryBeaconProvider: (() -> ByteArray)? = null,
     private val localIdentityProvider: (() -> AcousticLocalIdentity)? = null
 ) : ru.mailchat.ut.api.UtTransportAdapter {
@@ -98,7 +96,6 @@ class DmtOfdmAudioAdapter(
     private val pendingTddSends = AtomicInteger(0)
     @Volatile private var tddPeerNodeId: String? = null
     @Volatile private var lastReceivedTddPollSequence = 0L
-    @Volatile private var localDirectedKeyOfferSentAtMs = 0L
     @Volatile private var tddPollJob: Job? = null
     private val tddPollTracker = AcousticTddPollTracker()
     private val lifecycleMutex = Mutex()
@@ -151,9 +148,6 @@ class DmtOfdmAudioAdapter(
     @Volatile private var helloTestMode = false
     @Volatile private var negotiatedSettings: AudioAdapterSettings? = null
     @Volatile private var negotiatedSessionId: String? = null
-    @Volatile private var greetingPending = true
-    @Volatile private var lastGreetingResponseAtMs = 0L
-    @Volatile private var greetingResponsePending = false
 
     private data class IdentityExchangeContext(
         val peerEmail: String,
@@ -166,17 +160,12 @@ class DmtOfdmAudioAdapter(
     )
 
     init {
-        require(localNodeId.isNotBlank() && localNodeId.length <= 256)
-        require(localBootstrapNodeId == null ||
-            (localBootstrapNodeId.startsWith("mail:") && localBootstrapNodeId.length == 69))
-        require(broadcastNodeId.startsWith("mail:") && broadcastNodeId.length == 69)
+        require(localNodeId.matches(Regex("ed25519:[0-9a-f]{64}"))) {
+            "Acoustic v2 requires the local Ed25519 Node ID"
+        }
     }
 
-    // UT normalizes both the directed local bootstrap alias and the reserved broadcast
-    // alias to the real local Node ID before authentication. The signed KEY_OFFER envelope
-    // is still checked against the exact address-derived bootstrap ID by the authenticator.
-    override fun acceptedRecipientNodeIds(): Set<String> =
-        listOfNotNull(localBootstrapNodeId, broadcastNodeId).toSet()
+    override fun acceptedRecipientNodeIds(): Set<String> = setOf(localNodeId)
 
     fun signalSnapshots(): Flow<AcousticSignalSnapshot> = snapshots
     fun setSignalMonitoringEnabled(enabled: Boolean) { monitoringEnabled = enabled }
@@ -201,10 +190,8 @@ class DmtOfdmAudioAdapter(
         tddPeerNodeId = null
         lastReceivedTddPollSequence = 0L
         tddPollTracker.reset()
-        localDirectedKeyOfferSentAtMs = 0L
         while (tddGrant.tryReceive().isSuccess) { }
         while (tddResponseCompleted.tryReceive().isSuccess) { }
-        greetingPending = true
         activeDmtProfile = DmtOfdmCodec.DEFAULT_PROFILE
         candidateDmtProfile = null
         rendezvousAttemptJob?.cancel()
@@ -289,7 +276,6 @@ class DmtOfdmAudioAdapter(
         val state = if (previousState.state == AcousticConnectionManager.State.DISCONNECTED ||
             previousState.state == AcousticConnectionManager.State.RECONNECTING
         ) {
-            greetingPending = true
             activeDmtProfile = DmtOfdmCodec.DEFAULT_PROFILE
             candidateDmtProfile = null
             val v2State = protocolV2.snapshot().state
@@ -324,23 +310,11 @@ class DmtOfdmAudioAdapter(
             endpoint.opaqueAddress != frame.recipientNodeId || frame.senderNodeId != localNodeId
         ) return rejected(TransportErrorCode.SECURITY_REJECTED, "Audio endpoint/frame identity mismatch")
         if (frame.payload.size > MAX_FRAME_BYTES) return rejected(TransportErrorCode.TOO_LARGE, "DMT UT frame exceeds adapter limit")
-        val firstContactMessage = AcousticFirstContactMessageCodec.decode(frame.payload)
-        if (AcousticFirstContactTddPolicy.shouldBindPeerForOutbound(
-                firstContactMessage, frame.recipientNodeId, broadcastNodeId
+        if (AcousticFirstContactMessageCodec.decode(frame.payload) != null) {
+            return rejected(
+                TransportErrorCode.SECURITY_REJECTED,
+                "Legacy acoustic KEY_OFFER bootstrap is disabled in Acoustic v2"
             )
-        ) {
-            bindTddPeer(frame.recipientNodeId, source = "outbound_frame")
-        }
-        firstContactMessage?.let { message ->
-            if (message.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER &&
-                message.recipientEmail != "*" &&
-                frame.recipientNodeId != broadcastNodeId
-            ) {
-                // This destination is only the email bootstrap alias. Wait for KEY_ACK
-                // before binding the real Ed25519 peer ID and starting TDD arbitration.
-                localDirectedKeyOfferSentAtMs = System.currentTimeMillis()
-                connectionManager.beginHandshake(frame.recipientNodeId)
-            }
         }
         AcousticHandshakeMessageCodec.decode(frame.payload, frame.senderNodeId, frame.recipientNodeId)?.let { message ->
             when (message.type) {
@@ -350,22 +324,18 @@ class DmtOfdmAudioAdapter(
                 AcousticHandshakeMessage.Type.KEEPALIVE_ACK -> connectionManager.keepaliveAcknowledged()
             }
         }
-        val includeGreeting = frame.recipientNodeId == broadcastNodeId && greetingPending
         return try {
-            transmitPacket(encodeDataPacket(frame), frame.frameId, includeGreeting)
-            if (includeGreeting) greetingPending = false
+            transmitPacket(encodeDataPacket(frame), frame.frameId)
             events.emit(AdapterEvent.Diagnostic("audio_dmt_frame_transmitted", mapOf(
                 "frameId" to frame.frameId, "bytes" to frame.payload.size.toString()
             )))
             AdapterSendResult.Accepted(frame.frameId)
         } catch (timeout: TimeoutCancellationException) {
-            if (includeGreeting) greetingPending = true
             events.emit(AdapterEvent.Diagnostic("audio_dmt_transmit_timeout", mapOf("frameId" to frame.frameId)))
             AdapterSendResult.Rejected(TransportError(TransportErrorCode.TEMPORARY, "DMT audio transmission timed out"))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            if (includeGreeting) greetingPending = true
             events.emit(AdapterEvent.Diagnostic("audio_dmt_transmit_failed", mapOf(
                 "reason" to error.javaClass.simpleName,
                 "message" to (error.message ?: "").take(500),
@@ -437,62 +407,11 @@ class DmtOfdmAudioAdapter(
     }
 
     override suspend fun onIncomingPersisted(endpoint: AdapterEndpoint, frame: UtFrame) {
-        val firstContact = AcousticFirstContactMessageCodec.decode(frame.payload)
-        if (firstContact != null) {
-            val broadcastDiscovery = AcousticFirstContactTddPolicy.isBroadcastDiscoveryOffer(
-                firstContact, frame.recipientNodeId, broadcastNodeId
-            )
-            if (broadcastDiscovery) {
-                // Passive beacon: keep scanning and do not bind the TDD peer yet.
-                discoveredPeers[frame.senderNodeId] = frame.expiresAtMs
-                val state = connectionManager.peerDiscovered(frame.senderNodeId)
-                events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf(
-                    "state" to state.state.name,
-                    "peerNodeId" to frame.senderNodeId
-                )))
-                return
-            }
-
-            bindTddPeer(
-                frame.senderNodeId,
-                startPolling = firstContact.type != AcousticFirstContactMessageCodec.Type.KEY_OFFER,
-                source = "authenticated_inbound_first_contact"
-            )
-            val now = System.currentTimeMillis()
-            if (AcousticFirstContactTddPolicy.shouldGrantBootstrapReply(
-                    message = firstContact,
-                    frameRecipientNodeId = frame.recipientNodeId,
-                    broadcastNodeId = broadcastNodeId,
-                    localNodeId = localNodeId,
-                    peerNodeId = frame.senderNodeId,
-                    localDirectedOfferSentAtMs = localDirectedKeyOfferSentAtMs,
-                    nowMs = now,
-                    simultaneousOfferWindowMs = DISCOVERY_BEACON_TTL_MS
-                )
-            ) {
-                tddGrant.trySend(0L)
-                events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_tdd_bootstrap_reply_permit", mapOf(
-                    "peerNodeId" to frame.senderNodeId
-                )))
-            } else if (firstContact.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER &&
-                localDirectedKeyOfferSentAtMs > 0L &&
-                now - localDirectedKeyOfferSentAtMs < DISCOVERY_BEACON_TTL_MS
-            ) {
-                events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_tdd_bootstrap_wait_for_master", mapOf(
-                    "peerNodeId" to frame.senderNodeId
-                )))
-            }
-
-            val state = when (firstContact.type) {
-                AcousticFirstContactMessageCodec.Type.KEY_OFFER ->
-                    connectionManager.beginHandshake(frame.senderNodeId)
-                AcousticFirstContactMessageCodec.Type.KEY_ACK,
-                AcousticFirstContactMessageCodec.Type.KEY_CONFIRM ->
-                    connectionManager.beginTraining(frame.senderNodeId)
-            }
-            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf(
-                "state" to state.state.name,
-                "peerNodeId" to frame.senderNodeId
+        if (AcousticFirstContactMessageCodec.decode(frame.payload) != null) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_legacy_first_contact_rejected", mapOf(
+                "senderNodeId" to frame.senderNodeId,
+                "recipientNodeId" to frame.recipientNodeId,
+                "reason" to "v2_callsign_and_identity_exchange_required"
             )))
             return
         }
@@ -623,7 +542,6 @@ class DmtOfdmAudioAdapter(
                 ).distinct()
             }
         )
-        val greetingDetector = AcousticGreetingDetector()
         try {
             if (input.state != AudioRecord.STATE_INITIALIZED) {
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_input_unavailable", mapOf("state" to input.state.toString())))
@@ -656,22 +574,7 @@ class DmtOfdmAudioAdapter(
                 if (count < 0) throw IllegalStateException("AudioRecord read failed: $count")
                 if (count == 0) continue
                 autoGainController.setEnabled(settingsProvider().automaticTuning)
-                val greeting = greetingDetector.push(block, count)
-                if (greeting != null) {
-                    events.emit(AdapterEvent.Diagnostic("audio_dmt_greeting_received", mapOf("role" to greeting.name)))
-                    if (greeting == AcousticGreetingCodec.Role.INITIATOR) {
-                        val now = System.currentTimeMillis()
-                        if (now - lastGreetingResponseAtMs >= GREETING_RESPONSE_COOLDOWN_MS) {
-                            greetingResponsePending = true
-                        }
-                    }
-                }
-                val decoded = if (greeting != null) {
-                    // The melodic carrier is not a DMT frame. Drop its partial capture
-                    // and restart pre-roll so the following modem preamble is clean.
-                    decoder.reset()
-                    null
-                } else decoder.push(block, count)
+                val decoded = decoder.push(block, count)
                 if (decoder.completedFrames != observedCompletedFrames) {
                     observedCompletedFrames = decoder.completedFrames
                     val estimate = decoder.lastChannelEstimate
@@ -716,14 +619,6 @@ class DmtOfdmAudioAdapter(
                     } else {
                         try {
                             handlePacket(decoded, decoder.lastChannelEstimate)
-                            if (greetingResponsePending) {
-                                greetingResponsePending = false
-                                lastGreetingResponseAtMs = System.currentTimeMillis()
-                                scope?.launch {
-                                    delay(GREETING_RESPONSE_DELAY_MS)
-                                    runCatching { transmitGreetingResponse() }
-                                }
-                            }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (error: Exception) {
@@ -926,17 +821,7 @@ class DmtOfdmAudioAdapter(
             }
             PACKET_DATA -> {
                 val frame = AcousticUtFrameCodec.decode(marked.payload)
-                if (frame.recipientNodeId != localNodeId &&
-                    frame.recipientNodeId != localBootstrapNodeId &&
-                    frame.recipientNodeId != broadcastNodeId) return
-                if (frame.senderNodeId == localNodeId) return
-                if (frame.recipientNodeId == broadcastNodeId) {
-                    events.emit(AdapterEvent.Diagnostic("audio_dmt_discovery_beacon_received", mapOf(
-                        "peerNodeId" to frame.senderNodeId,
-                        "expiresAtMs" to frame.expiresAtMs.toString(),
-                        "authentication" to "pending"
-                    )))
-                }
+                if (frame.recipientNodeId != localNodeId || frame.senderNodeId == localNodeId) return
                 if (frame.senderNodeId == tddPeerNodeId && localNodeId < frame.senderNodeId &&
                     tddPollTracker.awaitingSequence() != null
                 ) {
@@ -2313,7 +2198,6 @@ class DmtOfdmAudioAdapter(
     private suspend fun transmitPacket(
         packet: ByteArray,
         frameId: String,
-        includeGreeting: Boolean = false,
         tddControl: Boolean = false,
         tddPollPeerNodeId: String? = null
     ) {
@@ -2331,7 +2215,7 @@ class DmtOfdmAudioAdapter(
                 // snapshot before the mutex incorrectly leaves the first post-bootstrap
                 // frame in UNCOORDINATED mode.
                 peer = tddPeerNodeId
-                coordinated = peer != null && peer != broadcastNodeId && peer != localNodeId
+                coordinated = peer != null && peer != localNodeId
                 slave = coordinated && localNodeId > peer!!
                 if (slave && !tddControl) {
                     pendingTddSends.incrementAndGet()
@@ -2373,12 +2257,12 @@ class DmtOfdmAudioAdapter(
                             )))
                             AcousticTddPollCodec.encode(localNodeId, tddPollPeerNodeId, sequence)
                         } else packet
-                        withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(packetToTransmit, includeGreeting) }
+                        withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(packetToTransmit) }
                         // MASTER must hand the channel to SLAVE after every
                         // addressed frame, including KEY_ACK/KEY_CONFIRM control frames.
                         // Waiting for a peer response without first sending POLL leaves
                         // the SLAVE unable to transmit and deadlocks first contact.
-                        if (AcousticFirstContactTddPolicy.shouldMasterPollAfterFrame(coordinated, slave, tddPollPeerNodeId != null)) {
+                        if (AcousticTddTurnPolicy.shouldMasterPollAfterFrame(coordinated, slave, tddPollPeerNodeId != null)) {
                             while (tddResponseCompleted.tryReceive().isSuccess) { }
                             val sequence = tddPollTracker.begin()
                             ownedPollSequence = sequence
@@ -2431,7 +2315,7 @@ class DmtOfdmAudioAdapter(
     }
 
     private fun bindTddPeer(peerNodeId: String, startPolling: Boolean = true, source: String = "unknown") {
-        if (peerNodeId.isBlank() || peerNodeId == localNodeId || peerNodeId == broadcastNodeId) return
+        if (peerNodeId.isBlank() || peerNodeId == localNodeId) return
         if (!peerNodeId.matches(Regex("ed25519:[0-9a-f]{64}"))) {
             events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_tdd_peer_bind_rejected", mapOf(
                 "reason" to "peer_identity_not_confirmed_ed25519", "peerNodeId" to peerNodeId.take(80), "source" to source
@@ -2478,60 +2362,13 @@ class DmtOfdmAudioAdapter(
 
     private fun framePeerForTdd(): String? = tddPeerNodeId
 
-    private suspend fun transmit(packet: ByteArray, includeGreeting: Boolean = false) {
+    private suspend fun transmit(packet: ByteArray) {
         require(packet.size <= DmtOfdmCodec.MAX_PAYLOAD_BYTES)
         val settings = currentSettings()
         val autoGain = if (settings.automaticTuning) autoGainController.transmitGain else 1.0
         val amplitude = (settings.transmitVolumePercent / 100.0 * autoGain).coerceIn(0.05, 1.0)
         val modemSamples = DmtOfdmCodec.modulate(packet, amplitude, activeDmtProfile)
-        val greetingSamples = if (includeGreeting) {
-            AcousticGreetingCodec.waveform(AcousticGreetingCodec.Role.INITIATOR, (amplitude * 0.37).coerceIn(0.03, 0.5))
-        } else ShortArray(0)
-        val samples = if (greetingSamples.isEmpty()) modemSamples else
-            ShortArray(greetingSamples.size + modemSamples.size).also {
-                greetingSamples.copyInto(it)
-                modemSamples.copyInto(it, greetingSamples.size)
-            }
-        playPcm(
-            samples,
-            packet.size,
-            if (includeGreeting) "ACOUSTIC_GREETING_THEN_DMT_OFDM" else "DMT_OFDM_QPSK"
-        )
-    }
-
-    private suspend fun transmitGreetingResponse() {
-        val sendJob = currentCoroutineContext()[Job]
-        transmitMutex.withLock {
-            activeSendJob = sendJob
-            activeFrameId = "ACOUSTIC-GREETING-RESPONSE"
-            val resumeReceiver = receiverJob?.isActive == true
-            if (resumeReceiver) stopReceiving()
-            try {
-                val settings = currentSettings()
-                val gain = if (settings.automaticTuning) autoGainController.transmitGain else 1.0
-                val toneAmplitude = (settings.transmitVolumePercent / 100.0 * gain * 0.37)
-                    .coerceIn(0.03, 0.5)
-                playPcm(
-                    AcousticGreetingCodec.waveform(
-                        AcousticGreetingCodec.Role.RESPONDER,
-                        amplitude = toneAmplitude
-                    ),
-                    payloadBytes = 0,
-                    modulation = "ACOUSTIC_GREETING_RESPONSE"
-                )
-                events.emit(AdapterEvent.Diagnostic("audio_dmt_greeting_response_sent"))
-            } finally {
-                activeSendJob = null
-                activeFrameId = null
-                activeTrack = null
-                if (resumeReceiver && settingsProvider().enabled) {
-                    withContext(NonCancellable + Dispatchers.IO) {
-                        delay(250)
-                        startReceiving()
-                    }
-                }
-            }
-        }
+        playPcm(modemSamples, packet.size, "DMT_OFDM_QPSK")
     }
 
     private suspend fun playPcm(samples: ShortArray, payloadBytes: Int, modulation: String) =
@@ -2728,8 +2565,6 @@ class DmtOfdmAudioAdapter(
         private const val DISCOVERY_INTERVAL_MS = 17_500L
         private const val DISCOVERY_INTERVAL_JITTER_MS = 2_500L
         private const val DISCOVERY_BEACON_TTL_MS = 60_000L
-        private const val GREETING_RESPONSE_DELAY_MS = 120L
-        private const val GREETING_RESPONSE_COOLDOWN_MS = 5_000L
         private const val PACKET_TDD_POLL = AcousticTddPollCodec.PACKET_TYPE
         private const val PACKET_TDD_ACK = AcousticTddPollCodec.ACK_PACKET_TYPE
         private const val PACKET_DATA = 3

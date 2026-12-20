@@ -133,7 +133,6 @@ object McUtRuntimeComposition {
                 AcousticMorseAudioAdapter(
                     localNodeId = localNodeId,
                     settingsProvider = { audioSettingsStore.load() },
-                    broadcastNodeId = ru.mailchat.ut.adapters.audio.AcousticFirstContactMessageCodec.BROADCAST_NODE_ID,
                     discoveryBeaconProvider = beaconProvider,
                     localIdentityProvider = acousticIdentityProvider
                 )
