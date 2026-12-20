@@ -46,7 +46,11 @@ object McSyncScheduler {
         if (fastInterval != null && repository.recordFastPollInterval(fastInterval)) {
             McLogger(context).info("FAST_POLL_INTERVAL_CHANGED intervalSeconds=${fastInterval} source=BACKGROUND profileId=${profile.profileId.value}")
         }
-        val delaySeconds = fastInterval?.toLong() ?: McSyncIntervalPolicy.backgroundDelaySeconds(
+        val quotaWaitMs = GmailTransport.quotaCooldownRemainingMs()
+        val delaySeconds = if (quotaWaitMs > 0L) {
+            McLogger(context).warn("GMAIL_QUOTA_BACKGROUND_POLL_PAUSED remainingSeconds=${(quotaWaitMs + 999L) / 1000L}; fast polling suspended")
+            ((quotaWaitMs + 999L) / 1000L).coerceAtLeast(1L)
+        } else fastInterval?.toLong() ?: McSyncIntervalPolicy.backgroundDelaySeconds(
             screenInteractive = powerManager.isInteractive,
             minimizedSeconds = repository.minimizedIntervalSeconds(),
             closedSeconds = repository.closedIntervalSeconds()

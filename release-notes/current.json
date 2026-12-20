@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
-  "versionName": "1.1.90",
-  "versionCode": 123,
+  "versionName": "1.1.91",
+  "versionCode": 124,
   "added": [],
   "fixed": [
-    "Gmail UT now sends ut_payload in the typed application/vnd.mc.ut-frame MIME part expected by the receiver.",
-    "Older signed UT payloads can be recovered from X-MC-Text-Base64 when the typed MIME part is absent.",
-    "UT service messages with the dedicated [MC] UT service message subject pass MC signature verification.",
-    "A malformed Gmail message is isolated and quarantined without aborting the rest of the Gmail batch."
+    "Gmail mailbox finalization now runs as a local UT adapter callback after durable Inbox commit; Gmail no longer participates in peer ACK exchange.",
+    "Background P2P signaling responses are submitted through UT instead of a direct Gmail send path.",
+    "Gmail 403 quota responses including Total Query Cost / Units per minute are recognized and pause Gmail requests with exponential cooldown honoring Retry-After.",
+    "Foreground and background accelerated Gmail polling is suspended during an active quota cooldown."
   ],
   "changed": [
-    "Background Gmail notification scanning now excludes ut_payload transport messages from ordinary chat notifications."
+    "Gmail provider acceptance remains the terminal transport success state; legacy incoming ut_receipt emails are ignored for compatibility and no new receipt emails are generated."
   ]
 }

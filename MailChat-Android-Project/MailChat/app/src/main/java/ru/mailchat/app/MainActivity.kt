@@ -1813,6 +1813,13 @@ class MainActivity : ComponentActivity() {
 
     private suspend fun performSync(source: String, done: (String) -> Unit) {
         val t = token ?: run { done("Нет подключения Gmail"); return }
+        val quotaWaitMs = GmailTransport.quotaCooldownRemainingMs()
+        if (quotaWaitMs > 0L) {
+            val waitSeconds = (quotaWaitMs + 999L) / 1000L
+            logger.warn("GMAIL_QUOTA_SYNC_PAUSED source=$source remainingSeconds=$waitSeconds; accelerated sync skipped")
+            done("Проверка Gmail отложена из-за ограничения Google. Повтор через $waitSeconds сек.")
+            return
+        }
         val lockOwner = UUID.randomUUID().toString()
         var lockAcquired = false
         var lockHeartbeatJob: Job? = null

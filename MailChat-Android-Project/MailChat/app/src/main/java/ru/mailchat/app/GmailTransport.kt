@@ -23,6 +23,44 @@ class GmailTransport {
         private val requestMonitor = Any()
         private var lastRequestStartedAt = 0L
         private const val MIN_REQUEST_GAP_MS = 500L
+        private const val QUOTA_BACKOFF_BASE_MS = 60_000L
+        private const val QUOTA_BACKOFF_MAX_MS = 6L * 60L * 60L * 1000L
+        @Volatile private var quotaBlockedUntilMs = 0L
+        @Volatile private var nextQuotaBackoffMs = QUOTA_BACKOFF_BASE_MS
+
+        internal fun isQuotaLimitResponse(statusCode: Int, responseBody: String): Boolean {
+            if (statusCode == 429) return true
+            if (statusCode != 403) return false
+            val reason = responseBody.lowercase()
+            return listOf(
+                "ratelimitexceeded", "user ratelimit", "user_rate_limit",
+                "userratelimitexceeded", "quotaexceeded", "quota exceeded",
+                "units per minute", "total query cost", "too many concurrent",
+                "rate limit exceeded"
+            ).any(reason::contains)
+        }
+
+        internal fun nextQuotaCooldownMs(currentBackoffMs: Long, retryAfterSeconds: Long?): Long {
+            val retryAfterMs = retryAfterSeconds?.coerceAtLeast(0L)?.let {
+                if (it > Long.MAX_VALUE / 1000L) Long.MAX_VALUE else it * 1000L
+            } ?: 0L
+            return maxOf(currentBackoffMs.coerceIn(QUOTA_BACKOFF_BASE_MS, QUOTA_BACKOFF_MAX_MS), retryAfterMs)
+        }
+
+        internal fun quotaCooldownRemainingMs(nowMs: Long = System.currentTimeMillis()): Long =
+            (quotaBlockedUntilMs - nowMs).coerceAtLeast(0L)
+
+        private fun activateQuotaCooldown(retryAfterSeconds: Long?): Long = synchronized(requestMonitor) {
+            val delayMs = nextQuotaCooldownMs(nextQuotaBackoffMs, retryAfterSeconds)
+            quotaBlockedUntilMs = maxOf(quotaBlockedUntilMs, System.currentTimeMillis() + delayMs)
+            nextQuotaBackoffMs = (nextQuotaBackoffMs * 2L).coerceAtMost(QUOTA_BACKOFF_MAX_MS)
+            (quotaBlockedUntilMs - System.currentTimeMillis()).coerceAtLeast(delayMs)
+        }
+
+        private fun clearQuotaCooldown() = synchronized(requestMonitor) {
+            quotaBlockedUntilMs = 0L
+            nextQuotaBackoffMs = QUOTA_BACKOFF_BASE_MS
+        }
 
         internal fun isUtFrameMessageType(messageType: String): Boolean =
             messageType == "ut_frame" || messageType == "ut_payload"
@@ -114,6 +152,8 @@ class GmailTransport {
     data class RemoteMetadata(val id: String, val threadId: String?, val from: String, val headers: Map<String, String>, val trashed: Boolean)
 
     private fun request(url: String, token: String, method: String = "GET", body: String? = null, contentType: String = "application/json; charset=utf-8"): String {
+        val cooldownMs = quotaCooldownRemainingMs()
+        if (cooldownMs > 0L) throw GmailApiException(429, "Gmail quota cooldown active", (cooldownMs + 999L) / 1000L)
         var lastError: GmailApiException? = null
         for (attempt in 0..3) {
             try {
@@ -133,20 +173,19 @@ class GmailTransport {
                     http.newCall(builder.build()).execute().use { response ->
                         val text = response.body?.string().orEmpty()
                         if (!response.isSuccessful) throw GmailApiException(response.code, text, response.header("Retry-After")?.toLongOrNull())
+                        clearQuotaCooldown()
                         text
                     }
                 }
             } catch (e: GmailApiException) {
                 lastError = e
-                val reason = e.responseBody.lowercase()
-                val retryable = e.statusCode == 429 ||
-                    (e.statusCode == 403 && listOf("ratelimitexceeded", "userratelimitexceeded", "quotaexceeded", "too many concurrent").any(reason::contains))
-                if (!retryable || attempt == 3) throw e
-                val retryAfter = e.retryAfterSeconds ?: Regex("(?i)retry-after\\s*[:=]\\s*(\\d+)").find(e.responseBody)?.groupValues?.get(1)?.toLongOrNull()
-                val backoff = (retryAfter?.times(1000L) ?: (1000L shl attempt)).coerceAtMost(30_000L)
-                val jitter = kotlin.random.Random.nextLong(100L, 500L)
-                onDiagnostic?.invoke("Gmail API HTTP " + e.statusCode + "; повтор через " + ((backoff + jitter) / 1000.0) + " с")
-                Thread.sleep(backoff + jitter)
+                if (isQuotaLimitResponse(e.statusCode, e.responseBody)) {
+                    val cooldownMs = activateQuotaCooldown(e.retryAfterSeconds)
+                    val retrySeconds = (cooldownMs + 999L) / 1000L
+                    onDiagnostic?.invoke("Gmail quota/rate limit HTTP ${e.statusCode}; all Gmail requests paused for ${retrySeconds}s")
+                    throw GmailApiException(e.statusCode, e.responseBody, retrySeconds)
+                }
+                throw e
             } catch (e: java.io.IOException) {
                 // Retry only idempotent reads and the read-only Gmail batch endpoint.
                 // Never retry messages/send after an ambiguous network failure.
@@ -402,6 +441,8 @@ class GmailTransport {
 
     /** Fetches only the supplied, already deduplicated IDs, in small batches. */
     fun getMessages(token: String, ids: List<String>, batchSize: Int = 10): List<RemoteMessage> {
+        val cooldownMs = quotaCooldownRemainingMs()
+        if (cooldownMs > 0L) throw GmailApiException(429, "Gmail quota cooldown active", (cooldownMs + 999L) / 1000L)
         if (ids.isEmpty()) return emptyList()
         val uniqueIds = ids.distinct()
         val result = mutableListOf<RemoteMessage>()
@@ -643,16 +684,16 @@ class GmailTransport {
                     }
                     result.addAll(batchResult)
                     deletedBeforeFetch += missingInGmail
+                    clearQuotaCooldown()
                     batchComplete = true
                 } catch (e: GmailApiException) {
-                    val reason = e.responseBody.lowercase()
-                    val retryable = e.statusCode == 429 ||
-                        (e.statusCode == 403 && listOf("ratelimitexceeded", "userratelimitexceeded", "quotaexceeded", "too many concurrent").any(reason::contains))
-                    if (!retryable || attempt >= 3) throw e
-                    val delayMs = (e.retryAfterSeconds?.times(1000L) ?: (1000L shl attempt)).coerceAtMost(30_000L) + kotlin.random.Random.nextLong(100L, 500L)
-                    onDiagnostic?.invoke("Gmail batch: HTTP " + e.statusCode + "; повтор пакета через " + delayMs + " мс")
-                    Thread.sleep(delayMs)
-                    attempt++
+                    if (isQuotaLimitResponse(e.statusCode, e.responseBody)) {
+                        val cooldownMs = activateQuotaCooldown(e.retryAfterSeconds)
+                        val retrySeconds = (cooldownMs + 999L) / 1000L
+                        onDiagnostic?.invoke("Gmail batch quota/rate limit HTTP ${e.statusCode}; all Gmail requests paused for ${retrySeconds}s")
+                        throw GmailApiException(e.statusCode, e.responseBody, retrySeconds)
+                    }
+                    throw e
                 }
             }
         }
