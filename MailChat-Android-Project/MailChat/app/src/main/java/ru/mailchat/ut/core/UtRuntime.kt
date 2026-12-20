@@ -363,7 +363,9 @@ class UtRuntime(
         if (!authenticated) return reject("sender_authentication_rejected", adapterId, frame.transferId)
 
         val result = try {
-            withContext(Dispatchers.IO) { inboundProcessor.accept(frame, adapterId) }
+            withContext(Dispatchers.IO) {
+                inboundProcessor.accept(frame, adapterId, adapter.acceptedRecipientNodeIds())
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
