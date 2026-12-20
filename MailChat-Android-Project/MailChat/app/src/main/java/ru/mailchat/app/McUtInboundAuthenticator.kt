@@ -65,9 +65,7 @@ class McUtInboundAuthenticator(
                     AcousticFirstContactMessageCodec.Type.KEY_CONFIRM -> localNodeId
                 }
                 if (frame.recipientNodeId != expectedRecipient) return false
-                if (message.type != AcousticFirstContactMessageCodec.Type.KEY_OFFER &&
-                    repository.chats().none { it.email.equals(message.senderEmail, ignoreCase = true) }
-                ) return false
+                if (repository.chats().none { it.email.equals(message.senderEmail, ignoreCase = true) }) return false
                 val pinned = identity.trustedPeerPublicKey(message.senderEmail)
                 if (pinned != null && pinned != message.ed25519PublicKey) return false
                 val candidate = identity.peerKeyCandidate(message.senderEmail)
