@@ -856,7 +856,6 @@ class MainActivity : ComponentActivity() {
         val settingsStore = AudioAdapterSettingsStore(applicationContext, profileContext)
         val adapter = runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
         val negotiated = settingsStore.load().copy(
-            automaticTuning = true,
             frequencyHz = message.frequencyHz,
             dotDurationMs = message.dotDurationMs,
             interPulseGapUnits = message.interPulseGapUnits,
@@ -1009,7 +1008,7 @@ class MainActivity : ComponentActivity() {
             acousticUiStatus = "Отправляем HELLO через акустический UT-адаптер."
             acousticUiProfile = "${settings.frequencyHz} Гц · точка ${settings.dotDurationMs} мс · паузы ${settings.interPulseGapUnits}/${settings.interByteGapUnits}/${settings.endOfFrameGapUnits}"
             (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as AcousticMorseAudioAdapter)
-                .applyNegotiatedProfile(sessionId, settings.copy(automaticTuning = true))
+                .applyNegotiatedProfile(sessionId, settings)
             try {
                 sendAcousticHandshakeTransfer(
                     runtime,
