@@ -4,6 +4,20 @@ import java.util.Locale
 
 /** Keeps passive discovery separate from the directed first-contact TDD session. */
 internal object AcousticFirstContactTddPolicy {
+    fun shouldBindPeerForOutbound(
+        message: AcousticFirstContactMessageCodec.Message?,
+        frameRecipientNodeId: String,
+        broadcastNodeId: String
+    ): Boolean {
+        if (frameRecipientNodeId == broadcastNodeId) return false
+        // A directed first KEY_OFFER is addressed to an email-derived bootstrap alias.
+        // The sender must wait for KEY_ACK to learn the peer's real Ed25519 node ID.
+        if (message?.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER &&
+            message.recipientEmail != "*"
+        ) return false
+        return true
+    }
+
     fun shouldInitiateDiscovery(
         localEmail: String,
         peerEmail: String,
