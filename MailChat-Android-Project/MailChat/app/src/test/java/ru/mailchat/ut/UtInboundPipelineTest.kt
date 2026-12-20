@@ -85,7 +85,8 @@ class UtInboundPipelineTest {
         assertTrue(result is InboundResult.Persisted)
         assertEquals(1, FileUtInboxStore(inboxDir).countPending())
         assertTrue(FileDeduplicationStore(dedupDir).contains("node-peer-0001", TransferId("incoming-0001"), now))
-        val duplicate = processor.accept(parts.first(), "adapter.b")
+        var duplicate: InboundResult = InboundResult.Incomplete
+        parts.forEach { duplicate = processor.accept(it, "adapter.b") }
         assertTrue(duplicate is InboundResult.Persisted && duplicate.duplicate)
     }
 
