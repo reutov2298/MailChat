@@ -31,6 +31,11 @@ interface GmailUtGateway {
     fun ensureMcLabel(token: String): String
     fun history(token: String, startHistoryId: String): GmailTransport.HistoryChanges
     fun getMessages(token: String, ids: List<String>): List<GmailTransport.RemoteMessage>
+    fun getMessageMetadata(
+        token: String,
+        id: String,
+        requestedHeaders: List<String>
+    ): GmailTransport.RemoteMetadata
     fun list(token: String, query: String, max: Int, excludeIds: Set<String>): List<GmailTransport.RemoteMessage>
     fun labelIncoming(token: String, messageId: String, labelId: String): String
     fun quotaCooldownRemainingMs(): Long
@@ -56,6 +61,12 @@ class GmailTransportUtGateway(
         transport.history(token, startHistoryId)
     override fun getMessages(token: String, ids: List<String>): List<GmailTransport.RemoteMessage> =
         transport.getMessages(token, ids)
+    override fun getMessageMetadata(
+        token: String,
+        id: String,
+        requestedHeaders: List<String>
+    ): GmailTransport.RemoteMetadata = transport.getMessageMetadata(token, id, requestedHeaders)
+
     override fun list(
         token: String,
         query: String,
