@@ -6,6 +6,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.IOException
 
 /**
  * Compact adapter-local frame envelope. The generic UT JSON/Base64 envelope
@@ -38,7 +39,13 @@ internal object AcousticUtFrameCodec {
         return bytes.toByteArray()
     }
 
-    fun decode(bytes: ByteArray): UtFrame {
+    fun decode(bytes: ByteArray): UtFrame = try {
+        decodeValidated(bytes)
+    } catch (error: IOException) {
+        throw IllegalArgumentException("Malformed or truncated acoustic frame envelope", error)
+    }
+
+    private fun decodeValidated(bytes: ByteArray): UtFrame {
         require(bytes.isNotEmpty()) { "Acoustic frame envelope is empty" }
         val input = DataInputStream(ByteArrayInputStream(bytes))
         require(input.readUnsignedByte() == VERSION) { "Unsupported acoustic frame version" }
