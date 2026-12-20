@@ -10,6 +10,7 @@ internal object AcousticFirstContactTddPolicy {
         broadcastNodeId: String
     ): Boolean {
         if (frameRecipientNodeId == broadcastNodeId) return false
+        if (!isConfirmedEd25519NodeId(frameRecipientNodeId)) return false
         // A directed first KEY_OFFER is addressed to an email-derived bootstrap alias.
         // The sender must wait for KEY_ACK to learn the peer's real Ed25519 node ID.
         if (message?.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER &&
@@ -17,6 +18,9 @@ internal object AcousticFirstContactTddPolicy {
         ) return false
         return true
     }
+
+    fun isConfirmedEd25519NodeId(nodeId: String): Boolean =
+        nodeId.matches(Regex("ed25519:[0-9a-f]{64}"))
 
     fun shouldInitiateDiscovery(
         localEmail: String,
