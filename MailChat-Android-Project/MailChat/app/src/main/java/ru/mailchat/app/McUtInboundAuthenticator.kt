@@ -30,12 +30,6 @@ class McUtInboundAuthenticator(
 
     private fun publicKeyForNodeId(nodeId: String): String? =
         identity.trustedPeerIdentityForNodeId(nodeId)?.ed25519PublicKey
-            ?: repository.chats().firstNotNullOfOrNull { chat ->
-                val candidate = identity.peerKeyCandidate(chat.email)
-                if (!candidate.isNullOrBlank() &&
-                    runCatching { McUtNodeIdentity.fromPublicKey(candidate) == nodeId }.getOrDefault(false)
-                ) candidate else null
-            }
 
     override fun nodeIdForAddress(emailAddress: String): String? {
         val pinned = identity.trustedPeerPublicKey(emailAddress)
