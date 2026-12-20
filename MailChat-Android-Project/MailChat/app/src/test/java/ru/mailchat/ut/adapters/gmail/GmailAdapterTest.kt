@@ -165,8 +165,9 @@ class GmailAdapterTest {
     }
 
     @Test fun duplicateGmailDeliveriesAreFinalizedTogetherAfterDurableInboxCommit() = runBlocking {
+        val gateway = Gateway()
         val lifecycle = Lifecycle()
-        val adapter = adapter(lifecycle = lifecycle)
+        val adapter = adapter(gateway, lifecycle)
         val incomingFrame = frame()
         val endpoint = AdapterEndpoint(GmailAdapter.ADAPTER_ID, peerNode, "peer@example.com")
 
