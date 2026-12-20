@@ -62,6 +62,37 @@ enum class TransportErrorCode {
 }
 
 /**
+ * Transport-neutral envelope metadata handed from a mail adapter to MC.
+ * It contains no Gmail API objects or transport operations.
+ */
+data class UtIncomingEnvelope(
+    val id: String,
+    val threadId: String?,
+    val from: String,
+    val to: String,
+    val subject: String,
+    val body: String,
+    val internalDate: Long,
+    val spam: Boolean,
+    val headers: Map<String, String>,
+    val senderName: String = "",
+    val mimeTypes: List<String> = emptyList(),
+    val trashed: Boolean = false,
+    val deliveryStatusText: String = "",
+    val embeddedMessageId: String = "",
+    val isDeliveryStatusNotification: Boolean = false
+)
+
+/** Lightweight, transport-neutral metadata used by background synchronization. */
+data class UtMessageMetadata(
+    val id: String,
+    val threadId: String?,
+    val from: String,
+    val headers: Map<String, String>,
+    val trashed: Boolean
+)
+
+/**
  * Opaque payload supplied by MC. UT must not interpret or mutate its contents.
  *
  * The payload should already have the required application-level integrity and,
