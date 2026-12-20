@@ -491,7 +491,12 @@ class DmtOfdmAudioAdapter(
                         }
                     }
                 }
-                val decoded = decoder.push(block, count)
+                val decoded = if (greeting != null) {
+                    // The melodic carrier is not a DMT frame. Drop its partial capture
+                    // and restart pre-roll so the following modem preamble is clean.
+                    decoder.reset()
+                    null
+                } else decoder.push(block, count)
                 if (decoder.completedFrames != observedCompletedFrames) {
                     observedCompletedFrames = decoder.completedFrames
                     val estimate = decoder.lastChannelEstimate
