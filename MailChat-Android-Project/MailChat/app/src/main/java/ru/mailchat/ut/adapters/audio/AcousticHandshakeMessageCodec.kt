@@ -24,7 +24,7 @@ data class AcousticHandshakeMessage(
     val senderPublicKey: String = "",
     val signature: String = ""
 ) {
-    enum class Type { HELLO, HELLO_ACK, GREETING, GREETING_REPLY, COMPLETE }
+    enum class Type { HELLO, HELLO_ACK }
 }
 
 /**
@@ -133,10 +133,7 @@ object AcousticHandshakeMessageCodec {
     }
 
     private fun displayText(type: AcousticHandshakeMessage.Type): String = when (type) {
-        AcousticHandshakeMessage.Type.HELLO -> "HELLO"
-        AcousticHandshakeMessage.Type.HELLO_ACK -> "HELLO_ACK"
-        AcousticHandshakeMessage.Type.GREETING -> "Привет!"
-        AcousticHandshakeMessage.Type.GREETING_REPLY -> "Привет, принято!"
-        AcousticHandshakeMessage.Type.COMPLETE -> "COMPLETE"
+        AcousticHandshakeMessage.Type.HELLO -> "Привет!"
+        AcousticHandshakeMessage.Type.HELLO_ACK -> "Привет, принято!"
     }
 }
