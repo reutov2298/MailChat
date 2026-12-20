@@ -209,6 +209,7 @@ class DmtOfdmAudioAdapter(
     }
 
     fun markConnectionLost(reason: String = "keepalive_timeout") {
+        AcousticV2SessionRegistry.clear(localNodeId)
         tddPollJob?.cancel()
         tddPollJob = null
         tddPeerNodeId = null
@@ -338,6 +339,17 @@ class DmtOfdmAudioAdapter(
             return rejected(
                 TransportErrorCode.SECURITY_REJECTED,
                 "Legacy acoustic KEY_OFFER bootstrap is disabled in Acoustic v2"
+            )
+        }
+        val protocolSession = protocolV2.snapshot()
+        val activeSession = AcousticV2SessionRegistry.activeSession(localNodeId, frame.recipientNodeId)
+        if (protocolSession.state != AcousticProtocolV2StateMachine.State.CONNECTED ||
+            protocolSession.peerNodeId != frame.recipientNodeId ||
+            activeSession?.sessionId != protocolSession.sessionId
+        ) {
+            return rejected(
+                TransportErrorCode.TEMPORARY,
+                "Acoustic v2 channel has not completed local validation"
             )
         }
         AcousticHandshakeMessageCodec.decode(frame.payload, frame.senderNodeId, frame.recipientNodeId)?.let { message ->
@@ -481,6 +493,12 @@ class DmtOfdmAudioAdapter(
             level != AdapterAcknowledgementLevel.PEER_UT_RECEIVED ||
             !frameId.matches(Regex("[A-Za-z0-9._:-]{1,256}"))
         ) return false
+        val protocolSession = protocolV2.snapshot()
+        val activeSession = AcousticV2SessionRegistry.activeSession(localNodeId, endpoint.endpointId)
+        if (protocolSession.state != AcousticProtocolV2StateMachine.State.CONNECTED ||
+            protocolSession.peerNodeId != endpoint.endpointId ||
+            activeSession?.sessionId != protocolSession.sessionId
+        ) return false
         // Deterministic stagger prevents both half-duplex peers from transmitting
         // their Roger at the same instant after simultaneous inbound transfers.
         val turnDelayMs = if (localNodeId <= endpoint.endpointId) 400L else 1_200L
@@ -513,6 +531,7 @@ class DmtOfdmAudioAdapter(
     override fun observeEvents(): Flow<AdapterEvent> = events
 
     override suspend fun shutdown() {
+        AcousticV2SessionRegistry.clear(localNodeId)
         tddPollJob?.cancelAndJoin()
         tddPollJob = null
         discoveryJob?.cancelAndJoin()
@@ -1151,6 +1170,7 @@ class DmtOfdmAudioAdapter(
         sessionId: String,
         role: AcousticRendezvousPolicy.Role?
     ) {
+        AcousticV2SessionRegistry.clear(localNodeId)
         activeDmtProfile = DmtOfdmCodec.DEFAULT_PROFILE
         candidateDmtProfile = null
         resetTrainingState()
@@ -2167,6 +2187,7 @@ class DmtOfdmAudioAdapter(
             identityTimeoutJob?.cancel()
             identityTimeoutJob = null
             protocolV2.channelValidated(peerNodeId, sessionId)
+            AcousticV2SessionRegistry.markConnected(localNodeId, peerNodeId, sessionId)
             val legacy = connectionManager.enterShowtime(peerNodeId)
             events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_acoustic_connected", mapOf(
                 "peerNodeId" to peerNodeId, "sessionId" to sessionId, "role" to role,

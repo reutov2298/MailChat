@@ -287,3 +287,13 @@ KEY_ACK/KEY_CONFIRM/KEY_CONFIRM_ACK используют HMAC-SHA256 proofs с d
 
 - Дополнительно: если MC application envelope содержит sender X25519 public key, он обязан совпадать с отдельно закреплённым X25519 ключом этого Node ID. Подписанная Ed25519 смена X25519 ключа не принимается автоматически.
 
+
+
+### 4.6 Gate application traffic on local channel validation
+
+- До локального перехода v2 state machine в CONNECTED адаптер не отправляет обычные UT frames и receipts.
+- После завершения CHANNEL_VALIDATION адаптер регистрирует активную пару local Node ID / peer Node ID / session ID в process-local AcousticV2SessionRegistry.
+- Inbound authenticator принимает application envelope и KEEPALIVE только при наличии активной локальной сессии с этим peer; KEEPALIVE дополнительно обязан содержать тот же session ID.
+- При retraining, потере канала, остановке адаптера или смене сессии registry очищается. После рестарта приложения сессия считается отсутствующей до нового акустического соединения.
+- Это локальное подтверждение состояния не утверждает, что удалённая сторона уже получила последний ACK; доставка обычных сообщений по-прежнему подтверждается UT receipt.
+

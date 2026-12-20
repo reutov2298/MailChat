@@ -640,3 +640,6 @@ CI для коммита `45b62d40` прошёл: полный unit suite, DMT m
 
 
 **Acoustic v2 pinned X25519 enforcement (2026-12-21):** при приёме обычного MC application envelope sender X25519 public key (если присутствует) сверяется с отдельно закреплённым X25519 ключом trusted peer. Автоматическая ротация X25519 ключа через подписанный application envelope запрещена.
+
+
+**Acoustic v2 CONNECTED gate (2026-12-21):** outbound UT data/receipts и inbound MC application envelopes/KEEPALIVE разрешены только при активной локальной сессии из AcousticV2SessionRegistry. Registry устанавливается после локального CHANNEL_VALIDATION и очищается при retraining, disconnect, shutdown или смене сессии. KEEPALIVE привязан к session ID. До этого этапа payload не попадает в UT Inbox и не отправляется из приложения.

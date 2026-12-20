@@ -9,6 +9,7 @@ import ru.mailchat.ut.adapters.gmail.GmailPeerIdentityResolver
 import ru.mailchat.ut.adapters.audio.AcousticMorseAudioAdapter
 import ru.mailchat.ut.adapters.audio.AcousticHandshakeMessageCodec
 import ru.mailchat.ut.adapters.audio.AcousticHandshakeMessage
+import ru.mailchat.ut.adapters.audio.AcousticV2SessionRegistry
 import ru.mailchat.ut.adapters.audio.AcousticFirstContactMessageCodec
 import java.security.KeyFactory
 import java.security.spec.X509EncodedKeySpec
@@ -42,6 +43,9 @@ class McUtInboundAuthenticator(
 
     private fun authenticateAcousticApplicationPayload(payload: ByteArray, frame: UtFrame): Boolean {
         if (frame.recipientNodeId != localNodeId) return reject("acoustic_application_recipient_not_local")
+        if (AcousticV2SessionRegistry.activeSession(localNodeId, frame.senderNodeId) == null) {
+            return reject("acoustic_v2_session_not_connected")
+        }
         val trusted = identity.trustedPeerIdentityForNodeId(frame.senderNodeId)
             ?: return reject("acoustic_application_sender_not_pinned")
         if (!McUtAcousticEnvelopeIdentityPolicy.matches(
@@ -103,6 +107,11 @@ class McUtInboundAuthenticator(
                 if (handshake.type != AcousticHandshakeMessage.Type.KEEPALIVE &&
                     handshake.type != AcousticHandshakeMessage.Type.KEEPALIVE_ACK
                 ) return reject("acoustic_legacy_hello_disabled_v2")
+                val activeSession = AcousticV2SessionRegistry.activeSession(localNodeId, frame.senderNodeId)
+                    ?: return reject("acoustic_v2_session_not_connected")
+                if (handshake.sessionId != activeSession.sessionId) {
+                    return reject("acoustic_keepalive_session_mismatch")
+                }
                 val signatureValid = runCatching {
                     val publicKey = KeyFactory.getInstance("Ed25519", McCrypto.provider).generatePublic(
                         X509EncodedKeySpec(Base64.getDecoder().decode(knownPublicKey))
