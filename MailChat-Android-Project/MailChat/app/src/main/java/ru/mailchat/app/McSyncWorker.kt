@@ -29,7 +29,6 @@ import ru.mailchat.ut.api.AdapterEndpoint
 import ru.mailchat.ut.api.DeliveryPolicy
 import ru.mailchat.ut.api.OutboundTransfer
 import ru.mailchat.ut.api.TransferPriority
-import ru.mailchat.ut.api.TransferId
 import ru.mailchat.ut.work.EncryptedUtEndpointDirectory
 
 /**
@@ -147,6 +146,11 @@ class McSyncWorker(
                     repo.markNotificationSeen(gmailId)
                     return true
                 }
+                if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
+                    logger.warn("BACKGROUND_P2P_SKIPPED gmailId=$gmailId reason=UT_RUNTIME_DISABLED")
+                    repo.markNotificationSeen(gmailId)
+                    return true
+                }
                 val identity = McIdentity(applicationContext, profileContext)
                 if (parsed.senderPublicKey.isBlank() || !identity.rememberPeerKeyCandidate(parsed.sender, parsed.senderPublicKey)) {
                     logger.warn("BACKGROUND_P2P_REJECTED gmailId=" + gmailId + " reason=invalid_or_unpersisted_peer_key")
@@ -189,9 +193,6 @@ class McSyncWorker(
                         .put("report", localReport)
                         .put("candidates", candidates.toJson())
                     logger.info("P2P_REPORT_RESPONSE_PREPARED session=${sessionId} peer=${parsed.sender} reportChars=${localReport.length} candidates=${candidates.toJson()}")
-                    if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
-                        throw IllegalStateException("UT выключен; фоновый P2P-ответ через Gmail напрямую запрещён")
-                    }
                     val identity = McIdentity(applicationContext, profileContext)
                     val peer = parsed.sender.trim().lowercase()
                     val recipientPublicKey = identity.trustedPeerPublicKey(peer)
