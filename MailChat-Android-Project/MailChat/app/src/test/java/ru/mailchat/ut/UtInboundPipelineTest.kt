@@ -89,6 +89,37 @@ class UtInboundPipelineTest {
         assertTrue(duplicate is InboundResult.Persisted && duplicate.duplicate)
     }
 
+
+    @Test fun inboundProcessorAcceptsOnlyAdapterApprovedBroadcastAlias() {
+        val inbox = FileUtInboxStore(temporaryFolder.newFolder("inbox-broadcast"))
+        val dedup = FileDeduplicationStore(temporaryFolder.newFolder("dedup-broadcast"))
+        val processor = UtInboundProcessor("node-local-0001", FrameReassembler(), inbox, dedup, clock = { now })
+        val broadcastFrame = frames(byteArrayOf(1, 2, 3, 4)).single()
+            .copy(recipientNodeId = "audio-broadcast-node")
+        val accepted = processor.accept(
+            broadcastFrame,
+            "audio.adapter",
+            acceptedRecipientNodeIds = setOf("audio-broadcast-node")
+        )
+        assertTrue(accepted is InboundResult.Persisted)
+        assertEquals(1, inbox.countPending())
+
+        val rejectingProcessor = UtInboundProcessor(
+            "node-local-0001",
+            FrameReassembler(),
+            FileUtInboxStore(temporaryFolder.newFolder("inbox-broadcast-rejected")),
+            FileDeduplicationStore(temporaryFolder.newFolder("dedup-broadcast-rejected")),
+            clock = { now }
+        )
+        var rejected = false
+        try {
+            rejectingProcessor.accept(broadcastFrame, "other.adapter")
+        } catch (_: IllegalArgumentException) {
+            rejected = true
+        }
+        assertTrue(rejected)
+    }
+
     @Test fun processorRejectsWrongRecipientAndReassemblerRejectsMalformedFrames() {
         val processor = UtInboundProcessor(
             "node-local-0001", FrameReassembler(),
