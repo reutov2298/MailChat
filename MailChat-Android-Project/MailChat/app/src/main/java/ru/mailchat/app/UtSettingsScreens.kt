@@ -130,6 +130,38 @@ internal fun AudioAdapterSettingsScreen(
             steps = 26
         )
         HorizontalDivider()
+        Text("Пауза между импульсами (битами)", fontWeight = FontWeight.Medium)
+        Text("${settings.interPulseGapUnits} × длительность точки", color = MaterialTheme.colorScheme.primary)
+        Slider(
+            value = settings.interPulseGapUnits.toFloat(),
+            onValueChange = { onSettingsChange(settings.copy(interPulseGapUnits = it.toInt())) },
+            valueRange = AudioAdapterSettings.MIN_INTER_PULSE_GAP_UNITS.toFloat()..AudioAdapterSettings.MAX_INTER_PULSE_GAP_UNITS.toFloat(),
+            steps = 1
+        )
+        HorizontalDivider()
+        Text("Пауза на границе байтов (каждые 8 бит)", fontWeight = FontWeight.Medium)
+        Text("${settings.interByteGapUnits} × длительность точки", color = MaterialTheme.colorScheme.primary)
+        Slider(
+            value = settings.interByteGapUnits.toFloat(),
+            onValueChange = { onSettingsChange(settings.copy(interByteGapUnits = it.toInt())) },
+            valueRange = AudioAdapterSettings.MIN_INTER_BYTE_GAP_UNITS.toFloat()..AudioAdapterSettings.MAX_INTER_BYTE_GAP_UNITS.toFloat(),
+            steps = 3
+        )
+        HorizontalDivider()
+        Text("Пауза конца пакета", fontWeight = FontWeight.Medium)
+        Text("${settings.endOfFrameGapUnits} × длительность точки", color = MaterialTheme.colorScheme.primary)
+        Slider(
+            value = settings.endOfFrameGapUnits.toFloat(),
+            onValueChange = { onSettingsChange(settings.copy(endOfFrameGapUnits = it.toInt())) },
+            valueRange = AudioAdapterSettings.MIN_END_OF_FRAME_GAP_UNITS.toFloat()..AudioAdapterSettings.MAX_END_OF_FRAME_GAP_UNITS.toFloat(),
+            steps = 9
+        )
+        Text(
+            "UT передаёт двоичные кадры, а не обычный текст азбукой Морзе: поэтому отдельно задаются паузы между битами, байтами и кадрами.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall
+        )
+        HorizontalDivider()
         Text("Громкость передачи", fontWeight = FontWeight.Medium)
         Text("${settings.transmitVolumePercent}%", color = MaterialTheme.colorScheme.primary)
         Slider(
@@ -152,12 +184,15 @@ internal fun AudioAdapterSettingsScreen(
             Column(Modifier.weight(1f)) {
                 Text("Автоматический подбор", fontWeight = FontWeight.Medium)
                 Text(
-                    "Автосогласование частоты и скорости будет включено на следующем этапе.",
+                    "Поиск частоты при приёме, адаптивное определение точки/тире и согласование профиля с собеседником. Настройки пользователя не перезаписываются.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall
                 )
             }
-            Switch(checked = false, onCheckedChange = {}, enabled = false)
+            Switch(
+                checked = settings.automaticTuning,
+                onCheckedChange = { onSettingsChange(settings.copy(automaticTuning = it)) }
+            )
         }
         HorizontalDivider()
         if (hasMicrophonePermission) {
