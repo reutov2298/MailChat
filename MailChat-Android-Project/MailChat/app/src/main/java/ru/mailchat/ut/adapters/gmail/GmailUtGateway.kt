@@ -21,7 +21,7 @@ fun interface GmailMessageLifecycle {
     suspend fun onPersisted(accessToken: String, gmailMessageIds: List<String>)
 
     /** Prevents the existing MC History importer from treating UT control mail as chat content. */
-    suspend fun onSent(accessToken: String, gmailMessageId: String) = Unit
+    suspend fun onSent(gmailMessageId: String) = Unit
 }
 
 interface GmailUtGateway {
