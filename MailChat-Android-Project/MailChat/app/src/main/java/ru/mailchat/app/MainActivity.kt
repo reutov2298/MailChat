@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.round
 import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -253,6 +254,8 @@ class MainActivity : ComponentActivity() {
     private var acousticUiPeerEmail by mutableStateOf("")
     private var acousticUiPeerNodeId by mutableStateOf("")
     private var acousticUiStage by mutableStateOf("idle")
+    private var acousticLocalModemState by mutableStateOf("DISCONNECTED")
+    private var acousticPeerModemState by mutableStateOf("Нет данных от собеседника")
     private var acousticUiStatus by mutableStateOf("")
     private var acousticUiStartedAt by mutableLongStateOf(0L)
     private var acousticUiProfile by mutableStateOf("")
@@ -843,7 +846,7 @@ class MainActivity : ComponentActivity() {
 
     private fun appendAcousticMonitorEvent(value: String) {
         val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
-        acousticUiEvents = (acousticUiEvents + "$time  $value").takeLast(12)
+        acousticUiEvents = (acousticUiEvents + "$time  $value").takeLast(300)
     }
 
     private suspend fun sendAcousticHandshakeTransfer(
@@ -1849,6 +1852,16 @@ class MainActivity : ComponentActivity() {
                         when (diagnostic.code) {
                             "audio_dmt_greeting_received" ->
                                 appendAcousticMonitorEvent("♪ Получено тональное приветствие · ${diagnostic.attributes["role"] ?: "unknown"}")
+                            "audio_dmt_turn_started" ->
+                                appendAcousticMonitorEvent("TX: начало передачи кадра ${diagnostic.attributes["frameId"] ?: "?"}")
+                            "audio_dmt_turn_ended" ->
+                                appendAcousticMonitorEvent("TX: конец передачи кадра ${diagnostic.attributes["frameId"] ?: "?"} · возврат к RX")
+                            "audio_dmt_turn_end_received" ->
+                                appendAcousticMonitorEvent("RX: получен маркер конца кадра")
+                            "audio_dmt_roger_sent" ->
+                                appendAcousticMonitorEvent("ROGER: отправлено подтверждение ${diagnostic.attributes["frameId"] ?: "?"}")
+                            "audio_dmt_roger_received" ->
+                                appendAcousticMonitorEvent("ROGER: подтверждение получено ${diagnostic.attributes["frameId"] ?: "?"}")
                             "audio_dmt_greeting_response_sent" ->
                                 appendAcousticMonitorEvent("♫ Отправлен ответный тональный сигнал")
                             "audio_dmt_auto_gain_rx_measured" ->
@@ -1868,6 +1881,16 @@ class MainActivity : ComponentActivity() {
                                 "transferId=${diagnostic.transferId ?: "none"} detail=${diagnostic.detail ?: "none"} attributes={$attributes}"
                         )
                         if (diagnostic.adapterId == AcousticMorseAudioAdapter.ADAPTER_ID) {
+                            if (diagnostic.code == "audio_dmt_connection_state") {
+                                val nextState = diagnostic.attributes["state"].orEmpty()
+                                if (nextState.isNotBlank() && nextState != acousticLocalModemState) {
+                                    acousticLocalModemState = nextState
+                                    val entry = "ЛОКАЛЬНО: $nextState"
+                                    if (acousticUiSessionId.isNotBlank()) appendAcousticMonitorEvent(entry)
+                                    else acousticReceiverEvents = (acousticReceiverEvents + entry).takeLast(300)
+                                    logger.info("ACOUSTIC_MONITOR_LOCAL_STATE state=$nextState peerNodeId=${diagnostic.attributes["peerNodeId"].orEmpty()}")
+                                }
+                            }
                             when (diagnostic.code) {
                                 "audio_morse_receiver_started" -> {
                                     acousticReceiverRunning = true
@@ -3544,6 +3567,8 @@ class MainActivity : ComponentActivity() {
                         signalLevelDb = acousticSignalLevelDb,
                         graphMode = acousticGraphMode,
                         onGraphModeChange = { acousticGraphMode = it },
+                        localModemState = acousticLocalModemState,
+                        peerModemState = acousticPeerModemState,
                         onListen = { startAcousticListener(selectedChat.email) },
                         onOutputTest = { testAcousticAudioOutput() },
                         onStart = { startAcousticHelloSender(selectedChat.email) },
@@ -5162,6 +5187,10 @@ class MainActivity : ComponentActivity() {
         signalLevelDb: Float,
         graphMode: String,
         onGraphModeChange: (String) -> Unit,
+        localModemState: String,
+        peerModemState: String,
+        fullscreen: Boolean = false,
+        onExitFullscreen: () -> Unit = {},
         onListen: () -> Unit,
         onOutputTest: () -> Unit,
         onStart: () -> Unit,
@@ -5171,6 +5200,23 @@ class MainActivity : ComponentActivity() {
         modifier: Modifier = Modifier
     ) {
         var collapsed by remember(sessionId) { mutableStateOf(false) }
+        var expanded by remember(sessionId) { mutableStateOf(false) }
+        if (expanded && !fullscreen) {
+            Dialog(onDismissRequest = { expanded = false }) {
+                AcousticMonitorCard(
+                    sessionId = sessionId, verificationCode = verificationCode, stage = stage,
+                    status = status, peer = peer, profile = profile, startedAt = startedAt,
+                    events = events, waveform = waveform, spectrumHistory = spectrumHistory,
+                    signalLevelDb = signalLevelDb, graphMode = graphMode,
+                    onGraphModeChange = onGraphModeChange,
+                    localModemState = localModemState, peerModemState = peerModemState,
+                    fullscreen = true, onExitFullscreen = { expanded = false },
+                    onListen = onListen, onOutputTest = onOutputTest, onStart = onStart,
+                    onCancel = onCancel, onConfirmFirstContact = onConfirmFirstContact,
+                    onDismiss = onDismiss, modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
         val active = stage in setOf(
             "sending_hello", "waiting_hello_ack", "responding", "waiting_peer_ack", "sending_key_offer", "waiting_peer_hello"
         )
@@ -5221,11 +5267,14 @@ class MainActivity : ComponentActivity() {
             }
         } else {
             Card(
-                modifier = modifier.fillMaxWidth(),
+                modifier = if (fullscreen) modifier.fillMaxSize() else modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF132B3C))
             ) {
-                Column(Modifier.fillMaxWidth().padding(11.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Column(
+                    Modifier.fillMaxWidth().then(if (fullscreen) Modifier.verticalScroll(rememberScrollState()) else Modifier).padding(11.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.AudioFile, contentDescription = null, tint = accent, modifier = Modifier.size(25.dp))
                         Spacer(Modifier.width(8.dp))
@@ -5236,7 +5285,11 @@ class MainActivity : ComponentActivity() {
                         }
                         Text(if (complete) "ГОТОВО" else if (failed) "СТОП" else "LIVE",
                             color = accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                        IconButton(onClick = { collapsed = true }, modifier = Modifier.size(30.dp)) {
+                        TextButton(onClick = { if (fullscreen) onExitFullscreen() else expanded = true },
+                            contentPadding = PaddingValues(horizontal = 5.dp)) {
+                            Text(if (fullscreen) "Свернуть" else "На весь экран", color = Color.White, fontSize = 10.sp)
+                        }
+                        if (!fullscreen) IconButton(onClick = { collapsed = true }, modifier = Modifier.size(30.dp)) {
                             Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Свернуть монитор", tint = Color.White)
                         }
                         TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 3.dp)) { Text("×") }
@@ -5254,13 +5307,23 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     Text(status.ifBlank { "Ожидаем звуковые события…" }, color = Color(0xFFD4E0E9), fontSize = 11.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Column(Modifier.weight(1f).background(Color(0xFF203D50), RoundedCornerShape(8.dp)).padding(8.dp)) {
+                            Text("ЭТОТ ТЕЛЕФОН", color = Color(0xFF8FA7B9), fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                            Text(localModemState, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Column(Modifier.weight(1f).background(Color(0xFF203D50), RoundedCornerShape(8.dp)).padding(8.dp)) {
+                            Text("СОБЕСЕДНИК · ПОСЛЕДНЕЕ НАБЛЮДЕНИЕ", color = Color(0xFF8FA7B9), fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                            Text(peerModemState, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(selected = graphMode == "spectrum", onClick = { onGraphModeChange("spectrum") }, label = { Text("Спектрограмма") })
                         FilterChip(selected = graphMode == "waveform", onClick = { onGraphModeChange("waveform") }, label = { Text("Осциллограмма") })
                     }
                     Text(if (graphMode == "spectrum") "Частотный спектр · 0–3,2 кГц" else "Форма сигнала · последние отсчёты",
                         color = Color(0xFF91A9BA), fontSize = 9.sp)
-                    Canvas(Modifier.fillMaxWidth().height(132.dp).background(Color(0xFF071827), RoundedCornerShape(8.dp)).padding(7.dp)) {
+                    Canvas(Modifier.fillMaxWidth().height(if (fullscreen) 230.dp else 132.dp).background(Color(0xFF071827), RoundedCornerShape(8.dp)).padding(7.dp)) {
                         val grid = Color(0xFF294253)
                         for (line in 1..3) {
                             val y = size.height * line / 4f
@@ -5317,9 +5380,13 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if (events.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            events.takeLast(8).forEach { line ->
-                                Text(line, color = Color(0xFFD4E0E9), fontSize = 9.sp, lineHeight = 12.sp)
+                        Column(
+                            Modifier.fillMaxWidth().background(Color(0xFF071827), RoundedCornerShape(8.dp)).padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text("ЖУРНАЛ СОБЫТИЙ · ${events.size}", color = Color(0xFF8FA7B9), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                            events.takeLast(if (fullscreen) 300 else 8).forEach { line ->
+                                Text(line, color = Color(0xFFD4E0E9), fontSize = if (fullscreen) 11.sp else 9.sp, lineHeight = if (fullscreen) 15.sp else 12.sp)
                             }
                         }
                     }
