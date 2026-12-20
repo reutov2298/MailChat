@@ -1147,6 +1147,7 @@ class MainActivity : ComponentActivity() {
         if (acousticFirstContactInitiator) {
             startAcousticHelloSender(peer)
         } else {
+            acousticUiStage = "waiting_peer_hello"
             acousticUiStatus = "Ключи подтверждены. Ожидаем HELLO от инициатора."
         }
     }
@@ -4961,7 +4962,7 @@ class MainActivity : ComponentActivity() {
     ) {
         var collapsed by remember(sessionId) { mutableStateOf(false) }
         val active = stage in setOf(
-            "sending_hello", "waiting_hello_ack", "responding", "waiting_peer_ack", "sending_key_offer"
+            "sending_hello", "waiting_hello_ack", "responding", "waiting_peer_ack", "sending_key_offer", "waiting_peer_hello"
         )
         val complete = stage == "completed"
         val failed = stage in setOf("failed", "cancelled")
@@ -4979,6 +4980,7 @@ class MainActivity : ComponentActivity() {
             "listening" -> "Акустический приёмник активен · ожидаем сигнал"
             "sending_key_offer" -> "Передаём ключи по акустическому каналу"
             "first_contact_verify" -> "Сверьте код безопасности на обоих телефонах"
+            "waiting_peer_hello" -> "Ключи подтверждены · ожидаем HELLO инициатора"
             "sending_hello" -> "Устанавливаем акустический чат"
             "waiting_hello_ack" -> "Ожидаем ответ"
             "responding" -> "Согласуем параметры"
