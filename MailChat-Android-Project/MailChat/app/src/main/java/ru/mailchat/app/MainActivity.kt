@@ -2012,7 +2012,7 @@ class MainActivity : ComponentActivity() {
                                     appendAcousticMonitorEvent(summary)
                                 } else if (acousticReceiverRunning) {
                                     acousticReceiverStatus = summary
-                                    acousticReceiverEvents = (acousticReceiverEvents + summary).takeLast(8)
+                                    acousticReceiverEvents = (acousticReceiverEvents + summary).takeLast(300)
                                 }
                             }
                         }
