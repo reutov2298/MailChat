@@ -92,6 +92,15 @@ data class UtMessageMetadata(
     val trashed: Boolean
 )
 
+/** Mailbox profile and History results exposed without Gmail-specific API types. */
+data class UtMailboxProfile(val email: String, val historyId: String)
+data class UtOwnProfile(val name: String?, val photoUrl: String?)
+data class UtHistoryChanges(
+    val historyId: String,
+    val messageIds: List<String>,
+    val deletedMessageIds: List<String> = emptyList()
+)
+
 /**
  * Opaque payload supplied by MC. UT must not interpret or mutate its contents.
  *
