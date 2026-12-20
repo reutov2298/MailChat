@@ -183,6 +183,8 @@ class DmtOfdmAudioAdapter(
         while (tddGrant.tryReceive().isSuccess) { }
         while (tddResponseCompleted.tryReceive().isSuccess) { }
         greetingPending = true
+        activeDmtProfile = DmtOfdmCodec.DEFAULT_PROFILE
+        candidateDmtProfile = null
         rendezvousAttemptJob?.cancel()
         rendezvousAttemptJob = null
         rendezvousExpiryJob?.cancel()
@@ -265,6 +267,8 @@ class DmtOfdmAudioAdapter(
             previousState.state == AcousticConnectionManager.State.RECONNECTING
         ) {
             greetingPending = true
+            activeDmtProfile = DmtOfdmCodec.DEFAULT_PROFILE
+            candidateDmtProfile = null
             val v2State = protocolV2.snapshot().state
             if (v2State == AcousticProtocolV2StateMachine.State.DISCONNECTED ||
                 v2State == AcousticProtocolV2StateMachine.State.RECOVERY
@@ -552,6 +556,8 @@ class DmtOfdmAudioAdapter(
         rendezvousExpiryJob?.cancelAndJoin()
         rendezvousExpiryJob = null
         resetTrainingState()
+        activeDmtProfile = DmtOfdmCodec.DEFAULT_PROFILE
+        candidateDmtProfile = null
         runCatching {
             if (protocolV2.snapshot().state != AcousticProtocolV2StateMachine.State.DISCONNECTED) {
                 protocolV2.connectionLost()
