@@ -15,5 +15,7 @@ data class AcousticLocalIdentity internal constructor(
     val validateX25519PublicKey: (String) -> Boolean,
     val trustedPeerEd25519PublicKey: (String) -> String?,
     val trustedPeerX25519PublicKey: (String) -> String?,
-    val pinPeerKeysAfterConfirmation: (String, String, String) -> Boolean
+    val trustedPeerIdentityForNodeId: (String) -> Pair<String, String>?,
+    val pinPeerKeysAfterConfirmation: (String, String, String) -> Boolean,
+    val ensurePeerChat: (String) -> Boolean
 )
