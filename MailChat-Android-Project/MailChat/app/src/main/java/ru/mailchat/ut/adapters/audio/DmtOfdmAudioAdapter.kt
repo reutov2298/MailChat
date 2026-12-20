@@ -796,8 +796,8 @@ class DmtOfdmAudioAdapter(
         val sendJob = currentCoroutineContext()[Job]
         var waitForPeerTurn = false
         var ownedPollSequence: Long? = null
-        try {
-            transmitMutex.withLock {
+        transmitMutex.withLock {
+            try {
                 activeSendJob = sendJob
                 activeFrameId = frameId
                 val resumeReceiver = receiverJob?.isActive == true
@@ -875,9 +875,14 @@ class DmtOfdmAudioAdapter(
                         )
                     ))
                 }
+            } finally {
+                // Complete the poll tracker before releasing the TX mutex so the next
+                // queued sender cannot start a new POLL against a still-active sequence.
+                ownedPollSequence?.let { sequence ->
+                    tddPollTracker.complete(sequence)
+                    ownedPollSequence = null
+                }
             }
-        } finally {
-            ownedPollSequence?.let(tddPollTracker::complete)
         }
     }
 
