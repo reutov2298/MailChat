@@ -287,6 +287,24 @@ class AcousticMorseAudioAdapter(
         }
     }
 
+    /**
+     * Last-resort stop used by the monitor control after cancelling tracked UT transfers.
+     * It deliberately does not require the caller to know the current frame identifier.
+     */
+    suspend fun cancelActiveTransmission(reason: String): Boolean {
+        val job = activeSendJob ?: return false
+        val frameId = activeFrameId.orEmpty()
+        runCatching { activeTrack?.pause() }
+        runCatching { activeTrack?.flush() }
+        runCatching { activeTrack?.stop() }
+        job.cancel(CancellationException("Acoustic transmission cancelled: $reason"))
+        events.emit(AdapterEvent.Diagnostic("audio_morse_transmit_cancelled", mapOf(
+            "frameId" to frameId,
+            "reason" to reason
+        )))
+        return true
+    }
+
     override suspend fun cancel(frameId: String): Boolean {
         if (frameId.isBlank() || activeFrameId != frameId) return false
         val job = activeSendJob ?: return false
