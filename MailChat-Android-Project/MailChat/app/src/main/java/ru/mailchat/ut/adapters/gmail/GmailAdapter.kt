@@ -253,18 +253,8 @@ class GmailAdapter(
             events.emit(AdapterEvent.Diagnostic("gmail_message_finalize_missing_transfer_metadata"))
             return false
         }
-        val token = try {
-            tokenProvider.accessToken()
-        } catch (cancelled: CancellationException) {
-            persistenceWaiters[key]?.complete(false)
-            throw cancelled
-        } catch (error: Exception) {
-            events.emit(AdapterEvent.Diagnostic("gmail_message_finalize_auth_failed", mapOf("error" to error.javaClass.simpleName)))
-            persistenceWaiters[key]?.complete(false)
-            return false
-        }
         return try {
-            messageLifecycle.onPersisted(token, messageIds)
+            messageLifecycle.onPersisted(messageIds)
             synchronized(pending) {
                 messageIds.forEach(pending::remove)
                 if (pending.isEmpty()) {
