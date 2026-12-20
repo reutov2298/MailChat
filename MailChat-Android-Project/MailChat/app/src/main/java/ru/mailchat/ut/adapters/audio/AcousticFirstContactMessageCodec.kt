@@ -19,6 +19,7 @@ internal object AcousticFirstContactMessageCodec {
     private const val MAX_BYTES = 1_024
     private const val MAX_FIELD_BYTES = 256
     private const val SIGNATURE_BYTES = 64
+    const val BROADCAST_NODE_ID = "mail:0000000000000000000000000000000000000000000000000000000000000000"
 
     enum class Type { KEY_OFFER, KEY_ACK, KEY_CONFIRM }
 
@@ -46,7 +47,7 @@ internal object AcousticFirstContactMessageCodec {
             data.writeByte(message.type.ordinal)
             data.writeUTF(message.sessionId)
             data.writeUTF(AcousticFirstContactProtocol.normalizeEmail(message.senderEmail))
-            data.writeUTF(AcousticFirstContactProtocol.normalizeEmail(message.recipientEmail))
+            data.writeUTF(if (message.recipientEmail == "*") "*" else AcousticFirstContactProtocol.normalizeEmail(message.recipientEmail))
             data.writeUTF(message.senderNodeId)
             data.writeUTF(message.recipientNodeId)
             data.writeUTF(message.ed25519PublicKey)
@@ -118,7 +119,11 @@ internal object AcousticFirstContactMessageCodec {
     private fun validateFields(message: Message, requireSignature: Boolean) {
         require(runCatching { UUID.fromString(message.sessionId) }.isSuccess)
         require(message.senderEmail == AcousticFirstContactProtocol.normalizeEmail(message.senderEmail))
-        require(message.recipientEmail == AcousticFirstContactProtocol.normalizeEmail(message.recipientEmail))
+        if (message.recipientEmail == "*") {
+            require(message.type == Type.KEY_OFFER && message.recipientNodeId == BROADCAST_NODE_ID)
+        } else {
+            require(message.recipientEmail == AcousticFirstContactProtocol.normalizeEmail(message.recipientEmail))
+        }
         require(message.senderNodeId.isNotBlank() && message.senderNodeId.length <= MAX_FIELD_BYTES)
         require(message.recipientNodeId.isNotBlank() && message.recipientNodeId.length <= MAX_FIELD_BYTES)
         require(message.ed25519PublicKey.length in 1..MAX_FIELD_BYTES)

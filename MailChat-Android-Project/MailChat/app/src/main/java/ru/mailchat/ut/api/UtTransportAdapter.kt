@@ -145,6 +145,13 @@ interface UtTransportAdapter {
 
     suspend fun cancel(frameId: String): Boolean
 
+    /**
+     * Additional destination aliases accepted by this adapter (for example a
+     * transport-local broadcast address). UT authenticates the original frame
+     * first, then normalizes an accepted alias to the local node ID for Inbox.
+     */
+    fun acceptedRecipientNodeIds(): Set<String> = emptySet()
+
     /** Called after UT durably commits a complete incoming transfer to its Inbox. */
     suspend fun onIncomingPersisted(endpoint: AdapterEndpoint, frame: UtFrame) = Unit
 

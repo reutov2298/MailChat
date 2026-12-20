@@ -34,9 +34,11 @@ import ru.mailchat.ut.api.UtFrame
 private data class IncomingTransferKey(val senderNodeId: String, val transferId: TransferId)
 
 fun interface UtInboundAuthenticator {
-    suspend fun authenticate(
+    /** Called exactly once with the fully reassembled payload and consistent frame metadata. */
+    fun authenticate(
         adapterId: String,
         endpoint: AdapterEndpoint,
+        transfer: IncomingTransfer,
         frame: UtFrame
     ): Boolean
 }
@@ -123,7 +125,7 @@ class UtRuntime(
                                         )
                                     is AdapterEvent.Diagnostic -> {
                                         // Only non-secret correlation fields are allowed into diagnostics.
-                                        val safeKeys = setOf("transferId", "frameId", "sessionId", "chunkIndex", "chunkCount", "bytes", "result", "reason", "level", "frequencyHz", "sampleRate", "blockSamples", "bufferBytes", "recordingState", "state", "pulses", "totalPulses", "packetBytes", "dotMs", "minBufferBytes", "durationMs", "pulseKind", "dotMs", "dotEstimateMs", "endSilenceMs", "interPulseGapUnits", "interByteGapUnits", "endOfFrameGapUnits", "direction", "stage", "text", "sequence", "peerNodeId", "gapMs", "gapKind")
+                                        val safeKeys = setOf("transferId", "frameId", "sessionId", "chunkIndex", "chunkCount", "bytes", "result", "reason", "level", "frequencyHz", "sampleRate", "blockSamples", "bufferBytes", "recordingState", "state", "pulses", "totalPulses", "packetBytes", "dotMs", "minBufferBytes", "durationMs", "pulseKind", "dotMs", "dotEstimateMs", "endSilenceMs", "interPulseGapUnits", "interByteGapUnits", "endOfFrameGapUnits", "direction", "stage", "text", "sequence", "peerNodeId", "gapMs", "gapKind", "activeSubcarriers", "totalSubcarriers", "estimatedSnrDb", "medianGain", "connectionState", "expiresAtMs")
                                         runtimeDiagnostics.emit(
                                             UtRuntimeDiagnostic(
                                                 event.code, adapterId,
@@ -350,20 +352,22 @@ class UtRuntime(
             return reject("adapter_endpoint_mismatch", adapterId, frame.transferId)
         }
 
-        val authenticated = try {
-            authenticator.authenticate(adapterId, endpoint, frame)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            runtimeDiagnostics.emit(
-                UtRuntimeDiagnostic("sender_authentication_error", adapterId, frame.transferId, error.javaClass.simpleName)
-            )
-            false
-        }
-        if (!authenticated) return reject("sender_authentication_rejected", adapterId, frame.transferId)
-
+        var authenticationError: String? = null
         val result = try {
-            withContext(Dispatchers.IO) { inboundProcessor.accept(frame, adapterId) }
+            withContext(Dispatchers.IO) {
+                inboundProcessor.accept(
+                    frame,
+                    adapterId,
+                    adapter.acceptedRecipientNodeIds()
+                ) { completeTransfer, completeFrame ->
+                    try {
+                        authenticator.authenticate(adapterId, endpoint, completeTransfer, completeFrame)
+                    } catch (error: Exception) {
+                        authenticationError = error.javaClass.simpleName
+                        false
+                    }
+                }
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -373,6 +377,27 @@ class UtRuntime(
             return InboundResult.Incomplete
         }
 
+        when (result) {
+            InboundResult.Incomplete -> {
+                runtimeDiagnostics.emit(UtRuntimeDiagnostic(
+                    "auth_waiting_for_reassembly", adapterId, frame.transferId,
+                    attributes = mapOf("chunkIndex" to frame.chunkIndex.toString(), "chunkCount" to frame.chunkCount.toString())
+                ))
+                return result
+            }
+            InboundResult.AuthenticationRejected -> {
+                runtimeDiagnostics.emit(UtRuntimeDiagnostic(
+                    if (authenticationError == null) "auth_rejected" else "sender_authentication_error",
+                    adapterId, frame.transferId, authenticationError
+                ))
+                return result
+            }
+            InboundResult.DuplicateWithoutInboxRecord -> return result
+            is InboundResult.Persisted -> runtimeDiagnostics.emit(
+                UtRuntimeDiagnostic("auth_success", adapterId, frame.transferId)
+            )
+        }
+
         if (result is InboundResult.Persisted) {
             runtimeDiagnostics.emit(
                 UtRuntimeDiagnostic("inbox_committed", adapterId, frame.transferId, attributes = mapOf("durable" to "true"))
@@ -380,7 +405,15 @@ class UtRuntime(
             // Notify the adapter only after the durable UT Inbox commit. Gmail's
             // adapter uses SERVICE_ACCEPTED and deliberately does not send a peer receipt.
             try {
-                adapter.onIncomingPersisted(endpoint, frame)
+                adapter.onIncomingPersisted(
+                    endpoint,
+                    frame.copy(
+                        frameId = "${result.transfer.transferId.value}-0000",
+                        chunkIndex = 0,
+                        chunkCount = 1,
+                        payload = result.transfer.payload
+                    )
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {

@@ -161,19 +161,13 @@ object DmtOfdmCodec {
     private fun findPreamble(samples: ShortArray): Int? {
         if (samples.size < SYMBOL_SAMPLES * 2) return null
         val reference = buildOfdmSymbol(pilot, 1.0)
+        val referenceEnergy = reference.sumOf { it.toDouble() * it.toDouble() }
         val searchEnd = min(samples.size - SYMBOL_SAMPLES, SAMPLE_RATE / 2)
         var bestOffset = -1
         var bestScore = 0.0
         var offset = 0
         while (offset <= searchEnd) {
-            var dot = 0.0
-            var energy = 0.0
-            for (i in reference.indices) {
-                val value = samples[offset + i].toDouble() / Short.MAX_VALUE
-                dot += value * reference[i]
-                energy += value * value
-            }
-            val score = abs(dot) / sqrt((energy * reference.sumOf { it * it }).coerceAtLeast(1e-18))
+            val score = correlationScore(samples, offset, reference, referenceEnergy)
             if (score > bestScore) {
                 bestScore = score
                 bestOffset = offset
@@ -181,24 +175,50 @@ object DmtOfdmCodec {
             offset += 2
         }
         if (bestOffset < 0 || bestScore < SYNC_THRESHOLD) return null
-        // Refine the coarse two-sample scan around its strongest candidate.
+
         val from = max(0, bestOffset - 2)
         val to = min(searchEnd, bestOffset + 2)
         for (candidate in from..to) {
-            var dot = 0.0
-            var energy = 0.0
-            for (i in reference.indices) {
-                val value = samples[candidate + i].toDouble() / Short.MAX_VALUE
-                dot += value * reference[i]
-                energy += value * value
-            }
-            val score = abs(dot) / sqrt((energy * reference.sumOf { it * it }).coerceAtLeast(1e-18))
+            val score = correlationScore(samples, candidate, reference, referenceEnergy)
             if (score > bestScore) {
                 bestScore = score
                 bestOffset = candidate
             }
         }
-        return bestOffset
+
+        // Two adjacent training symbols are identical. If the strongest
+        // correlation landed on the second one, shift back to the first;
+        // accepting a lone pilot can misalign the whole payload by one symbol.
+        val previousPilotOffset = bestOffset - SYMBOL_SAMPLES
+        if (previousPilotOffset >= 0) {
+            val previousPilotScore = correlationScore(
+                samples, previousPilotOffset, reference, referenceEnergy
+            )
+            if (previousPilotScore >= SYNC_THRESHOLD) return previousPilotOffset
+        }
+
+        val nextPilotScore = correlationScore(
+            samples, bestOffset + SYMBOL_SAMPLES, reference, referenceEnergy
+        )
+        if (nextPilotScore >= SYNC_THRESHOLD) return bestOffset
+        return null
+    }
+
+    private fun correlationScore(
+        samples: ShortArray,
+        offset: Int,
+        reference: ShortArray,
+        referenceEnergy: Double
+    ): Double {
+        if (offset < 0 || offset + reference.size > samples.size) return 0.0
+        var dot = 0.0
+        var energy = 0.0
+        for (i in reference.indices) {
+            val value = samples[offset + i].toDouble() / Short.MAX_VALUE
+            dot += value * reference[i]
+            energy += value * value
+        }
+        return abs(dot) / sqrt((energy * referenceEnergy).coerceAtLeast(1e-18))
     }
 
     private fun estimateComplexChannel(first: DoubleArray, second: DoubleArray): Array<Pair<Double, Double>> {

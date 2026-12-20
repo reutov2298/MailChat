@@ -4,15 +4,15 @@ package ru.mailchat.ut.adapters.audio
  * Incremental PCM capture front-end for the DMT codec.
  *
  * AudioRecord chunks are arbitrary and may split OFDM symbols. A 150 ms
- * pre-roll preserves the modem's 100 ms leading guard; after carrier activity
- * the decoder accumulates until the trailing quiet guard and then performs one
- * bounded frame decode. Long idle microphone sessions do not grow memory.
+ * pre-roll preserves the modem's leading guard. Receive gain is frozen for
+ * each captured frame, then slowly adapted from its measured input level.
  */
 class DmtOfdmStreamDecoder(
     private val sampleRate: Int = DmtOfdmCodec.SAMPLE_RATE,
     private val energyThreshold: Double = 180.0,
     private val trailingQuietMs: Int = 70,
-    private val maxBufferedMs: Int = 12_500
+    private val maxBufferedMs: Int = 12_500,
+    private val autoGain: AcousticAutoGainController = AcousticAutoGainController()
 ) {
     private var samples = ShortArray(16_384)
     private var size = 0
@@ -21,8 +21,18 @@ class DmtOfdmStreamDecoder(
     private var preRollCount = 0
     private var signalSeen = false
     private var quietSamples = 0
+    private var frameGain = 1.0
+    private var frameInputEnergy = 0.0
+    private var frameInputSamples = 0L
+
     @Volatile var lastChannelEstimate: DmtOfdmCodec.ChannelEstimate? = null
         private set
+    @Volatile var lastFrameRmsDbfs: Double? = null
+        private set
+    @Volatile var completedFrames: Long = 0L
+        private set
+
+    val currentReceiveGain: Double get() = autoGain.receiveGain
 
     init {
         require(sampleRate == DmtOfdmCodec.SAMPLE_RATE)
@@ -43,12 +53,17 @@ class DmtOfdmStreamDecoder(
             }
             signalSeen = true
             quietSamples = 0
-            appendPreRoll()
-            append(chunk, length)
+            frameGain = autoGain.receiveGain
+            frameInputEnergy = 0.0
+            frameInputSamples = 0L
+            appendPreRoll(frameGain)
+            appendScaled(chunk, 0, length, frameGain)
+            accumulateInputEnergy(chunk, length)
             return null
         }
 
-        append(chunk, length)
+        appendScaled(chunk, 0, length, frameGain)
+        accumulateInputEnergy(chunk, length)
         if (level >= energyThreshold) quietSamples = 0 else quietSamples += length
 
         val maxSamples = sampleRate * maxBufferedMs / 1_000
@@ -60,6 +75,17 @@ class DmtOfdmStreamDecoder(
 
         val captured = samples.copyOf(size)
         lastChannelEstimate = DmtOfdmCodec.analyzeChannel(captured)
+        if (lastChannelEstimate != null) {
+            val rawRms = if (frameInputSamples > 0L) {
+                kotlin.math.sqrt(frameInputEnergy / frameInputSamples)
+            } else 0.0
+            val dbfs = if (rawRms > 0.0) {
+                20.0 * kotlin.math.log10(rawRms / Short.MAX_VALUE)
+            } else -120.0
+            lastFrameRmsDbfs = dbfs.coerceIn(-120.0, 0.0)
+            autoGain.observeReceiveLevel(lastFrameRmsDbfs!!)
+        }
+        completedFrames++
         val decoded = DmtOfdmCodec.demodulate(captured)
         resetFrame()
         return decoded
@@ -70,12 +96,16 @@ class DmtOfdmStreamDecoder(
         resetFrame()
         preRollCursor = 0
         preRollCount = 0
+        lastChannelEstimate = null
+        lastFrameRmsDbfs = null
     }
 
     private fun resetFrame() {
         size = 0
         signalSeen = false
         quietSamples = 0
+        frameInputEnergy = 0.0
+        frameInputSamples = 0L
     }
 
     private fun rememberQuiet(chunk: ShortArray, length: Int) {
@@ -86,26 +116,45 @@ class DmtOfdmStreamDecoder(
         }
     }
 
-    private fun appendPreRoll() {
+    private fun appendPreRoll(gain: Double) {
         val start = (preRollCursor - preRollCount + preRoll.size) % preRoll.size
-        val first = minOf(preRollCount, preRoll.size - start)
-        append(preRoll, start, first)
-        if (first < preRollCount) append(preRoll, 0, preRollCount - first)
+        for (i in 0 until preRollCount) {
+            val value = preRoll[(start + i) % preRoll.size] * gain
+            appendSample(value.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort())
+        }
     }
 
-    private fun append(chunk: ShortArray, length: Int) = append(chunk, 0, length)
-
-    private fun append(chunk: ShortArray, offset: Int, length: Int) {
-        val needed = size + length
-        if (needed > samples.size) {
-            var capacity = samples.size
-            val maximum = sampleRate * maxBufferedMs / 1_000
-            while (capacity < needed && capacity < maximum) capacity = (capacity * 2).coerceAtMost(maximum)
-            if (capacity < needed) return
-            samples = samples.copyOf(capacity)
+    private fun appendScaled(chunk: ShortArray, offset: Int, length: Int, gain: Double) {
+        ensureCapacity(length)
+        for (i in offset until offset + length) {
+            val value = (chunk[i] * gain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            samples[size++] = value.toShort()
         }
-        chunk.copyInto(samples, size, offset, offset + length)
-        size += length
+    }
+
+    private fun accumulateInputEnergy(chunk: ShortArray, length: Int) {
+        for (i in 0 until length) {
+            val value = chunk[i].toDouble()
+            frameInputEnergy += value * value
+        }
+        frameInputSamples += length
+    }
+
+    private fun appendSample(value: Short) {
+        ensureCapacity(1)
+        samples[size++] = value
+    }
+
+    private fun ensureCapacity(additional: Int) {
+        val needed = size + additional
+        if (needed <= samples.size) return
+        var capacity = samples.size
+        val maximum = sampleRate * maxBufferedMs / 1_000
+        while (capacity < needed && capacity < maximum) {
+            capacity = (capacity * 2).coerceAtMost(maximum)
+        }
+        require(capacity >= needed) { "DMT receive buffer limit exceeded" }
+        samples = samples.copyOf(capacity)
     }
 
     private fun rms(values: ShortArray, length: Int): Double {

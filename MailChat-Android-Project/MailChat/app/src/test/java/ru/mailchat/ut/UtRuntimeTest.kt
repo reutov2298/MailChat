@@ -88,7 +88,7 @@ class UtRuntimeTest {
         val processor = UtInboundProcessor("node-local-0001", FrameReassembler(), inbox, dedup, clock = { now })
         val runtime = UtRuntime(
             client, coordinator, registry, inbox, processor,
-            UtInboundAuthenticator { _, _, _ -> authenticated },
+            UtInboundAuthenticator { _, _, _, _ -> authenticated },
             dispatchScheduler
         )
         return Fixture(
@@ -131,7 +131,7 @@ class UtRuntimeTest {
         val final = f.runtime.handleIncomingFrame("adapter.test", f.endpoint, parts.last())
         assertTrue(final is InboundResult.Persisted)
         assertEquals(1, f.inbox.countPending())
-        assertEquals(listOf(parts.last().frameId), f.adapter.persistedFrames)
+        assertEquals(listOf("${parts.first().transferId.value}-0000"), f.adapter.persistedFrames)
         assertEquals(
             listOf("${parts.first().transferId.value}-0000" to AdapterAcknowledgementLevel.PEER_UT_RECEIVED),
             f.adapter.receipts
@@ -161,8 +161,12 @@ class UtRuntimeTest {
 
     @Test fun runtimeRejectsUnauthenticatedSenderWithoutPersistenceOrReceipt() = runBlocking {
         val f = fixture(authenticated = false)
-        val result = f.runtime.handleIncomingFrame("adapter.test", f.endpoint, frames().last())
-        assertEquals(InboundResult.Incomplete, result)
+        val parts = frames()
+        var result: InboundResult = InboundResult.Incomplete
+        parts.forEach { frame ->
+            result = f.runtime.handleIncomingFrame("adapter.test", f.endpoint, frame)
+        }
+        assertEquals(InboundResult.AuthenticationRejected, result)
         assertEquals(0, f.inbox.countPending())
         assertTrue(f.adapter.receipts.isEmpty())
     }

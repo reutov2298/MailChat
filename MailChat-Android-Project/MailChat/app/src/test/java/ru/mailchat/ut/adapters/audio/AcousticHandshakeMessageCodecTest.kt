@@ -24,6 +24,7 @@ class AcousticHandshakeMessageCodecTest {
         interPulseGapUnits = 1,
         interByteGapUnits = 3,
         endOfFrameGapUnits = 8,
+        receiveLevelDbfsX10 = -425,
         senderPublicKey = Base64.getEncoder().encodeToString(ByteArray(44) { 1 }),
         signature = Base64.getEncoder().encodeToString(ByteArray(64) { 2 })
     )
@@ -48,6 +49,29 @@ class AcousticHandshakeMessageCodecTest {
         assertEquals(signed, AcousticHandshakeMessageCodec.decode(
             AcousticHandshakeMessageCodec.encode(signed), sender, recipient
         ))
+    }
+
+
+    @Test
+    fun keepaliveControlFramesRoundTripWithSequence() {
+        listOf(
+            AcousticHandshakeMessage.Type.KEEPALIVE,
+            AcousticHandshakeMessage.Type.KEEPALIVE_ACK
+        ).forEach { type ->
+            val original = sample().copy(
+                type = type,
+                sequence = 17,
+                text = if (type == AcousticHandshakeMessage.Type.KEEPALIVE) {
+                    "Контроль акустического канала"
+                } else {
+                    "Акустический канал активен"
+                }
+            )
+            val decoded = AcousticHandshakeMessageCodec.decode(
+                AcousticHandshakeMessageCodec.encode(original), sender, recipient
+            )
+            assertEquals(original, decoded)
+        }
     }
 
     @Test

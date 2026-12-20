@@ -8,6 +8,7 @@ import ru.mailchat.ut.adapters.gmail.GmailUtEnvelopeSigner
 import ru.mailchat.ut.adapters.gmail.McAuthGmailAccessTokenProvider
 import ru.mailchat.ut.adapters.p2p.IpP2pAdapter
 import ru.mailchat.ut.adapters.audio.AcousticMorseAudioAdapter
+import ru.mailchat.ut.adapters.audio.AcousticFirstContactMessageCodec
 import ru.mailchat.ut.adapters.audio.AudioAdapterSettingsStore
 import ru.mailchat.ut.adapters.p2p.McP2pDiagnosticsBridge
 import ru.mailchat.ut.core.UtRuntime
@@ -16,6 +17,8 @@ import ru.mailchat.ut.work.EncryptedUtEndpointDirectory
 import ru.mailchat.ut.work.UtRuntimeFactory
 import ru.mailchat.ut.work.UtRuntimeFactoryRegistry
 import ru.mailchat.ut.work.UtTransportAdapterFactory
+import java.util.Locale
+import java.util.UUID
 
 /** Production UT composition. Gmail, P2P, and Audio are registered inside UT. */
 object McUtRuntimeComposition {
@@ -73,11 +76,33 @@ object McUtRuntimeComposition {
                 IpP2pAdapter(localNodeId, McP2pDiagnosticsBridge(diagnostics))
             })
             if (audioEnabled) add(UtTransportAdapterFactory { _ ->
+                val localEmail = repository.myEmail().trim().lowercase(Locale.ROOT)
+                val discoverySessionId = UUID.randomUUID().toString()
+                val discoveryNonce = UUID.randomUUID().toString()
+                val beaconProvider: (() -> ByteArray)? = if (localEmail.isNotBlank()) ({
+                    val unsigned = AcousticFirstContactMessageCodec.Message(
+                        type = AcousticFirstContactMessageCodec.Type.KEY_OFFER,
+                        sessionId = discoverySessionId,
+                        senderEmail = localEmail,
+                        recipientEmail = "*",
+                        senderNodeId = localNodeId,
+                        recipientNodeId = AcousticFirstContactMessageCodec.BROADCAST_NODE_ID,
+                        ed25519PublicKey = identity.publicKey(),
+                        x25519PublicKey = identity.encryptionPublicKey(),
+                        senderNonce = discoveryNonce
+                    )
+                    val signed = unsigned.copy(signature = McCrypto.sign(
+                        identity.keyPair(), AcousticFirstContactMessageCodec.canonicalBytes(unsigned)
+                    ))
+                    AcousticFirstContactMessageCodec.encode(signed)
+                }) else null
                 AcousticMorseAudioAdapter(
                     localNodeId = localNodeId,
                     settingsProvider = { audioSettingsStore.load() },
-                    localBootstrapNodeId = repository.myEmail().takeIf { it.isNotBlank() }
-                        ?.let(McUtNodeIdentity::forGmailAddress)
+                    localBootstrapNodeId = localEmail.takeIf { it.isNotBlank() }
+                        ?.let(McUtNodeIdentity::forGmailAddress),
+                    broadcastNodeId = AcousticFirstContactMessageCodec.BROADCAST_NODE_ID,
+                    discoveryBeaconProvider = beaconProvider
                 )
             })
         }
