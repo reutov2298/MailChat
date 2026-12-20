@@ -214,6 +214,8 @@ class AcousticMorseAudioAdapter(
         }
     }
 
+    suspend fun cancelActiveTransmission(): Boolean = activeFrameId?.let { cancel(it) } ?: false
+
     override suspend fun cancel(frameId: String): Boolean {
         if (frameId.isBlank() || activeFrameId != frameId) return false
         activeTransmissionCancelled = true
