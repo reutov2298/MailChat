@@ -9,6 +9,7 @@ import ru.mailchat.ut.adapters.gmail.McAuthGmailAccessTokenProvider
 import ru.mailchat.ut.adapters.p2p.IpP2pAdapter
 import ru.mailchat.ut.adapters.audio.AcousticMorseAudioAdapter
 import ru.mailchat.ut.adapters.audio.AcousticCallsignCodec
+import ru.mailchat.ut.adapters.audio.AcousticLocalIdentity
 import ru.mailchat.ut.adapters.audio.AudioAdapterSettingsStore
 import ru.mailchat.ut.adapters.p2p.McP2pDiagnosticsBridge
 import ru.mailchat.ut.core.UtRuntime
@@ -17,6 +18,10 @@ import ru.mailchat.ut.work.EncryptedUtEndpointDirectory
 import ru.mailchat.ut.work.UtRuntimeFactory
 import ru.mailchat.ut.work.UtRuntimeFactoryRegistry
 import ru.mailchat.ut.work.UtTransportAdapterFactory
+import java.security.KeyFactory
+import java.security.spec.X509EncodedKeySpec
+import java.util.Base64
+import javax.crypto.KeyAgreement
 
 /** Production UT composition. Gmail, P2P, and Audio are registered inside UT. */
 object McUtRuntimeComposition {
@@ -35,6 +40,42 @@ object McUtRuntimeComposition {
             logger.warn("UT_INBOUND_AUTH_REJECTED reason=$reason")
         }
         val identity = mcIdentityForProfile(app, profile)
+        val acousticIdentityProvider: () -> AcousticLocalIdentity = {
+            AcousticLocalIdentity(
+                email = repository.myEmail().trim().lowercase(java.util.Locale.ROOT),
+                nodeId = localNodeId,
+                ed25519PublicKey = identity.publicKey(),
+                x25519PublicKey = identity.encryptionPublicKey(),
+                sign = { payload -> McCrypto.sign(identity.keyPair(), payload) },
+                verify = { encodedKey, payload, signature ->
+                    runCatching {
+                        val publicKey = KeyFactory.getInstance("Ed25519", McCrypto.provider)
+                            .generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(encodedKey)))
+                        McCrypto.verify(publicKey, payload, signature)
+                    }.getOrDefault(false)
+                },
+                deriveSharedSecret = { encodedKey ->
+                    val peerKey = KeyFactory.getInstance("X25519", McCrypto.provider)
+                        .generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(encodedKey)))
+                    KeyAgreement.getInstance("X25519", McCrypto.provider).run {
+                        init(identity.encryptionKeyPair().private)
+                        doPhase(peerKey, true)
+                        generateSecret()
+                    }
+                },
+                validateX25519PublicKey = { encodedKey ->
+                    runCatching {
+                        val encoded = Base64.getDecoder().decode(encodedKey)
+                        val key = KeyFactory.getInstance("X25519", McCrypto.provider)
+                            .generatePublic(X509EncodedKeySpec(encoded))
+                        encoded.size == 44 && key.encoded.contentEquals(encoded)
+                    }.getOrDefault(false)
+                },
+                trustedPeerEd25519PublicKey = identity::trustedPeerPublicKey,
+                trustedPeerX25519PublicKey = identity::trustedPeerEncryptionPublicKey,
+                pinPeerKeysAfterConfirmation = identity::pinPeerKeysAfterAcousticConfirmation
+            )
+        }
         logger.info(
             "UT_RUNTIME_CRYPTO_IDENTITY profileId=${profile.profileId.value} " +
                 "localNodeId=$localNodeId ed25519Fingerprint=${McPeerTrustPolicy.fingerprint(identity.publicKey())}"
@@ -89,7 +130,8 @@ object McUtRuntimeComposition {
                     localNodeId = localNodeId,
                     settingsProvider = { audioSettingsStore.load() },
                     broadcastNodeId = ru.mailchat.ut.adapters.audio.AcousticFirstContactMessageCodec.BROADCAST_NODE_ID,
-                    discoveryBeaconProvider = beaconProvider
+                    discoveryBeaconProvider = beaconProvider,
+                    localIdentityProvider = acousticIdentityProvider
                 )
             })
         }
