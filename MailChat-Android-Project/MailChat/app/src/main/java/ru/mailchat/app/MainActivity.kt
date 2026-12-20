@@ -2606,7 +2606,7 @@ class MainActivity : ComponentActivity() {
                                 if (changed) {
                                     adapterSelection = adapterSelection.copy(gmailEnabled = enabled)
                                     restartUtIntegrationCollectors()
-                                    restartAutoSyncLoop()
+                                    if (enabled) loadProfileAndSetBaseline() else restartAutoSyncLoop()
                                     status = "Настройка адаптера Gmail сохранена."
                                 } else {
                                     adapterSelection = adapterSelectionStore.load()
