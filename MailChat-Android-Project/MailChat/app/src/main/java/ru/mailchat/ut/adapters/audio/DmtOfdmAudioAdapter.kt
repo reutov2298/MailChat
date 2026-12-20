@@ -116,6 +116,7 @@ class DmtOfdmAudioAdapter(
     private val trainingControlMutex = Mutex()
     private val identityControlMutex = Mutex()
     @Volatile private var identityExchangeJob: Job? = null
+    @Volatile private var identityTimeoutJob: Job? = null
     @Volatile private var identityContext: IdentityExchangeContext? = null
     @Volatile private var identityInitiatorNonce: String? = null
     @Volatile private var identityKeyAckReceived = false
@@ -1648,7 +1649,14 @@ class DmtOfdmAudioAdapter(
             activeDmtProfile = profile
             candidateDmtProfile = profile
             trainingTimeoutJob?.cancel()
-            bindTddPeer(peerNodeId, startPolling = true, source = "v2_post_training")
+            identityTimeoutJob?.cancel()
+            identityTimeoutJob = scope?.launch {
+                delay(IDENTITY_TIMEOUT_MS)
+                val pending = protocolV2.snapshot()
+                if (pending.peerNodeId == peerNodeId && pending.sessionId == sessionId &&
+                    pending.state != AcousticProtocolV2StateMachine.State.CONNECTED
+                ) failIdentityExchange(peerNodeId, sessionId, "identity_or_validation_timeout")
+            }
             if (role == AcousticRendezvousPolicy.Role.INITIATOR.name) {
                 identityExchangeJob?.cancel()
                 identityExchangeJob = scope?.launch { runInitiatorIdentityOffer(peerNodeId, sessionId) }
@@ -1671,6 +1679,8 @@ class DmtOfdmAudioAdapter(
     private fun resetIdentityExchangeState() {
         identityExchangeJob?.cancel()
         identityExchangeJob = null
+        identityTimeoutJob?.cancel()
+        identityTimeoutJob = null
         identityContext?.sessionKey?.fill(0)
         identityContext = null
         identityInitiatorNonce = null
@@ -1728,8 +1738,8 @@ class DmtOfdmAudioAdapter(
             local, peerEmail, peerEd25519, peerX25519, initiatorNonce, responderNonce
         )
         val sharedSecret = local.deriveSharedSecret(peerX25519)
-        require(sharedSecret.size == 32) { "Invalid X25519 shared secret" }
         val sessionKey = try {
+            require(sharedSecret.size == 32) { "Invalid X25519 shared secret" }
             AcousticSessionKeyDerivation.derive(sharedSecret, transcript)
         } finally {
             sharedSecret.fill(0)
@@ -1996,12 +2006,18 @@ class DmtOfdmAudioAdapter(
                     local, AcousticIdentityExchangeCodec.Type.KEY_CONFIRM_ACK, peerNodeId, sessionId,
                     proof = AcousticSessionKeyDerivation.proof(active.sessionKey, "KEY_CONFIRM_ACK", active.transcript)
                 )
-                runCatching { sendIdentityMessage(ack) }.onFailure { error ->
-                    if (error is CancellationException) throw error
-                    events.emit(AdapterEvent.Diagnostic("audio_dmt_identity_confirm_ack_failed", mapOf(
-                        "reason" to error.javaClass.simpleName
-                    )))
-                }
+                runCatching { sendIdentityMessage(ack) }
+                    .onSuccess {
+                        // Only bind the TDD peer after the responder has verified
+                        // both the Ed25519 signature and the X25519 session proof.
+                        bindTddPeer(peerNodeId, startPolling = true, source = "v2_identity_confirmed")
+                    }
+                    .onFailure { error ->
+                        if (error is CancellationException) throw error
+                        events.emit(AdapterEvent.Diagnostic("audio_dmt_identity_confirm_ack_failed", mapOf(
+                            "reason" to error.javaClass.simpleName
+                        )))
+                    }
             }
             AcousticIdentityExchangeCodec.Type.KEY_CONFIRM_ACK -> {
                 if (current.role != AcousticRendezvousPolicy.Role.INITIATOR ||
@@ -2026,6 +2042,9 @@ class DmtOfdmAudioAdapter(
                     failIdentityExchange(peerNodeId, sessionId, "peer_trust_or_chat_commit_rejected")
                     return
                 }
+                // The initiator binds only after it has verified the responder's
+                // signed KEY_CONFIRM_ACK and matching session-key proof.
+                bindTddPeer(peerNodeId, startPolling = true, source = "v2_identity_confirmed")
                 identityConfirmAckReceived = true
                 identityExchangeJob?.cancel()
                 identityExchangeJob = scope?.launch { runInitiatorChannelProbe(peerNodeId, sessionId) }
@@ -2175,6 +2194,8 @@ class DmtOfdmAudioAdapter(
         val state = protocolV2.snapshot()
         if (state.peerNodeId != peerNodeId || state.sessionId != sessionId) return
         if (state.state == AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION) {
+            identityTimeoutJob?.cancel()
+            identityTimeoutJob = null
             protocolV2.channelValidated(peerNodeId, sessionId)
             val legacy = connectionManager.enterShowtime(peerNodeId)
             events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_acoustic_connected", mapOf(
@@ -2661,6 +2682,7 @@ class DmtOfdmAudioAdapter(
         private const val PACKET_IDENTITY_EXCHANGE = 13
         private const val IDENTITY_MAX_ATTEMPTS = 3
         private const val IDENTITY_RETRY_DELAY_MS = 2_500L
+        private const val IDENTITY_TIMEOUT_MS = 60_000L
         private val IDENTITY_SIGNATURE_PLACEHOLDER = java.util.Base64.getEncoder().encodeToString(ByteArray(64))
         private const val TRAINING_MAX_ATTEMPTS = 3
         private const val TRAINING_RETRY_DELAY_MS = 2_200L
