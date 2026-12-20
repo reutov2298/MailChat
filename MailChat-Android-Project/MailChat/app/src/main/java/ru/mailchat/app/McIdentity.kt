@@ -208,9 +208,8 @@ class McIdentity private constructor(
     }
 
     /**
-     * Atomically pins the two peer identity keys after the acoustic first-contact
-     * transcript has been verified and both users have confirmed its code.
-     * Existing pinned keys are never replaced by this method.
+     * Applies trust-on-first-use for an authenticated acoustic first-contact message.
+     * The first valid signed offer/ack pins both keys; an existing identity is never replaced.
      */
     @Synchronized
     fun pinPeerKeysAfterAcousticConfirmation(
