@@ -367,7 +367,7 @@ class DmtOfdmAudioAdapter(
         val message = AcousticHandshakeMessageCodec.decode(frame.payload, frame.senderNodeId, frame.recipientNodeId)
             ?: return
         if (message.recipientNodeId != localNodeId || message.senderNodeId != frame.senderNodeId) return
-        if (message.automaticTuning && message.receiveLevelDbfsX10 > -1200) {
+        if (settingsProvider().automaticTuning && message.receiveLevelDbfsX10 > -1200) {
             val remoteLevel = message.receiveLevelDbfsX10 / 10.0
             val txGain = autoGainController.observeRemoteReceiveLevel(remoteLevel)
             events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_auto_gain_tx_adjusted", mapOf(
@@ -479,6 +479,7 @@ class DmtOfdmAudioAdapter(
                 val count = input.read(block, 0, block.size, AudioRecord.READ_BLOCKING)
                 if (count < 0) throw IllegalStateException("AudioRecord read failed: $count")
                 if (count == 0) continue
+                autoGainController.setEnabled(settingsProvider().automaticTuning)
                 val greeting = greetingDetector.push(block, count)
                 if (greeting != null) {
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_greeting_received", mapOf("role" to greeting.name)))
