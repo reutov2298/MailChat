@@ -759,6 +759,16 @@ class MainActivity : ComponentActivity() {
         logger.info("MC_UT_IMPORT_RECEIPT_QUEUED transferId=$receiptTransferId messageId=${parsed.messageId} version=${parsed.messageVersion} adapter=${incoming.adapterId}")
     }
 
+    private fun restartUtIntegrationCollectors() {
+        utInboxJob?.cancel()
+        utEventsJob?.cancel()
+        utDiagnosticsJob?.cancel()
+        utInboxJob = null
+        utEventsJob = null
+        utDiagnosticsJob = null
+        if (McUtFeatureFlags.isRuntimeEnabled(applicationContext)) startUtIntegration()
+    }
+
     private fun startUtIntegration() {
         if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) return
         if (utInboxJob?.isActive == true && utEventsJob?.isActive == true) return
@@ -908,6 +918,7 @@ class MainActivity : ComponentActivity() {
                         val transport = when (event.adapterId) {
                             McUtDeliveryStatePolicy.P2P_ADAPTER_ID -> "p2p"
                             McUtDeliveryStatePolicy.GMAIL_ADAPTER_ID -> "gmail"
+                            AcousticMorseAudioAdapter.ADAPTER_ID -> "audio"
                             else -> if (event.state == TransferState.FAILED || event.state == TransferState.EXPIRED) {
                                 target.second.transport.ifBlank { "ut" }
                             } else null
@@ -2713,6 +2724,7 @@ class MainActivity : ComponentActivity() {
                                 ) == true
                                 if (changed) {
                                     adapterSelection = adapterSelection.copy(gmailEnabled = enabled)
+                                    restartUtIntegrationCollectors()
                                     status = "Настройка адаптера Gmail сохранена."
                                 } else {
                                     adapterSelection = adapterSelectionStore.load()
@@ -2728,6 +2740,7 @@ class MainActivity : ComponentActivity() {
                                 ) == true
                                 if (changed) {
                                     adapterSelection = adapterSelection.copy(p2pEnabled = enabled)
+                                    restartUtIntegrationCollectors()
                                     status = "Настройка адаптера P2P сохранена."
                                 } else {
                                     adapterSelection = adapterSelectionStore.load()
@@ -2743,6 +2756,7 @@ class MainActivity : ComponentActivity() {
                                 ) == true
                                 if (changed) {
                                     audioSettings = audioSettings.copy(enabled = enabled)
+                                    restartUtIntegrationCollectors()
                                     status = "Настройка акустического адаптера сохранена."
                                 } else {
                                     audioSettings = audioSettingsStore.load()
