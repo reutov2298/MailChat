@@ -76,7 +76,7 @@ jobs:
             --tests "ru.mailchat.ut.adapters.audio.AcousticAutoGainControllerTest" \
             --tests "ru.mailchat.ut.adapters.audio.AcousticHandshakeMessageCodecTest" \
             --tests "ru.mailchat.ut.UtInboundPipelineTest" \
-            --tests "ru.mailchat.ut.UtRuntimeTest" \\
+            --tests "ru.mailchat.ut.UtRuntimeTest" \
             --tests "ru.mailchat.app.McUtInboundAuthenticatorTest"
 
       - name: Build signed MC test APK
