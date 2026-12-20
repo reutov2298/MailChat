@@ -303,7 +303,6 @@ class DmtOfdmAudioAdapter(
     /** Plays a plain 1 kHz tone to verify Android's real speaker output independently of the modem. */
     suspend fun playAudioOutputTest() {
         val sendJob = currentCoroutineContext()[Job]
-        var waitForPeerTurn = false
         transmitMutex.withLock {
             activeSendJob = sendJob
             activeFrameId = "AUDIO-OUTPUT-TEST"
@@ -711,6 +710,7 @@ class DmtOfdmAudioAdapter(
             withTimeout(TDD_GRANT_TIMEOUT_MS) { tddGrant.receive() }
         } else null
         val sendJob = currentCoroutineContext()[Job]
+        var waitForPeerTurn = false
         transmitMutex.withLock {
             activeSendJob = sendJob
             activeFrameId = frameId
