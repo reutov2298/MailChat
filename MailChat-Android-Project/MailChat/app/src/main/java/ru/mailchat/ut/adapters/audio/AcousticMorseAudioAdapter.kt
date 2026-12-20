@@ -68,7 +68,7 @@ class AcousticMorseAudioAdapter(
 ) : ru.mailchat.ut.api.UtTransportAdapter {
     override val descriptor = AdapterDescriptor(
         adapterId = ADAPTER_ID,
-        adapterVersion = 1,
+        adapterVersion = 2,
         family = TransportFamily.ACOUSTIC,
         capabilities = TransportCapabilities(
             canSend = true,
@@ -406,9 +406,13 @@ class AcousticMorseAudioAdapter(
     private suspend fun handlePacket(packet: ByteArray) {
         if (packet.isEmpty()) return
         when (packet[0].toInt() and 0xFF) {
-            PACKET_DATA -> {
+            PACKET_DATA, PACKET_DATA_COMPACT -> {
                 val frameBytes = packet.copyOfRange(1, packet.size)
-                val frame = UtFrameWireCodec.decode(frameBytes)
+                val frame = if ((packet[0].toInt() and 0xFF) == PACKET_DATA_COMPACT) {
+                    AcousticUtFrameCodec.decode(frameBytes)
+                } else {
+                    UtFrameWireCodec.decode(frameBytes)
+                }
                 if (frame.recipientNodeId != localNodeId || frame.senderNodeId == localNodeId) return
                 val endpoint = AdapterEndpoint(ADAPTER_ID, frame.senderNodeId, frame.senderNodeId)
                 events.emit(AdapterEvent.IncomingFrame(endpoint, frame))
@@ -537,8 +541,8 @@ class AcousticMorseAudioAdapter(
     }
 
     private fun encodeDataPacket(frame: UtFrame): ByteArray {
-        val encoded = UtFrameWireCodec.encode(frame)
-        return byteArrayOf(PACKET_DATA.toByte()) + encoded
+        val encoded = AcousticUtFrameCodec.encode(frame)
+        return byteArrayOf(PACKET_DATA_COMPACT.toByte()) + encoded
     }
 
     private fun encodeReceiptPacket(
@@ -572,7 +576,8 @@ class AcousticMorseAudioAdapter(
         private const val BLOCK_SAMPLES = 240
         private const val MAX_PULSES = 600_000
         private const val MAX_TRANSMISSION_TIME_MS = 20L * 60L * 1_000L
-        private const val PACKET_DATA = 1
+        private const val PACKET_DATA = 1 // Legacy JSON/Base64 receive compatibility.
         private const val PACKET_RECEIPT = 2
+        private const val PACKET_DATA_COMPACT = 3
     }
 }
