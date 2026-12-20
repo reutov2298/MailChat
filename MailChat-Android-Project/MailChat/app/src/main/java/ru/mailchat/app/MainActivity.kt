@@ -278,6 +278,7 @@ class MainActivity : ComponentActivity() {
     private var acousticFirstContactRemoteConfirmed by mutableStateOf(false)
     private val acousticActiveTransferIds = ConcurrentHashMap.newKeySet<TransferId>()
     private val acousticCompletionTransferIds = ConcurrentHashMap<TransferId, String>()
+    private val acousticDiscoveryAttempts = ConcurrentHashMap<String, Long>()
     private var token: String? = null
     private var accountEmail: String = ""
     private var errorText by mutableStateOf("")
@@ -968,8 +969,12 @@ class MainActivity : ComponentActivity() {
         }
         val localEmail = (accountEmail.ifBlank { repo.myEmail() }).trim().lowercase(Locale.ROOT)
         val localNode = McUtNodeIdentity.local(applicationContext, profileContext)
-        if (message.recipientEmail != localEmail || message.senderNodeId != transfer.senderNodeId ||
-            (message.type != AcousticFirstContactMessageCodec.Type.KEY_OFFER && message.recipientNodeId != localNode)
+        val broadcastOffer = message.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER &&
+            message.recipientEmail == "*" &&
+            message.recipientNodeId == AcousticFirstContactMessageCodec.BROADCAST_NODE_ID
+        if ((message.recipientEmail != localEmail && !broadcastOffer) ||
+            message.senderNodeId != transfer.senderNodeId ||
+            (!broadcastOffer && message.type != AcousticFirstContactMessageCodec.Type.KEY_OFFER && message.recipientNodeId != localNode)
         ) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
             logger.warn("ACOUSTIC_FIRST_CONTACT_REJECTED reason=address_or_node_mismatch")
@@ -991,6 +996,23 @@ class MainActivity : ComponentActivity() {
         if (pinned != null && pinned != message.ed25519PublicKey) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
             logger.warn("ACOUSTIC_FIRST_CONTACT_REJECTED reason=pinned_key_changed")
+            return true
+        }
+        if (broadcastOffer) {
+            runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+            val previousAttempt = acousticDiscoveryAttempts[message.senderEmail] ?: 0L
+            val connectedToPeer = acousticUiPeerEmail.equals(message.senderEmail, true) &&
+                acousticUiStage in setOf("completed", "waiting_peer_ack", "responding", "waiting_peer_hello")
+            if (localEmail < message.senderEmail && !connectedToPeer &&
+                System.currentTimeMillis() - previousAttempt >= 60_000L
+            ) {
+                acousticDiscoveryAttempts[message.senderEmail] = System.currentTimeMillis()
+                logger.info("ACOUSTIC_DISCOVERY_PEER_FOUND peer=${message.senderEmail}; initiating deterministic connection")
+                if (pinned != null) startAcousticHelloSender(message.senderEmail)
+                else startAcousticFirstContactOffer(message.senderEmail)
+            } else {
+                logger.info("ACOUSTIC_DISCOVERY_BEACON_RX peer=${message.senderEmail} role=${if (localEmail < message.senderEmail) "initiator" else "responder_wait"}")
+            }
             return true
         }
         when (message.type) {
