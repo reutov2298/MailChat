@@ -11,7 +11,6 @@ import android.os.Build
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -22,8 +21,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.UUID
+import java.util.Locale
 import org.json.JSONObject
-import kotlin.coroutines.resume
+import ru.mailchat.ut.adapters.gmail.GmailAdapter
+import ru.mailchat.ut.adapters.gmail.GmailAdapterException
+import ru.mailchat.ut.api.AdapterEndpoint
+import ru.mailchat.ut.api.DeliveryPolicy
+import ru.mailchat.ut.api.OutboundTransfer
+import ru.mailchat.ut.api.TransferPriority
 
 /**
  * Background notification probe. Full message import/decryption remains in MainActivity's
@@ -47,7 +52,6 @@ class McSyncWorker(
             logger.error("WORK_REJECTED worker=McSyncWorker reason=PROFILE_NOT_FOUND requestedProfileId=${requestedProfileId ?: "legacy_missing"}")
             return Result.failure(workDataOf(McProfileWorkPolicy.INPUT_PROFILE_ID to requestedProfileId.orEmpty()))
         }
-        val auth = McAuth(applicationContext, profileContext)
         val repo = McRepository(applicationContext, profileContext)
         val diagnostics = McDiagnostics(applicationContext)
         logger.onErrorLogged = { McDiagnosticsScheduler.scheduleImmediate(applicationContext) }
@@ -77,42 +81,22 @@ class McSyncWorker(
                 }
             }
 
-            var token = suspendCancellableCoroutine<String?> { continuation ->
-                auth.accessToken { access, _ ->
-                    if (continuation.isActive) continuation.resume(access)
-                }
-            } ?: run {
-                logger.info("WORK_SKIPPED worker=McSyncWorker reason=GOOGLE_ACCOUNT_NOT_CONNECTED")
+            if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
+                logger.info("WORK_SKIPPED worker=McSyncWorker reason=UT_RUNTIME_DISABLED")
                 return Result.success(workDataOf(McProfileWorkPolicy.INPUT_PROFILE_ID to profileContext.profileId.value))
             }
-
-            val gmail = GmailTransport().apply {
-                onRequestStarted = { }
-                onServerRequest = { logger.server("Запрос Gmail API (лёгкая проверка): $it") }
-                onDiagnostic = { logger.debug(it) }
-            }
-
-            suspend fun <T> gmailCall(block: suspend (String) -> T): T {
-                return try {
-                    block(token)
-                } catch (e: GmailTransport.GmailApiException) {
-                    if (e.statusCode != 401) throw e
-                    logger.warn("Лёгкая проверка получила HTTP 401; обновляем токен Google")
-                    token = suspendCancellableCoroutine { continuation ->
-                        auth.accessToken(forceRefresh = true) { access, _ ->
-                            if (continuation.isActive) continuation.resume(access)
-                        }
-                    } ?: throw IllegalStateException("Не удалось обновить токен Google")
-                    block(token)
-                }
-            }
+            val app = applicationContext as? McApplication
+                ?: throw IllegalStateException("UT Runtime unavailable in background worker")
+            val runtime = app.ensureUtRuntimeStarted(profileContext)
+                ?: throw IllegalStateException("Unable to start UT Runtime in background worker")
+            val gmailAdapter = runtime.adapter(GmailAdapter.ADAPTER_ID) as? GmailAdapter
+                ?: throw IllegalStateException("Gmail UT adapter is not registered")
 
             val ownEmail = repo.myEmail().trim().lowercase()
 
             suspend fun respondToP2PRequest(gmailId: String): Boolean {
-                val full = gmailCall { fresh ->
-                    withContext(Dispatchers.IO) { gmail.getMessages(fresh, listOf(gmailId)).firstOrNull() }
-                } ?: throw IllegalStateException("Не удалось загрузить P2P-запрос Gmail ID=" + gmailId)
+                val full = gmailAdapter.getMessages(listOf(gmailId)).firstOrNull()
+                    ?: throw IllegalStateException("Не удалось загрузить P2P-запрос Gmail ID=" + gmailId)
                 val verification = McProtocol.verifyDetailed(full, ownEmail)
                 val parsed = verification.parsed
                 if (parsed == null || parsed.messageType != "p2p_report_request") {
