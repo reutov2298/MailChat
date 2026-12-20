@@ -90,6 +90,59 @@ class UtInboundPipelineTest {
     }
 
 
+    @Test fun authenticationRunsOnceOnlyAfterAllFragmentsAreReassembled() {
+        val inbox = FileUtInboxStore(temporaryFolder.newFolder("inbox-auth-after-assembly"))
+        val dedup = FileDeduplicationStore(temporaryFolder.newFolder("dedup-auth-after-assembly"))
+        val processor = UtInboundProcessor("node-local-0001", FrameReassembler(), inbox, dedup, clock = { now })
+        val parts = frames()
+        var authenticationCalls = 0
+
+        parts.dropLast(1).forEach { part ->
+            val result = processor.accept(part, "adapter.a") { _, _ ->
+                authenticationCalls++
+                true
+            }
+            assertEquals(InboundResult.Incomplete, result)
+        }
+        assertEquals(0, authenticationCalls)
+        assertEquals(0, inbox.countPending())
+
+        val result = processor.accept(parts.last(), "adapter.a") { complete, metadata ->
+            authenticationCalls++
+            assertArrayEquals(outbound().payload, complete.payload)
+            assertEquals(parts.first().senderNodeId, metadata.senderNodeId)
+            assertEquals(parts.first().recipientNodeId, metadata.recipientNodeId)
+            assertEquals(parts.first().transferId, metadata.transferId)
+            assertEquals(0, metadata.chunkIndex)
+            assertEquals(1, metadata.chunkCount)
+            assertEquals("${parts.first().transferId.value}-0000", metadata.frameId)
+            true
+        }
+        assertTrue(result is InboundResult.Persisted)
+        assertEquals(1, authenticationCalls)
+        assertEquals(1, inbox.countPending())
+    }
+
+    @Test fun rejectedCompletePayloadNeverReachesInboxOrDedup() {
+        val inbox = FileUtInboxStore(temporaryFolder.newFolder("inbox-auth-rejected"))
+        val dedup = FileDeduplicationStore(temporaryFolder.newFolder("dedup-auth-rejected"))
+        val processor = UtInboundProcessor("node-local-0001", FrameReassembler(), inbox, dedup, clock = { now })
+        val parts = frames()
+        var result: InboundResult = InboundResult.Incomplete
+        var calls = 0
+        parts.forEach { part ->
+            result = processor.accept(part, "adapter.a") { complete, _ ->
+                calls++
+                assertArrayEquals(outbound().payload, complete.payload)
+                false
+            }
+        }
+        assertEquals(InboundResult.AuthenticationRejected, result)
+        assertEquals(1, calls)
+        assertEquals(0, inbox.countPending())
+        assertFalse(dedup.contains("node-peer-0001", TransferId("incoming-0001"), now))
+    }
+
     @Test fun inboundProcessorAcceptsOnlyAdapterApprovedBroadcastAlias() {
         val inbox = FileUtInboxStore(temporaryFolder.newFolder("inbox-broadcast"))
         val dedup = FileDeduplicationStore(temporaryFolder.newFolder("dedup-broadcast"))
