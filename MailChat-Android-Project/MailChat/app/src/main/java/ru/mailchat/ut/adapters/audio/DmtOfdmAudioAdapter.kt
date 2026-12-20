@@ -288,6 +288,12 @@ class DmtOfdmAudioAdapter(
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_input_unavailable", mapOf("state" to input.state.toString())))
                 return@withContext
             }
+            if (input.sampleRate != SAMPLE_RATE) {
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_input_sample_rate_unsupported", mapOf(
+                    "requested" to SAMPLE_RATE.toString(), "actual" to input.sampleRate.toString()
+                )))
+                return@withContext
+            }
             input.startRecording()
             if (input.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_start_failed"))
@@ -419,6 +425,10 @@ class DmtOfdmAudioAdapter(
             max(minimum, SAMPLE_RATE / 2), AudioTrack.MODE_STREAM, AudioManager.AUDIO_SESSION_ID_GENERATE
         )
         try {
+            require(track.state == AudioTrack.STATE_INITIALIZED) { "AudioTrack initialization failed" }
+            require(track.sampleRate == SAMPLE_RATE) {
+                "AudioTrack sample rate mismatch: requested=$SAMPLE_RATE actual=${track.sampleRate}"
+            }
             activeTrack = track
             track.play()
             events.emit(AdapterEvent.Diagnostic("audio_dmt_waveform_started", mapOf(
