@@ -41,6 +41,10 @@ class AcousticAutoGainController(
     @Synchronized
     fun setEnabled(value: Boolean) {
         enabled = value
+        if (!value) {
+            receiveGain = 1.0
+            transmitGain = 1.0
+        }
     }
 
     @Synchronized
