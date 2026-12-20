@@ -179,11 +179,17 @@ class DmtOfdmAudioAdapter(
             )))
             return@withLock
         }
-        if (receiverJob?.isActive == true) return@withLock
         val activeScope = checkNotNull(scope) { "DmtOfdmAudioAdapter is not initialized" }
+        if (receiverJob?.isActive == true) {
+            startDiscoveryLoop(activeScope)
+            return@withLock
+        }
         events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_start_requested"))
         receiverJob = activeScope.launch { receiveLoop() }
-        val state = connectionManager.startDiscovery()
+        val previousState = connectionManager.snapshot()
+        val state = if (previousState.state == AcousticConnectionManager.State.DISCONNECTED ||
+            previousState.state == AcousticConnectionManager.State.RECONNECTING
+        ) connectionManager.startDiscovery() else previousState
         events.emit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf("state" to state.state.name)))
         startDiscoveryLoop(activeScope)
     }
@@ -207,6 +213,14 @@ class DmtOfdmAudioAdapter(
             endpoint.opaqueAddress != frame.recipientNodeId || frame.senderNodeId != localNodeId
         ) return rejected(TransportErrorCode.SECURITY_REJECTED, "Audio endpoint/frame identity mismatch")
         if (frame.payload.size > MAX_FRAME_BYTES) return rejected(TransportErrorCode.TOO_LARGE, "DMT UT frame exceeds adapter limit")
+        AcousticHandshakeMessageCodec.decode(frame.payload, frame.senderNodeId, frame.recipientNodeId)?.let { message ->
+            when (message.type) {
+                AcousticHandshakeMessage.Type.HELLO -> connectionManager.beginHandshake(frame.recipientNodeId)
+                AcousticHandshakeMessage.Type.HELLO_ACK -> connectionManager.enterShowtime(frame.recipientNodeId)
+                AcousticHandshakeMessage.Type.KEEPALIVE -> connectionManager.keepaliveSent()
+                AcousticHandshakeMessage.Type.KEEPALIVE_ACK -> connectionManager.keepaliveAcknowledged()
+            }
+        }
         return try {
             transmitPacket(encodeDataPacket(frame), frame.frameId)
             events.emit(AdapterEvent.Diagnostic("audio_dmt_frame_transmitted", mapOf(
