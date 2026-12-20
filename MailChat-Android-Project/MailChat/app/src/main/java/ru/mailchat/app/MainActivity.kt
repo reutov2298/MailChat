@@ -1240,6 +1240,7 @@ class MainActivity : ComponentActivity() {
                                 "audio_morse_receiver_started" -> "Приём: микрофон активен"
                                 "audio_morse_carrier_acquired" -> "Приём: обнаружен звуковой сигнал"
                                 "audio_morse_carrier_frequency_detected" -> "Автонастройка: частота ${diagnostic.attributes["frequencyHz"] ?: "?"} Гц"
+                                "audio_morse_gap_observed" -> "Приём: пауза ${diagnostic.attributes["gapMs"] ?: "?"} мс (${diagnostic.attributes["gapKind"] ?: "?"})"
                                 "audio_morse_waveform_started" -> "Передача: начата последовательность импульсов"
                                 "audio_morse_transmit_progress" -> "Передача: импульсов ${diagnostic.attributes["pulses"] ?: "…"}"
                                 "audio_morse_receive_progress" -> "Приём: распознано импульсов ${diagnostic.attributes["pulses"] ?: "…"}"
