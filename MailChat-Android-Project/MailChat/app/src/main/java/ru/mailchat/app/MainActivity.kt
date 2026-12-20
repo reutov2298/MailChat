@@ -1379,8 +1379,15 @@ class MainActivity : ComponentActivity() {
                 )
                 sendAcousticHandshakeTransfer(runtime, response)
                 startAcousticKeepalive(peerEmail, message.sessionId)
-                acousticUiStage = "completed"
-                acousticUiStatus = "SHOWTIME: акустический канал обучен и поддерживается контрольными кадрами."
+                val modemState = (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID)
+                    as? AcousticMorseAudioAdapter)?.connectionSnapshot()?.state?.name
+                if (modemState == "SHOWTIME") {
+                    acousticUiStage = "completed"
+                    acousticUiStatus = "SHOWTIME: акустический канал обучен и поддерживается контрольными кадрами."
+                } else {
+                    acousticUiStage = "training"
+                    acousticUiStatus = "Рукопожатие завершено. Модем продолжает обучение канала перед SHOWTIME."
+                }
                 lifecycleScope.launch {
                     delay(30 * 60_000L)
                     if (acousticUiSessionId == message.sessionId && acousticUiStage == "waiting_peer_ack") {
@@ -1394,9 +1401,15 @@ class MainActivity : ComponentActivity() {
             }
             AcousticHandshakeMessage.Type.HELLO_ACK -> {
                 if (acousticUiSessionId != message.sessionId) return true
-                acousticUiStage = "completed"
-                acousticUiStatus = "Двусторонний обмен завершён успешно."
-                appendAcousticMonitorEvent("✓ Получено «Привет, принято!»; UT уже подтвердил приём кадра")
+                val modemState = (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID)
+                    as? AcousticMorseAudioAdapter)?.connectionSnapshot()?.state?.name
+                acousticUiStage = if (modemState == "SHOWTIME") "completed" else "training"
+                acousticUiStatus = if (modemState == "SHOWTIME") {
+                    "SHOWTIME: двустороннее рукопожатие и обучение завершены."
+                } else {
+                    "Рукопожатие принято. Ожидаем успешного обучения акустического канала."
+                }
+                appendAcousticMonitorEvent("✓ Получено «Привет, принято!»; проверяем готовность физического канала")
                 // Keep the negotiated DMT profile active for ordinary MC chat traffic.
                 logger.info("AUDIO_CHAT_SESSION_READY peer=$peerEmail session=${message.sessionId}")
                 startAcousticKeepalive(peerEmail, message.sessionId)
