@@ -47,6 +47,27 @@ class AcousticFirstContactTddPolicyTest {
         ))
     }
 
+    @Test fun bootstrapOfferDoesNotBindEmailAliasAsTddPeer() {
+        val broadcastOffer = offer()
+        val directedOffer = offer("local@example.com", "mail:local-bootstrap")
+        val ack = directedOffer.copy(
+            type = AcousticFirstContactMessageCodec.Type.KEY_ACK,
+            peerNonce = "fedcba9876543210"
+        )
+        assertFalse(AcousticFirstContactTddPolicy.shouldBindPeerForOutbound(
+            broadcastOffer, broadcast, broadcast
+        ))
+        assertFalse(AcousticFirstContactTddPolicy.shouldBindPeerForOutbound(
+            directedOffer, "mail:local-bootstrap", broadcast
+        ))
+        assertTrue(AcousticFirstContactTddPolicy.shouldBindPeerForOutbound(
+            ack, "ed25519:peer", broadcast
+        ))
+        assertTrue(AcousticFirstContactTddPolicy.shouldBindPeerForOutbound(
+            null, "ed25519:peer", broadcast
+        ))
+    }
+
     @Test fun discoveryInitiatorUsesEmailAndNodeIdTieBreak() {
         assertTrue(AcousticFirstContactTddPolicy.shouldInitiateDiscovery(
             "a@example.com", "B@example.com", "z-node", "a-node"
