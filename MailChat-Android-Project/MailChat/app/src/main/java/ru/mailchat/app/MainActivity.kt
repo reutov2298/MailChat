@@ -114,6 +114,7 @@ import ru.mailchat.ut.api.TransferPriority
 import ru.mailchat.ut.api.TransferState
 import ru.mailchat.ut.adapters.p2p.IpP2pAdapter
 import ru.mailchat.ut.adapters.audio.AudioAdapterSettings
+import ru.mailchat.ut.adapters.audio.AcousticMorseAudioAdapter
 import ru.mailchat.ut.adapters.audio.AudioAdapterSettingsStore
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -582,7 +583,16 @@ class MainActivity : ComponentActivity() {
         val recipientNodeId = pinnedPublicKey?.let(McUtNodeIdentity::fromPublicKey)
             ?: candidatePublicKey?.let(McUtNodeIdentity::fromPublicKey)
             ?: McUtNodeIdentity.forGmailAddress(peerEmail)
-        val adapterId = if (p2pSessionActive) IpP2pAdapter.ADAPTER_ID else GmailAdapter.ADAPTER_ID
+        val adapterSelection = UtAdapterSelectionStore(applicationContext, profileContext).load()
+        val audioEnabled = AudioAdapterSettingsStore(applicationContext, profileContext).load().enabled
+        val adapterId = when {
+            p2pSessionActive && adapterSelection.p2pEnabled -> IpP2pAdapter.ADAPTER_ID
+            adapterSelection.gmailEnabled -> GmailAdapter.ADAPTER_ID
+            audioEnabled -> AcousticMorseAudioAdapter.ADAPTER_ID
+            p2pSessionActive -> throw IllegalStateException("Адаптер P2P отключён в настройках UT, а другие адаптеры недоступны.")
+            adapterSelection.p2pEnabled -> throw IllegalStateException("P2P включён, но прямое соединение с собеседником не установлено; Gmail и Audio отключены.")
+            else -> throw IllegalStateException("Нет включённых транспортных адаптеров UT.")
+        }
         if (adapterId == GmailAdapter.ADAPTER_ID) {
             ru.mailchat.ut.work.EncryptedUtEndpointDirectory(applicationContext, profileContext)
                 .put(recipientNodeId, AdapterEndpoint(adapterId, recipientNodeId, peerEmail))
@@ -800,7 +810,12 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 throw SecurityException("MC peer X25519 key changed or could not be pinned")
                             }
-                            val transport = if (transfer.adapterId == GmailAdapter.ADAPTER_ID) "gmail" else "p2p"
+                            val transport = when (transfer.adapterId) {
+                                GmailAdapter.ADAPTER_ID -> "gmail"
+                                IpP2pAdapter.ADAPTER_ID -> "p2p"
+                                AcousticMorseAudioAdapter.ADAPTER_ID -> "audio"
+                                else -> "ut"
+                            }
                             if (parsed.messageType in setOf(
                                     "p2p_report_request", "p2p_report_response", "p2p_disconnect",
                                     "p2p_handshake_offer", "p2p_handshake_response"
@@ -2333,6 +2348,12 @@ class MainActivity : ComponentActivity() {
         var audioSettings by remember(profileContext.profileId) {
             mutableStateOf(audioSettingsStore.load())
         }
+        val adapterSelectionStore = remember(profileContext.profileId) {
+            UtAdapterSelectionStore(this@MainActivity, profileContext)
+        }
+        var adapterSelection by remember(profileContext.profileId) {
+            mutableStateOf(adapterSelectionStore.load())
+        }
         var profileManagement by remember { mutableStateOf(false) }
         var profileRecords by remember { mutableStateOf(profileManager.profiles()) }
         var showCreateProfile by remember { mutableStateOf(false) }
@@ -2681,6 +2702,51 @@ class MainActivity : ComponentActivity() {
                                 } else {
                                     utRuntimeEnabled = McUtFeatureFlags.isRuntimeEnabled(applicationContext)
                                     status = "Не удалось изменить состояние UT Runtime."
+                                }
+                            }
+                        },
+                        gmailEnabled = adapterSelection.gmailEnabled,
+                        onGmailEnabledChange = { enabled ->
+                            lifecycleScope.launch {
+                                val changed = (application as? McApplication)?.setUtAdapterEnabled(
+                                    GmailAdapter.ADAPTER_ID, enabled, profileContext
+                                ) == true
+                                if (changed) {
+                                    adapterSelection = adapterSelection.copy(gmailEnabled = enabled)
+                                    status = "Настройка адаптера Gmail сохранена."
+                                } else {
+                                    adapterSelection = adapterSelectionStore.load()
+                                    status = "Не удалось изменить состояние адаптера Gmail."
+                                }
+                            }
+                        },
+                        p2pEnabled = adapterSelection.p2pEnabled,
+                        onP2pEnabledChange = { enabled ->
+                            lifecycleScope.launch {
+                                val changed = (application as? McApplication)?.setUtAdapterEnabled(
+                                    IpP2pAdapter.ADAPTER_ID, enabled, profileContext
+                                ) == true
+                                if (changed) {
+                                    adapterSelection = adapterSelection.copy(p2pEnabled = enabled)
+                                    status = "Настройка адаптера P2P сохранена."
+                                } else {
+                                    adapterSelection = adapterSelectionStore.load()
+                                    status = "Не удалось изменить состояние адаптера P2P."
+                                }
+                            }
+                        },
+                        audioEnabled = audioSettings.enabled,
+                        onAudioEnabledChange = { enabled ->
+                            lifecycleScope.launch {
+                                val changed = (application as? McApplication)?.setUtAdapterEnabled(
+                                    AcousticMorseAudioAdapter.ADAPTER_ID, enabled, profileContext
+                                ) == true
+                                if (changed) {
+                                    audioSettings = audioSettings.copy(enabled = enabled)
+                                    status = "Настройка акустического адаптера сохранена."
+                                } else {
+                                    audioSettings = audioSettingsStore.load()
+                                    status = "Не удалось изменить состояние акустического адаптера."
                                 }
                             }
                         },
