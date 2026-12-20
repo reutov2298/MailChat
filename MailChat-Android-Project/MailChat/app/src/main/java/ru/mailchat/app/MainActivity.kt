@@ -1836,7 +1836,7 @@ class MainActivity : ComponentActivity() {
                             }
                             acousticPoorQualitySamples = if (weak) acousticPoorQualitySamples + 1 else 0
                             if (acousticPoorQualitySamples >= 3 && acousticUiPeerEmail.isNotBlank() &&
-                                acousticUiStage == "completed"
+                                acousticUiStage in setOf("completed", "training")
                             ) {
                                 acousticPoorQualitySamples = 0
                                 val peer = acousticUiPeerEmail
