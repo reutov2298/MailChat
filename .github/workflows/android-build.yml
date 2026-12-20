@@ -113,7 +113,7 @@ jobs:
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@v4
         with:
-          name: MC-1.2.14-build147-signed-apk
+          name: MC-1.2.15-build148-signed-apk
           path: MailChat-Android-Project/MailChat/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 7
