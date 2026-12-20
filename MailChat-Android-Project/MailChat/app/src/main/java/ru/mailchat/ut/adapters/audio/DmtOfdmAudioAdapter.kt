@@ -676,7 +676,7 @@ class DmtOfdmAudioAdapter(
         val amplitude = (settings.transmitVolumePercent / 100.0 * autoGain).coerceIn(0.05, 1.0)
         val modemSamples = DmtOfdmCodec.modulate(packet, amplitude)
         val greetingSamples = if (includeGreeting) {
-            AcousticGreetingCodec.waveform(AcousticGreetingCodec.Role.INITIATOR, amplitude * 0.37)
+            AcousticGreetingCodec.waveform(AcousticGreetingCodec.Role.INITIATOR, (amplitude * 0.37).coerceIn(0.03, 0.5))
         } else ShortArray(0)
         val samples = if (greetingSamples.isEmpty()) modemSamples else
             ShortArray(greetingSamples.size + modemSamples.size).also {
@@ -703,6 +703,7 @@ class DmtOfdmAudioAdapter(
                 AcousticGreetingCodec.Role.RESPONDER,
                 amplitude = (currentSettings().transmitVolumePercent / 100.0 *
                     if (currentSettings().automaticTuning) autoGainController.transmitGain else 1.0) * 0.37
+                    .coerceIn(0.03, 0.5)
             ),
                     payloadBytes = 0,
                     modulation = "ACOUSTIC_GREETING_RESPONSE"
