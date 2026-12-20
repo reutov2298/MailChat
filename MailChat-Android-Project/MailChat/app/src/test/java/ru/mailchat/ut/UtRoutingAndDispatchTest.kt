@@ -476,6 +476,41 @@ class UtRoutingAndDispatchTest {
     }
 
     @Test
+    fun ambiguousProviderOutcomeStopsFailoverAndAutomaticRetry() = runBlocking {
+        val store = FileUtOutboxStore(temporaryFolder.newFolder("ambiguous-send-outbox"))
+        val registry = UtAdapterRegistry()
+        val first = adapter("test.gmail", sendHandler = { _, _ ->
+            AdapterSendResult.Rejected(
+                TransportError(TransportErrorCode.AMBIGUOUS, "provider may have accepted the email")
+            )
+        })
+        val second = adapter("test.p2p")
+        registry.register(first)
+        registry.register(second)
+        val endpoints = InMemoryUtEndpointDirectory { now }
+        endpoints.put("node-recipient-01", endpoint("test.gmail"))
+        endpoints.put("node-recipient-01", endpoint("test.p2p"))
+        val coordinator = TransferCoordinator(
+            store,
+            registry,
+            RoutePlanner(registry, endpoints, nowMs = { now }),
+            localNodeId = "node-local-01",
+            nowMs = { now }
+        )
+        val outbound = request(policy = DeliveryPolicy.FAILOVER)
+        store.enqueue(StoredTransfer(request = outbound, updatedAtMs = now))
+
+        val outcome = coordinator.dispatch(outbound.transferId)
+        assertTrue(outcome is DispatchOutcome.Failed)
+        assertEquals(1, first.sentFrames.size)
+        assertTrue(second.sentFrames.isEmpty())
+        val saved = store.get(outbound.transferId)!!
+        assertEquals(TransferState.FAILED, saved.state)
+        assertEquals(TransportErrorCode.AMBIGUOUS, saved.lastError?.code)
+        assertTrue(coordinator.dispatchPending().isEmpty())
+    }
+
+    @Test
     fun lateReceiptFromEarlierAdapterCompletesAfterFailoverRetry() = runBlocking {
         var clock = now
         val store = FileUtOutboxStore(temporaryFolder.newFolder("late-receipt-outbox"))
