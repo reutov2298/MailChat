@@ -1886,6 +1886,12 @@ class MainActivity : ComponentActivity() {
                                 appendAcousticMonitorEvent("TDD: POLL отправлен · seq ${diagnostic.attributes["sequence"] ?: "?"}")
                             "audio_dmt_tdd_grant_received" ->
                                 appendAcousticMonitorEvent("TDD: разрешение на передачу получено · seq ${diagnostic.attributes["sequence"] ?: "?"}")
+                            "audio_dmt_tdd_ack_received" ->
+                                appendAcousticMonitorEvent("TDD: пустой ответ получен · seq ${diagnostic.attributes["sequence"] ?: "?"}")
+                            "audio_dmt_tdd_peer_turn_completed" ->
+                                appendAcousticMonitorEvent("TDD: ход собеседника завершён · возврат MASTER")
+                            "audio_dmt_tdd_response_timeout" ->
+                                appendAcousticMonitorEvent("TDD: ответ не получен · повторный опрос")
                             "audio_dmt_tdd_poll_failed" ->
                                 appendAcousticMonitorEvent("TDD: ошибка опроса · ${diagnostic.attributes["reason"] ?: "unknown"}")
                             "audio_dmt_greeting_received" ->
