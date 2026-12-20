@@ -37,6 +37,16 @@ class AcousticConnectionManagerTest {
         assertTrue(reconnecting.lastActivityAtMs > 0L)
     }
 
+
+    @Test fun physicalBeaconTrainingDoesNotEndDiscoveryBeforeDirectedHandshake() {
+        val manager = AcousticConnectionManager { 7_000L }
+        manager.startDiscovery()
+        manager.peerDiscovered("peer-4")
+        val afterBeaconTraining = manager.onTrainingEstimate("peer-4", 32, 32, 16.0, 0.8)
+        assertEquals(AcousticConnectionManager.State.DISCOVERED, afterBeaconTraining.state)
+        assertEquals(AcousticConnectionManager.State.HANDSHAKE, manager.beginHandshake("peer-4").state)
+    }
+
     @Test fun stopClearsPeerAndReturnsToDisconnected() {
         val manager = AcousticConnectionManager()
         manager.startDiscovery()
