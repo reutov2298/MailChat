@@ -5,8 +5,8 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class AcousticTddPollValidatorTest {
-    private val master = "ed25519:master"
-    private val slave = "mail:slave"
+    private val master = "ed25519:aaa-master"
+    private val slave = "ed25519:zzz-slave"
 
     @Test fun acceptsOnlyFreshPollFromBoundMasterToLocalSlave() {
         val poll = AcousticTddPollCodec.Poll(master, slave, 7L)
