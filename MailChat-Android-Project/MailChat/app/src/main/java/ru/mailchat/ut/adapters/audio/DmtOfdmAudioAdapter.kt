@@ -183,6 +183,9 @@ class DmtOfdmAudioAdapter(
                 "frameId" to frame.frameId, "bytes" to frame.payload.size.toString()
             )))
             AdapterSendResult.Accepted(frame.frameId)
+        } catch (timeout: TimeoutCancellationException) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_transmit_timeout", mapOf("frameId" to frame.frameId)))
+            AdapterSendResult.Rejected(TransportError(TransportErrorCode.TEMPORARY, "DMT audio transmission timed out"))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -244,6 +247,9 @@ class DmtOfdmAudioAdapter(
         return try {
             transmitPacket(encodeReceiptPacket(frameId, localNodeId, endpoint.endpointId, level), frameId)
             true
+        } catch (_: TimeoutCancellationException) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_receipt_timeout", mapOf("frameId" to frameId)))
+            false
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) { false }
