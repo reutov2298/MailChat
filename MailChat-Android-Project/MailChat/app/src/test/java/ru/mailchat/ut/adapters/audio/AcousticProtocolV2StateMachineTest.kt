@@ -25,6 +25,21 @@ class AcousticProtocolV2StateMachineTest {
         machine.startDiscovery()
         machine.onCallsignDetected(b)
         machine.selectRoles(a, b, session)
+        machine.rendezvousCompleted(b, session)
+    }
+
+    @Test fun rolesAreSelectedButTrainingWaitsForRendezvousConfirmation() {
+        val machine = AcousticProtocolV2StateMachine()
+        machine.startDiscovery()
+        machine.onCallsignDetected(b)
+        machine.selectRoles(a, b, session)
+        assertEquals(AcousticProtocolV2StateMachine.State.RENDEZVOUS, machine.snapshot().state)
+        assertTrue(runCatching {
+            machine.recordTraining(AcousticProtocolV2StateMachine.Direction.LOCAL_TO_PEER, good)
+        }.isFailure)
+        assertEquals(AcousticRendezvousPolicy.Role.INITIATOR, machine.snapshot().role)
+        machine.rendezvousCompleted(b, session)
+        assertEquals(AcousticProtocolV2StateMachine.State.CHANNEL_TRAINING, machine.snapshot().state)
     }
 
     @Test fun followsNewOrderWithTrainingBeforeIdentity() {
