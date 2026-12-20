@@ -1220,11 +1220,14 @@ class DmtOfdmAudioAdapter(
     }
 
     private fun toTrainingMetrics(estimate: DmtOfdmCodec.ChannelEstimate): AcousticTrainingCodec.Metrics =
-        AcousticTrainingCodec.Metrics(
-            activeSubcarriers = estimate.activeSubcarriers,
-            totalSubcarriers = estimate.totalSubcarriers,
-            snrDb = estimate.estimatedSnrDb,
-            medianGain = estimate.medianGain
+        AcousticTrainingCodec.quantize(
+            AcousticTrainingCodec.Metrics(
+                activeSubcarriers = estimate.activeSubcarriers,
+                totalSubcarriers = estimate.totalSubcarriers,
+                snrDb = estimate.estimatedSnrDb,
+                medianGain = estimate.medianGain,
+                subcarrierGains = estimate.gains
+            )
         )
 
     private fun toTrainingResult(metrics: AcousticTrainingCodec.Metrics) =
@@ -1232,7 +1235,8 @@ class DmtOfdmAudioAdapter(
             activeSubcarriers = metrics.activeSubcarriers,
             totalSubcarriers = metrics.totalSubcarriers,
             snrDb = metrics.snrDb,
-            medianGain = metrics.medianGain
+            medianGain = metrics.medianGain,
+            subcarrierGains = metrics.subcarrierGains
         )
 
     private fun trainingMessage(
