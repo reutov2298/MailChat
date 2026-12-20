@@ -78,9 +78,13 @@ class McUtInboundAuthenticator(
                 }.getOrDefault(false)
                 return if (signatureValid) true else reject("first_contact_signature_invalid")
             }
-            val knownPublicKey = publicKeyForNodeId(frame.senderNodeId) ?: return reject("handshake_peer_key_not_pinned")
-            if (!AcousticHandshakeMessageCodec.isMessage(transfer.payload)) return true
-            val handshake = AcousticHandshakeMessageCodec.decode(transfer.payload, frame.senderNodeId, frame.recipientNodeId) ?: return reject("handshake_malformed_or_address_invalid")
+            if (!AcousticHandshakeMessageCodec.isMessage(transfer.payload)) {
+                return reject("acoustic_payload_unrecognized_bytes_${transfer.payload.size}")
+            }
+            val knownPublicKey = publicKeyForNodeId(frame.senderNodeId)
+                ?: return reject("handshake_peer_key_not_pinned_node_${frame.senderNodeId.takeLast(16)}")
+            val handshake = AcousticHandshakeMessageCodec.decode(transfer.payload, frame.senderNodeId, frame.recipientNodeId)
+                ?: return reject("handshake_malformed_or_address_invalid")
             if (handshake.senderNodeId != frame.senderNodeId ||
                 handshake.recipientNodeId != localNodeId ||
                 handshake.senderPublicKey != knownPublicKey
