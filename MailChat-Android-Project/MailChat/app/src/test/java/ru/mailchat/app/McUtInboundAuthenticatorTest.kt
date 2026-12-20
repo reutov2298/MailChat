@@ -100,7 +100,7 @@ class McUtInboundAuthenticatorTest {
             recipientEmail = localEmail,
             recipientNodeId = McUtNodeIdentity.forGmailAddress(localEmail)
         )
-        assertTrue(
+        assertFalse(
             isAcousticFirstContactRecipientValid(
                 directed,
                 frameRecipientNodeId = McUtNodeIdentity.forGmailAddress(localEmail),
@@ -108,7 +108,7 @@ class McUtInboundAuthenticatorTest {
                 localNodeId = localNodeId
             )
         )
-        assertFalse(
+        assertTrue(
             isAcousticFirstContactRecipientValid(
                 directed,
                 frameRecipientNodeId = localNodeId,
