@@ -7,7 +7,7 @@ import org.junit.Test
 class GmailTransportServicePresentationTest {
     @Test
     fun utFrameBodyStartsWithHumanReadablePurposeInsteadOfBase64Payload() {
-        val body = GmailTransport.visibleBody("ut_frame", "eyJmcmFtZSI6Im1hY2hpbmUifQ")
+        val body = GmailTransport.visibleBody("ut_payload", "eyJmcmFtZSI6Im1hY2hpbmUifQ")
         assertTrue(body.startsWith("MC / UT — СЛУЖЕБНОЕ ПИСЬМО"))
         assertTrue(body.contains("Тип: кадр передачи данных."))
         assertTrue(body.contains("Назначение:"))
@@ -88,20 +88,17 @@ class GmailTransportServicePresentationTest {
         assertTrue(!body.contains("Содержимое сообщения"))
     }
 
-    @Test
-    fun directGmailBodyOmitsTechnicalBlockWhenSettingIsOff() {
-        val body = GmailTransport.directMessageBody("Привет", listOf("X-MC-Message-ID: abc"), false)
-        assertEquals("Привет\r\n", body)
-        assertTrue(!body.contains("BEGIN MC DATA"))
-    }
-
-    @Test
-    fun directGmailBodyRestoresHistoricalTechnicalBlockWhenSettingIsOn() {
-        val body = GmailTransport.directMessageBody("Привет", listOf("X-MC-Message-ID: abc"), true)
-        assertEquals(
-            "Привет\r\n-----BEGIN MC DATA-----\r\nX-MC-Message-ID: abc\r\n-----END MC DATA-----\r\n",
-            body
-        )
+    @Test(expected = IllegalArgumentException::class)
+    fun directGmailTransportRejectsOrdinaryUserMessagesOutsideUt() {
+        GmailTransport().send(
+            token = "unused",
+            from = "a@example.com",
+            to = "b@example.com",
+            text = "Привет",
+            chatId = "chat",
+            publicKey = "key",
+            messageType = "text"
+        ) { "signature" }
     }
 
     @Test(expected = IllegalArgumentException::class)
