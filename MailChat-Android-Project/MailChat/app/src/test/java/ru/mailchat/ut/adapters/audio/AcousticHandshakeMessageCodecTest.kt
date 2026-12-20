@@ -24,6 +24,7 @@ class AcousticHandshakeMessageCodecTest {
         interPulseGapUnits = 1,
         interByteGapUnits = 3,
         endOfFrameGapUnits = 8,
+        receiveLevelDbfsX10 = -425,
         senderPublicKey = Base64.getEncoder().encodeToString(ByteArray(44) { 1 }),
         signature = Base64.getEncoder().encodeToString(ByteArray(64) { 2 })
     )
