@@ -11,7 +11,7 @@ class DmtOfdmCodecTest {
     @Test
     fun emptyPayloadRoundTrips() {
         val encoded = DmtOfdmCodec.modulate(byteArrayOf())
-        assertArrayEquals(byteArrayOf(), DmtOfdmCodec.demodulate(encoded))
+        assertArrayEquals(byteArrayOf(), DmtOfdmCodec.demodulate(encoded)!!)
     }
 
     @Test
