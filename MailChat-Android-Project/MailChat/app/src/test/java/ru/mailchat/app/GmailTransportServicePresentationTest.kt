@@ -117,19 +117,16 @@ class GmailTransportServicePresentationTest {
     }
 
     @Test
-    fun directGmailBodyOmitsTechnicalBlockWhenSettingIsOff() {
-        val body = GmailTransport.directMessageBody("Привет", listOf("X-MC-Message-ID: abc"), false)
-        assertEquals("Привет\r\n", body)
-        assertTrue(!body.contains("BEGIN MC DATA"))
-    }
-
-    @Test
-    fun directGmailBodyRestoresHistoricalTechnicalBlockWhenSettingIsOn() {
-        val body = GmailTransport.directMessageBody("Привет", listOf("X-MC-Message-ID: abc"), true)
-        assertEquals(
-            "Привет\r\n-----BEGIN MC DATA-----\r\nX-MC-Message-ID: abc\r\n-----END MC DATA-----\r\n",
-            body
-        )
+    fun utPayloadBodyShowsTechnicalBlockOnlyWhenSettingIsEnabled() {
+        val technical = listOf("X-MC-Message-ID: abc", "X-MC-Text-Base64: cGxhaW4=")
+        val shown = GmailTransport.visibleBody("ut_payload", "wire-payload", "Привет", technical, true)
+        assertTrue(shown.startsWith("MC / UT — СЛУЖЕБНОЕ ПИСЬМО"))
+        assertTrue(shown.contains("Содержимое сообщения"))
+        assertTrue(shown.contains("-----BEGIN MC DATA-----"))
+        assertTrue(shown.contains("X-MC-Message-ID: abc"))
+        val hidden = GmailTransport.visibleBody("ut_payload", "wire-payload", "Привет", technical, false)
+        assertTrue(!hidden.contains("BEGIN MC DATA"))
+        assertTrue(hidden.contains("Привет"))
     }
 
     @Test(expected = IllegalArgumentException::class)
