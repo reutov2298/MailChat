@@ -847,7 +847,7 @@ class MainActivity : ComponentActivity() {
         if (transfer.adapterId != AcousticMorseAudioAdapter.ADAPTER_ID ||
             !AcousticHandshakeMessageCodec.isMessage(transfer.payload)
         ) return false
-        val message = AcousticHandshakeMessageCodec.decode(transfer.payload)
+        val message = AcousticHandshakeMessageCodec.decode(transfer.payload, transfer.senderNodeId, localNodeId)
         if (message == null) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
             logger.warn("AUDIO_HANDSHAKE_REJECTED reason=malformed transferId=${transfer.transferId}")
