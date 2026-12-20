@@ -97,7 +97,7 @@ class DmtOfdmAudioAdapter(
     private val pendingTddSends = AtomicInteger(0)
     @Volatile private var tddPeerNodeId: String? = null
     @Volatile private var lastReceivedTddPollSequence = 0L
-    @Volatile private var localKeyOfferSentAtMs = 0L
+    @Volatile private var localDirectedKeyOfferSentAtMs = 0L
     @Volatile private var tddPollJob: Job? = null
     private val tddPollTracker = AcousticTddPollTracker()
     private val lifecycleMutex = Mutex()
@@ -155,7 +155,7 @@ class DmtOfdmAudioAdapter(
         tddPeerNodeId = null
         lastReceivedTddPollSequence = 0L
         tddPollTracker.reset()
-        localKeyOfferSentAtMs = 0L
+        localDirectedKeyOfferSentAtMs = 0L
         while (tddGrant.tryReceive().isSuccess) { }
         while (tddResponseCompleted.tryReceive().isSuccess) { }
         greetingPending = true
@@ -261,12 +261,12 @@ class DmtOfdmAudioAdapter(
         if (frame.recipientNodeId != broadcastNodeId) bindTddPeer(frame.recipientNodeId)
         AcousticFirstContactMessageCodec.decode(frame.payload)?.let { message ->
             if (message.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER &&
-                frame.recipientNodeId == broadcastNodeId
-            ) localKeyOfferSentAtMs = System.currentTimeMillis()
-            if (message.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER &&
                 message.recipientEmail != "*" &&
-                message.recipientNodeId != broadcastNodeId
-            ) connectionManager.beginHandshake(frame.recipientNodeId)
+                frame.recipientNodeId != broadcastNodeId
+            ) {
+                localDirectedKeyOfferSentAtMs = System.currentTimeMillis()
+                connectionManager.beginHandshake(frame.recipientNodeId)
+            }
         }
         AcousticHandshakeMessageCodec.decode(frame.payload, frame.senderNodeId, frame.recipientNodeId)?.let { message ->
             when (message.type) {
@@ -361,39 +361,62 @@ class DmtOfdmAudioAdapter(
     }
 
     override suspend fun onIncomingPersisted(endpoint: AdapterEndpoint, frame: UtFrame) {
-        bindTddPeer(frame.senderNodeId)
         val firstContact = AcousticFirstContactMessageCodec.decode(frame.payload)
         if (firstContact != null) {
-            if (firstContact.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER) {
-                // The runtime callback retains the adapter's original frame metadata;
-                // authentication already checked the normalized recipient in the inbound processor.
-                // Grant based on the authenticated KEY_OFFER and deterministic roles, not its alias.
-                val simultaneousOffer = System.currentTimeMillis() - localKeyOfferSentAtMs < DISCOVERY_BEACON_TTL_MS
-                if (localNodeId > frame.senderNodeId && !simultaneousOffer) {
-                    tddGrant.trySend(0L)
-                    events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_tdd_bootstrap_reply_permit", mapOf(
-                        "peerNodeId" to frame.senderNodeId
-                    )))
-                } else if (simultaneousOffer) {
-                    events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_tdd_bootstrap_wait_for_master", mapOf(
-                        "peerNodeId" to frame.senderNodeId
-                    )))
-                }
+            val broadcastDiscovery = AcousticFirstContactTddPolicy.isBroadcastDiscoveryOffer(
+                firstContact, frame.recipientNodeId, broadcastNodeId
+            )
+            if (broadcastDiscovery) {
+                // Passive beacon: keep scanning and do not bind the TDD peer yet.
                 discoveredPeers[frame.senderNodeId] = frame.expiresAtMs
-                val state = connectionManager.beginHandshake(frame.senderNodeId)
+                val state = connectionManager.peerDiscovered(frame.senderNodeId)
                 events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf(
                     "state" to state.state.name,
                     "peerNodeId" to frame.senderNodeId
                 )))
-            } else {
-                val state = connectionManager.beginTraining(frame.senderNodeId)
-                events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf(
-                    "state" to state.state.name,
+                return
+            }
+
+            bindTddPeer(frame.senderNodeId)
+            val now = System.currentTimeMillis()
+            if (AcousticFirstContactTddPolicy.shouldGrantBootstrapReply(
+                    message = firstContact,
+                    frameRecipientNodeId = frame.recipientNodeId,
+                    broadcastNodeId = broadcastNodeId,
+                    localNodeId = localNodeId,
+                    peerNodeId = frame.senderNodeId,
+                    localDirectedOfferSentAtMs = localDirectedKeyOfferSentAtMs,
+                    nowMs = now,
+                    simultaneousOfferWindowMs = DISCOVERY_BEACON_TTL_MS
+                )
+            ) {
+                tddGrant.trySend(0L)
+                events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_tdd_bootstrap_reply_permit", mapOf(
+                    "peerNodeId" to frame.senderNodeId
+                )))
+            } else if (firstContact.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER &&
+                localDirectedKeyOfferSentAtMs > 0L &&
+                now - localDirectedKeyOfferSentAtMs < DISCOVERY_BEACON_TTL_MS
+            ) {
+                events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_tdd_bootstrap_wait_for_master", mapOf(
                     "peerNodeId" to frame.senderNodeId
                 )))
             }
+
+            val state = when (firstContact.type) {
+                AcousticFirstContactMessageCodec.Type.KEY_OFFER ->
+                    connectionManager.beginHandshake(frame.senderNodeId)
+                AcousticFirstContactMessageCodec.Type.KEY_ACK,
+                AcousticFirstContactMessageCodec.Type.KEY_CONFIRM ->
+                    connectionManager.beginTraining(frame.senderNodeId)
+            }
+            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf(
+                "state" to state.state.name,
+                "peerNodeId" to frame.senderNodeId
+            )))
             return
         }
+        bindTddPeer(frame.senderNodeId)
         val message = AcousticHandshakeMessageCodec.decode(frame.payload, frame.senderNodeId, frame.recipientNodeId)
             ?: return
         if (message.recipientNodeId != localNodeId || message.senderNodeId != frame.senderNodeId) return
