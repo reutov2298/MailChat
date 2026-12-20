@@ -11,6 +11,7 @@ import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.os.Process
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -83,6 +84,7 @@ class AcousticMorseAudioAdapter(
 
     private val events = MutableSharedFlow<AdapterEvent>(extraBufferCapacity = 128)
     private val transmitMutex = Mutex()
+    private val receiverLifecycleMutex = Mutex()
     private var appContext: Context? = null
     private var scope: CoroutineScope? = null
     private var receiverJob: Job? = null
@@ -156,31 +158,31 @@ class AcousticMorseAudioAdapter(
         )
     }
 
-    override suspend fun startReceiving() {
+    override suspend fun startReceiving() = receiverLifecycleMutex.withLock {
         if (!settingsProvider().enabled) {
             events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_start_skipped", mapOf("reason" to "disabled")))
-            return
+            return@withLock
         }
         if (!hasRecordPermission()) {
             events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_start_skipped", mapOf("reason" to "record_permission_missing")))
-            return
+            return@withLock
         }
         val activeScope = checkNotNull(scope) { "AcousticMorseAudioAdapter is not initialized" }
         if (receiverJob?.isActive == true) {
             events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_already_running"))
-            return
+            return@withLock
         }
         events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_start_requested"))
         receiverJob = activeScope.launch { receiveLoop() }
     }
 
-    override suspend fun stopReceiving() {
-        // AudioRecord.read() is a blocking platform call. Stop the device before
-        // joining the coroutine so cancellation cannot wait behind a blocked read.
+    override suspend fun stopReceiving() = receiverLifecycleMutex.withLock {
+        // Stop the blocking platform read before joining its coroutine.
+        val job = receiverJob
         val input = recording
         runCatching { input?.stop() }
-        receiverJob?.cancelAndJoin()
-        receiverJob = null
+        job?.cancelAndJoin()
+        if (receiverJob === job) receiverJob = null
         if (recording === input) recording = null
         runCatching { input?.release() }
     }
@@ -213,7 +215,7 @@ class AcousticMorseAudioAdapter(
                     "packetBytes" to packet.size.toString()
                 )))
                 try {
-                    withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(packet, currentSettings()) }
+                    withTimeout(MAX_TRANSMISSION_TIME_MS) { transmitHalfDuplex(packet, currentSettings(), frame.frameId) }
                 } finally {
                     activeFrameId = null
                     activeSendJob = null
@@ -289,7 +291,7 @@ class AcousticMorseAudioAdapter(
                 activeFrameId = frameId
                 activeSendJob = sendJob
                 try {
-                    withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(packet, currentSettings()) }
+                    withTimeout(MAX_TRANSMISSION_TIME_MS) { transmitHalfDuplex(packet, currentSettings(), frameId) }
                 } finally {
                     activeFrameId = null
                     activeSendJob = null
@@ -534,6 +536,27 @@ class AcousticMorseAudioAdapter(
                 events.emit(AdapterEvent.ReceiptObserved(frameId, level))
             }
             else -> events.emit(AdapterEvent.Diagnostic("audio_morse_unknown_packet_type"))
+        }
+    }
+
+    /** Prevents AudioRecord from capturing the local loudspeaker during half-duplex TX. */
+    private suspend fun transmitHalfDuplex(packet: ByteArray, settings: AudioAdapterSettings, frameId: String) {
+        val resumeReceiver = receiverJob?.isActive == true
+        if (resumeReceiver) {
+            stopReceiving()
+            events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_paused_for_tx", mapOf("frameId" to frameId)))
+        }
+        try {
+            transmit(packet, settings)
+        } finally {
+            if (resumeReceiver && settingsProvider().enabled) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    delay(250L)
+                    startReceiving()
+                    delay(200L)
+                    events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_resumed_after_tx", mapOf("frameId" to frameId)))
+                }
+            }
         }
     }
 

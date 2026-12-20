@@ -437,28 +437,32 @@ class TransferCoordinator(
 
     suspend fun cancel(transferId: TransferId): Boolean =
         withContext(Dispatchers.IO) {
-            lockFor(transferId).withLock {
-            val record = outbox.get(transferId) ?: return@withLock false
-            if (record.state.isTerminal()) return@withLock false
-
+            // dispatch() holds this transfer lock while waiting for adapter.send().
+            // Interrupt the adapter first, otherwise cancellation deadlocks behind TX.
+            val snapshot = outbox.get(transferId) ?: return@withContext false
+            if (snapshot.state.isTerminal()) return@withContext false
             val frameId = frameIdFor(transferId)
-            val adapterIds = (record.acceptedAdapterIds + listOfNotNull(record.selectedAdapterId)).distinct()
+            val adapterIds = (snapshot.acceptedAdapterIds + listOfNotNull(snapshot.selectedAdapterId)).distinct()
             adapterIds.forEach { adapterId ->
                 try {
                     registry.get(adapterId)?.cancel(frameId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (_: Exception) {
-                    // Cancellation of a remote/provider operation is best-effort.
+                    // Adapter cancellation is best-effort; durable state is still cancelled below.
                 }
             }
-
-            val updated = record.copy(
-                state = TransferState.CANCELLED,
-                updatedAtMs = nowMs(),
-                nextAttemptAtMs = null
-            )
-            if (!outbox.update(updated)) return@withLock false
-            emitState(updated, "Cancelled")
-            true
+            lockFor(transferId).withLock {
+                val record = outbox.get(transferId) ?: return@withLock false
+                if (record.state.isTerminal()) return@withLock record.state == TransferState.CANCELLED
+                val updated = record.copy(
+                    state = TransferState.CANCELLED,
+                    updatedAtMs = nowMs(),
+                    nextAttemptAtMs = null
+                )
+                if (!outbox.update(updated)) return@withLock false
+                emitState(updated, "Cancelled")
+                true
             }
         }
 

@@ -1,23 +1,19 @@
 {
   "schemaVersion": 1,
-  "versionName": "1.1.98",
-  "versionCode": 131,
+  "versionName": "1.1.99",
+  "versionCode": 132,
   "added": [
-    "Live acoustic UT monitor appears in place of the P2P monitor for the selected acoustic session, with real-time transmit/receive diagnostics.",
-    "Two-device acoustic handshake uses two MC Ed25519-signed UT frames: initiator sends «Привет!», receiver responds «Привет, принято!»; both remain outside the MC chat history.",
-    "Acoustic timing controls now separate inter-bit, inter-byte and end-of-frame pauses.",
-    "Automatic acoustic tuning is enabled by default: receiver scans carrier frequencies and estimates dot/dash timing; negotiated settings are session-only.",
-    "Acoustic UT frame envelope v2 uses compact binary UUID and Ed25519 node identifiers to reduce acoustic transmission time; v1 remains receive-compatible."
+    "The acoustic monitor now appears on the receiving phone while the adapter is listening, before the first HELLO frame arrives.",
+    "The receiver monitor reports microphone state, carrier detection, frame decode results and half-duplex TX/RX transitions."
   ],
   "fixed": [
-    "Acoustic receiver no longer treats a short inter-pulse silence as packet termination; frame completion uses a separately configured long silence.",
-    "Acoustic transmissions now use distinct configurable gaps between binary pulses, byte boundaries and the end of each frame.",
-    "Acoustic UT inbound identity validation now resolves the sender node ID against known MC peer keys.",
-    "Negotiated acoustic settings are applied before UT peer receipts and cleared only after the response frame is acknowledged."
+    "UT transfer cancellation now interrupts the active adapter before waiting for the per-transfer dispatch lock.",
+    "Acoustic TX suspends AudioRecord during local AudioTrack playback and restores listening after transmission, including cancellation.",
+    "AudioRecord start/stop operations are serialized to prevent overlapping receiver instances.",
+    "The receiving phone exposes its passive listening state before an incoming handshake creates a session."
   ],
   "changed": [
-    "Acoustic diagnostic transfers use DeliveryPolicy.SINGLE with the acoustic adapter explicitly selected; no Gmail/P2P fallback is possible. The two-message handshake is confirmed by durable UT receipts.",
-    "Automatic tuning and negotiated timing profiles do not overwrite the user's saved audio defaults.",
-    "Existing P2P monitor and P2P transport behavior remain unchanged; only one transport monitor is displayed at a time."
+    "The acoustic adapter remains half-duplex and uses only the explicitly selected acoustic transport; Gmail/P2P fallback remains disabled.",
+    "P2P transport and monitor behavior remain unchanged."
   ]
 }
