@@ -75,6 +75,12 @@ class GmailTransport(context: Context? = null) {
         internal fun isQuotaRateLimitResponse(statusCode: Int, responseBody: String): Boolean =
             isQuotaLimitResponse(statusCode, responseBody)
 
+        internal fun quotaBackoffDelayMs(failureCount: Int, retryAfterSeconds: Long? = null): Long {
+            val exponent = failureCount.coerceIn(0, 16)
+            val backoffMs = (QUOTA_BACKOFF_BASE_MS * (1L shl exponent)).coerceAtMost(QUOTA_BACKOFF_MAX_MS)
+            return nextQuotaCooldownMs(backoffMs, retryAfterSeconds)
+        }
+
         internal fun nextQuotaCooldownMs(currentBackoffMs: Long, retryAfterSeconds: Long?): Long {
             val retryAfterMs = retryAfterSeconds?.coerceAtLeast(0L)?.let {
                 if (it > Long.MAX_VALUE / 1000L) Long.MAX_VALUE else it * 1000L
@@ -99,9 +105,7 @@ class GmailTransport(context: Context? = null) {
 
         private fun activateQuotaCooldown(retryAfterSeconds: Long?): Long = synchronized(requestMonitor) {
             val now = System.currentTimeMillis()
-            val exponent = quotaFailureCount.coerceIn(0, 16)
-            val backoffMs = (QUOTA_BACKOFF_BASE_MS * (1L shl exponent)).coerceAtMost(QUOTA_BACKOFF_MAX_MS)
-            val delayMs = nextQuotaCooldownMs(backoffMs, retryAfterSeconds)
+            val delayMs = quotaBackoffDelayMs(quotaFailureCount, retryAfterSeconds)
             val deadline = if (delayMs > Long.MAX_VALUE - now) Long.MAX_VALUE else now + delayMs
             quotaBlockedUntilMs = maxOf(quotaBlockedUntilMs, deadline)
             quotaFailureCount = (quotaFailureCount + 1).coerceAtMost(16)
