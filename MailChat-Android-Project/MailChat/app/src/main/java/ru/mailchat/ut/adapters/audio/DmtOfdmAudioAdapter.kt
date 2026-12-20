@@ -303,6 +303,7 @@ class DmtOfdmAudioAdapter(
     /** Plays a plain 1 kHz tone to verify Android's real speaker output independently of the modem. */
     suspend fun playAudioOutputTest() {
         val sendJob = currentCoroutineContext()[Job]
+        var waitForPeerTurn = false
         transmitMutex.withLock {
             activeSendJob = sendJob
             activeFrameId = "AUDIO-OUTPUT-TEST"
@@ -733,9 +734,9 @@ class DmtOfdmAudioAdapter(
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_sent", mapOf(
                         "peerNodeId" to peer, "sequence" to sequence.toString()
                     )))
-                    delay(TDD_RESPONSE_WINDOW_MS)
+                    waitForPeerTurn = true
                 } else if (coordinated && tddControl && !slave) {
-                    delay(TDD_RESPONSE_WINDOW_MS)
+                    waitForPeerTurn = true
                 }
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_turn_ended", mapOf("frameId" to frameId)))
             } finally {
@@ -751,6 +752,8 @@ class DmtOfdmAudioAdapter(
                 }
             }
         }
+        // The microphone is active again before the slave's response window begins.
+        if (waitForPeerTurn) delay(TDD_RESPONSE_WINDOW_MS)
     }
 
     private fun bindTddPeer(peerNodeId: String) {
@@ -1058,7 +1061,7 @@ class DmtOfdmAudioAdapter(
         private const val GREETING_RESPONSE_DELAY_MS = 120L
         private const val GREETING_RESPONSE_COOLDOWN_MS = 5_000L
         private const val TDD_POLL_INTERVAL_MS = 1_500L
-        private const val TDD_RESPONSE_WINDOW_MS = 1_200L
+        private const val TDD_RESPONSE_WINDOW_MS = 5_000L
         private const val TDD_GRANT_TIMEOUT_MS = 20_000L
         private const val PACKET_TDD_POLL = 4
         private const val PACKET_DATA = 3
