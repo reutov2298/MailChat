@@ -185,6 +185,7 @@ class AcousticMorseAudioAdapter(
         if (receiverJob === job) receiverJob = null
         if (recording === input) recording = null
         runCatching { input?.release() }
+        Unit
     }
 
     override suspend fun send(endpoint: AdapterEndpoint, frame: UtFrame): AdapterSendResult {
