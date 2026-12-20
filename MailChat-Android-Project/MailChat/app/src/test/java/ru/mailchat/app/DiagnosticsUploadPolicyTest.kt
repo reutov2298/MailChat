@@ -4,7 +4,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import java.io.File
+import android.app.Application
 
+@RunWith(RobolectricTestRunner::class)
 class DiagnosticsUploadPolicyTest {
     @Test
     fun batchIsBoundedAndPreservesOldestFirstOrder() {
@@ -43,6 +49,62 @@ class DiagnosticsUploadPolicyTest {
     fun queueStallAgeOnlyAppliesToNonEmptyQueue() {
         assertEquals(900L, DiagnosticsQueueProgressPolicy.stalledAgeMs(2, 100L, 1000L))
         assertEquals(0L, DiagnosticsQueueProgressPolicy.stalledAgeMs(0, 100L, 1000L))
+    }
+
+    @Test
+    fun queueFileCannotBeDeletedBeforeAcknowledgement() {
+        val logger = McLogger(RuntimeEnvironment.getApplication())
+        val pending = File(RuntimeEnvironment.getApplication<Application>().filesDir, "diagnostics-pending")
+        pending.mkdirs()
+        val file = File(pending, "test-unacked-${System.nanoTime()}.log")
+        file.writeText("diagnostic payload")
+        try {
+            assertFalse(logger.deletePendingUpload(file))
+            assertTrue(file.exists())
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun acknowledgedQueueFileIsDeletedAndNotUploadedAgain() {
+        val logger = McLogger(RuntimeEnvironment.getApplication())
+        val pending = File(RuntimeEnvironment.getApplication<Application>().filesDir, "diagnostics-pending")
+        pending.mkdirs()
+        val file = File(pending, "test-acked-${System.nanoTime()}.log")
+        val payload = "diagnostic payload"
+        file.writeText(payload)
+        try {
+            assertTrue(logger.markPendingUploadAcknowledged(file, payload))
+            assertTrue(logger.isPendingUploadAcknowledged(file))
+            assertTrue(logger.deletePendingUpload(file))
+            assertFalse(file.exists())
+            assertFalse(logger.isPendingUploadAcknowledged(file))
+        } finally {
+            file.delete()
+            File(pending, file.name + ".uploaded").delete()
+            File(pending, file.name + ".uploaded.tmp").delete()
+        }
+    }
+
+    @Test
+    fun acknowledgementDoesNotApplyToChangedFileContents() {
+        val logger = McLogger(RuntimeEnvironment.getApplication())
+        val pending = File(RuntimeEnvironment.getApplication<Application>().filesDir, "diagnostics-pending")
+        pending.mkdirs()
+        val file = File(pending, "test-changed-${System.nanoTime()}.log")
+        file.writeText("original payload")
+        try {
+            assertTrue(logger.markPendingUploadAcknowledged(file, "original payload"))
+            file.writeText("changed payload")
+            assertFalse(logger.isPendingUploadAcknowledged(file))
+            assertFalse(logger.deletePendingUpload(file))
+            assertTrue(file.exists())
+        } finally {
+            file.delete()
+            File(pending, file.name + ".uploaded").delete()
+            File(pending, file.name + ".uploaded.tmp").delete()
+        }
     }
 
     @Test
