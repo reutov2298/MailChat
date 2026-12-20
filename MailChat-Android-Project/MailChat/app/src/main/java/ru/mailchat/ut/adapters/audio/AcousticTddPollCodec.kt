@@ -8,6 +8,7 @@ import java.io.DataOutputStream
 /** Small addressed control packet used by the acoustic master to grant one slave TX turn. */
 internal object AcousticTddPollCodec {
     const val PACKET_TYPE = 4
+    const val ACK_PACKET_TYPE = 5
 
     data class Poll(val senderNodeId: String, val recipientNodeId: String, val sequence: Long)
 
@@ -22,6 +23,14 @@ internal object AcousticTddPollCodec {
         }
         return AcousticTurnMarkerCodec.wrap(PACKET_TYPE, bytes.toByteArray())
     }
+
+    fun encodeAck(senderNodeId: String, recipientNodeId: String, sequence: Long): ByteArray {
+        val poll = encode(senderNodeId, recipientNodeId, sequence)
+        val marker = AcousticTurnMarkerCodec.unwrap(poll)!!
+        return AcousticTurnMarkerCodec.wrap(ACK_PACKET_TYPE, marker.payload)
+    }
+
+    fun decodeAckPayload(payload: ByteArray): Poll? = decodePayload(payload)
 
     fun decodePayload(payload: ByteArray): Poll? = runCatching {
         DataInputStream(ByteArrayInputStream(payload)).use {
