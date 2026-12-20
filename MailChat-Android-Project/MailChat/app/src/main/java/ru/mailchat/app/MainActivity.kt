@@ -1099,9 +1099,12 @@ class MainActivity : ComponentActivity() {
         if (broadcastOffer) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
             val previousAttempt = acousticDiscoveryAttempts[message.senderEmail] ?: 0L
-            val connectedToPeer = acousticUiPeerEmail.equals(message.senderEmail, true) &&
-                acousticUiStage in setOf("completed", "waiting_peer_ack", "responding", "waiting_peer_hello")
-            if (localEmail < message.senderEmail && !connectedToPeer &&
+            val samePeerSessionActive = acousticUiPeerEmail.equals(message.senderEmail, true) &&
+                acousticUiStage !in setOf("idle", "failed", "cancelled")
+            val busyWithAnotherPeer = acousticUiPeerEmail.isNotBlank() &&
+                !acousticUiPeerEmail.equals(message.senderEmail, true) &&
+                acousticUiStage !in setOf("idle", "failed", "cancelled")
+            if (localEmail < message.senderEmail && !samePeerSessionActive && !busyWithAnotherPeer &&
                 System.currentTimeMillis() - previousAttempt >= 60_000L
             ) {
                 acousticDiscoveryAttempts[message.senderEmail] = System.currentTimeMillis()
