@@ -22,18 +22,18 @@ Implementation:
 ### Outbound
 
 - The gateway uses the existing `GmailTransport.send(...)` and MC signed envelope.
-- UT control types are `ut_frame` and `ut_receipt`, with MC message version 2.
+- Outbound UT payload type is `ut_payload`, one Gmail email per transfer. Legacy incoming `ut_frame`/`ut_receipt` are recognized only for compatibility and ignored; no new Gmail peer receipt is emitted.
 - Existing Gmail OAuth, `[MC] Message` subject, MC headers and MC label are retained.
-- Frame IDs map to deterministic MC message IDs. Receipt message IDs are deterministic from sender, recipient, frame ID and acknowledgement level. The original transfer creation timestamp is reused as receipt sequence/timestamp so retries produce the same signed envelope.
+- Transfer IDs map to deterministic MC message IDs. Gmail advertises `SERVICE_ACCEPTED`: successful Gmail API acceptance is terminal transport success, not peer delivery.
 - Sent UT messages are marked as self-sent/imported by the MC-owned lifecycle callback.
 
 ### Inbound
 
 - GmailAdapter does not run its own mailbox polling loop, History cursor, label query or WorkManager sync worker.
 - The existing MC Gmail History importer remains the only owner of the Gmail History cursor. It verifies the signed MC envelope, compares the embedded key with the pinned peer key, decodes the UT frame wire envelope and passes the frame to `acceptIncomingFrame(...)`.
-- Verified UT receipts are passed to `acceptReceipt(...)`.
+- Legacy incoming `ut_receipt` emails are consumed as obsolete service messages; they are not passed to a Gmail receipt handler.
 - History message IDs are grouped by `(senderNodeId, transferId)`. MainActivity submits all fragments in the current History batch before waiting once per transfer. This prevents waiting for the first fragment while later fragments in the same batch have not yet been submitted.
-- After UT Inbox persistence, `GmailMessageLifecycle.onPersisted` applies the existing MC label, removes INBOX while preserving SPAM classification, marks History IDs processed and clears pending/deferred IDs. It does not move the Gmail History cursor itself.
+- After UT Inbox persistence, Runtime calls `GmailAdapter.onIncomingPersisted`; the adapter invokes `GmailMessageLifecycle.onPersisted` for local mailbox bookkeeping and completes the History waiter. This is not a peer ACK and sends no email. The MC History importer retains cursor ownership and SPAM handling.
 - If the runtime is disabled, the peer key is not pinned, or runtime/adapter startup is unavailable, the Gmail message ID is placed in a durable deferred-UT queue. It is retried after opt-in/trust is available.
 - The existing background notification worker suppresses UT control-message notifications; it is not converted into a second full-sync worker.
 
@@ -51,7 +51,7 @@ Implementation:
 - `McP2PFrameCodec` signed frame envelope
 
 - The adapter reuses existing authenticated direct P2P sessions. It does not create a relay or a second socket transport.
-- `ut_frame` and `ut_receipt` are carried over the existing signed direct-data frame channel.
+- P2P continues to carry its own signed frame and peer receipt over the existing direct-data frame channel.
 - The peer public key is verified by the existing P2P frame/session layer; the adapter also checks sender/recipient node IDs and session identity.
 - Discovery returns all authenticated direct sessions, with the session ID as the adapter endpoint ID.
 - The lower-level P2P data ACK means that the adapter accepted the event. It is not `PEER_UT_RECEIVED`; the latter remains a separate UT receipt sent after durable Inbox commit.
@@ -75,7 +75,7 @@ Limits:
 
 Unit coverage includes:
 - UT frame wire codec validation and round trips.
-- Gmail signed-envelope types, outbound send, pinned-peer ingress, receipt validation, stable receipt IDs, transfer-level History handoff, multiple fragments and identical transfer IDs from different peers.
+- Gmail signed-envelope types, outbound send, pinned-peer ingress, provider-acceptance status, local mailbox finalization after Inbox commit, transfer-level History handoff and identical transfer IDs from different peers.
 - P2P adapter discovery, simultaneous sessions, frame/receipt send/receive and rejection of mismatched peers or oversized frames.
 - Multi-session direct-channel isolation and session-scoped cleanup.
 

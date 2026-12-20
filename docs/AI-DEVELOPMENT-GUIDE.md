@@ -174,9 +174,9 @@ CI run 1004 на коммите `bda846107f5338f1dde3156ae949dcb4094b9825` ус�
 
 Обязательные правила дальнейшей работы:
 - Не добавлять второй Gmail History cursor, polling loop или full-sync worker. GmailAdapter получает incoming UT frames через существующий MC History importer после проверки MC signature и pinned peer key.
-- Все Gmail fragments одного `(senderNodeId, transferId)` должны быть переданы адаптеру до ожидания transfer-level durable Inbox handoff. Не ждать после каждого фрагмента внутри History loop.
+- Gmail передаёт один email на transfer без фрагментации; не добавлять отдельные письма для подтверждений.
 - Не помечать Gmail History IDs обработанными до durable UT Inbox commit. MC-owned lifecycle callback сохраняет текущую MC label/History семантику и SPAM classification.
-- Не импортировать UT transport envelopes как обычные MC chat messages; `ut_frame` и `ut_receipt` — transport control.
+- Не импортировать UT transport envelopes как обычные MC chat messages; `ut_payload` — текущий исходящий Gmail payload, legacy `ut_frame`/`ut_receipt` только игнорируются. Gmail не отправляет peer ACK.
 - P2P endpoints идентифицируются session ID. Не возвращать глобальный единственный direct channel/monitor job и не закрывать все сессии при disconnect одного peer.
 - P2P frame payload limit v1 — 24 KiB; Gmail frame payload limit — 1 MiB; общий transfer limit — 8 MiB.
 - UT Runtime остаётся default-off до завершения MC integration. Rollback должен остановить runtime и отменить его WorkManager jobs, но не удалять durable Outbox/Inbox.

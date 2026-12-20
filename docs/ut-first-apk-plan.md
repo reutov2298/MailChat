@@ -82,7 +82,7 @@
 
 **GmailAdapter:**
 - Повторно использует существующие Gmail OAuth, GmailTransport, MC envelope, label и History cursor.
-- UT wire types: `ut_frame` и `ut_receipt`.
+- Исходящий UT wire type: `ut_payload`; Gmail не отправляет peer receipts. Старые входящие `ut_frame`/`ut_receipt` только игнорируются для совместимости.
 - Не создаёт отдельный History cursor, polling loop или full-sync worker.
 - Gmail History IDs завершаются после durable UT Inbox commit; существующая обработка SPAM сохраняется.
 - При выключенном runtime или отсутствии доверия сообщения откладываются в durable deferred queue.

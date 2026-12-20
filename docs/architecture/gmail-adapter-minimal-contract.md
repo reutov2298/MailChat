@@ -1,5 +1,7 @@
 # Gmail adapter: minimal mail transport contract
 
+> **Статус документа: ЗАМЕНЁН.** Этот документ описывает прежний вариант возврата Gmail в прямой MC-путь. Он противоречит утверждённой архитектуре MC/UT и не является действующим ТЗ. Gmail остаётся адаптером внутри UT; прямой Gmail send из MC запрещён. Актуальные правила — в [docs/PAMYAT.md](../PAMYAT.md) и текущем коде `GmailAdapter`. Сохраняется только совместимое общее требование: отсутствие peer ACK у Gmail и один email на transfer.
+
 **Decision date:** 2026-12-20  
 **Status:** Approved implementation target; supersedes the earlier Gmail E2E/UT receipt design.
 

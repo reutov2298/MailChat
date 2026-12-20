@@ -406,7 +406,7 @@ File Outbox хранит opaque payload в приватном каталоге �
 Исторические описания выше отражают исходный проект и не всегда соответствуют текущему коду. Фактическая реализация находится в feature/ut-inbound-pipeline-v1:
 
 - UtRuntime связывает submission client, TransferCoordinator, UtAdapterRegistry, Inbox и inbound processor; проверяет sender через injected UtInboundAuthenticator; публикует pending Inbox replay и новые входящие передачи.
-- ACK PEER_UT_RECEIVED запрашивается только после InboundResult.Persisted, то есть после сохранения полной передачи в Inbox. Реальный успех зависит от boolean результата adapter sendReceipt.
+- После InboundResult.Persisted Runtime вызывает локальный callback адаптера onIncomingPersisted. Peer ACK отправляется только адаптерам, которые объявили PEER_UT_RECEIVED; Gmail с SERVICE_ACCEPTED его не отправляет.
 - Runtime принимает ownership над adapter event streams: один collector маршрутизирует incoming frames в inbound processor, peer receipts в coordinator, а diagnostic/availability events в runtime diagnostics. Coordinator collector при этом отключается через start(scope, collectAdapterEvents = false). При самостоятельном использовании coordinator его прежний collector остаётся включён по умолчанию.
 - Runtime increment 1 прошёл CI push run 1037 на commit dceee6d552808950f3f940c7fb8721d2dee63cba. Следующее исправление единого event collector ожидает CI на новом HEAD.
 
@@ -462,9 +462,9 @@ Runtime core реализован и CI-проверен. Application compositio
 Реальные реализации добавлены в `ru.mailchat.ut.adapters.gmail` и `ru.mailchat.ut.adapters.p2p`.
 
 - GmailAdapter оборачивает существующий `GmailTransport` и MC signed envelope. Он не владеет Gmail History cursor, query, отдельной меткой или polling worker. Входящие UT кадры подаются существующим MC History importer после проверки подписи и pinned key.
-- Gmail wire message types: `ut_frame` и `ut_receipt`, message version 2. Frame/receipt sequence и timestamp подписываются и проверяются; receipt ID стабилен для повторной отправки.
+- Исходящий Gmail UT payload использует тип `ut_payload` и один типизированный MIME frame part. Старые входящие `ut_frame` и `ut_receipt` распознаются только для совместимости; новые Gmail peer receipts не отправляются.
 - Gmail History IDs связываются с `(senderNodeId, transferId)`, а не только с frameId. Все фрагменты из одного History batch сначала передаются адаптеру, после чего MC ожидает transfer-level durable Inbox handoff. Это предотвращает блокировку обработки следующих фрагментов.
-- Только после durable Inbox commit MC-owned `GmailMessageLifecycle` добавляет MC label, сохраняет существующую spam classification, отмечает History IDs обработанными и удаляет их из pending/deferred очередей. При отправке собственные Gmail IDs помечаются как self-sent.
+- После durable Inbox commit `GmailAdapter.onIncomingPersisted` вызывает MC-owned `GmailMessageLifecycle`: локально отмечает History IDs обработанными и очищает pending/deferred очереди. Это не отправляет Gmail письмо и не подтверждает удалённое получение. При отправке собственные Gmail IDs помечаются как self-sent.
 - IpP2pAdapter оборачивает существующие authenticated direct sessions. Он не добавляет relay. Все активные session IDs доступны для discovery; per-session sequence/ACK/keepalive/monitor lifecycle не смешиваются.
 - P2P link ACK означает только принятие кадра транспортным handler. `PEER_UT_RECEIVED` передаётся отдельным UT receipt только после durable Inbox commit.
 - Максимумы v1: Gmail frame 1 MiB / transfer 8 MiB; P2P frame 24 KiB / transfer 8 MiB.
@@ -476,3 +476,8 @@ UT Runtime default-off. `McApplication` лениво устанавливает 
 **Оставшаяся граница:** adapters доставляют opaque payload в UT Inbox. Чтение `UtRuntime.incomingTransfers()`, прикладная проверка/расшифровка и запись сообщения в MC принадлежат разделу 5; текущие MC Gmail/P2P пути ещё не удалены.
 
 
+
+
+## 20. Уточнение Gmail ACK-модели — 20.12.2026
+
+GmailAdapter объявляет только `SERVICE_ACCEPTED`. TransferCoordinator переводит исходящую передачу в `COMPLETED` после успешного принятия письма Gmail API и не ждёт `PEER_UT_RECEIVED`. UtRuntime вызывает `onIncomingPersisted` после durable Inbox commit для локального завершения mailbox bookkeeping; вызов `sendReceipt` выполняется только для адаптеров с peer-level acknowledgement. Gmail не генерирует и не принимает новые peer receipt envelopes. Legacy `ut_receipt` сообщения остаются только входным compatibility case и игнорируются importer-ом.

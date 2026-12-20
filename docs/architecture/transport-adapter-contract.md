@@ -345,11 +345,11 @@ UT Core владеет общей политикой повторов, тайм-
 ### Gmail
 
 - `GmailAdapter` использует существующий `GmailTransport`, MC signed envelope, OAuth provider и MC label.
-- Типы сообщений: `ut_frame`, `ut_receipt`, MC message version 2.
+- Исходящий тип Gmail: `ut_payload` (один email на transfer); legacy `ut_frame`/`ut_receipt` только входная совместимость. Новые peer receipt emails не отправляются.
 - Gmail History cursor и входящий mailbox query остаются у существующего MC History importer. Адаптер не запускает собственный polling/cursor/worker; `startReceiving()` не создаёт второй источник синхронизации.
 - MC History importer после проверки MC signature и pinned peer key передаёт декодированный UT frame в `acceptIncomingFrame`.
-- Входящие Gmail message IDs группируются по `(senderNodeId, transferId)`; ожидание durable Inbox handoff выполняется после отправки всех фрагментов текущего History batch.
-- `GmailMessageLifecycle.onPersisted` вызывается после UT Inbox commit и использует MC repository/label semantics для обработки History IDs. `onSent` помечает собственные транспортные конверты как self-sent.
+- Входящие Gmail message IDs группируются по `(senderNodeId, transferId)`; History IDs завершаются после durable Inbox handoff. Gmail объявляет `SERVICE_ACCEPTED` и не ждёт peer ACK.
+- После durable UT Inbox commit Runtime вызывает `GmailAdapter.onIncomingPersisted`, который выполняет только локальное завершение Gmail History bookkeeping. `onSent` помечает собственные транспортные конверты как self-sent.
 - Размер кадра до 1 MiB; transfer до 8 MiB.
 
 ### Direct P2P

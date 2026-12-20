@@ -348,3 +348,13 @@
 - [x] Ограничить прогресс-заливку скруглённой формой самой кнопки.
 - [ ] CI, проверка подписанного APK и публикация GitHub Test Release.
 - [ ] Физическая проверка расположения настроек, изменения интервала и прогресса загрузки.
+
+
+## Уточнение Gmail UT и quota handling — 20.12.2026
+
+- Gmail остаётся зарегистрированным UT адаптером. Исходящие пользовательские сообщения и P2P control responses направляются через `UtRuntime.submit`; прямой Gmail send в MC/фоновой обработке не используется.
+- Gmail имеет уровень `SERVICE_ACCEPTED`: успешный ответ Gmail API завершает транспортную отправку; peer ACK от Gmail не ожидается и не отправляется.
+- Локальное завершение Gmail History IDs отделено от peer ACK: после durable UT Inbox commit Runtime вызывает `GmailAdapter.onIncomingPersisted`.
+- Старые входящие `ut_receipt` игнорируются как устаревшие служебные письма; новые не создаются.
+- HTTP 403 quota/rate-limit ответы, включая `Total Query Cost` / `Units per minute per user`, запускают общий cooldown с экспоненциальным увеличением и учётом `Retry-After`. Ускоренный foreground/background polling на время cooldown приостанавливается.
+- Состояние исходного кода после этой правки требует CI и тестовой APK; физическая Gmail-приёмка двух устройств ещё не выполнена.

@@ -2,6 +2,8 @@
 
 **Status:** approved target architecture; initial UT service-body presentation code and unit tests committed; full MIME payload separation and E2E encryption remain in progress.
 **Scope:** MC application payload protection, UT opacity, Gmail adapter MIME mapping and operator-readable service messages.
+
+> **Актуализация 20.12.2026:** Gmail не отправляет `ut_receipt` и не участвует в peer-ACK обмене. Исходящий UT payload передаётся как `ut_payload` одним письмом; локальное завершение History IDs выполняется через `GmailAdapter.onIncomingPersisted` после durable Inbox commit. Старые входящие `ut_receipt` MIME части могут распознаваться только для совместимости и игнорируются. Любые упоминания отправки Gmail receipt ниже являются историческим описанием и не отражают текущую реализацию.
 **Branch:** `integration/mc-profiles-on-build111`.
 **Last inspected branch HEAD:** `18c5c5d5438eea59397b1610f197bc63751c6a89` (MC 1.1.85, build 118).
 
