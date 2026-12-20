@@ -705,23 +705,23 @@ class DmtOfdmAudioAdapter(
                         // The MASTER needs time to restart AudioRecord after its POLL TX.
                         // Granting immediately can make the SLAVE start TX while MASTER RX is still down.
                         delay(AcousticTddTiming.PEER_TURN_GUARD_MS)
-                        if (lastReceivedTddPollSequence == poll.sequence && tddPeerNodeId == poll.senderNodeId) {
+                        if (lastReceivedTddPollSequence == acceptedPoll.sequence && tddPeerNodeId == acceptedPoll.senderNodeId) {
                             tddGrant.trySend(poll.sequence)
                             events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_grant_received", mapOf(
                                 "peerNodeId" to poll.senderNodeId,
-                                "sequence" to poll.sequence.toString(),
-                                "guardMs" to TDD_PEER_TURN_GUARD_MS.toString()
+                                "sequence" to acceptedPoll.sequence.toString(),
+                                "guardMs" to AcousticTddTiming.PEER_TURN_GUARD_MS.toString()
                             )))
                         }
                     }
                 } else {
                     scope?.launch {
-                        delay(TDD_PEER_TURN_GUARD_MS)
-                        if (lastReceivedTddPollSequence != poll.sequence || tddPeerNodeId != poll.senderNodeId) return@launch
+                        delay(AcousticTddTiming.PEER_TURN_GUARD_MS)
+                        if (lastReceivedTddPollSequence != acceptedPoll.sequence || tddPeerNodeId != acceptedPoll.senderNodeId) return@launch
                         runCatching {
                             transmitPacket(
-                                AcousticTddPollCodec.encodeAck(localNodeId, poll.senderNodeId, poll.sequence),
-                                "TDD-ACK-${poll.sequence}",
+                                AcousticTddPollCodec.encodeAck(localNodeId, acceptedPoll.senderNodeId, acceptedPoll.sequence),
+                                "TDD-ACK-${acceptedPoll.sequence}",
                                 tddControl = true
                             )
                         }
@@ -751,9 +751,6 @@ class DmtOfdmAudioAdapter(
                     "peerNodeId" to acceptedAck.senderNodeId, "sequence" to acceptedAck.sequence.toString()
                 )))
                 tddResponseCompleted.trySend(Unit)
-                events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_ack_received", mapOf(
-                    "peerNodeId" to ack.senderNodeId, "sequence" to ack.sequence.toString()
-                )))
             }
             PACKET_DATA -> {
                 val frame = AcousticUtFrameCodec.decode(marked.payload)
