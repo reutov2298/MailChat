@@ -853,13 +853,13 @@ class MainActivity : ComponentActivity() {
         if (transfer.adapterId != AcousticMorseAudioAdapter.ADAPTER_ID ||
             !AcousticHandshakeMessageCodec.isMessage(transfer.payload)
         ) return false
+        val localNodeId = McUtNodeIdentity.local(applicationContext, profileContext)
         val message = AcousticHandshakeMessageCodec.decode(transfer.payload, transfer.senderNodeId, localNodeId)
         if (message == null) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
             logger.warn("AUDIO_HANDSHAKE_REJECTED reason=malformed transferId=${transfer.transferId}")
             return true
         }
-        val localNodeId = McUtNodeIdentity.local(applicationContext, profileContext)
         if (message.recipientNodeId != localNodeId || message.senderNodeId != transfer.senderNodeId) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
             logger.warn("AUDIO_HANDSHAKE_REJECTED reason=identity_mismatch session=${message.sessionId}")
