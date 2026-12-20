@@ -259,12 +259,13 @@ class AcousticMorseAudioAdapter(
         if (message.recipientNodeId != localNodeId || message.senderNodeId != frame.senderNodeId) return
         applyNegotiatedProfile(
             message.sessionId,
-            currentSettings().copy(
-                frequencyHz = message.frequencyHz,
-                dotDurationMs = message.dotDurationMs,
-                interPulseGapUnits = message.interPulseGapUnits,
-                interByteGapUnits = message.interByteGapUnits,
-                endOfFrameGapUnits = message.endOfFrameGapUnits
+            AcousticHandshakeProfileNegotiator.negotiate(
+                local = currentSettings(),
+                remoteFrequencyHz = message.frequencyHz,
+                remoteDotDurationMs = message.dotDurationMs,
+                remoteInterPulseGapUnits = message.interPulseGapUnits,
+                remoteInterByteGapUnits = message.interByteGapUnits,
+                remoteEndOfFrameGapUnits = message.endOfFrameGapUnits
             )
         )
     }
