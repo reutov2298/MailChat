@@ -18,6 +18,7 @@ class AcousticHandshakeProfileNegotiatorTest {
         )
         val selected = AcousticHandshakeProfileNegotiator.negotiate(
             local,
+            remoteAutomaticTuning = true,
             remoteFrequencyHz = 1_500,
             remoteDotDurationMs = 80,
             remoteInterPulseGapUnits = 2,
