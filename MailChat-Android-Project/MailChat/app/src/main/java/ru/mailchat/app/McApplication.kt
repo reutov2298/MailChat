@@ -151,6 +151,14 @@ class McApplication : Application(), UtRuntimeProvider {
         }
     }
 
+    /** Stops only the currently active acoustic frame; the UT transfer is marked failed/cancelled by its dispatch result. */
+    suspend fun cancelActiveAudioTransmission(profile: ProfileContext): Boolean {
+        val activeRuntime = synchronized(runtimeLock) { runtimes[profile.profileId] } ?: return false
+        val adapter = activeRuntime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+            ?: return false
+        return adapter.cancelActiveTransmission()
+    }
+
     /** Called before a non-legacy profile is removed from the catalog. */
     fun removeUtRuntime(profile: ProfileContext) {
         WorkManagerUtDispatchScheduler.cancelProfile(applicationContext, profile)
