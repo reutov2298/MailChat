@@ -85,7 +85,6 @@ class AcousticConnectionManager(
         val next = when {
             weak && current.state in setOf(State.TRAINING, State.SHOWTIME, State.KEEPALIVE) -> State.RETRAINING
             current.state == State.DISCONNECTED -> State.SCANNING
-            current.state == State.DISCOVERED -> State.TRAINING
             else -> current.state
         }
         current = current.copy(
