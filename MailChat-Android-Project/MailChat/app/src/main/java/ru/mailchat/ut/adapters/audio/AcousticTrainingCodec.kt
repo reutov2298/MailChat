@@ -146,12 +146,12 @@ internal object AcousticTrainingCodec {
         val gains = metrics.subcarrierGains.map {
             (it * 4_096.0).roundToInt().coerceIn(0, 65_535) / 4_096.0
         }
-        val median = gains.sorted()[gains.size / 2]
+        val median = (gains.sorted()[gains.size / 2] * 1_000_000.0).roundToInt() / 1_000_000.0
         val active = gains.count { it > 1e-7 && it >= median * 0.15 }
         return metrics.copy(
             activeSubcarriers = active,
             snrDb = (metrics.snrDb * 10.0).roundToInt() / 10.0,
-            medianGain = (median * 1_000_000.0).roundToInt() / 1_000_000.0,
+            medianGain = median,
             subcarrierGains = gains
         )
     }
