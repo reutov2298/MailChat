@@ -637,7 +637,7 @@ class MainActivity : ComponentActivity() {
                 presentationText = if (!encryptionEnabled && messageTypeForPresentation(message)) message.text else null
             )
         )
-        if (!p2pSessionActive && message.version == 1L && !message.deleted) {
+        if (adapterId == GmailAdapter.ADAPTER_ID && message.version == 1L && !message.deleted) {
             val wasFastPolling = repo.startFastPolling()
             if (wasFastPolling) logger.info("FAST_POLL_RESET reason=UT_OUTGOING_TEXT messageId=${message.protocolMessageId}")
             else logger.info("FAST_POLL_STARTED reason=UT_OUTGOING_TEXT messageId=${message.protocolMessageId} durationSeconds=180")
@@ -677,6 +677,7 @@ class MainActivity : ComponentActivity() {
                 val transport = when (adapterId) {
                     McUtDeliveryStatePolicy.P2P_ADAPTER_ID -> "p2p"
                     McUtDeliveryStatePolicy.GMAIL_ADAPTER_ID -> "gmail"
+                    AcousticMorseAudioAdapter.ADAPTER_ID -> "audio"
                     else -> message.transport
                 }
                 val result = repo.applyDeliveryState(
