@@ -254,6 +254,7 @@ class MainActivity : ComponentActivity() {
     private var acousticUiProfile by mutableStateOf("")
     private var acousticUiEvents by mutableStateOf<List<String>>(emptyList())
     private val acousticActiveTransferIds = ConcurrentHashMap.newKeySet<TransferId>()
+    private val acousticCompletionTransferIds = ConcurrentHashMap.newKeySet<TransferId>()
     private var token: String? = null
     private var accountEmail: String = ""
     private var errorText by mutableStateOf("")
@@ -809,8 +810,14 @@ class MainActivity : ComponentActivity() {
         runtime: UtRuntime,
         message: AcousticHandshakeMessage
     ): TransferId {
-        val suffix = message.type.name.lowercase(Locale.ROOT).replace('_', '-')
-        val transferId = TransferId("audio-${message.sessionId}-$suffix")
+        val transferId = TransferId(
+            UUID.nameUUIDFromBytes(
+                "mc-audio-handshake:${message.sessionId}:${message.type.name}".toByteArray(Charsets.UTF_8)
+            ).toString()
+        )
+        if (message.type == AcousticHandshakeMessage.Type.COMPLETE) {
+            acousticCompletionTransferIds.add(transferId)
+        }
         val unsignedMessage = message.copy(
             senderPublicKey = identity.publicKey(),
             signature = ""
@@ -1053,6 +1060,7 @@ class MainActivity : ComponentActivity() {
             }
             val sessionId = UUID.randomUUID().toString()
             acousticActiveTransferIds.clear()
+            acousticCompletionTransferIds.clear()
             acousticUiSessionId = sessionId
             acousticUiPeerEmail = peerEmail
             acousticUiPeerNodeId = peerNodeId
@@ -1310,7 +1318,9 @@ class MainActivity : ComponentActivity() {
                         ) {
                             acousticUiStatus = "UT подтвердил получение кадра собеседником"
                             appendAcousticMonitorEvent("✓ Подтверждение UT получено")
-                            if (diagnostic.transferId?.value?.endsWith("-complete") == true) {
+                            if (diagnostic.transferId != null &&
+                                acousticCompletionTransferIds.remove(diagnostic.transferId)
+                            ) {
                                 (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter)
                                     ?.clearNegotiatedProfile(acousticUiSessionId)
                             }
