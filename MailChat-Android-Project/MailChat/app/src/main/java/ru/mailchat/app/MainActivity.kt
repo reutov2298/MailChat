@@ -5442,7 +5442,7 @@ class MainActivity : ComponentActivity() {
         }
         if (collapsed) {
             Surface(
-                modifier = modifier.fillMaxWidth().clickable { collapsed = false },
+                modifier = modifier.fillMaxWidth().clickable { expanded = true },
                 color = Color(0xFF285F78),
                 shape = RoundedCornerShape(7.dp)
             ) {
