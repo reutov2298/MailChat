@@ -915,7 +915,7 @@ class DmtOfdmAudioAdapter(
                         // addressed frame, including KEY_ACK/KEY_CONFIRM control frames.
                         // Waiting for a peer response without first sending POLL leaves
                         // the SLAVE unable to transmit and deadlocks first contact.
-                        if (coordinated && !slave && tddPollPeerNodeId == null) {
+                        if (AcousticFirstContactTddPolicy.shouldMasterPollAfterFrame(coordinated, slave, tddPollPeerNodeId != null)) {
                             while (tddResponseCompleted.tryReceive().isSuccess) { }
                             val sequence = tddPollTracker.begin()
                             ownedPollSequence = sequence
