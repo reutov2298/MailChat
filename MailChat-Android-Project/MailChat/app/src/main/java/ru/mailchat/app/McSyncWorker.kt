@@ -245,17 +245,17 @@ class McSyncWorker(
                     sessionStore.completeRequest(sessionId)
                     sessionStore.saveMonitorState(
                         sessionId, parsed.sender, "responder", "probing",
-                        "Ответ отправлен. Прямой P2P listener открыт и ожидает входящие пробы инициатора.",
+                        "Ответ поставлен в очередь UT. Прямой P2P listener открыт и ожидает входящие пробы инициатора.",
                         createdAt
                     )
-                    p2p.traceLifecycle(sessionId, "P2P_SESSION_COMPLETED", "background_responder", diagnostics.installationId, "response_sent")
-                    logger.info("P2P_SESSION_COMPLETED session=" + sessionId + " role=background_responder result=response_sent")
+                    p2p.traceLifecycle(sessionId, "P2P_SESSION_COMPLETED", "background_responder", diagnostics.installationId, "response_queued")
+                    logger.info("P2P_SESSION_COMPLETED session=" + sessionId + " role=background_responder result=response_queued")
                     // Keep the advertised ephemeral sockets alive long enough for the initiator
                     // to receive the response and run its direct probes, without a permanent service.
                     p2p.keepAliveFor(300_000L)
                     repo.markProcessed(gmailId)
                     repo.markNotificationSeen(gmailId)
-                    logger.info("BACKGROUND_P2P_RESPONSE_SENT session=" + sessionId + " peer=" + parsed.sender + " gmailId=" + sent.id + " socketsKeepAliveMs=300000 candidates=" + candidates.toJson())
+                    logger.info("BACKGROUND_P2P_RESPONSE_QUEUED_UT session=" + sessionId + " peer=" + parsed.sender + " transferId=" + transferId + " socketsKeepAliveMs=300000 candidates=" + candidates.toJson())
                     logger.info("P2P_UI_STATE_SAVED session=" + sessionId + " peer=" + parsed.sender + " stage=probing source=background_responder")
                     return true
                 } catch (e: Exception) {
