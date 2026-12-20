@@ -98,6 +98,7 @@ class DmtOfdmAudioAdapter(
     private val pendingTddSends = AtomicInteger(0)
     @Volatile private var tddPeerNodeId: String? = null
     @Volatile private var lastReceivedTddPollSequence = 0L
+    @Volatile private var localKeyOfferSentAtMs = 0L
     @Volatile private var tddPollJob: Job? = null
     private val tddPollSequence = AtomicLong(0L)
     private val lifecycleMutex = Mutex()
@@ -154,6 +155,7 @@ class DmtOfdmAudioAdapter(
         tddPollJob = null
         tddPeerNodeId = null
         lastReceivedTddPollSequence = 0L
+        localKeyOfferSentAtMs = 0L
         while (tddGrant.tryReceive().isSuccess) { }
         while (tddResponseCompleted.tryReceive().isSuccess) { }
         greetingPending = true
@@ -258,6 +260,9 @@ class DmtOfdmAudioAdapter(
         if (frame.payload.size > MAX_FRAME_BYTES) return rejected(TransportErrorCode.TOO_LARGE, "DMT UT frame exceeds adapter limit")
         if (frame.recipientNodeId != broadcastNodeId) bindTddPeer(frame.recipientNodeId)
         AcousticFirstContactMessageCodec.decode(frame.payload)?.let { message ->
+            if (message.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER &&
+                frame.recipientNodeId == broadcastNodeId
+            ) localKeyOfferSentAtMs = System.currentTimeMillis()
             if (message.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER &&
                 message.recipientEmail != "*" &&
                 message.recipientNodeId != broadcastNodeId
@@ -364,9 +369,14 @@ class DmtOfdmAudioAdapter(
             ) {
                 // A verified first-contact offer implicitly grants its receiver one reply turn.
                 // This breaks the bootstrap deadlock before the offer sender knows our node ID.
-                if (localNodeId > frame.senderNodeId) {
+                val simultaneousOffer = System.currentTimeMillis() - localKeyOfferSentAtMs < DISCOVERY_BEACON_TTL_MS
+                if (localNodeId > frame.senderNodeId && !simultaneousOffer) {
                     tddGrant.trySend(0L)
                     events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_tdd_bootstrap_reply_permit", mapOf(
+                        "peerNodeId" to frame.senderNodeId
+                    )))
+                } else if (simultaneousOffer) {
+                    events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_tdd_bootstrap_wait_for_master", mapOf(
                         "peerNodeId" to frame.senderNodeId
                     )))
                 }
