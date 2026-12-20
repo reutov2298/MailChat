@@ -27,6 +27,28 @@ class MorsePulseCodecTest {
     }
 
     @Test
+    fun maximumUtFramePayloadRoundTripsAndUsesExpectedPulseCount() {
+        val payload = ByteArray(1_024) { index ->
+            ((index * 31) xor (index ushr 2)).toByte()
+        }
+        val pulses = MorsePulseCodec.encode(payload)
+        assertEquals((4 + 2 + payload.size + 4) * 8, pulses.size)
+        assertArrayEquals(payload, MorsePulseCodec.decode(pulses.toList()))
+    }
+
+    @Test
+    fun truncatedPulsePacketIsRejected() {
+        val pulses = MorsePulseCodec.encode(byteArrayOf(1, 2, 3))
+            .dropLast(9)
+        assertNull(MorsePulseCodec.decode(pulses))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun payloadLengthCannotOverflowUnsignedShortHeader() {
+        MorsePulseCodec.encode(ByteArray(65_536))
+    }
+
+    @Test
     fun settingsClampValuesToSupportedHardwareRanges() {
         val settings = AudioAdapterSettings(
             frequencyHz = 10,
