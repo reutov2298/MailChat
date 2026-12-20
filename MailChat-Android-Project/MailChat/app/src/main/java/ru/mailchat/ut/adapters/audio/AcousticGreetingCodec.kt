@@ -57,7 +57,7 @@ object AcousticGreetingCodec {
  */
 class AcousticGreetingDetector(
     private val sampleRate: Int = AcousticGreetingCodec.SAMPLE_RATE,
-    private val toneMs: Int = 70,
+    private val toneMs: Int = 80,
     private val gapMs: Int = 25,
     private val startThreshold: Int = 250,
     private val minimumPurity: Double = 0.55
