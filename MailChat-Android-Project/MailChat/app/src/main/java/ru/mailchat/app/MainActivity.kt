@@ -1907,8 +1907,9 @@ class MainActivity : ComponentActivity() {
                                 "transferId=${diagnostic.transferId ?: "none"} detail=${diagnostic.detail ?: "none"} attributes={$attributes}"
                         )
                         if (diagnostic.adapterId == AcousticMorseAudioAdapter.ADAPTER_ID) {
-                            if (diagnostic.code == "audio_dmt_connection_state") {
-                                val nextState = diagnostic.attributes["state"].orEmpty()
+                            if (diagnostic.code in setOf("audio_dmt_connection_state", "audio_dmt_channel_trained")) {
+                                val nextState = diagnostic.attributes["state"]
+                                    ?: diagnostic.attributes["connectionState"].orEmpty()
                                 if (nextState.isNotBlank() && nextState != acousticLocalModemState) {
                                     acousticLocalModemState = nextState
                                     val entry = "ЛОКАЛЬНО: $nextState"
