@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import java.io.File
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** Uploads one bounded snapshot of the durable queue without re-uploading its own status logs. */
 class McDiagnosticsUploadWorker(
@@ -11,7 +13,26 @@ class McDiagnosticsUploadWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
 
+    companion object {
+        // Both periodic and immediate WorkManager requests share this process-wide lock.
+        private val uploadMutex = Mutex()
+    }
+
     override suspend fun doWork(): Result {
+        if (!uploadMutex.tryLock()) {
+            McLogger(applicationContext).warn(
+                "DIAGNOSTICS_WORK_SKIPPED reason=UPLOAD_ALREADY_ACTIVE workerId=$id"
+            )
+            return Result.retry()
+        }
+        try {
+            return uploadQueue()
+        } finally {
+            uploadMutex.unlock()
+        }
+    }
+
+    private suspend fun uploadQueue(): Result {
         val diagnostics = McDiagnostics(applicationContext)
         val logger = McLogger(applicationContext)
         val startedAt = System.currentTimeMillis()
@@ -23,8 +44,7 @@ class McDiagnosticsUploadWorker(
         }
 
         return try {
-            // Rotate exactly once. Status events generated below remain in the active log
-            // for the next run and are never recursively uploaded by this same run.
+            // Rotate exactly once. Status events generated below remain in the active log.
             val rotated = logger.rotateForUpload()
             if (rotated != null) {
                 logger.info("DIAGNOSTICS_FILE_ROTATED file=${rotated.name} bytes=${rotated.length()}")
@@ -52,10 +72,10 @@ class McDiagnosticsUploadWorker(
             }
 
             val batch = DiagnosticsUploadPolicy.batch(pendingSnapshot.map { it.name }).toSet()
-            val filesToUpload = pendingSnapshot.filter { it.name in batch }
-            var processed = 0
+            val filesToProcess = pendingSnapshot.filter { it.name in batch }
+            var completedFiles = 0
 
-            for (file in filesToUpload) {
+            for (file in filesToProcess) {
                 if (isStopped) {
                     logger.warn("DIAGNOSTICS_UPLOAD_RETRY reason=WORK_STOPPED pendingFilesRetained=true")
                     return Result.retry()
@@ -63,48 +83,63 @@ class McDiagnosticsUploadWorker(
                 if (!file.isFile) continue
 
                 val bytes = file.length()
-                logger.info(
-                    "DIAGNOSTICS_UPLOAD_ATTEMPT file=${file.name} bytes=$bytes " +
-                        "attempt=$runAttemptCount queueFiles=${pendingSnapshot.size}"
-                )
-                val content = file.readText(Charsets.UTF_8)
-                if (content.isBlank()) {
-                    // Empty files contain no diagnostic information and can be safely discarded.
-                    logger.warn("DIAGNOSTICS_UPLOAD_SKIPPED reason=EMPTY_FILE file=${file.name}")
-                    logger.deletePendingUpload(file)
-                    processed++
-                    continue
+                val acknowledged = logger.isPendingUploadAcknowledged(file)
+                if (acknowledged) {
+                    logger.info("DIAGNOSTICS_FILE_RECOVERED file=${file.name} state=DELETE_PENDING bytes=$bytes")
+                } else {
+                    val content = file.readText(Charsets.UTF_8)
+                    logger.info(
+                        "DIAGNOSTICS_UPLOAD_ATTEMPT file=${file.name} bytes=$bytes " +
+                            "attempt=$runAttemptCount queueFiles=${pendingSnapshot.size}"
+                    )
+
+                    if (content.isBlank()) {
+                        // Empty logs contain no diagnostic payload; persist the same durable
+                        // acknowledgement before removing them, just like uploaded files.
+                        if (!logger.markPendingUploadAcknowledged(file, content)) {
+                            throw IllegalStateException("Could not persist empty-file acknowledgement: ${file.name}")
+                        }
+                    } else {
+                        val result = diagnostics.upload(
+                            content,
+                            BuildConfig.VERSION_NAME,
+                            BuildConfig.VERSION_CODE,
+                            file.name
+                        )
+                        // Persist a content-bound receipt before local deletion. If the process
+                        // dies after this point, the next run performs deletion only.
+                        if (!logger.markPendingUploadAcknowledged(file, content)) {
+                            throw IllegalStateException("GitHub accepted ${file.name}, but local acknowledgement could not be persisted")
+                        }
+                        diagnostics.recordSuccessfulUpload()
+                        logger.info(
+                            "DIAGNOSTICS_UPLOAD_SUCCESS file=${file.name} bytes=$bytes " +
+                                "result=${result.take(180)}"
+                        )
+                        logger.info("DIAGNOSTICS_FILE_ACKNOWLEDGED file=${file.name} bytes=$bytes")
+                    }
                 }
 
-                try {
-                    val result = diagnostics.upload(
-                        content,
-                        BuildConfig.VERSION_NAME,
-                        BuildConfig.VERSION_CODE,
-                        file.name
-                    )
-                    diagnostics.recordSuccessfulUpload()
-                    logger.info(
-                        "DIAGNOSTICS_UPLOAD_SUCCESS file=${file.name} bytes=$bytes " +
-                            "result=${result.take(180)}"
-                    )
-                    if (!logger.deletePendingUpload(file)) {
-                        logger.warn("DIAGNOSTICS_QUEUE_DELETE_FAILED file=${file.name}; will verify idempotently next run")
-                    }
-                    processed++
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    logger.error(
-                        "DIAGNOSTICS_UPLOAD_FAILED file=${file.name} bytes=$bytes " +
-                            "class=${e.javaClass.simpleName} reason=${e.message.orEmpty().take(220)}"
-                    )
+                logger.info("DIAGNOSTICS_FILE_DELETE_ATTEMPT file=${file.name}")
+                if (logger.deletePendingUpload(file)) {
+                    logger.info("DIAGNOSTICS_FILE_DELETE_SUCCESS file=${file.name}")
+                } else {
+                    val exists = file.exists()
                     logger.warn(
-                        "DIAGNOSTICS_UPLOAD_RETRY file=${file.name} nextAttempt=${runAttemptCount + 1} " +
-                            "pendingFilesRetained=true"
+                        "DIAGNOSTICS_FILE_DELETE_FAILED file=${file.name} exists=$exists " +
+                            "acknowledged=${logger.isPendingUploadAcknowledged(file)} " +
+                            "parent=${file.parentFile?.absolutePath.orEmpty()}"
                     )
-                    throw e
                 }
+                completedFiles++
+
+                val remainingCount = logger.pendingUploadFiles().size
+                val remainingSize = logger.pendingUploadBytes()
+                val progressAge = diagnostics.recordQueueObservation(remainingCount, remainingSize)
+                logger.info(
+                    "DIAGNOSTICS_QUEUE_PROGRESS completedFiles=$completedFiles pendingFiles=$remainingCount " +
+                        "pendingBytes=$remainingSize stalledAgeMs=$progressAge"
+                )
             }
 
             val remainingFiles = logger.pendingUploadFiles().size
@@ -118,12 +153,12 @@ class McDiagnosticsUploadWorker(
                 logger.warn("DIAGNOSTICS_QUEUE_STALLED pendingFiles=$remainingFiles pendingBytes=$remainingBytes stalledAgeMs=$stalledAge")
             }
             logger.info(
-                "UPLOAD_WORK_COMPLETED uploadedFiles=$processed durationMs=${System.currentTimeMillis() - startedAt} " +
+                "UPLOAD_WORK_COMPLETED processedFiles=$completedFiles durationMs=${System.currentTimeMillis() - startedAt} " +
                     "remainingFiles=$remainingFiles"
             )
 
             if (remainingFiles > 0) {
-                logger.warn("DIAGNOSTICS_UPLOAD_RETRY reason=BATCH_LIMIT remainingFiles=$remainingFiles")
+                logger.warn("DIAGNOSTICS_UPLOAD_RETRY reason=QUEUE_REMAINS remainingFiles=$remainingFiles")
                 Result.retry()
             } else {
                 val lastSuccess = diagnostics.lastSuccessfulUploadAt()
@@ -136,7 +171,6 @@ class McDiagnosticsUploadWorker(
             logger.info("UPLOAD_WORK_CANCELLED durationMs=${System.currentTimeMillis() - startedAt}; pending files retained")
             throw e
         } catch (e: Exception) {
-            // Preserve all unconfirmed files; WorkManager applies bounded exponential backoff.
             logger.error("UPLOAD_FAILED class=${e.javaClass.simpleName} reason=${e.message.orEmpty().take(220)}")
             logger.warn("DIAGNOSTICS_UPLOAD_RETRY nextAttempt=${runAttemptCount + 1}; pending files retained")
             Result.retry()
