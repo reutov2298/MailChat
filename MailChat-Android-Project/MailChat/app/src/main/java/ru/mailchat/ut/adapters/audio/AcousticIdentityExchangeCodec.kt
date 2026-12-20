@@ -129,7 +129,7 @@ internal object AcousticIdentityExchangeCodec {
                 require(message.senderEmail.isEmpty() && message.ed25519PublicKey.isEmpty() &&
                     message.x25519PublicKey.isEmpty())
                 require(validNonce(message.senderNonce) && validNonce(message.peerNonce))
-                require(validProof(message.proof))
+                require(validMacProof(message.proof))
             }
             Type.KEY_CONFIRM_ACK -> {
                 require(message.senderEmail.isEmpty() && message.ed25519PublicKey.isEmpty() &&
