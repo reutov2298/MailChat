@@ -15,6 +15,7 @@ data class AcousticHandshakeMessage(
     val senderNodeId: String,
     val recipientNodeId: String,
     val sequence: Int,
+    val automaticTuning: Boolean = true,
     val text: String = "",
     val frequencyHz: Int = AudioAdapterSettings.DEFAULT_FREQUENCY_HZ,
     val dotDurationMs: Int = AudioAdapterSettings.DEFAULT_DOT_DURATION_MS,
@@ -47,6 +48,7 @@ object AcousticHandshakeMessageCodec {
             data.writeUTF(message.senderNodeId)
             data.writeUTF(message.recipientNodeId)
             data.writeInt(message.sequence)
+            data.writeBoolean(message.automaticTuning)
             data.writeUTF(displayText(message.type))
             data.writeInt(message.frequencyHz)
             data.writeInt(message.dotDurationMs)
@@ -75,6 +77,7 @@ object AcousticHandshakeMessageCodec {
             data.writeLong(session.mostSignificantBits)
             data.writeLong(session.leastSignificantBits)
             data.writeByte(message.sequence)
+            data.writeBoolean(message.automaticTuning)
             data.writeInt(message.frequencyHz)
             data.writeInt(message.dotDurationMs)
             data.writeByte(message.interPulseGapUnits)
@@ -105,6 +108,7 @@ object AcousticHandshakeMessageCodec {
                     ?: return null
                 val sessionId = UUID(data.readLong(), data.readLong()).toString()
                 val sequence = data.readUnsignedByte()
+                val automaticTuning = data.readBoolean()
                 val frequencyHz = data.readInt()
                 val dotDurationMs = data.readInt()
                 val interPulseGapUnits = data.readUnsignedByte()
@@ -119,6 +123,7 @@ object AcousticHandshakeMessageCodec {
                     senderNodeId = senderNodeId,
                     recipientNodeId = recipientNodeId,
                     sequence = sequence,
+                    automaticTuning = automaticTuning,
                     text = displayText(type),
                     frequencyHz = frequencyHz,
                     dotDurationMs = dotDurationMs,
