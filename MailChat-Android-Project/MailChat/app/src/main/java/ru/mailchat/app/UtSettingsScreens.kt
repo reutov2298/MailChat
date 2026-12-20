@@ -101,6 +101,7 @@ internal fun AudioAdapterSettingsScreen(
     hasMicrophonePermission: Boolean,
     onSettingsChange: (AudioAdapterSettings) -> Unit,
     onRequestMicrophonePermission: () -> Unit,
+    onCancelTransmission: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -170,6 +171,16 @@ internal fun AudioAdapterSettingsScreen(
             Button(onClick = onRequestMicrophonePermission, modifier = Modifier.fillMaxWidth()) {
                 Text("Разрешить доступ к микрофону")
             }
+        }
+        HorizontalDivider()
+        Text("Текущая передача", fontWeight = FontWeight.Medium)
+        Text(
+            "Останавливает только активную аудиопередачу. Для аварийного отключения всего аудиоадаптера снимите его галочку в разделе UT.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall
+        )
+        OutlinedButton(onClick = onCancelTransmission, modifier = Modifier.fillMaxWidth()) {
+            Text("Остановить текущую передачу")
         }
         Text(
             "Настройки сохраняются отдельно для текущего профиля MC.",
