@@ -1012,7 +1012,7 @@ class MainActivity : ComponentActivity() {
             acousticUiStage = "sending_hello"
             acousticUiStartedAt = System.currentTimeMillis()
             acousticUiEvents = emptyList()
-            acousticUiStatus = "Отправляем HELLO через акустический UT-адаптер."
+            acousticUiStatus = "Отправляем короткое приветствие через акустический UT-адаптер."
             acousticUiProfile = "${settings.frequencyHz} Гц · точка ${settings.dotDurationMs} мс · паузы ${settings.interPulseGapUnits}/${settings.interByteGapUnits}/${settings.endOfFrameGapUnits}"
             (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as AcousticMorseAudioAdapter)
                 .applyNegotiatedProfile(sessionId, settings)
@@ -1267,6 +1267,9 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter)
                                     ?.clearNegotiatedProfile(acousticUiSessionId)
+                                acousticUiStage = "completed"
+                                acousticUiStatus = "Ответное приветствие подтверждено вторым телефоном."
+                                appendAcousticMonitorEvent("✓ Ответное приветствие подтверждено")
                             }
                         }
                     }
@@ -4407,8 +4410,7 @@ class MainActivity : ComponentActivity() {
     ) {
         var collapsed by remember(sessionId) { mutableStateOf(false) }
         val active = stage in setOf(
-            "sending_hello", "waiting_hello_ack", "responding", "waiting_greeting",
-            "sending_greeting", "waiting_reply", "waiting_complete"
+            "sending_hello", "waiting_hello_ack", "responding", "waiting_peer_ack"
         )
         val complete = stage == "completed"
         val failed = stage in setOf("failed", "cancelled")
