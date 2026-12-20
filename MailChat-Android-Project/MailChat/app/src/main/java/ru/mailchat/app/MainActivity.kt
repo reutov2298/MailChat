@@ -1880,6 +1880,14 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         when (diagnostic.code) {
+                            "audio_dmt_tdd_role_selected" ->
+                                appendAcousticMonitorEvent("TDD: роль ${diagnostic.attributes["role"] ?: "?"} · собеседник ${diagnostic.attributes["peerNodeId"] ?: "?"}")
+                            "audio_dmt_tdd_poll_sent" ->
+                                appendAcousticMonitorEvent("TDD: POLL отправлен · seq ${diagnostic.attributes["sequence"] ?: "?"}")
+                            "audio_dmt_tdd_grant_received" ->
+                                appendAcousticMonitorEvent("TDD: разрешение на передачу получено · seq ${diagnostic.attributes["sequence"] ?: "?"}")
+                            "audio_dmt_tdd_poll_failed" ->
+                                appendAcousticMonitorEvent("TDD: ошибка опроса · ${diagnostic.attributes["reason"] ?: "unknown"}")
                             "audio_dmt_greeting_received" ->
                                 appendAcousticMonitorEvent("♪ Получено тональное приветствие · ${diagnostic.attributes["role"] ?: "unknown"}")
                             "audio_dmt_turn_started" ->
