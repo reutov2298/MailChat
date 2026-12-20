@@ -362,6 +362,14 @@ class DmtOfdmAudioAdapter(
             if (frame.recipientNodeId == broadcastNodeId &&
                 firstContact.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER
             ) {
+                // A verified first-contact offer implicitly grants its receiver one reply turn.
+                // This breaks the bootstrap deadlock before the offer sender knows our node ID.
+                if (localNodeId > frame.senderNodeId) {
+                    tddGrant.trySend(0L)
+                    events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_tdd_bootstrap_reply_permit", mapOf(
+                        "peerNodeId" to frame.senderNodeId
+                    )))
+                }
                 discoveredPeers[frame.senderNodeId] = frame.expiresAtMs
                 val state = connectionManager.peerDiscovered(frame.senderNodeId)
                 events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf(
