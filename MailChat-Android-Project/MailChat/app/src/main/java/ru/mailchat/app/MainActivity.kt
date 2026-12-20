@@ -863,12 +863,19 @@ class MainActivity : ComponentActivity() {
             endOfFrameGapUnits = message.endOfFrameGapUnits
         ).normalized()
         adapter?.applyNegotiatedProfile(message.sessionId, negotiated)
-        acousticUiSessionId = message.sessionId
+        val isNewSession = message.type == AcousticHandshakeMessage.Type.HELLO
+        if (!isNewSession && acousticUiSessionId != message.sessionId) {
+            runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
+            logger.info("AUDIO_HANDSHAKE_IGNORED reason=session_mismatch session=${message.sessionId}")
+            return true
+        }
+        if (isNewSession || acousticUiSessionId.isBlank()) {
+            acousticUiSessionId = message.sessionId
+            acousticUiStartedAt = System.currentTimeMillis()
+            acousticUiEvents = emptyList()
+        }
         acousticUiPeerEmail = peerEmail
         acousticUiPeerNodeId = message.senderNodeId
-        if (acousticUiStartedAt == 0L || acousticUiSessionId != message.sessionId) {
-            acousticUiStartedAt = System.currentTimeMillis()
-        }
         acousticUiProfile = "${negotiated.frequencyHz} Гц · точка ${negotiated.dotDurationMs} мс · паузы ${negotiated.interPulseGapUnits}/${negotiated.interByteGapUnits}/${negotiated.endOfFrameGapUnits}"
         runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
         appendAcousticMonitorEvent("↓ ${message.type.name}: ${message.text.ifBlank { "служебный кадр" }}")
@@ -1208,6 +1215,34 @@ class MainActivity : ComponentActivity() {
                             "MC_UT_DIAGNOSTIC code=${diagnostic.code} adapter=${diagnostic.adapterId ?: "none"} " +
                                 "transferId=${diagnostic.transferId ?: "none"} detail=${diagnostic.detail ?: "none"} attributes={$attributes}"
                         )
+                        if (diagnostic.adapterId == AcousticMorseAudioAdapter.ADAPTER_ID) {
+                            val summary = when (diagnostic.code) {
+                                "audio_morse_receiver_started" -> "Приём: микрофон активен"
+                                "audio_morse_carrier_acquired" -> "Приём: обнаружен звуковой сигнал"
+                                "audio_morse_carrier_frequency_detected" -> "Автонастройка: частота ${diagnostic.attributes["frequencyHz"] ?: "?"} Гц"
+                                "audio_morse_waveform_started" -> "Передача: начата последовательность импульсов"
+                                "audio_morse_transmit_progress" -> "Передача: импульсов ${diagnostic.attributes["pulses"] ?: "…"}"
+                                "audio_morse_receive_progress" -> "Приём: распознано импульсов ${diagnostic.attributes["pulses"] ?: "…"}"
+                                "audio_morse_packet_decoded" -> "Приём: пакет декодирован (${diagnostic.attributes["packetBytes"] ?: "?"} Б)"
+                                "audio_morse_packet_decode_failed" -> "Приём: ошибка синхронизации/CRC"
+                                "audio_morse_waveform_completed" -> "Передача: звуковая последовательность завершена"
+                                "audio_morse_receiver_failed" -> "Приёмник: ошибка"
+                                else -> null
+                            }
+                            if (summary != null) {
+                                if (acousticUiSessionId.isNotBlank()) {
+                                    acousticUiStatus = summary
+                                    appendAcousticMonitorEvent(summary)
+                                }
+                            }
+                        }
+                        if (diagnostic.code == "peer_receipt_observed" &&
+                            diagnostic.adapterId == AcousticMorseAudioAdapter.ADAPTER_ID &&
+                            acousticUiSessionId.isNotBlank()
+                        ) {
+                            acousticUiStatus = "UT подтвердил получение кадра собеседником"
+                            appendAcousticMonitorEvent("✓ Подтверждение UT получено")
+                        }
                     }
                 }
             }
