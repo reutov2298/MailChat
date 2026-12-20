@@ -162,33 +162,16 @@ class McSyncWorker(
                         .put("candidates", candidates.toJson())
                     logger.info("P2P_REPORT_RESPONSE_PREPARED session=${sessionId} peer=${parsed.sender} reportChars=${localReport.length} candidates=${candidates.toJson()}")
                     val identity = McIdentity(applicationContext, profileContext)
-                    val sent = gmailCall { fresh ->
-                        withContext(Dispatchers.IO) {
-                            val pair = identity.keyPair()
-                            gmail.send(
-                                fresh, ownEmail, parsed.sender, response.toString(),
-                                parsed.sender.trim().lowercase(), identity.publicKey(),
-                                messageId = UUID.randomUUID().toString(),
-                                sequence = repo.nextSequence(parsed.sender.trim().lowercase(), ownEmail),
-                                messageVersion = 2L,
-                                messageType = "p2p_report_response",
-                                messageTimestamp = System.currentTimeMillis() / 1000L,
-                                senderName = repo.ownProfileName(),
-                                senderAvatarUrl = repo.ownProfileAvatar(),
-                                showTechnicalInfo = false
-                            ) { bytes -> McCrypto.sign(pair, bytes) }
-                        }
-                    }
-                    repo.saveGmailThread(ownEmail, parsed.sender, sent.threadId, sent.rfcMessageId)
-                    repo.markProcessed(sent.id)
-                    runCatching {
-                        gmailCall { fresh ->
-                            withContext(Dispatchers.IO) {
-                                val labelId = repo.mcLabelId().ifBlank { gmail.ensureMcLabel(fresh).also(repo::setMcLabelId) }
-                                gmail.labelSent(fresh, sent.id, labelId)
-                            }
-                        }.also(repo::setMcLabelId)
-                    }.onFailure { logger.warn("BACKGROUND_P2P_RESPONSE_LABEL_FAILED: " + it.javaClass.simpleName) }
+                    val transferId = sendP2PEventViaUt(
+                        to = parsed.sender,
+                        payload = response.toString(),
+                        type = "p2p_report_response",
+                        repo = repo,
+                        identity = identity,
+                        profileContext = profileContext,
+                        runtime = runtime,
+                        logger = logger
+                    )
                     sessionStore.completeRequest(sessionId)
                     sessionStore.saveMonitorState(
                         sessionId, parsed.sender, "responder", "probing",
@@ -202,7 +185,7 @@ class McSyncWorker(
                     p2p.keepAliveFor(300_000L)
                     repo.markProcessed(gmailId)
                     repo.markNotificationSeen(gmailId)
-                    logger.info("BACKGROUND_P2P_RESPONSE_SENT session=" + sessionId + " peer=" + parsed.sender + " gmailId=" + sent.id + " socketsKeepAliveMs=300000 candidates=" + candidates.toJson())
+                    logger.info("BACKGROUND_P2P_RESPONSE_QUEUED session=" + sessionId + " peer=" + parsed.sender + " transferId=" + transferId + " socketsKeepAliveMs=300000 candidates=" + candidates.toJson())
                     logger.info("P2P_UI_STATE_SAVED session=" + sessionId + " peer=" + parsed.sender + " stage=probing source=background_responder")
                     return true
                 } catch (e: Exception) {
