@@ -1,8 +1,8 @@
 package ru.mailchat.ut.adapters.audio
 
 /**
- * Session-scoped access to the profile's long-term identity operations.
- * Private keys remain inside the app identity provider; UT receives only callbacks.
+ * Profile-scoped access to long-term identity operations.
+ * Private keys remain inside the app identity provider; UT receives callbacks only.
  */
 internal data class AcousticLocalIdentity(
     val email: String,
@@ -12,5 +12,8 @@ internal data class AcousticLocalIdentity(
     val sign: (ByteArray) -> String,
     val verify: (String, ByteArray, String) -> Boolean,
     val deriveSharedSecret: (String) -> ByteArray,
-    val validateX25519PublicKey: (String) -> Boolean
+    val validateX25519PublicKey: (String) -> Boolean,
+    val trustedPeerEd25519PublicKey: (String) -> String?,
+    val trustedPeerX25519PublicKey: (String) -> String?,
+    val pinPeerKeysAfterConfirmation: (String, String, String) -> Boolean
 )
