@@ -7,32 +7,35 @@ import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
+import java.util.UUID
 
 /**
- * Compact adapter-local frame envelope. The generic UT JSON/Base64 envelope
- * is retained for legacy receive compatibility, but new acoustic sends use
- * this binary form to avoid Base64 expansion and repeated JSON field names.
+ * Compact adapter-local frame envelope. Version 2 stores UUIDs and Ed25519 node
+ * hashes as fixed-size binary values and derives frameId from transferId/index.
+ * Version 1 remains receive-only for diagnostics from older test builds.
  */
 internal object AcousticUtFrameCodec {
-    private const val VERSION = 1
-    private const val MAX_NODE_ID_CHARS = 256
-    private const val MAX_FRAME_ID_CHARS = 256
+    private const val VERSION = 2
+    private const val LEGACY_VERSION = 1
     private const val MAX_PAYLOAD_BYTES = 1_024
+    private const val NODE_PREFIX = "ed25519:"
+    private const val NODE_HEX_LENGTH = 64
 
     fun encode(frame: UtFrame): ByteArray {
         validate(frame)
+        val transferUuid = UUID.fromString(frame.transferId.value)
         val bytes = ByteArrayOutputStream()
         DataOutputStream(bytes).use { output ->
             output.writeByte(VERSION)
-            output.writeInt(frame.protocolVersion)
-            output.writeUTF(frame.transferId.value)
-            output.writeUTF(frame.frameId)
-            output.writeUTF(frame.senderNodeId)
-            output.writeUTF(frame.recipientNodeId)
+            output.writeByte(frame.protocolVersion)
+            output.writeLong(transferUuid.mostSignificantBits)
+            output.writeLong(transferUuid.leastSignificantBits)
+            output.write(nodeIdBytes(frame.senderNodeId))
+            output.write(nodeIdBytes(frame.recipientNodeId))
             output.writeLong(frame.createdAtMs)
             output.writeLong(frame.expiresAtMs)
-            output.writeInt(frame.chunkIndex)
-            output.writeInt(frame.chunkCount)
+            output.writeShort(frame.chunkIndex)
+            output.writeShort(frame.chunkCount)
             output.writeShort(frame.payload.size)
             output.write(frame.payload)
         }
@@ -40,15 +43,48 @@ internal object AcousticUtFrameCodec {
     }
 
     fun decode(bytes: ByteArray): UtFrame = try {
-        decodeValidated(bytes)
+        require(bytes.isNotEmpty()) { "Acoustic frame envelope is empty" }
+        when (bytes[0].toInt() and 0xFF) {
+            VERSION -> decodeV2(bytes)
+            LEGACY_VERSION -> decodeV1(bytes)
+            else -> throw IllegalArgumentException("Unsupported acoustic frame envelope version")
+        }
     } catch (error: IOException) {
         throw IllegalArgumentException("Malformed or truncated acoustic frame envelope", error)
     }
 
-    private fun decodeValidated(bytes: ByteArray): UtFrame {
-        require(bytes.isNotEmpty()) { "Acoustic frame envelope is empty" }
+    private fun decodeV2(bytes: ByteArray): UtFrame {
         val input = DataInputStream(ByteArrayInputStream(bytes))
-        require(input.readUnsignedByte() == VERSION) { "Unsupported acoustic frame version" }
+        require(input.readUnsignedByte() == VERSION)
+        val protocolVersion = input.readUnsignedByte()
+        val transferId = TransferId(UUID(input.readLong(), input.readLong()).toString())
+        val senderNodeId = nodeIdText(ByteArray(32).also(input::readFully))
+        val recipientNodeId = nodeIdText(ByteArray(32).also(input::readFully))
+        val createdAtMs = input.readLong()
+        val expiresAtMs = input.readLong()
+        val chunkIndex = input.readUnsignedShort()
+        val chunkCount = input.readUnsignedShort()
+        val payload = ByteArray(input.readUnsignedShort()).also(input::readFully)
+        require(input.available() == 0) { "Trailing bytes in acoustic frame envelope" }
+        val frame = UtFrame(
+            protocolVersion = protocolVersion,
+            transferId = transferId,
+            frameId = "${transferId.value}-${chunkIndex.toString().padStart(4, '0')}",
+            senderNodeId = senderNodeId,
+            recipientNodeId = recipientNodeId,
+            createdAtMs = createdAtMs,
+            expiresAtMs = expiresAtMs,
+            chunkIndex = chunkIndex,
+            chunkCount = chunkCount,
+            payload = payload
+        )
+        validate(frame)
+        return frame
+    }
+
+    private fun decodeV1(bytes: ByteArray): UtFrame {
+        val input = DataInputStream(ByteArrayInputStream(bytes))
+        require(input.readUnsignedByte() == LEGACY_VERSION)
         val frame = UtFrame(
             protocolVersion = input.readInt(),
             transferId = TransferId(input.readUTF()),
@@ -61,20 +97,37 @@ internal object AcousticUtFrameCodec {
             chunkCount = input.readInt(),
             payload = ByteArray(input.readUnsignedShort()).also(input::readFully)
         )
-        require(input.available() == 0) { "Trailing bytes in acoustic frame envelope" }
-        validate(frame)
+        require(input.available() == 0) { "Trailing bytes in legacy acoustic frame envelope" }
+        validate(frame, requireCompactIds = false)
         return frame
     }
 
-    private fun validate(frame: UtFrame) {
-        require(frame.protocolVersion > 0) { "Invalid UT protocol version" }
-        require(frame.frameId.matches(Regex("[A-Za-z0-9._:-]{1,${MAX_FRAME_ID_CHARS}}"))) {
-            "Invalid UT frame ID"
+    private fun validate(frame: UtFrame, requireCompactIds: Boolean = true) {
+        require(frame.protocolVersion in 1..255) { "Invalid UT protocol version" }
+        require(frame.frameId == "${frame.transferId.value}-${frame.chunkIndex.toString().padStart(4, '0')}") {
+            "Invalid acoustic frame ID"
         }
-        require(frame.senderNodeId.isNotBlank() && frame.senderNodeId.length <= MAX_NODE_ID_CHARS)
-        require(frame.recipientNodeId.isNotBlank() && frame.recipientNodeId.length <= MAX_NODE_ID_CHARS)
+        require(frame.senderNodeId.isNotBlank() && frame.senderNodeId.length <= 256)
+        require(frame.recipientNodeId.isNotBlank() && frame.recipientNodeId.length <= 256)
+        if (requireCompactIds) {
+            require(UUID.fromString(frame.transferId.value).toString() == frame.transferId.value)
+            nodeIdBytes(frame.senderNodeId)
+            nodeIdBytes(frame.recipientNodeId)
+        }
         require(frame.createdAtMs > 0L && frame.expiresAtMs >= frame.createdAtMs)
         require(frame.chunkCount in 1..4_096 && frame.chunkIndex in 0 until frame.chunkCount)
-        require(frame.payload.size <= MAX_PAYLOAD_BYTES) { "Acoustic UT frame exceeds adapter limit" }
+        require(frame.payload.isNotEmpty() && frame.payload.size <= MAX_PAYLOAD_BYTES) {
+            "Acoustic UT frame exceeds adapter limit"
+        }
     }
+
+    private fun nodeIdBytes(nodeId: String): ByteArray {
+        require(nodeId.startsWith(NODE_PREFIX))
+        val hex = nodeId.removePrefix(NODE_PREFIX)
+        require(hex.length == NODE_HEX_LENGTH && hex.all { it in "0123456789abcdefABCDEF" })
+        return ByteArray(32) { index -> hex.substring(index * 2, index * 2 + 2).toInt(16).toByte() }
+    }
+
+    private fun nodeIdText(bytes: ByteArray): String =
+        NODE_PREFIX + bytes.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
 }
