@@ -122,7 +122,6 @@ class DmtOfdmAudioAdapter(
     @Volatile private var trainingProbe1Metrics: AcousticTrainingCodec.Metrics? = null
     @Volatile private var trainingProbe2Metrics: AcousticTrainingCodec.Metrics? = null
     @Volatile private var trainingReport1Received = false
-    @Volatile private var trainingAck1Received = false
     @Volatile private var trainingProbe2Received = false
     @Volatile private var trainingReport2Received = false
     @Volatile private var trainingAck2Received = false
@@ -1187,7 +1186,6 @@ class DmtOfdmAudioAdapter(
         trainingProbe1Metrics = null
         trainingProbe2Metrics = null
         trainingReport1Received = false
-        trainingAck1Received = false
         trainingProbe2Received = false
         trainingReport2Received = false
         trainingAck2Received = false
@@ -1259,6 +1257,7 @@ class DmtOfdmAudioAdapter(
             AcousticTrainingCodec.Type.ACK -> PACKET_TRAINING_ACK
         }
         trainingControlMutex.withLock {
+            delay(RENDEZVOUS_RESPONSE_GUARD_MS)
             transmitPacket(
                 AcousticTurnMarkerCodec.wrap(packetType, AcousticTrainingCodec.encode(message)),
                 "TRAINING-" + message.type.name + "-" + message.sequence + "-" + message.sessionId
@@ -1465,7 +1464,10 @@ class DmtOfdmAudioAdapter(
                         "activeSubcarriers" to metrics.activeSubcarriers.toString(),
                         "totalSubcarriers" to metrics.totalSubcarriers.toString(),
                         "snrDb" to metrics.snrDb.toString(),
-                        "medianGain" to metrics.medianGain.toString()
+                        "medianGain" to metrics.medianGain.toString(),
+                        "subcarrierGains" to (channelEstimate?.gains?.joinToString(",") {
+                            "%.4f".format(java.util.Locale.US, it)
+                        } ?: "")
                     )))
                 }
                 if (message.sequence == 1) {
@@ -1532,7 +1534,6 @@ class DmtOfdmAudioAdapter(
             AcousticTrainingCodec.Type.ACK -> {
                 if (message.sequence == 1) {
                     if (role != AcousticRendezvousPolicy.Role.RESPONDER) return
-                    trainingAck1Received = true
                     if (trainingProbe2Job?.isActive != true && !trainingReport2Received) {
                         trainingProbe2Job = scope?.launch {
                             runResponderTrainingProbe2(peerNodeId, sessionId)
