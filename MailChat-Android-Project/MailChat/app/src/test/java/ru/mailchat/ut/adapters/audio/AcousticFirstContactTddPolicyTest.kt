@@ -47,6 +47,21 @@ class AcousticFirstContactTddPolicyTest {
         ))
     }
 
+    @Test fun discoveryInitiatorUsesEmailAndNodeIdTieBreak() {
+        assertTrue(AcousticFirstContactTddPolicy.shouldInitiateDiscovery(
+            "a@example.com", "B@example.com", "z-node", "a-node"
+        ))
+        assertFalse(AcousticFirstContactTddPolicy.shouldInitiateDiscovery(
+            "b@example.com", "a@example.com", "a-node", "z-node"
+        ))
+        assertTrue(AcousticFirstContactTddPolicy.shouldInitiateDiscovery(
+            "same@example.com", "SAME@example.com", "ed25519:a", "ed25519:b"
+        ))
+        assertFalse(AcousticFirstContactTddPolicy.shouldInitiateDiscovery(
+            "same@example.com", "same@example.com", "ed25519:b", "ed25519:a"
+        ))
+    }
+
     @Test fun ackAndConfirmNeverReceiveBootstrapGrant() {
         val message = offer("local@example.com", "mail:local-bootstrap").copy(
             type = AcousticFirstContactMessageCodec.Type.KEY_ACK,
