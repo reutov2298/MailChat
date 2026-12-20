@@ -21,6 +21,25 @@ class AcousticConnectionManagerTest {
         assertEquals(0, manager.snapshot().reconnectAttempts)
     }
 
+    @Test fun showtimeWaitsForUsableTrainingAndCanRecoverAfterRetraining() {
+        val manager = AcousticConnectionManager { 6_000L }
+        manager.startDiscovery()
+        manager.peerDiscovered("peer-training")
+        manager.beginHandshake("peer-training")
+        manager.beginTraining("peer-training")
+
+        assertEquals(AcousticConnectionManager.State.TRAINING, manager.enterShowtime("peer-training").state)
+        assertEquals(AcousticConnectionManager.State.TRAINING, manager.keepaliveAcknowledged().state)
+        assertEquals(
+            AcousticConnectionManager.State.RETRAINING,
+            manager.onTrainingEstimate("peer-training", 10, 32, 3.0, 0.2).state
+        )
+        assertEquals(
+            AcousticConnectionManager.State.SHOWTIME,
+            manager.onTrainingEstimate("peer-training", 32, 32, 14.0, 0.7).state
+        )
+    }
+
     @Test fun weakChannelRequestsRetrainingAndConnectionLossSchedulesReconnect() {
         val manager = AcousticConnectionManager { 5_000L }
         manager.startDiscovery()
