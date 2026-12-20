@@ -466,7 +466,7 @@ class DmtOfdmAudioAdapter(
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build(),
                 AudioFormat.Builder().setSampleRate(SAMPLE_RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build(),
-                max(minimum, minOf(SAMPLE_RATE / 8, samples.size)), AudioTrack.MODE_STREAM, AudioManager.AUDIO_SESSION_ID_GENERATE
+                max(minimum, minOf(SAMPLE_RATE / 4, samples.size)), AudioTrack.MODE_STREAM, AudioManager.AUDIO_SESSION_ID_GENERATE
             )
             try {
                 require(track.state == AudioTrack.STATE_INITIALIZED) {
@@ -496,7 +496,7 @@ class DmtOfdmAudioAdapter(
                     "streamMaxVolume" to audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).toString(),
                     "routedDevice" to route,
                     "availableOutputs" to outputs.take(1000),
-                    "bufferFrames" to max(minimum, minOf(SAMPLE_RATE / 8, samples.size)).toString()
+                    "bufferBytes" to max(minimum, minOf(SAMPLE_RATE / 4, samples.size)).toString()
                 )))
                 var offset = 0
                 while (offset < samples.size) {
@@ -526,13 +526,13 @@ class DmtOfdmAudioAdapter(
                             "expectedFrames" to expectedFrames.toString(),
                             "playState" to track.playState.toString(),
                             "state" to track.state.toString(),
-                            "bufferFrames" to max(minimum, minOf(SAMPLE_RATE / 8, samples.size)).toString(),
+                            "bufferBytes" to max(minimum, minOf(SAMPLE_RATE / 4, samples.size)).toString(),
                             "elapsedMs" to ((nowNs - playbackStartedNs) / 1_000_000L).toString()
                         )))
                         lastPlaybackDiagnosticNs = nowNs
                     }
                     if (nowNs > playbackDeadline) {
-                        val message = "AudioTrack playback timeout: head=$playbackHead expected=$expectedFrames playState=${track.playState} state=${track.state} bufferFrames=${max(minimum, minOf(SAMPLE_RATE / 8, samples.size))} samples=${samples.size}"
+                        val message = "AudioTrack playback timeout: head=$playbackHead expected=$expectedFrames playState=${track.playState} state=${track.state} bufferFrames=${max(minimum, minOf(SAMPLE_RATE / 4, samples.size))} samples=${samples.size}"
                         events.emit(AdapterEvent.Diagnostic("audio_dmt_playback_timeout", mapOf(
                             "message" to message,
                             "playbackHeadFrames" to playbackHead.toString(),
