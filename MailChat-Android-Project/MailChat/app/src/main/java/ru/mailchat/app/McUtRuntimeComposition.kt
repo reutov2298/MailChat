@@ -44,20 +44,7 @@ object McUtRuntimeComposition {
         val gmailLifecycle = object : GmailMessageLifecycle {
             override suspend fun onPersisted(gmailMessageIds: List<String>, mcLabelId: String) {
                 repository.setMcLabelId(mcLabelId)
-                // Label/archive the exact Gmail messages only after UT has durably committed
-                // the complete transfer. Removing INBOX preserves SPAM classification.
-                val labelId = repository.mcLabelId().ifBlank {
-                    gmailTransport.ensureMcLabel(accessToken).also(repository::setMcLabelId)
-                }
-                gmailMessageIds.forEach { gmailId ->
-                    try {
-                        val actualLabelId = gmailTransport.labelIncoming(accessToken, gmailId, labelId)
-                        if (actualLabelId != labelId) repository.setMcLabelId(actualLabelId)
-                    } catch (error: GmailTransport.GmailApiException) {
-                        if (!GmailHistorySyncPolicy.isConfirmedDeletionStatus(error.statusCode)) throw error
-                    }
-                    repository.markProcessed(gmailId)
-                }
+                gmailMessageIds.forEach(repository::markProcessed)
                 repository.removePendingHistoryIds(gmailMessageIds)
                 repository.removeDeferredUtTransportMessages(gmailMessageIds)
             }
