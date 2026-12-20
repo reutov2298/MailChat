@@ -131,9 +131,11 @@ class DmtOfdmAudioAdapter(
         require(broadcastNodeId.startsWith("mail:") && broadcastNodeId.length == 69)
     }
 
-    // Only the reserved broadcast alias may be normalized before authentication.
-    // Directed KEY_OFFER retains its address-derived bootstrap Node ID for exact validation.
-    override fun acceptedRecipientNodeIds(): Set<String> = setOf(broadcastNodeId)
+    // UT normalizes both the directed local bootstrap alias and the reserved broadcast
+    // alias to the real local Node ID before authentication. The signed KEY_OFFER envelope
+    // is still checked against the exact address-derived bootstrap ID by the authenticator.
+    override fun acceptedRecipientNodeIds(): Set<String> =
+        listOfNotNull(localBootstrapNodeId, broadcastNodeId).toSet()
 
     fun signalSnapshots(): Flow<AcousticSignalSnapshot> = snapshots
     fun setSignalMonitoringEnabled(enabled: Boolean) { monitoringEnabled = enabled }
