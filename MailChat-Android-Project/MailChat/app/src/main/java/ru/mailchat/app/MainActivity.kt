@@ -1620,14 +1620,13 @@ class MainActivity : ComponentActivity() {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 4103)
             return
         }
-        val pinnedPeerPublicKey = identity.trustedPeerPublicKey(normalizedPeer)
-        val candidatePeerPublicKey = identity.peerKeyCandidate(normalizedPeer)
-        val peerPublicKey = AcousticPeerTrustPolicy.pinnedKeyForHandshake(
-            pinnedPublicKey = pinnedPeerPublicKey,
-            candidatePublicKey = candidatePeerPublicKey
+        val keySelection = AcousticPeerTrustPolicy.selectHandshakeKey(
+            pinnedPublicKey = identity.trustedPeerPublicKey(normalizedPeer),
+            candidatePublicKey = identity.peerKeyCandidate(normalizedPeer)
         )
+        val peerPublicKey = keySelection.pinnedPublicKey
         if (peerPublicKey == null) {
-            if (!candidatePeerPublicKey.isNullOrBlank()) {
+            if (keySelection.untrustedCandidateIgnored) {
                 logger.warn("ACOUSTIC_FIRST_CONTACT_UNTRUSTED_CANDIDATE_IGNORED peer=$normalizedPeer")
             }
             startAcousticFirstContactOffer(normalizedPeer)
