@@ -766,6 +766,10 @@ class DmtOfdmAudioAdapter(
                     protocolV2.selectRoles(localNodeId, callsign.nodeId, sessionId)
                     rendezvousAttemptJob?.cancel()
                     rendezvousAttemptJob = scope?.launch { runInitiatorRendezvous(callsign.nodeId, sessionId) }
+                } else if (selection.localRole == AcousticRendezvousPolicy.Role.RESPONDER &&
+                    protocolV2.snapshot().sessionId == null && rendezvousExpiryJob?.isActive != true
+                ) {
+                    scheduleResponderRendezvousExpiry(callsign.nodeId, expectedSessionId = null)
                 }
             }
             PACKET_CONNECT_REQUEST, PACKET_CONNECT_ACCEPT, PACKET_CONNECT_CONFIRM ->
@@ -985,22 +989,7 @@ class DmtOfdmAudioAdapter(
                 if (selected.sessionId == null) {
                     protocolV2.selectRoles(localNodeId, message.senderNodeId, message.sessionId)
                     rendezvousAcceptResponses = 0
-                    rendezvousExpiryJob?.cancel()
-                    rendezvousExpiryJob = scope?.launch {
-                        delay(RENDEZVOUS_RESPONDER_TIMEOUT_MS)
-                        val pending = protocolV2.snapshot()
-                        if (pending.state == AcousticProtocolV2StateMachine.State.RENDEZVOUS &&
-                            pending.peerNodeId == message.senderNodeId && pending.sessionId == message.sessionId
-                        ) {
-                            events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_timeout", mapOf(
-                                "peerNodeId" to message.senderNodeId, "sessionId" to message.sessionId,
-                                "role" to "RESPONDER"
-                            )))
-                            protocolV2.connectionLost()
-                            protocolV2.startDiscovery()
-                            connectionManager.startDiscovery()
-                        }
-                    }
+                    scheduleResponderRendezvousExpiry(message.senderNodeId, message.sessionId)
                 } else if (selected.sessionId != message.sessionId) {
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_frame_rejected", mapOf(
                         "reason" to "session_id_conflict", "peerNodeId" to message.senderNodeId
