@@ -265,7 +265,17 @@ class GmailAdapter(
             return false
         }
         return try {
-            messageLifecycle.onPersisted(messageIds)
+            var labelId = ensureMcLabel()
+            messageIds.forEach { gmailMessageId ->
+                try {
+                    labelId = labelIncoming(gmailMessageId, labelId)
+                } catch (error: GmailAdapterException) {
+                    // A message deleted between History and finalization is already gone;
+                    // all other failures keep the History ID pending for a later retry.
+                    if (error.statusCode != 404) throw error
+                }
+            }
+            messageLifecycle.onPersisted(messageIds, labelId)
             synchronized(pending) {
                 messageIds.forEach(pending::remove)
                 if (pending.isEmpty()) {
