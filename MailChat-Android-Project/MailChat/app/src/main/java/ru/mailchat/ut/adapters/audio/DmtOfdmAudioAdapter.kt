@@ -49,6 +49,8 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 import kotlin.math.sqrt
 
@@ -60,7 +62,9 @@ import kotlin.math.sqrt
 class DmtOfdmAudioAdapter(
     private val localNodeId: String,
     private val settingsProvider: () -> AudioAdapterSettings,
-    private val localBootstrapNodeId: String? = null
+    private val localBootstrapNodeId: String? = null,
+    private val broadcastNodeId: String = AcousticFirstContactMessageCodec.BROADCAST_NODE_ID,
+    private val discoveryBeaconProvider: (() -> ByteArray)? = null
 ) : ru.mailchat.ut.api.UtTransportAdapter {
     override val descriptor = AdapterDescriptor(
         adapterId = ADAPTER_ID,
@@ -87,6 +91,8 @@ class DmtOfdmAudioAdapter(
     private var appContext: Context? = null
     private var scope: CoroutineScope? = null
     private var receiverJob: Job? = null
+    private var discoveryJob: Job? = null
+    private val discoveredPeers = ConcurrentHashMap<String, Long>()
     @Volatile private var recording: AudioRecord? = null
     @Volatile private var activeTrack: AudioTrack? = null
     @Volatile private var activeSendJob: Job? = null
@@ -101,6 +107,7 @@ class DmtOfdmAudioAdapter(
         require(localNodeId.isNotBlank() && localNodeId.length <= 256)
         require(localBootstrapNodeId == null ||
             (localBootstrapNodeId.startsWith("mail:") && localBootstrapNodeId.length == 69))
+        require(broadcastNodeId.startsWith("mail:") && broadcastNodeId.length == 69)
     }
 
     fun signalSnapshots(): Flow<AcousticSignalSnapshot> = snapshots
@@ -145,8 +152,12 @@ class DmtOfdmAudioAdapter(
 
     override suspend fun discover(request: DiscoveryRequest): DiscoveryResult {
         if (!settingsProvider().enabled) return DiscoveryResult.NoEndpoints
-        val target = request.targetNodeId?.takeIf { it.isNotBlank() } ?: return DiscoveryResult.NoEndpoints
-        return DiscoveryResult.Found(listOf(AdapterEndpoint(ADAPTER_ID, target, target)))
+        val now = System.currentTimeMillis()
+        discoveredPeers.entries.removeIf { it.value <= now }
+        val target = request.targetNodeId?.takeIf { it.isNotBlank() }
+        if (target != null) return DiscoveryResult.Found(listOf(AdapterEndpoint(ADAPTER_ID, target, target)))
+        val peers = discoveredPeers.keys.map { AdapterEndpoint(ADAPTER_ID, it, it, discoveredPeers[it]) }
+        return if (peers.isEmpty()) DiscoveryResult.NoEndpoints else DiscoveryResult.Found(peers)
     }
 
     override suspend fun startReceiving() = lifecycleMutex.withLock {
@@ -161,6 +172,7 @@ class DmtOfdmAudioAdapter(
         val activeScope = checkNotNull(scope) { "DmtOfdmAudioAdapter is not initialized" }
         events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_start_requested"))
         receiverJob = activeScope.launch { receiveLoop() }
+        startDiscoveryLoop(activeScope)
     }
 
     override suspend fun stopReceiving() = lifecycleMutex.withLock {
@@ -293,6 +305,8 @@ class DmtOfdmAudioAdapter(
     override fun observeEvents(): Flow<AdapterEvent> = events
 
     override suspend fun shutdown() {
+        discoveryJob?.cancelAndJoin()
+        discoveryJob = null
         stopReceiving()
         scope?.cancel()
         scope = null
@@ -396,14 +410,56 @@ class DmtOfdmAudioAdapter(
         }
     }
 
+    private fun startDiscoveryLoop(activeScope: CoroutineScope) {
+        if (discoveryBeaconProvider == null || discoveryJob?.isActive == true) return
+        discoveryJob = activeScope.launch {
+            delay(DISCOVERY_INITIAL_DELAY_MS)
+            while (isActive && settingsProvider().enabled) {
+                val payload = runCatching { discoveryBeaconProvider.invoke() }.getOrNull()
+                if (payload != null && payload.isNotEmpty() && payload.size <= MAX_FRAME_BYTES) {
+                    val now = System.currentTimeMillis()
+                    val transferId = TransferId(UUID.randomUUID().toString())
+                    val frame = UtFrame(
+                        protocolVersion = 1,
+                        transferId = transferId,
+                        frameId = "acoustic-discovery-${transferId.value}",
+                        senderNodeId = localNodeId,
+                        recipientNodeId = broadcastNodeId,
+                        createdAtMs = now,
+                        expiresAtMs = now + DISCOVERY_BEACON_TTL_MS,
+                        chunkIndex = 0,
+                        chunkCount = 1,
+                        payload = payload
+                    )
+                    val result = runCatching {
+                        send(AdapterEndpoint(ADAPTER_ID, broadcastNodeId, broadcastNodeId), frame)
+                    }.getOrNull()
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_discovery_beacon_sent", mapOf(
+                        "result" to (result?.javaClass?.simpleName ?: "failed"),
+                        "bytes" to payload.size.toString()
+                    )))
+                }
+                delay(DISCOVERY_INTERVAL_MS)
+            }
+        }
+    }
+
     private suspend fun handlePacket(packet: ByteArray) {
         if (packet.isEmpty()) return
         when (packet[0].toInt() and 0xFF) {
             PACKET_DATA -> {
                 val frame = AcousticUtFrameCodec.decode(packet.copyOfRange(1, packet.size))
                 if (frame.recipientNodeId != localNodeId &&
-                    frame.recipientNodeId != localBootstrapNodeId) return
+                    frame.recipientNodeId != localBootstrapNodeId &&
+                    frame.recipientNodeId != broadcastNodeId) return
                 if (frame.senderNodeId == localNodeId) return
+                if (frame.recipientNodeId == broadcastNodeId) {
+                    discoveredPeers[frame.senderNodeId] = frame.expiresAtMs
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_discovery_beacon_received", mapOf(
+                        "peerNodeId" to frame.senderNodeId,
+                        "expiresAtMs" to frame.expiresAtMs.toString()
+                    )))
+                }
                 val endpoint = AdapterEndpoint(ADAPTER_ID, frame.senderNodeId, frame.senderNodeId)
                 events.emit(AdapterEvent.IncomingFrame(endpoint, frame))
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_frame_received", mapOf(
@@ -649,6 +705,9 @@ class DmtOfdmAudioAdapter(
         private const val READ_BLOCK_SAMPLES = 240
         private const val MONITOR_INTERVAL_NS = 33_333_333L
         private const val MAX_TRANSMISSION_TIME_MS = 30L * 60L * 1_000L
+        private const val DISCOVERY_INITIAL_DELAY_MS = 1_500L
+        private const val DISCOVERY_INTERVAL_MS = 30_000L
+        private const val DISCOVERY_BEACON_TTL_MS = 60_000L
         private const val PACKET_DATA = 3
         private const val PACKET_RECEIPT = 2
     }
