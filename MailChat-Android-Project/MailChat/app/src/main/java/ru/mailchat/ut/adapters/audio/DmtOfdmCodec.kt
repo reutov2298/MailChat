@@ -161,6 +161,7 @@ object DmtOfdmCodec {
     private fun findPreamble(samples: ShortArray): Int? {
         if (samples.size < SYMBOL_SAMPLES * 2) return null
         val reference = buildOfdmSymbol(pilot, 1.0)
+        val referenceEnergy = reference.sumOf { it.toDouble() * it.toDouble() }
         // A valid frame starts with two consecutive identical training symbols.
         // Score the pair, not an isolated pilot, so the second pilot cannot be
         // mistaken for the first and shift every subsequent symbol boundary.
@@ -168,8 +169,8 @@ object DmtOfdmCodec {
         if (searchEnd < 0) return null
 
         fun pairScore(candidate: Int): Double {
-            val first = correlationScore(samples, candidate, reference)
-            val second = correlationScore(samples, candidate + SYMBOL_SAMPLES, reference)
+            val first = correlationScore(samples, candidate, reference, referenceEnergy)
+            val second = correlationScore(samples, candidate + SYMBOL_SAMPLES, reference, referenceEnergy)
             return min(first, second)
         }
 
@@ -198,7 +199,12 @@ object DmtOfdmCodec {
         return bestOffset
     }
 
-    private fun correlationScore(samples: ShortArray, offset: Int, reference: ShortArray): Double {
+    private fun correlationScore(
+        samples: ShortArray,
+        offset: Int,
+        reference: ShortArray,
+        referenceEnergy: Double
+    ): Double {
         if (offset < 0 || offset + reference.size > samples.size) return 0.0
         var dot = 0.0
         var energy = 0.0
@@ -207,7 +213,7 @@ object DmtOfdmCodec {
             dot += value * reference[i]
             energy += value * value
         }
-        return abs(dot) / sqrt((energy * reference.sumOf { it * it }).coerceAtLeast(1e-18))
+        return abs(dot) / sqrt((energy * referenceEnergy).coerceAtLeast(1e-18))
     }
 
     private fun estimateComplexChannel(first: DoubleArray, second: DoubleArray): Array<Pair<Double, Double>> {
