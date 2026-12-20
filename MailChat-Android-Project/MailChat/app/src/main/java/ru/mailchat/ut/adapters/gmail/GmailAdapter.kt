@@ -56,8 +56,8 @@ class GmailAdapter(
     )
 
     private val events = MutableSharedFlow<AdapterEvent>(replay = 64, extraBufferCapacity = 128)
-    // Gmail may carry several UT fragments for one transfer. History IDs and
-    // the persistence waiter are therefore grouped by transferId, not frameId.
+    // New Gmail transfers are single-frame/single-email. Keep transfer-level
+    // grouping only to safely consume legacy multi-frame deliveries already in History.
     private val pendingMessageIds = ConcurrentHashMap<String, MutableSet<String>>()
     private val pendingCreatedAtMs = ConcurrentHashMap<String, Long>()
     private val persistenceWaiters = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
