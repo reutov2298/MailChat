@@ -56,8 +56,10 @@ object McUtRuntimeComposition {
             }
         }
         val audioSettingsStore = AudioAdapterSettingsStore(app, profile)
-        val factories = listOf(
-            UtTransportAdapterFactory { _ ->
+        val selection = UtAdapterSelectionStore(app, profile).load()
+        val audioEnabled = audioSettingsStore.load().enabled
+        val factories = buildList {
+            if (selection.gmailEnabled) add(UtTransportAdapterFactory { _ ->
                 GmailAdapter(
                     localNodeId = localNodeId,
                     tokenProvider = McAuthGmailAccessTokenProvider(app, profile),
@@ -65,15 +67,15 @@ object McUtRuntimeComposition {
                     peerIdentityResolver = authenticator,
                     messageLifecycle = gmailLifecycle
                 )
-            },
-            UtTransportAdapterFactory { _ ->
+            })
+            if (selection.p2pEnabled) add(UtTransportAdapterFactory { _ ->
                 val diagnostics = McP2PRuntime.diagnostics(profile) { logger.info(it) }
                 IpP2pAdapter(localNodeId, McP2pDiagnosticsBridge(diagnostics))
-            },
-            UtTransportAdapterFactory { _ ->
+            })
+            if (audioEnabled) add(UtTransportAdapterFactory { _ ->
                 AcousticMorseAudioAdapter(localNodeId) { audioSettingsStore.load() }
-            }
-        )
+            })
+        }
         return DefaultUtRuntimeFactory(
             localNodeId = localNodeId,
             authenticator = authenticator,

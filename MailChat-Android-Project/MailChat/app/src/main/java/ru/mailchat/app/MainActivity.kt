@@ -115,6 +115,7 @@ import ru.mailchat.ut.api.TransferPriority
 import ru.mailchat.ut.api.TransferState
 import ru.mailchat.ut.adapters.p2p.IpP2pAdapter
 import ru.mailchat.ut.adapters.audio.AudioAdapterSettings
+import ru.mailchat.ut.adapters.audio.AcousticMorseAudioAdapter
 import ru.mailchat.ut.adapters.audio.AudioAdapterSettingsStore
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -508,7 +509,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun loadProfileAndSetBaseline() {
-        val t = token ?: return
+        if (token == null) return
+        if (!UtAdapterSelectionStore(applicationContext, profileContext).load().gmailEnabled) {
+            accountEmail = repo.myEmail()
+            authResolving = false
+            logger.info("GMAIL_PROFILE_SKIPPED reason=ADAPTER_DISABLED")
+            authChanged++
+            return
+        }
         lifecycleScope.launch {
             try {
                 logger.add("Запрос профиля Gmail")
@@ -585,7 +593,16 @@ class MainActivity : ComponentActivity() {
         val recipientNodeId = pinnedPublicKey?.let(McUtNodeIdentity::fromPublicKey)
             ?: candidatePublicKey?.let(McUtNodeIdentity::fromPublicKey)
             ?: McUtNodeIdentity.forGmailAddress(peerEmail)
-        val adapterId = if (p2pSessionActive) IpP2pAdapter.ADAPTER_ID else GmailAdapter.ADAPTER_ID
+        val adapterSelection = UtAdapterSelectionStore(applicationContext, profileContext).load()
+        val audioEnabled = AudioAdapterSettingsStore(applicationContext, profileContext).load().enabled
+        val adapterId = when {
+            p2pSessionActive && adapterSelection.p2pEnabled -> IpP2pAdapter.ADAPTER_ID
+            adapterSelection.gmailEnabled -> GmailAdapter.ADAPTER_ID
+            audioEnabled -> AcousticMorseAudioAdapter.ADAPTER_ID
+            p2pSessionActive -> throw IllegalStateException("Адаптер P2P отключён в настройках UT, а другие адаптеры недоступны.")
+            adapterSelection.p2pEnabled -> throw IllegalStateException("P2P включён, но прямое соединение с собеседником не установлено; Gmail и Audio отключены.")
+            else -> throw IllegalStateException("Нет включённых транспортных адаптеров UT.")
+        }
         if (adapterId == GmailAdapter.ADAPTER_ID) {
             ru.mailchat.ut.work.EncryptedUtEndpointDirectory(applicationContext, profileContext)
                 .put(recipientNodeId, AdapterEndpoint(adapterId, recipientNodeId, peerEmail))
@@ -630,7 +647,7 @@ class MainActivity : ComponentActivity() {
                 presentationText = if (!encryptionEnabled && messageTypeForPresentation(message)) message.text else null
             )
         )
-        if (!p2pSessionActive && message.version == 1L && !message.deleted) {
+        if (adapterId == GmailAdapter.ADAPTER_ID && message.version == 1L && !message.deleted) {
             val wasFastPolling = repo.startFastPolling()
             if (wasFastPolling) logger.info("FAST_POLL_RESET reason=UT_OUTGOING_TEXT messageId=${message.protocolMessageId}")
             else logger.info("FAST_POLL_STARTED reason=UT_OUTGOING_TEXT messageId=${message.protocolMessageId} durationSeconds=180")
@@ -670,6 +687,7 @@ class MainActivity : ComponentActivity() {
                 val transport = when (adapterId) {
                     McUtDeliveryStatePolicy.P2P_ADAPTER_ID -> "p2p"
                     McUtDeliveryStatePolicy.GMAIL_ADAPTER_ID -> "gmail"
+                    AcousticMorseAudioAdapter.ADAPTER_ID -> "audio"
                     else -> message.transport
                 }
                 val result = repo.applyDeliveryState(
@@ -767,6 +785,16 @@ class MainActivity : ComponentActivity() {
         return finalized
     }
 
+    private fun restartUtIntegrationCollectors() {
+        utInboxJob?.cancel()
+        utEventsJob?.cancel()
+        utDiagnosticsJob?.cancel()
+        utInboxJob = null
+        utEventsJob = null
+        utDiagnosticsJob = null
+        if (McUtFeatureFlags.isRuntimeEnabled(applicationContext)) startUtIntegration()
+    }
+
     private fun startUtIntegration() {
         if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) return
         if (utInboxJob?.isActive == true && utEventsJob?.isActive == true) return
@@ -818,7 +846,12 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 throw SecurityException("MC peer X25519 key changed or could not be pinned")
                             }
-                            val transport = if (transfer.adapterId == GmailAdapter.ADAPTER_ID) "gmail" else "p2p"
+                            val transport = when (transfer.adapterId) {
+                                GmailAdapter.ADAPTER_ID -> "gmail"
+                                IpP2pAdapter.ADAPTER_ID -> "p2p"
+                                AcousticMorseAudioAdapter.ADAPTER_ID -> "audio"
+                                else -> "ut"
+                            }
                             if (parsed.messageType in setOf(
                                     "p2p_report_request", "p2p_report_response", "p2p_disconnect",
                                     "p2p_handshake_offer", "p2p_handshake_response"
@@ -923,6 +956,7 @@ class MainActivity : ComponentActivity() {
                         val transport = when (event.adapterId) {
                             McUtDeliveryStatePolicy.P2P_ADAPTER_ID -> "p2p"
                             McUtDeliveryStatePolicy.GMAIL_ADAPTER_ID -> "gmail"
+                            AcousticMorseAudioAdapter.ADAPTER_ID -> "audio"
                             else -> if (event.state == TransferState.FAILED || event.state == TransferState.EXPIRED) {
                                 target.second.transport.ifBlank { "ut" }
                             } else null
@@ -958,8 +992,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun sendMessage(to: String, message: McMessage, messageType: String, done: (String?) -> Unit) {
-        val p2pSessionActive = messageType == "text" && p2pUiPeer.equals(to, true) &&
-            McP2PConnectionStatePolicy.isActive(p2pUiStage)
+        val p2pSessionActive = messageType == "text" &&
+            UtAdapterSelectionStore(applicationContext, profileContext).load().p2pEnabled &&
+            p2pUiPeer.equals(to, true) && McP2PConnectionStatePolicy.isActive(p2pUiStage)
         if (p2pSessionActive) {
             val channelReady = p2pDiagnostics.hasDirectDataChannel(p2pUiSessionId)
             if (!McP2PConnectionStatePolicy.shouldSendDirect(p2pUiStage, channelReady)) {
@@ -1843,6 +1878,10 @@ class MainActivity : ComponentActivity() {
 
     private suspend fun performSync(source: String, done: (String) -> Unit) {
         if (token == null) { done("Нет подключения Gmail"); return }
+        if (!UtAdapterSelectionStore(applicationContext, profileContext).load().gmailEnabled) {
+            done("Адаптер Gmail отключён в настройках UT")
+            return
+        }
         val gmailAdapter = activeGmailAdapter()
         val quotaWaitMs = gmailAdapter.quotaCooldownRemainingMs()
         if (quotaWaitMs > 0L) {
@@ -2202,6 +2241,12 @@ class MainActivity : ComponentActivity() {
         var audioSettings by remember(profileContext.profileId) {
             mutableStateOf(audioSettingsStore.load())
         }
+        val adapterSelectionStore = remember(profileContext.profileId) {
+            UtAdapterSelectionStore(this@MainActivity, profileContext)
+        }
+        var adapterSelection by remember(profileContext.profileId) {
+            mutableStateOf(adapterSelectionStore.load())
+        }
         var profileManagement by remember { mutableStateOf(false) }
         var profileRecords by remember { mutableStateOf(profileManager.profiles()) }
         var showCreateProfile by remember { mutableStateOf(false) }
@@ -2550,6 +2595,55 @@ class MainActivity : ComponentActivity() {
                                 } else {
                                     utRuntimeEnabled = McUtFeatureFlags.isRuntimeEnabled(applicationContext)
                                     status = "Не удалось изменить состояние UT Runtime."
+                                }
+                            }
+                        },
+                        gmailEnabled = adapterSelection.gmailEnabled,
+                        onGmailEnabledChange = { enabled ->
+                            lifecycleScope.launch {
+                                val changed = (application as? McApplication)?.setUtAdapterEnabled(
+                                    GmailAdapter.ADAPTER_ID, enabled, profileContext
+                                ) == true
+                                if (changed) {
+                                    adapterSelection = adapterSelection.copy(gmailEnabled = enabled)
+                                    restartUtIntegrationCollectors()
+                                    restartAutoSyncLoop()
+                                    status = "Настройка адаптера Gmail сохранена."
+                                } else {
+                                    adapterSelection = adapterSelectionStore.load()
+                                    status = "Не удалось изменить состояние адаптера Gmail."
+                                }
+                            }
+                        },
+                        p2pEnabled = adapterSelection.p2pEnabled,
+                        onP2pEnabledChange = { enabled ->
+                            lifecycleScope.launch {
+                                val changed = (application as? McApplication)?.setUtAdapterEnabled(
+                                    IpP2pAdapter.ADAPTER_ID, enabled, profileContext
+                                ) == true
+                                if (changed) {
+                                    adapterSelection = adapterSelection.copy(p2pEnabled = enabled)
+                                    restartUtIntegrationCollectors()
+                                    status = "Настройка адаптера P2P сохранена."
+                                } else {
+                                    adapterSelection = adapterSelectionStore.load()
+                                    status = "Не удалось изменить состояние адаптера P2P."
+                                }
+                            }
+                        },
+                        audioEnabled = audioSettings.enabled,
+                        onAudioEnabledChange = { enabled ->
+                            lifecycleScope.launch {
+                                val changed = (application as? McApplication)?.setUtAdapterEnabled(
+                                    AcousticMorseAudioAdapter.ADAPTER_ID, enabled, profileContext
+                                ) == true
+                                if (changed) {
+                                    audioSettings = audioSettings.copy(enabled = enabled)
+                                    restartUtIntegrationCollectors()
+                                    status = "Настройка акустического адаптера сохранена."
+                                } else {
+                                    audioSettings = audioSettingsStore.load()
+                                    status = "Не удалось изменить состояние акустического адаптера."
                                 }
                             }
                         },
@@ -4272,7 +4366,7 @@ class MainActivity : ComponentActivity() {
                                         if (message.version > 1L) {
                                             Text("изменено   ", fontSize = chatMetadataFontSizeSp.sp, color = dateTimeColor, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
                                         }
-                                        if (message.transport == "p2p" || message.transport == "gmail") {
+                                        if (message.transport == "p2p" || message.transport == "gmail" || message.transport == "audio") {
                                             Text(
                                                 message.transport.uppercase(Locale.ROOT) + "  ",
                                                 fontSize = chatMetadataFontSizeSp.sp,
@@ -4474,6 +4568,10 @@ class MainActivity : ComponentActivity() {
     private fun restartAutoSyncLoop() {
         autoSyncJob?.cancel()
         if (!::repo.isInitialized || !appForeground) return
+        if (!UtAdapterSelectionStore(applicationContext, profileContext).load().gmailEnabled) {
+            logger.info("GMAIL_FOREGROUND_POLL_DISABLED reason=ADAPTER_DISABLED")
+            return
+        }
         autoSyncJob = lifecycleScope.launch {
             var lastCheckStartedAt = 0L
             while (isActive && appForeground) {
