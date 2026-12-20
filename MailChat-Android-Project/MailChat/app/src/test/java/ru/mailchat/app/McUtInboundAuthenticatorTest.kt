@@ -50,6 +50,31 @@ class McUtInboundAuthenticatorTest {
     }
 
     @Test
+    fun acceptsKeyAckOnlyWhenBothRecipientsAreLocalNode() {
+        val ack = offer(recipientEmail = localEmail, recipientNodeId = localNodeId)
+            .copy(type = AcousticFirstContactMessageCodec.Type.KEY_ACK)
+        assertTrue(isAcousticFirstContactRecipientValid(ack, localNodeId, localEmail, localNodeId))
+        assertFalse(isAcousticFirstContactRecipientValid(ack, "node-other-0001", localEmail, localNodeId))
+        assertFalse(isAcousticFirstContactRecipientValid(ack.copy(recipientNodeId = "node-forged-0001"), localNodeId, localEmail, localNodeId))
+    }
+
+    @Test
+    fun rejectsDirectedOfferWhenRecipientAddressOrBootstrapNodeDoesNotMatch() {
+        val directed = offer(recipientEmail = localEmail, recipientNodeId = McUtNodeIdentity.forGmailAddress(localEmail))
+        assertFalse(isAcousticFirstContactRecipientValid(directed.copy(recipientEmail = "attacker@example.net"),
+            McUtNodeIdentity.forGmailAddress(localEmail), localEmail, localNodeId))
+        assertFalse(isAcousticFirstContactRecipientValid(directed.copy(recipientNodeId = "mail:wrong-bootstrap-node"),
+            McUtNodeIdentity.forGmailAddress(localEmail), localEmail, localNodeId))
+    }
+
+    @Test
+    fun directedBootstrapAliasIsAcceptedAfterUtNormalizesFrameRecipient() {
+        val directed = offer(recipientEmail = localEmail, recipientNodeId = McUtNodeIdentity.forGmailAddress(localEmail))
+        assertTrue(isAcousticFirstContactRecipientValid(directed, localNodeId, localEmail, localNodeId))
+        assertFalse(isAcousticFirstContactRecipientValid(directed.copy(recipientEmail = "attacker@example.net"), localNodeId, localEmail, localNodeId))
+    }
+
+    @Test
     fun rejectsBroadcastMarkerWithNonBroadcastEmailOrNodeId() {
         assertFalse(
             isAcousticFirstContactRecipientValid(
@@ -75,7 +100,7 @@ class McUtInboundAuthenticatorTest {
             recipientEmail = localEmail,
             recipientNodeId = McUtNodeIdentity.forGmailAddress(localEmail)
         )
-        assertTrue(
+        assertFalse(
             isAcousticFirstContactRecipientValid(
                 directed,
                 frameRecipientNodeId = McUtNodeIdentity.forGmailAddress(localEmail),
@@ -83,7 +108,7 @@ class McUtInboundAuthenticatorTest {
                 localNodeId = localNodeId
             )
         )
-        assertFalse(
+        assertTrue(
             isAcousticFirstContactRecipientValid(
                 directed,
                 frameRecipientNodeId = localNodeId,

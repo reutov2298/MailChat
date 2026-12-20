@@ -1,7 +1,7 @@
 # UT Acoustic First-Contact Key Exchange
 
-**Status:** Approved; build 145 implementation committed, pending CI and two-phone validation  
-**Target:** MC 1.2.12, build 145  
+**Status:** Approved; build 155 reliability and monitor improvements in validation  
+**Target:** MC 1.2.22, build 155  
 **Base:** `feature/acoustic-chat-transport-20261220` at `03dfae6d1d2b4dd7899a0582e169c24875469bce`  
 **Working branch:** `feature/acoustic-connection-manager-20261220`
 
@@ -22,7 +22,7 @@ Allow two MC users to establish an authenticated acoustic DMT/OFDM P2P chat when
 
 When the acoustic adapter is enabled, both devices automatically start listening and periodically broadcast a signed DMT/OFDM discovery beacon. The beacon carries the sender address, node ID, Ed25519/X25519 public keys, a stable runtime session ID and nonce. It is addressed to the reserved acoustic broadcast node ID.
 
-A beacon proves possession of the advertised Ed25519 private key but does not pin the identity or create a chat. To avoid simultaneous-open races, the normalized lower email address becomes the initiator. It sends a directed KEY_OFFER; the other device validates it, applies TOFU, creates the chat and returns KEY_ACK. The initiator pins the responder keys after the ACK. This also permits discovery when neither device has a pre-existing chat entry.
+A beacon proves possession of the advertised Ed25519 private key but does not pin the identity or create a chat. To avoid simultaneous-open races, the normalized lower email address becomes the initiator. It always sends a directed KEY_OFFER, even when its own store already has a pinned key: the remote endpoint may not yet have pinned the initiator. The other device validates the signature and address, applies TOFU only if no conflicting key exists, creates/restores the chat and returns KEY_ACK. The initiator pins or verifies the responder keys after the ACK. Ordinary HELLO is not sent until this round-trip completes on both sides. KEY_OFFER is retransmitted with a fresh UT transfer ID until a valid KEY_ACK arrives or the user explicitly stops the attempt. Duplicate offers are idempotent and never replace a pinned identity.
 
 The current implementation uses:
 - discovery beacon interval: randomized 25–35 seconds with a randomized initial offset; beacons stop after a directed handshake starts;
@@ -36,6 +36,13 @@ The current implementation uses:
 The connection state machine tracks SCANNING, DISCOVERED, HANDSHAKE, TRAINING, SHOWTIME, KEEPALIVE, RETRAINING, RECONNECTING and DISCONNECTED. Peer keys and chat state survive acoustic link loss. No Gmail, IP-P2P or relay fallback is allowed for this acoustic session.
 
 The current PHY still uses a fixed 32-subcarrier QPSK profile. It measures per-subcarrier gain and aggregate SNR, detects a weak channel and requests retraining, but does not yet perform dynamic bit loading, per-carrier modulation selection or FEC/rate adaptation. Those require a later PHY/profile negotiation change and physical two-device validation.
+
+## Monitor lifecycle and signal visualization
+
+- Closing or collapsing the monitor only hides diagnostics; it must not cancel an active first-contact offer/retry loop, handshake or established acoustic session. Explicit Stop/Disconnect is the only cancellation path.
+- The monitor enables signal snapshots when opened, including when it appears automatically for an incoming KEY_OFFER. The capture path must remain active while the monitor is visible.
+- Spectrum bins are negative dBFS values and must be mapped through a tested display-only dynamic-range transform. The current DMT bins span approximately 1.5–7.3 kHz at 48 kHz sample rate and FFT size 512; labels must reflect this.
+- The compact monitor keeps the live signal graph and essential connection state visible while allowing the detailed event journal to be collapsed.
 
 ## Security requirements
 
@@ -62,7 +69,7 @@ The current PHY still uses a fixed 32-subcarrier QPSK profile. It measures per-s
 
 ## Version plan
 
-- Current implementation target: 1.2.10 build 143.
+- Current implementation target: 1.2.22 build 155.
 - Do not publish until CI and APK version/signature verification pass. Physical two-device testing is still required before treating acoustic first contact as field-verified.
 
 ## Acoustic greeting and gain training (build 145)

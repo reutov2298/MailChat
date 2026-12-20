@@ -1,0 +1,26 @@
+package ru.mailchat.app
+internal enum class AcousticGraphMode(val key: String) {
+    WAVEFORM("waveform"), MOVING_SPECTROGRAM("spectrum"), FREQUENCY_SPECTRUM("frequency");
+    fun next(): AcousticGraphMode = when (this) {
+        WAVEFORM -> MOVING_SPECTROGRAM
+        MOVING_SPECTROGRAM -> FREQUENCY_SPECTRUM
+        FREQUENCY_SPECTRUM -> WAVEFORM
+    }
+    companion object {
+        fun fromKey(key: String): AcousticGraphMode = entries.firstOrNull { it.key == key } ?: MOVING_SPECTROGRAM
+    }
+}
+internal fun nextAcousticGraphMode(current: String): String = AcousticGraphMode.fromKey(current).next().key
+internal fun acousticMonitorStatusLabel(stage: String, status: String): String = when (stage) {
+    "starting_listener" -> "Запуск приёмника"
+    "listening" -> "Поиск сигнала"
+    "sending_key_offer", "waiting_key_ack" -> "Обмен ключами"
+    "waiting_peer_hello" -> "Ожидание рукопожатия"
+    "sending_hello", "waiting_hello_ack", "responding", "waiting_peer_ack" -> "Синхронизация"
+    "training" -> "Обучение канала"
+    "completed" -> "Канал подключён"
+    "reconnecting" -> "Восстановление канала"
+    "failed" -> "Ошибка канала"
+    "cancelled" -> "Остановлено"
+    else -> status.take(42).ifBlank { "Ожидание сигнала" }
+}
