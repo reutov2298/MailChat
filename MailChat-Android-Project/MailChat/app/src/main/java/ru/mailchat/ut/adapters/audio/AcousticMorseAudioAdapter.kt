@@ -173,6 +173,7 @@ class AcousticMorseAudioAdapter(
         if (frame.payload.size > MAX_FRAME_BYTES) {
             return rejected(TransportErrorCode.TOO_LARGE, "Audio UT frame exceeds adapter limit")
         }
+        val transmissionStartedAtMs = android.os.SystemClock.elapsedRealtime()
         return try {
             val packet = encodeDataPacket(frame)
             transmitMutex.withLock {
@@ -200,20 +201,27 @@ class AcousticMorseAudioAdapter(
             AdapterSendResult.Accepted(frame.frameId)
         } catch (cancelled: AcousticTransmissionCancelledException) {
             events.emit(AdapterEvent.Diagnostic("audio_morse_transmit_cancelled", mapOf(
-                "frameId" to frame.frameId, "reason" to cancelled.message.orEmpty()
+                "frameId" to frame.frameId, "reason" to cancelled.message.orEmpty(),
+                "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - transmissionStartedAtMs).toString()
             )))
             rejected(TransportErrorCode.CANCELLED, "Acoustic transmission cancelled")
         } catch (timeout: TimeoutCancellationException) {
             events.emit(AdapterEvent.Diagnostic("audio_morse_transmit_timeout", mapOf(
-                "frameId" to frame.frameId, "timeoutMs" to MAX_TRANSMISSION_TIME_MS.toString()
+                "frameId" to frame.frameId, "timeoutMs" to MAX_TRANSMISSION_TIME_MS.toString(),
+                "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - transmissionStartedAtMs).toString()
             )))
             AdapterSendResult.Rejected(TransportError(TransportErrorCode.TEMPORARY, "Acoustic Morse transmission exceeded its time limit"))
         } catch (cancelled: CancellationException) {
+            events.emit(AdapterEvent.Diagnostic("audio_morse_transmit_coroutine_cancelled", mapOf(
+                "frameId" to frame.frameId, "reason" to (cancelled.message ?: "cancelled").take(160),
+                "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - transmissionStartedAtMs).toString()
+            )))
             throw cancelled
         } catch (error: Exception) {
             events.emit(AdapterEvent.Diagnostic("audio_morse_transmit_failed", mapOf(
                 "frameId" to frame.frameId, "reason" to error.javaClass.simpleName,
-                "detail" to (error.message ?: "no_message").take(160)
+                "detail" to (error.message ?: "no_message").take(160),
+                "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - transmissionStartedAtMs).toString()
             )))
             AdapterSendResult.Rejected(TransportError(TransportErrorCode.TEMPORARY, "Acoustic Morse transmission failed"))
         }
@@ -490,7 +498,10 @@ class AcousticMorseAudioAdapter(
                 samplesWritten += writeFully(track, gap)
                 if (index > 0 && index % 512 == 0) {
                     events.emit(AdapterEvent.Diagnostic("audio_morse_transmit_progress", mapOf(
-                        "pulses" to index.toString(), "totalPulses" to pulses.size.toString()
+                        "pulses" to (index + 1).toString(), "totalPulses" to pulses.size.toString(),
+                        "samplesWritten" to samplesWritten.toString(),
+                        "playbackHead" to Integer.toUnsignedLong(track.playbackHeadPosition).toString(),
+                        "playState" to track.playState.toString()
                     )))
                 }
             }
