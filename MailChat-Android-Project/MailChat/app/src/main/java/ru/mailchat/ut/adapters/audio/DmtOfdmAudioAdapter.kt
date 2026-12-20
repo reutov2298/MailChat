@@ -53,7 +53,6 @@ import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
@@ -100,7 +99,7 @@ class DmtOfdmAudioAdapter(
     @Volatile private var lastReceivedTddPollSequence = 0L
     @Volatile private var localKeyOfferSentAtMs = 0L
     @Volatile private var tddPollJob: Job? = null
-    private val tddPollSequence = AtomicLong(0L)
+    private val tddPollTracker = AcousticTddPollTracker()
     private val lifecycleMutex = Mutex()
     private var appContext: Context? = null
     private var scope: CoroutineScope? = null
@@ -155,6 +154,7 @@ class DmtOfdmAudioAdapter(
         tddPollJob = null
         tddPeerNodeId = null
         lastReceivedTddPollSequence = 0L
+        tddPollTracker.reset()
         localKeyOfferSentAtMs = 0L
         while (tddGrant.tryReceive().isSuccess) { }
         while (tddResponseCompleted.tryReceive().isSuccess) { }
@@ -710,8 +710,15 @@ class DmtOfdmAudioAdapter(
             PACKET_TDD_ACK -> {
                 val ack = AcousticTddPollCodec.decodeAckPayload(marked.payload) ?: return
                 if (ack.senderNodeId != framePeerForTdd() || ack.recipientNodeId != localNodeId ||
-                    localNodeId >= ack.senderNodeId || ack.sequence != tddPollSequence.get()
-                ) return
+                    localNodeId >= ack.senderNodeId || !tddPollTracker.isAwaiting(ack.sequence)
+                ) {
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_ack_rejected", mapOf(
+                        "senderNodeId" to ack.senderNodeId,
+                        "sequence" to ack.sequence.toString(),
+                        "awaitingSequence" to (tddPollTracker.awaitingSequence()?.toString() ?: "none")
+                    )))
+                    return
+                }
                 tddResponseCompleted.trySend(Unit)
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_ack_received", mapOf(
                     "peerNodeId" to ack.senderNodeId, "sequence" to ack.sequence.toString()
