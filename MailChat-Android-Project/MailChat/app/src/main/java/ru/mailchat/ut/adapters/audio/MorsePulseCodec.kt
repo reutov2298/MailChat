@@ -12,7 +12,7 @@ import java.util.zip.CRC32
  */
 object MorsePulseCodec {
     private val sync = byteArrayOf(0xA5.toByte(), 0x5A, 0xC3.toByte(), 0x3C)
-    private const val MAX_PAYLOAD_BYTES = 64 * 1024
+    private const val MAX_PAYLOAD_BYTES = 65_535
 
     fun encode(payload: ByteArray): BooleanArray {
         require(payload.size <= MAX_PAYLOAD_BYTES) { "Morse packet exceeds the codec limit" }
