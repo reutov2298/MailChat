@@ -590,6 +590,11 @@ class MainActivity : ComponentActivity() {
     private fun messageTypeForPresentation(message: McMessage): Boolean =
         !message.deleted && message.text.isNotBlank()
 
+    private fun isAcousticSessionActiveFor(peerEmail: String): Boolean =
+        acousticUiStage == "completed" &&
+            acousticUiSessionId.isNotBlank() &&
+            acousticUiPeerEmail.equals(peerEmail.trim(), true)
+
     private suspend fun submitMessageViaUt(
         to: String,
         message: McMessage,
@@ -602,8 +607,12 @@ class MainActivity : ComponentActivity() {
             throw IllegalStateException("UT выключен. Прямая отправка через Gmail/P2P запрещена.")
         }
         val peerEmail = to.trim().lowercase(Locale.ROOT)
+        val acousticSessionActive = isAcousticSessionActiveFor(peerEmail)
         val pinnedPublicKey = identity.trustedPeerPublicKey(peerEmail)
         val candidatePublicKey = identity.peerKeyCandidate(peerEmail)
+        if (acousticSessionActive && pinnedPublicKey == null) {
+            throw SecurityException("Для акустического чата требуется подтверждённая идентичность собеседника.")
+        }
         if (p2pSessionActive && pinnedPublicKey == null) {
             throw SecurityException("Для P2P UT требуется подтверждённая идентичность собеседника.")
         }
@@ -624,6 +633,8 @@ class MainActivity : ComponentActivity() {
         val adapterSelection = UtAdapterSelectionStore(applicationContext, profileContext).load()
         val audioEnabled = AudioAdapterSettingsStore(applicationContext, profileContext).load().enabled
         val adapterId = when {
+            acousticSessionActive && audioEnabled -> AcousticMorseAudioAdapter.ADAPTER_ID
+            acousticSessionActive -> throw IllegalStateException("Акустическая сессия активна, но аудиоадаптер выключен. Включите его и подключитесь заново.")
             p2pSessionActive && adapterSelection.p2pEnabled -> IpP2pAdapter.ADAPTER_ID
             adapterSelection.gmailEnabled -> GmailAdapter.ADAPTER_ID
             audioEnabled -> AcousticMorseAudioAdapter.ADAPTER_ID
@@ -978,8 +989,8 @@ class MainActivity : ComponentActivity() {
                 acousticUiStage = "completed"
                 acousticUiStatus = "Двусторонний обмен завершён успешно."
                 appendAcousticMonitorEvent("✓ Получено «Привет, принято!»; UT уже подтвердил приём кадра")
-                // UT sends its durable-receipt acknowledgement before emitting this Inbox item.
-                adapter?.clearNegotiatedProfile(message.sessionId)
+                // Keep the negotiated DMT profile active for ordinary MC chat traffic.
+                logger.info("AUDIO_CHAT_SESSION_READY peer=$peerEmail session=${message.sessionId}")
             }
         }
         return true
@@ -1022,6 +1033,14 @@ class MainActivity : ComponentActivity() {
 
     private fun startAcousticListener(peerEmail: String) {
         acousticMonitorVisible = true
+        if (acousticUiStage == "completed" && acousticUiSessionId.isNotBlank()) {
+            if (acousticUiPeerEmail.equals(peerEmail, true)) {
+                acousticUiStatus = "Акустический P2P-канал уже подключён. Можно отправлять сообщения прямо из чата."
+                return
+            }
+            acousticReceiverStatus = "Уже активен акустический канал с ${acousticUiPeerEmail}. Сначала завершите его."
+            return
+        }
         acousticUiSessionId = ""
         acousticUiPeerEmail = peerEmail
         acousticUiStage = "starting_listener"
@@ -1069,47 +1088,76 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startAcousticHelloSender(peerEmail: String) {
+        val normalizedPeer = peerEmail.trim().lowercase(Locale.ROOT)
         acousticMonitorVisible = true
-        acousticUiSessionId = ""
-        acousticUiPeerEmail = peerEmail
-        acousticUiStage = "sending_hello"
-        acousticReceiverStartedAt = System.currentTimeMillis()
-        acousticReceiverStatus = "Передаём HELLO через DMT/OFDM-модем без UT-кадра."
-        logger.info("ACOUSTIC_HELLO_TEST_TX_REQUEST peer=$peerEmail")
         val settings = AudioAdapterSettingsStore(applicationContext, profileContext).load()
         if (!settings.enabled) {
             acousticUiStage = "failed"
-            acousticReceiverStatus = "Акустический адаптер выключен в настройках UT."
-            logger.warn("ACOUSTIC_HELLO_TEST_TX_REJECTED reason=adapter_disabled")
+            acousticUiStatus = "Акустический адаптер выключен в настройках UT."
             return
         }
+        if (!audioPermissionGranted) {
+            acousticUiStage = "failed"
+            acousticUiStatus = "Нужно разрешение на использование микрофона."
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 4103)
+            return
+        }
+        val peerPublicKey = identity.trustedPeerPublicKey(normalizedPeer)
+            ?: identity.peerKeyCandidate(normalizedPeer)
+        if (peerPublicKey.isNullOrBlank()) {
+            acousticUiStage = "failed"
+            acousticUiStatus = "Нет проверенного ключа собеседника. Сначала получите от него сообщение MC."
+            logger.warn("ACOUSTIC_CHAT_CONNECT_REJECTED reason=peer_key_missing peer=$normalizedPeer")
+            return
+        }
+        val sessionId = UUID.randomUUID().toString()
+        val recipientNodeId = McUtNodeIdentity.fromPublicKey(peerPublicKey)
+        val hello = AcousticHandshakeMessage(
+            type = AcousticHandshakeMessage.Type.HELLO,
+            sessionId = sessionId,
+            senderNodeId = McUtNodeIdentity.local(applicationContext, profileContext),
+            recipientNodeId = recipientNodeId,
+            sequence = 0,
+            automaticTuning = settings.automaticTuning,
+            text = "Привет!",
+            frequencyHz = settings.frequencyHz,
+            dotDurationMs = settings.dotDurationMs,
+            interPulseGapUnits = settings.interPulseGapUnits,
+            interByteGapUnits = settings.interByteGapUnits,
+            endOfFrameGapUnits = settings.endOfFrameGapUnits
+        )
+        acousticUiSessionId = sessionId
+        acousticUiPeerEmail = normalizedPeer
+        acousticUiPeerNodeId = recipientNodeId
+        acousticUiStage = "sending_hello"
+        acousticUiStartedAt = System.currentTimeMillis()
+        acousticUiEvents = emptyList()
+        acousticUiStatus = "Устанавливаем акустический P2P-канал через DMT/OFDM…"
+        acousticUiProfile = "DMT/OFDM · 32 поднесущие · QPSK · FFT 512 · CP 64 · 48 кГц"
+        logger.info("ACOUSTIC_CHAT_CONNECT_REQUEST peer=$normalizedPeer session=$sessionId")
         lifecycleScope.launch {
-            val runtime = try {
-                (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                logger.error("ACOUSTIC_HELLO_TEST_TX_REJECTED reason=runtime_start_failed type=${error.javaClass.simpleName}")
-                null
-            }
-            val adapter = runtime?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
-            if (adapter == null) {
-                acousticUiStage = "failed"
-                acousticReceiverStatus = "Акустический адаптер UT не запущен."
-                return@launch
-            }
-            adapter.setSignalMonitoringEnabled(true)
             try {
-                adapter.sendHelloTest()
-                acousticUiStage = "listening"
-                acousticReceiverStatus = "HELLO передан. Приёмник снова слушает."
-                logger.info("ACOUSTIC_HELLO_TEST_TX_FINISHED peer=$peerEmail")
+                val runtime = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
+                    ?: throw IllegalStateException("UT Runtime недоступен")
+                val adapter = runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+                    ?: throw IllegalStateException("DMT/OFDM адаптер не зарегистрирован")
+                adapter.setSignalMonitoringEnabled(true)
+                if (!adapter.isReceiverRunning()) adapter.startReceiving()
+                delay(300L)
+                if (!adapter.isReceiverRunning()) {
+                    throw IllegalStateException("Микрофон не перешёл в режим приёма")
+                }
+                sendAcousticHandshakeTransfer(runtime, hello)
+                acousticUiStage = "waiting_peer_ack"
+                acousticUiStatus = "HELLO передан. Ожидаем ответ второго телефона."
+                appendAcousticMonitorEvent("DMT/OFDM: запрос соединения отправлен")
+                logger.info("ACOUSTIC_CHAT_HELLO_QUEUED peer=$normalizedPeer session=$sessionId")
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 acousticUiStage = "failed"
-                acousticReceiverStatus = "Не удалось передать HELLO: ${error.javaClass.simpleName}"
-                logger.error("ACOUSTIC_HELLO_TEST_TX_FAILED type=${error.javaClass.simpleName} message=${(error.message ?: "no_message").take(800)} stack=${error.stackTraceToString().take(3500)}")
+                acousticUiStatus = "Не удалось подключить акустический чат: ${error.javaClass.simpleName}"
+                logger.error("ACOUSTIC_CHAT_CONNECT_FAILED peer=$normalizedPeer session=$sessionId type=${error.javaClass.simpleName} message=${(error.message ?: "").take(500)}")
             }
         }
     }
@@ -1158,6 +1206,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun dismissAcousticMonitor() {
+        if (acousticUiStage == "completed" && acousticUiSessionId.isNotBlank()) {
+            // Closing diagnostics must not tear down a live chat transport session.
+            acousticMonitorVisible = false
+            logger.info("ACOUSTIC_CHAT_SESSION_PERSISTED session=$acousticUiSessionId peer=$acousticUiPeerEmail")
+            return
+        }
         cancelAcousticHandshake()
         acousticUiSessionId = ""
         acousticUiPeerEmail = ""
@@ -1434,8 +1488,6 @@ class MainActivity : ComponentActivity() {
                                 acousticCompletionTransferIds.remove(it)
                             }
                             if (!completedSessionId.isNullOrBlank()) {
-                                (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter)
-                                    ?.clearNegotiatedProfile(completedSessionId)
                                 if (acousticUiSessionId == completedSessionId) {
                                     acousticUiStage = "completed"
                                     acousticUiStatus = "Ответное приветствие подтверждено вторым телефоном."
@@ -2984,10 +3036,8 @@ class MainActivity : ComponentActivity() {
                     }
                 }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Navy))
                 if (!logs && !settings && !profileManagement && !chatAppearanceSettings && !networkSettings &&
-                    selectedChat != null && (
-                        acousticMonitorVisible ||
-                        (acousticUiSessionId.isNotBlank() && acousticUiPeerEmail.equals(selectedChat.email, true))
-                    )
+                    selectedChat != null && acousticMonitorVisible &&
+                    (acousticUiPeerEmail.isBlank() || acousticUiPeerEmail.equals(selectedChat.email, true))
                 ) {
                     val hasHandshakeSession = acousticUiSessionId.isNotBlank()
                     AcousticMonitorCard(
