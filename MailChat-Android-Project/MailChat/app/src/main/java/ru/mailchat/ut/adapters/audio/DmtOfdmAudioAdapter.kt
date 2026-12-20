@@ -307,6 +307,8 @@ class DmtOfdmAudioAdapter(
         if (frame.recipientNodeId == broadcastNodeId) {
             val offer = AcousticFirstContactMessageCodec.decode(frame.payload)
             if (offer?.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER) {
+                discoveredPeers[frame.senderNodeId] = frame.expiresAtMs
+                connectionManager.peerDiscovered(frame.senderNodeId)
                 val state = connectionManager.beginHandshake(frame.senderNodeId)
                 events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf(
                     "state" to state.state.name,
@@ -521,12 +523,10 @@ class DmtOfdmAudioAdapter(
                     frame.recipientNodeId != broadcastNodeId) return
                 if (frame.senderNodeId == localNodeId) return
                 if (frame.recipientNodeId == broadcastNodeId) {
-                    discoveredPeers[frame.senderNodeId] = frame.expiresAtMs
-                    val discovered = connectionManager.peerDiscovered(frame.senderNodeId)
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_discovery_beacon_received", mapOf(
                         "peerNodeId" to frame.senderNodeId,
                         "expiresAtMs" to frame.expiresAtMs.toString(),
-                        "connectionState" to discovered.state.name
+                        "authentication" to "pending"
                     )))
                 }
                 val endpoint = AdapterEndpoint(ADAPTER_ID, frame.senderNodeId, frame.senderNodeId)
