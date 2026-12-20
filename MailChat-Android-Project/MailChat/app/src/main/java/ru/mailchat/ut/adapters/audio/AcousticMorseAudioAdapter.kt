@@ -52,6 +52,13 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import kotlin.math.max
 
+data class AcousticSignalSnapshot(
+    val waveform: List<Float>,
+    val spectrum: List<Float>,
+    val levelDb: Float,
+    val sampleRate: Int
+)
+
 /**
  * First Acoustic Direct adapter: one carrier frequency, dot/dash represented
  * exclusively by pulse duration. It uses the existing UT frame contract and
@@ -83,6 +90,10 @@ class AcousticMorseAudioAdapter(
     )
 
     private val events = MutableSharedFlow<AdapterEvent>(extraBufferCapacity = 128)
+    private val signalSnapshots = MutableSharedFlow<AcousticSignalSnapshot>(extraBufferCapacity = 1)
+    @Volatile private var signalMonitoringEnabled = false
+    fun signalSnapshots(): Flow<AcousticSignalSnapshot> = signalSnapshots
+    fun setSignalMonitoringEnabled(enabled: Boolean) { signalMonitoringEnabled = enabled }
     private val transmitMutex = Mutex()
     private val receiverLifecycleMutex = Mutex()
     private var appContext: Context? = null
@@ -392,7 +403,7 @@ class AcousticMorseAudioAdapter(
                     continue
                 }
                 signalFrameCounter++
-                if (signalFrameCounter % 20 == 0) {
+                if (signalMonitoringEnabled && signalFrameCounter % 50 == 0) {
                     val waveform = buildString {
                         for (point in 0 until 48) {
                             if (point > 0) append(',')
@@ -422,12 +433,14 @@ class AcousticMorseAudioAdapter(
                             append("%.3f".format(java.util.Locale.US, magnitude))
                         }
                     }
-                    events.emit(AdapterEvent.Diagnostic("audio_morse_signal_samples", mapOf(
-                        "waveform" to waveform,
-                        "spectrum" to spectrum,
-                        "levelDb" to "%.1f".format(java.util.Locale.US, levelDb),
-                        "sampleRate" to SAMPLE_RATE.toString()
-                    )))
+                    signalSnapshots.tryEmit(
+                        AcousticSignalSnapshot(
+                            waveform = waveform.split(',').mapNotNull { it.toFloatOrNull() },
+                            spectrum = spectrum.split(',').mapNotNull { it.toFloatOrNull() },
+                            levelDb = levelDb.toFloat(),
+                            sampleRate = SAMPLE_RATE
+                        )
+                    )
                 }
                 val current = currentSettings()
                 val blockMs = (count * 1000 / SAMPLE_RATE).coerceAtLeast(1)
@@ -675,15 +688,19 @@ class AcousticMorseAudioAdapter(
         } finally {
             if (activeTrack === track) activeTrack = null
             runCatching { track.stop() }
-            track.release()
+            runCatching { track.release() }
         }
     }
 
     private fun writeFully(track: AudioTrack, samples: ShortArray) {
         var offset = 0
         while (offset < samples.size) {
+            currentCoroutineContext().ensureActive()
             val written = track.write(samples, offset, samples.size - offset, AudioTrack.WRITE_BLOCKING)
-            check(written > 0) { "AudioTrack write failed: $written" }
+            if (written <= 0) {
+                currentCoroutineContext().ensureActive()
+                throw IllegalStateException("AudioTrack write failed: $written")
+            }
             offset += written
         }
     }
