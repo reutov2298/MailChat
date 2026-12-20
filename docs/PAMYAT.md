@@ -646,3 +646,6 @@ CI для коммита `45b62d40` прошёл: полный unit suite, DMT m
 
 
 **Acoustic v2 build159 (2026-12-21):** добавлен live authenticated retraining. При деградации локальная сторона закрывает UT data gate и отправляет RETRAIN_REQUEST с Ed25519 signature + AES-GCM proof на текущем session key. Peer отвечает RETRAIN_ACCEPT и обе стороны повторяют двустороннее DMT обучение, сохраняя доверенные ключи и session ID. Повторы ограничены; при отсутствии ACCEPT выполняется recovery/discovery. Data gate открывается только после финального ACK обучения и применения общего профиля. Test Release: MC 1.2.26 build159; физический двухтелефонный тест остаётся обязательным.
+
+
+**Acoustic v2 build160 (2026-12-21):** TDD turn control переведён на аутентифицированные POLL/ACK. Каждый кадр содержит sender/recipient Node ID, активный session ID, sequence и HMAC-SHA256 под текущим 256-битным session key. Проверка MAC выполняется до выдачи TDD grant или завершения poll; stale sequence и cross-session replay отклоняются. MASTER/SLAVE остаётся отдельной политикой от acoustic initiator/responder. Test Release: MC 1.2.27 build160; физический двухтелефонный тест остаётся обязательным.

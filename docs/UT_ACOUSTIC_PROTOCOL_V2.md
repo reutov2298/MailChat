@@ -308,3 +308,13 @@ KEY_ACK/KEY_CONFIRM/KEY_CONFIRM_ACK используют HMAC-SHA256 proofs с d
 - При успешном retraining сохраняются Node ID, Ed25519/X25519 trust и session ID; новый KEY_OFFER и TOFU не выполняются. Только после финального ACK восстанавливаются SHOWTIME, registry и обычный MC трафик.
 - Inbound retraining control frames не попадают в UT Inbox. Все управляющие кадры session-bound и имеют ограниченные повторы.
 
+
+
+### 4.8 Authenticated TDD turn control
+
+- После подтверждения Ed25519/X25519 identity и до разрешения обычного MC traffic TDD POLL/ACK используют текущий 256-битный session key.
+- POLL и ACK имеют фиксированный бинарный payload: magic, version, kind, 32-байтовые sender/recipient Node ID, 16-байтовый session ID, 64-битный sequence и 128-битный truncated HMAC-SHA256.
+- HMAC охватывает все поля, включая тип кадра. Получатель проверяет HMAC, ожидаемый session ID, адреса, роль MASTER/SLAVE и sequence. Неподписанный, подменённый, повторный или относящийся к другой сессии turn-control кадр не выдаёт разрешение на передачу.
+- Session key копируется только на время кодирования/декодирования и временная копия очищается. TDD POLL/ACK не содержит пользовательских данных и не попадает в UT Inbox.
+- MASTER/SLAVE остаётся отдельной политикой от acoustic INITIATOR/RESPONDER; в первой версии обе роли детерминированы Node ID, но реализованы независимыми политиками.
+

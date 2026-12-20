@@ -887,7 +887,7 @@ class DmtOfdmAudioAdapter(
                 handleTrainingControl(marked.type, marked.payload, channelEstimate)
             PACKET_IDENTITY_EXCHANGE -> handleIdentityControl(marked.payload)
             PACKET_TDD_POLL -> {
-                val poll = AcousticTddPollCodec.decodePayload(marked.payload)
+                val poll = decodeAuthenticatedTddControl(marked.payload, acknowledgement = false)
                 val rejection = AcousticTddPollValidator.pollRejectionReason(
                     poll = poll,
                     expectedPeerNodeId = framePeerForTdd(),
@@ -930,7 +930,7 @@ class DmtOfdmAudioAdapter(
                         if (lastReceivedTddPollSequence != acceptedPoll.sequence || tddPeerNodeId != acceptedPoll.senderNodeId) return@launch
                         runCatching {
                             transmitPacket(
-                                AcousticTddPollCodec.encodeAck(localNodeId, acceptedPoll.senderNodeId, acceptedPoll.sequence),
+                                encodeAuthenticatedTddAck(acceptedPoll),
                                 "TDD-ACK-${acceptedPoll.sequence}",
                                 tddControl = true
                             )
@@ -939,7 +939,7 @@ class DmtOfdmAudioAdapter(
                 }
             }
             PACKET_TDD_ACK -> {
-                val ack = AcousticTddPollCodec.decodeAckPayload(marked.payload)
+                val ack = decodeAuthenticatedTddControl(marked.payload, acknowledgement = true)
                 val activeSequence = tddPollTracker.awaitingSequence()
                 val rejection = AcousticTddPollValidator.ackRejectionReason(
                     ack = ack,
@@ -2537,7 +2537,7 @@ class DmtOfdmAudioAdapter(
                             events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_tx_started", mapOf(
                                 "peerNodeId" to tddPollPeerNodeId, "sequence" to sequence.toString()
                             )))
-                            AcousticTddPollCodec.encode(localNodeId, tddPollPeerNodeId, sequence)
+                            encodeAuthenticatedTddPoll(tddPollPeerNodeId, sequence)
                         } else packet
                         withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(packetToTransmit) }
                         // MASTER must hand the channel to SLAVE after every
@@ -2548,7 +2548,7 @@ class DmtOfdmAudioAdapter(
                             while (tddResponseCompleted.tryReceive().isSuccess) { }
                             val sequence = tddPollTracker.begin()
                             ownedPollSequence = sequence
-                            transmit(AcousticTddPollCodec.encode(localNodeId, peer!!, sequence))
+                            transmit(encodeAuthenticatedTddPoll(peer!!, sequence))
                             events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_sent", mapOf(
                                 "peerNodeId" to (peer ?: "none"), "sequence" to sequence.toString(),
                                 "afterFrameId" to frameId, "afterControl" to tddControl.toString()
@@ -2643,6 +2643,59 @@ class DmtOfdmAudioAdapter(
     }
 
     private fun framePeerForTdd(): String? = tddPeerNodeId
+
+    private fun encodeAuthenticatedTddPoll(peerNodeId: String, sequence: Long): ByteArray {
+        val snapshot = protocolV2.snapshot()
+        val sessionId = snapshot.sessionId
+            ?: throw IllegalStateException("Authenticated TDD session ID is unavailable")
+        require(snapshot.peerNodeId == peerNodeId) { "TDD peer does not match active v2 session" }
+        val sessionKey = identityContext?.sessionKey?.copyOf()
+            ?: throw IllegalStateException("Authenticated TDD session key is unavailable")
+        return try {
+            AcousticTddPollCodec.encode(localNodeId, peerNodeId, sessionId, sequence, sessionKey)
+        } finally {
+            sessionKey.fill(0)
+        }
+    }
+
+    private fun encodeAuthenticatedTddAck(poll: AcousticTddPollCodec.Poll): ByteArray {
+        val snapshot = protocolV2.snapshot()
+        val sessionId = snapshot.sessionId
+            ?: throw IllegalStateException("Authenticated TDD session ID is unavailable")
+        require(sessionId == poll.sessionId && snapshot.peerNodeId == poll.senderNodeId) {
+            "TDD ACK does not match active v2 session"
+        }
+        val sessionKey = identityContext?.sessionKey?.copyOf()
+            ?: throw IllegalStateException("Authenticated TDD session key is unavailable")
+        return try {
+            AcousticTddPollCodec.encodeAck(
+                localNodeId, poll.senderNodeId, sessionId, poll.sequence, sessionKey
+            )
+        } finally {
+            sessionKey.fill(0)
+        }
+    }
+
+    private fun decodeAuthenticatedTddControl(
+        payload: ByteArray,
+        acknowledgement: Boolean
+    ): AcousticTddPollCodec.Poll? {
+        val sessionId = protocolV2.snapshot().sessionId ?: return null
+        val sessionKey = identityContext?.sessionKey?.copyOf() ?: return null
+        if (sessionKey.size != 32) {
+            sessionKey.fill(0)
+            return null
+        }
+        return try {
+            if (acknowledgement) {
+                AcousticTddPollCodec.decodeAckPayload(payload, sessionId, sessionKey)
+            } else {
+                AcousticTddPollCodec.decodePayload(payload, sessionId, sessionKey)
+            }
+        } finally {
+            sessionKey.fill(0)
+        }
+    }
 
     private suspend fun transmit(packet: ByteArray) {
         require(packet.size <= DmtOfdmCodec.MAX_PAYLOAD_BYTES)
