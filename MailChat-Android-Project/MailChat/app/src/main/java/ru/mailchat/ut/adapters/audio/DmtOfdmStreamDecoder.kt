@@ -21,6 +21,8 @@ class DmtOfdmStreamDecoder(
     private var preRollCount = 0
     private var signalSeen = false
     private var quietSamples = 0
+    @Volatile var lastChannelEstimate: DmtOfdmCodec.ChannelEstimate? = null
+        private set
 
     init {
         require(sampleRate == DmtOfdmCodec.SAMPLE_RATE)
@@ -56,7 +58,9 @@ class DmtOfdmStreamDecoder(
         }
         if (quietSamples < sampleRate * trailingQuietMs / 1_000) return null
 
-        val decoded = DmtOfdmCodec.demodulate(samples.copyOf(size))
+        val captured = samples.copyOf(size)
+        lastChannelEstimate = DmtOfdmCodec.analyzeChannel(captured)
+        val decoded = DmtOfdmCodec.demodulate(captured)
         resetFrame()
         return decoded
     }
