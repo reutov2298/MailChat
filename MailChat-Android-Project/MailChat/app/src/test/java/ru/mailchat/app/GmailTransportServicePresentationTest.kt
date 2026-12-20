@@ -46,8 +46,8 @@ class GmailTransportServicePresentationTest {
     @Test
     fun retryAfterAcceptsSecondsAndRfc1123Date() {
         val now = java.time.Instant.parse("2026-12-20T00:00:00Z").toEpochMilli()
-        assertEquals(300L, GmailTransport.retryAfterSeconds("300", now))
-        assertEquals(300L, GmailTransport.retryAfterSeconds("Sun, 20 Dec 2026 00:05:00 GMT", now))
+        assertEquals(300L, GmailTransport.parseRetryAfterSeconds("300", now / 1000L))
+        assertEquals(300L, GmailTransport.parseRetryAfterSeconds("Sun, 20 Dec 2026 00:05:00 GMT", now / 1000L))
     }
 
     @Test
