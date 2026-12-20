@@ -601,3 +601,6 @@ MC формирует прикладное сообщение и передаё�
 
 
 **Реализация Acoustic v2 — адресный rendezvous (2026-12-21):** в DMT adapter интегрированы управляющие пакеты CONNECT_REQUEST/CONNECT_ACCEPT/CONNECT_CONFIRM (типы 7/8/9). Инициатор определяется по Node ID, создаёт session ID и делает до трёх REQUEST; ответчик проверяет свежий callsign, session ID и адрес, ограничивает ACCEPT тремя ответами и имеет 9-секундный тайм-аут. Инициатор повторяет CONFIRM до трёх раз. Переход state machine в CHANNEL_TRAINING теперь заблокирован до завершения rendezvous. До идентификации не закрепляется TDD peer. CI для новых коммитов ожидается; физическое соединение двух телефонов не проверено. Реальный двусторонний training scheduler остаётся следующим этапом.
+
+
+**CI rendezvous integration (2026-12-21):** commit `c22c2279` прошёл полный `testDebugUnitTest`, DMT modem tests, acoustic first-contact tests, сборку подписанного APK и проверку его идентичности/подписи. В workflow artifact создан `MC-1.2.24-build157-signed-apk`; это проверочный артефакт feature-ветки, не Test Release и не подтверждение физического соединения. Исправлена компиляционная ошибка отсутствовавшего responder expiry helper. Последний этап остаётся черновым PR; main не изменён.
