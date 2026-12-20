@@ -96,6 +96,8 @@ class DmtOfdmAudioAdapter(
     private var discoveryJob: Job? = null
     private val discoveredPeers = ConcurrentHashMap<String, Long>()
     private val connectionManager = AcousticConnectionManager()
+    private val autoGainController = AcousticAutoGainController()
+    @Volatile private var lastReceiveLevelDbfs: Double? = null
     @Volatile private var recording: AudioRecord? = null
     @Volatile private var activeTrack: AudioTrack? = null
     @Volatile private var activeSendJob: Job? = null
@@ -122,6 +124,10 @@ class DmtOfdmAudioAdapter(
     fun setSignalMonitoringEnabled(enabled: Boolean) { monitoringEnabled = enabled }
     fun isReceiverRunning(): Boolean = recording?.recordingState == AudioRecord.RECORDSTATE_RECORDING
     fun connectionSnapshot(): AcousticConnectionManager.Snapshot = connectionManager.snapshot()
+    fun lastReceiveLevelDbfsX10(): Int =
+        ((lastReceiveLevelDbfs ?: -120.0) * 10.0).toInt().coerceIn(-1200, 0)
+    fun autoGainSnapshot(): Pair<Double, Double> =
+        autoGainController.receiveGain to autoGainController.transmitGain
     fun markConnectionRetraining() {
         val snapshot = connectionManager.beginRetraining()
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf(
@@ -360,6 +366,14 @@ class DmtOfdmAudioAdapter(
         val message = AcousticHandshakeMessageCodec.decode(frame.payload, frame.senderNodeId, frame.recipientNodeId)
             ?: return
         if (message.recipientNodeId != localNodeId || message.senderNodeId != frame.senderNodeId) return
+        if (message.automaticTuning && message.receiveLevelDbfsX10 > -1200) {
+            val remoteLevel = message.receiveLevelDbfsX10 / 10.0
+            val txGain = autoGainController.observeRemoteReceiveLevel(remoteLevel)
+            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_auto_gain_tx_adjusted", mapOf(
+                "peerReceivedDbfs" to "%.1f".format(java.util.Locale.US, remoteLevel),
+                "txGain" to "%.3f".format(java.util.Locale.US, txGain)
+            )))
+        }
         when (message.type) {
             AcousticHandshakeMessage.Type.HELLO -> {
                 val state = connectionManager.beginTraining(frame.senderNodeId)
@@ -432,7 +446,7 @@ class DmtOfdmAudioAdapter(
             AudioFormat.ENCODING_PCM_16BIT, bufferBytes
         )
         recording = input
-        val decoder = DmtOfdmStreamDecoder()
+        val decoder = DmtOfdmStreamDecoder(autoGain = autoGainController)
         val greetingDetector = AcousticGreetingDetector()
         try {
             if (input.state != AudioRecord.STATE_INITIALIZED) {
@@ -491,6 +505,14 @@ class DmtOfdmAudioAdapter(
                 if (decoded != null) {
                     val estimate = decoder.lastChannelEstimate
                     if (estimate != null) {
+                        decoder.lastFrameRmsDbfs?.let { level ->
+                            lastReceiveLevelDbfs = level
+                            events.emit(AdapterEvent.Diagnostic("audio_dmt_auto_gain_rx_measured", mapOf(
+                                "rxLevelDbfs" to "%.1f".format(java.util.Locale.US, level),
+                                "rxGain" to "%.3f".format(java.util.Locale.US, decoder.currentReceiveGain),
+                                "txGain" to "%.3f".format(java.util.Locale.US, autoGainController.transmitGain)
+                            )))
+                        }
                         val connection = connectionManager.onTrainingEstimate(
                             peerNodeId = null,
                             activeSubcarriers = estimate.activeSubcarriers,
@@ -644,10 +666,10 @@ class DmtOfdmAudioAdapter(
 
     private suspend fun transmit(packet: ByteArray, includeGreeting: Boolean = false) {
         require(packet.size <= DmtOfdmCodec.MAX_PAYLOAD_BYTES)
-        val modemSamples = DmtOfdmCodec.modulate(
-            packet,
-            (currentSettings().transmitVolumePercent / 100.0).coerceIn(0.1, 1.0)
-        )
+        val settings = currentSettings()
+        val autoGain = if (settings.automaticTuning) autoGainController.transmitGain else 1.0
+        val amplitude = (settings.transmitVolumePercent / 100.0 * autoGain).coerceIn(0.05, 1.0)
+        val modemSamples = DmtOfdmCodec.modulate(packet, amplitude)
         val greetingSamples = if (includeGreeting) {
             AcousticGreetingCodec.waveform(AcousticGreetingCodec.Role.INITIATOR)
         } else ShortArray(0)
