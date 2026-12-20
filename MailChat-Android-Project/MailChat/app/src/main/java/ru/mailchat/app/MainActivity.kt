@@ -934,7 +934,7 @@ class MainActivity : ComponentActivity() {
         acousticUiPeerEmail = peerEmail
         acousticUiPeerNodeId = message.senderNodeId
         adapter?.applyNegotiatedProfile(message.sessionId, negotiated)
-        acousticUiProfile = "${negotiated.frequencyHz} Гц · точка ${negotiated.dotDurationMs} мс · паузы ${negotiated.interPulseGapUnits}/${negotiated.interByteGapUnits}/${negotiated.endOfFrameGapUnits}"
+        acousticUiProfile = "DMT/OFDM · 32 поднесущие · QPSK · FFT 512 · CP 64 · 48 кГц"
         runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
         appendAcousticMonitorEvent("↓ ${message.type.name}: ${message.text.ifBlank { "служебный кадр" }}")
         logger.info(
