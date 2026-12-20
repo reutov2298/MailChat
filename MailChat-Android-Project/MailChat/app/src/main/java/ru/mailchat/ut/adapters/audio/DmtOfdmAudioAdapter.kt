@@ -584,6 +584,7 @@ class DmtOfdmAudioAdapter(
             }
         }
         stopReceiving()
+        resetIdentityExchangeState()
         val disconnected = connectionManager.stop()
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf("state" to disconnected.state.name)))
         scope?.cancel()
