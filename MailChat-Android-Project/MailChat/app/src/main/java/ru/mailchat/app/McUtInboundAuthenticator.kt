@@ -65,13 +65,14 @@ class McUtInboundAuthenticator(
                 val broadcastOffer = message.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER &&
                     message.recipientEmail == "*" &&
                     message.recipientNodeId == AcousticFirstContactMessageCodec.BROADCAST_NODE_ID
-                if (message.senderNodeId != frame.senderNodeId ||
-                    (message.recipientEmail != localEmail && !broadcastOffer) ||
-                    !isAcousticFirstContactRecipientValid(message, frame.recipientNodeId, localEmail, localNodeId) ||
-                    frame.createdAtMs > now + 60_000L ||
-                    frame.expiresAtMs < now ||
-                    now - frame.createdAtMs > 5 * 60_000L
-                ) return reject("first_contact_address_or_time_invalid")
+                if (message.senderNodeId != frame.senderNodeId) return reject("first_contact_sender_node_mismatch")
+                if (message.recipientEmail != localEmail && !broadcastOffer) return reject("first_contact_recipient_email_mismatch")
+                if (!isAcousticFirstContactRecipientValid(message, frame.recipientNodeId, localEmail, localNodeId)) {
+                    return reject("first_contact_recipient_node_mismatch")
+                }
+                if (frame.createdAtMs > now + 60_000L) return reject("first_contact_created_in_future")
+                if (frame.expiresAtMs < now) return reject("first_contact_expired")
+                if (now - frame.createdAtMs > 5 * 60_000L) return reject("first_contact_too_old")
                 val pinned = identity.trustedPeerPublicKey(message.senderEmail)
                 if (pinned != null && pinned != message.ed25519PublicKey) return reject("first_contact_pinned_key_changed")
                 val signatureValid = runCatching {
