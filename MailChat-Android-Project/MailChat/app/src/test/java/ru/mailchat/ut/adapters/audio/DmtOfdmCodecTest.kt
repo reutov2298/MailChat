@@ -76,13 +76,19 @@ class DmtOfdmCodecTest {
             modem.copyInto(it, greeting.size)
         }
         val decoder = DmtOfdmStreamDecoder()
+        val greetingDetector = AcousticGreetingDetector()
         var decoded: ByteArray? = null
         var offset = 0
         val chunks = intArrayOf(240, 317, 512, 127, 701)
         var chunkIndex = 0
         while (offset < combined.size && decoded == null) {
             val count = minOf(chunks[chunkIndex++ % chunks.size], combined.size - offset)
-            decoded = decoder.push(combined.copyOfRange(offset, offset + count))
+            val block = combined.copyOfRange(offset, offset + count)
+            if (greetingDetector.push(block) != null) {
+                decoder.reset()
+            } else {
+                decoded = decoder.push(block)
+            }
             offset += count
         }
         repeat(30) {
