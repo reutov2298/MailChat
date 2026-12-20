@@ -255,6 +255,11 @@ class DmtOfdmAudioAdapter(
                         "sessionId" to sessionId,
                         "attempt" to (attempt + 1).toString()
                     )))
+                } catch (timeout: TimeoutCancellationException) {
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_retrain_request_send_failed", mapOf(
+                        "attempt" to (attempt + 1).toString(),
+                        "reason" to "transmit_timeout"
+                    )))
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
@@ -2272,6 +2277,11 @@ class DmtOfdmAudioAdapter(
                 )
                 try {
                     sendIdentityMessage(accept)
+                } catch (timeout: TimeoutCancellationException) {
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_retrain_accept_failed", mapOf(
+                        "reason" to "transmit_timeout"
+                    )))
+                    return
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
