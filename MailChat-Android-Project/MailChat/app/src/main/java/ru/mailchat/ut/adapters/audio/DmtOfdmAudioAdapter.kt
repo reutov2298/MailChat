@@ -1613,9 +1613,12 @@ class DmtOfdmAudioAdapter(
         if (state.state == AcousticProtocolV2StateMachine.State.IDENTIFICATION) {
             val localToPeer = state.localToPeerTraining
             val peerToLocal = state.peerToLocalTraining
-            val profile = candidateDmtProfile ?: if (localToPeer != null && peerToLocal != null) {
-                AcousticChannelProfileSelector.select(localToPeer, peerToLocal)
-            } else null
+            if (localToPeer == null || peerToLocal == null) {
+                failChannelTraining(peerNodeId, sessionId, "missing_directional_training_result")
+                return
+            }
+            val profile = candidateDmtProfile
+                ?: AcousticChannelProfileSelector.select(localToPeer, peerToLocal)
             if (profile == null) {
                 failChannelTraining(peerNodeId, sessionId, "no_common_subcarrier_profile")
                 return
