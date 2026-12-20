@@ -44,8 +44,7 @@ class GmailAdapterTest {
     private class Lifecycle : GmailMessageLifecycle {
         val finalized = mutableListOf<String>()
         val sent = mutableListOf<String>()
-        override suspend fun onPersisted(accessToken: String, gmailMessageIds: List<String>) {
-            assertEquals("test-token", accessToken)
+        override suspend fun onPersisted(gmailMessageIds: List<String>) {
             finalized += gmailMessageIds
         }
         override suspend fun onSent(gmailMessageId: String) {
@@ -184,7 +183,7 @@ class GmailAdapterTest {
     @Test fun historyWaiterFailsWhenMailboxCommitCallbackFails() = runBlocking {
         val gateway = Gateway()
         val failingLifecycle = object : GmailMessageLifecycle {
-            override suspend fun onPersisted(accessToken: String, gmailMessageIds: List<String>) {
+            override suspend fun onPersisted(gmailMessageIds: List<String>) {
                 throw java.io.IOException("local mailbox update failed")
             }
         }
