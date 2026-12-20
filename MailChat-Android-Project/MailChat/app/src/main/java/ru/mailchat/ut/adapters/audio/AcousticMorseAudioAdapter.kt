@@ -176,8 +176,8 @@ class AcousticMorseAudioAdapter(
         return try {
             val packet = encodeDataPacket(frame)
             transmitMutex.withLock {
-                activeFrameId = frame.frameId
                 activeTransmissionCancelled = false
+                activeFrameId = frame.frameId
                 events.emit(AdapterEvent.Diagnostic("audio_morse_transmit_started", mapOf(
                     "transferId" to frame.transferId.value,
                     "frameId" to frame.frameId,
@@ -204,12 +204,17 @@ class AcousticMorseAudioAdapter(
             )))
             rejected(TransportErrorCode.CANCELLED, "Acoustic transmission cancelled")
         } catch (timeout: TimeoutCancellationException) {
-            events.emit(AdapterEvent.Diagnostic("audio_morse_transmit_timeout", mapOf("frameId" to frame.frameId)))
+            events.emit(AdapterEvent.Diagnostic("audio_morse_transmit_timeout", mapOf(
+                "frameId" to frame.frameId, "timeoutMs" to MAX_TRANSMISSION_TIME_MS.toString()
+            )))
             AdapterSendResult.Rejected(TransportError(TransportErrorCode.TEMPORARY, "Acoustic Morse transmission exceeded its time limit"))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            events.emit(AdapterEvent.Diagnostic("audio_morse_transmit_failed", mapOf("reason" to error.javaClass.simpleName)))
+            events.emit(AdapterEvent.Diagnostic("audio_morse_transmit_failed", mapOf(
+                "frameId" to frame.frameId, "reason" to error.javaClass.simpleName,
+                "detail" to (error.message ?: "no_message").take(160)
+            )))
             AdapterSendResult.Rejected(TransportError(TransportErrorCode.TEMPORARY, "Acoustic Morse transmission failed"))
         }
     }
@@ -240,8 +245,8 @@ class AcousticMorseAudioAdapter(
         return try {
             val packet = encodeReceiptPacket(frameId, localNodeId, endpoint.endpointId, level)
             transmitMutex.withLock {
-                activeFrameId = frameId
                 activeTransmissionCancelled = false
+                activeFrameId = frameId
                 try {
                     withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(packet, settingsProvider().normalized()) }
                 } finally {
@@ -497,10 +502,11 @@ class AcousticMorseAudioAdapter(
                 "estimatedDurationMs" to (samplesWritten * 1_000L / SAMPLE_RATE).toString()
             )))
             awaitPlaybackDrain(track, samplesWritten)
+            val playedSamples = Integer.toUnsignedLong(track.playbackHeadPosition)
             track.stop()
             events.emit(AdapterEvent.Diagnostic("audio_morse_waveform_completed", mapOf(
                 "pulses" to pulses.size.toString(), "samplesWritten" to samplesWritten.toString(),
-                "playbackHead" to Integer.toUnsignedLong(track.playbackHeadPosition).toString(),
+                "playbackHead" to playedSamples.toString(),
                 "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - startedAtMs).toString()
             )))
         } finally {
