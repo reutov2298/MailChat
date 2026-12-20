@@ -131,8 +131,9 @@ class DmtOfdmAudioAdapter(
         require(broadcastNodeId.startsWith("mail:") && broadcastNodeId.length == 69)
     }
 
-    override fun acceptedRecipientNodeIds(): Set<String> =
-        listOfNotNull(localBootstrapNodeId, broadcastNodeId).toSet()
+    // Only the reserved broadcast alias may be normalized before authentication.
+    // Directed KEY_OFFER retains its address-derived bootstrap Node ID for exact validation.
+    override fun acceptedRecipientNodeIds(): Set<String> = setOf(broadcastNodeId)
 
     fun signalSnapshots(): Flow<AcousticSignalSnapshot> = snapshots
     fun setSignalMonitoringEnabled(enabled: Boolean) { monitoringEnabled = enabled }
