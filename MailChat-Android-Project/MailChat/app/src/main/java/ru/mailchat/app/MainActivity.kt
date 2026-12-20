@@ -1366,11 +1366,6 @@ class MainActivity : ComponentActivity() {
         }
         val trustedIdentity = identity.trustedPeerIdentityForNodeId(message.senderNodeId)
         val peerPublicKey = trustedIdentity?.ed25519PublicKey
-            ?: repo.chats().firstNotNullOfOrNull { chat ->
-                identity.peerKeyCandidate(chat.email)?.takeIf { candidate ->
-                    runCatching { McUtNodeIdentity.fromPublicKey(candidate) == message.senderNodeId }.getOrDefault(false)
-                }
-            }
         val peerEmail = trustedIdentity?.email.orEmpty()
         if (peerPublicKey.isNullOrBlank() || message.senderPublicKey != peerPublicKey) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
