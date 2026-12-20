@@ -18,7 +18,7 @@ class DmtOfdmCodecTest {
     fun arbitraryBinaryPayloadRoundTrips() {
         val payload = ByteArray(257).also { Random(42).nextBytes(it) }
         val encoded = DmtOfdmCodec.modulate(payload)
-        assertArrayEquals(payload, DmtOfdmCodec.demodulate(encoded))
+        assertArrayEquals(payload, DmtOfdmCodec.demodulate(encoded)!!)
     }
 
     @Test
