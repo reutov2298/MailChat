@@ -4,6 +4,7 @@ package ru.mailchat.ut.adapters.audio
 object AcousticHandshakeProfileNegotiator {
     fun negotiate(
         local: AudioAdapterSettings,
+        remoteAutomaticTuning: Boolean,
         remoteFrequencyHz: Int,
         remoteDotDurationMs: Int,
         remoteInterPulseGapUnits: Int,
@@ -11,7 +12,7 @@ object AcousticHandshakeProfileNegotiator {
         remoteEndOfFrameGapUnits: Int
     ): AudioAdapterSettings {
         val current = local.normalized()
-        if (!current.automaticTuning) {
+        if (!current.automaticTuning || !remoteAutomaticTuning) {
             return current.copy(
                 frequencyHz = remoteFrequencyHz,
                 dotDurationMs = remoteDotDurationMs,
