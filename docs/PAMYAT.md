@@ -598,3 +598,6 @@ MC формирует прикладное сообщение и передаё�
 
 
 **Дополнение v2 — адресный rendezvous (2026-12-21):** добавлен фиксированный wire envelope `MCRV` с типами `CONNECT_REQUEST/CONNECT_ACCEPT/CONNECT_CONFIRM`, 32-байтовыми адресами Node ID и случайным 128-битным session ID. Все кадры адресные и session-bound; discovery callsign не является аутентификацией. Повторы должны быть идемпотентными, с ограниченными попытками/тайм-аутами; переход к CHANNEL_TRAINING разрешён только после завершённого REQUEST → ACCEPT → CONFIRM. Текущий кодек и unit tests добавлены, live adapter integration ещё не завершена.
+
+
+**Реализация Acoustic v2 — адресный rendezvous (2026-12-21):** в DMT adapter интегрированы управляющие пакеты CONNECT_REQUEST/CONNECT_ACCEPT/CONNECT_CONFIRM (типы 7/8/9). Инициатор определяется по Node ID, создаёт session ID и делает до трёх REQUEST; ответчик проверяет свежий callsign, session ID и адрес, ограничивает ACCEPT тремя ответами и имеет 9-секундный тайм-аут. Инициатор повторяет CONFIRM до трёх раз. Переход state machine в CHANNEL_TRAINING теперь заблокирован до завершения rendezvous. До идентификации не закрепляется TDD peer. CI для новых коммитов ожидается; физическое соединение двух телефонов не проверено. Реальный двусторонний training scheduler остаётся следующим этапом.
