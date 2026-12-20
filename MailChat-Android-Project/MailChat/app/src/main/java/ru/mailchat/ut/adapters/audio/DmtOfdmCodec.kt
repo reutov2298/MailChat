@@ -259,8 +259,9 @@ object DmtOfdmCodec {
         val spectrum = fftReal(samples.copyOfRange(CYCLIC_PREFIX_SAMPLES, SYMBOL_SAMPLES))
         val bits = BooleanArray(profile.indices.size * 2)
         for (i in profile.indices.indices) {
-            val bin = bins[profile.indices[i]]
-            val h = channel[i]
+            val carrierIndex = profile.indices[i]
+            val bin = bins[carrierIndex]
+            val h = channel[carrierIndex]
             val equalized = complexDivide(spectrum.first[bin], spectrum.second[bin], h.first, h.second)
             bits[i * 2] = equalized.first >= 0.0
             bits[i * 2 + 1] = equalized.second >= 0.0
