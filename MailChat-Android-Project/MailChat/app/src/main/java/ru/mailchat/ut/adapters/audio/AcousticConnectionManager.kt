@@ -36,6 +36,9 @@ class AcousticConnectionManager(
     )
 
     @Volatile
+    private var handshakeConfirmed = false
+
+    @Volatile
     private var current = Snapshot(
         state = State.DISCONNECTED,
         peerNodeId = null,
@@ -50,7 +53,10 @@ class AcousticConnectionManager(
     )
 
     @Synchronized
-    fun startDiscovery(): Snapshot = update(State.SCANNING, peerNodeId = null)
+    fun startDiscovery(): Snapshot {
+        handshakeConfirmed = false
+        return update(State.SCANNING, peerNodeId = null)
+    }
 
     @Synchronized
     fun peerDiscovered(peerNodeId: String): Snapshot {
@@ -61,12 +67,14 @@ class AcousticConnectionManager(
     @Synchronized
     fun beginHandshake(peerNodeId: String): Snapshot {
         require(peerNodeId.isNotBlank())
+        handshakeConfirmed = false
         return update(State.HANDSHAKE, peerNodeId = peerNodeId, activity = true)
     }
 
     @Synchronized
     fun beginTraining(peerNodeId: String): Snapshot {
         require(peerNodeId.isNotBlank())
+        handshakeConfirmed = false
         return update(State.TRAINING, peerNodeId = peerNodeId, activity = true)
     }
 
@@ -80,10 +88,12 @@ class AcousticConnectionManager(
     ): Snapshot {
         require(activeSubcarriers >= 0 && totalSubcarriers >= activeSubcarriers)
         val peer = peerNodeId ?: current.peerNodeId
-        val weak = totalSubcarriers > 0 &&
-            (activeSubcarriers < minOf(16, totalSubcarriers) || estimatedSnrDb < MIN_SHOWTIME_SNR_DB)
+        val weak = totalSubcarriers <= 0 ||
+            activeSubcarriers < minOf(MIN_ACTIVE_SUBCARRIERS, totalSubcarriers) ||
+            !estimatedSnrDb.isFinite() || estimatedSnrDb < MIN_SHOWTIME_SNR_DB
         val next = when {
-            weak && current.state in setOf(State.TRAINING, State.SHOWTIME, State.KEEPALIVE) -> State.RETRAINING
+            weak && handshakeConfirmed -> State.RETRAINING
+            handshakeConfirmed && !weak -> State.SHOWTIME
             current.state == State.DISCONNECTED -> State.SCANNING
             else -> current.state
         }
@@ -101,23 +111,47 @@ class AcousticConnectionManager(
     }
 
     @Synchronized
-    fun enterShowtime(peerNodeId: String): Snapshot =
-        update(State.SHOWTIME, peerNodeId = peerNodeId, activity = true)
+    fun enterShowtime(peerNodeId: String): Snapshot {
+        require(peerNodeId.isNotBlank())
+        handshakeConfirmed = true
+        val ready = trainingIsUsable(current)
+        return update(
+            if (ready) State.SHOWTIME else State.TRAINING,
+            peerNodeId = peerNodeId,
+            activity = true
+        )
+    }
 
     @Synchronized
-    fun keepaliveSent(): Snapshot = update(State.KEEPALIVE, activity = true, keepalive = true)
+    fun keepaliveSent(): Snapshot = update(
+        if (handshakeConfirmed && trainingIsUsable(current)) State.KEEPALIVE else current.state,
+        activity = true,
+        keepalive = true
+    )
 
     @Synchronized
-    fun keepaliveReceived(): Snapshot = update(State.KEEPALIVE, activity = true, keepalive = true)
+    fun keepaliveReceived(): Snapshot = update(
+        if (handshakeConfirmed && trainingIsUsable(current)) State.KEEPALIVE else current.state,
+        activity = true,
+        keepalive = true
+    )
 
     @Synchronized
-    fun keepaliveAcknowledged(): Snapshot = update(State.SHOWTIME, activity = true, keepalive = true)
+    fun keepaliveAcknowledged(): Snapshot = update(
+        if (handshakeConfirmed && trainingIsUsable(current)) State.SHOWTIME else current.state,
+        activity = true,
+        keepalive = true
+    )
 
     @Synchronized
-    fun beginRetraining(): Snapshot = update(State.RETRAINING, activity = true)
+    fun beginRetraining(): Snapshot {
+        handshakeConfirmed = false
+        return update(State.RETRAINING, activity = true)
+    }
 
     @Synchronized
     fun connectionLost(): Snapshot {
+        handshakeConfirmed = false
         current = current.copy(
             state = State.RECONNECTING,
             changedAtMs = clock(),
@@ -128,6 +162,7 @@ class AcousticConnectionManager(
 
     @Synchronized
     fun stop(): Snapshot {
+        handshakeConfirmed = false
         current = current.copy(
             state = State.DISCONNECTED,
             peerNodeId = null,
@@ -139,6 +174,12 @@ class AcousticConnectionManager(
     }
 
     fun snapshot(): Snapshot = current
+
+    private fun trainingIsUsable(snapshot: Snapshot): Boolean =
+        snapshot.totalSubcarriers > 0 &&
+            snapshot.activeSubcarriers >= minOf(MIN_ACTIVE_SUBCARRIERS, snapshot.totalSubcarriers) &&
+            snapshot.estimatedSnrDb.isFinite() &&
+            snapshot.estimatedSnrDb >= MIN_SHOWTIME_SNR_DB
 
     private fun update(
         state: State,
@@ -160,5 +201,6 @@ class AcousticConnectionManager(
 
     companion object {
         const val MIN_SHOWTIME_SNR_DB = 6.0
+        const val MIN_ACTIVE_SUBCARRIERS = 16
     }
 }
