@@ -99,6 +99,16 @@ class GmailAdapter(
         withGmailToken { gateway.history(it, startHistoryId) }
     suspend fun getMessages(ids: List<String>): List<GmailTransport.RemoteMessage> =
         withGmailToken { gateway.getMessages(it, ids) }
+    suspend fun getMessageMetadata(
+        id: String,
+        requestedHeaders: List<String> = listOf(
+            "From", "To", "Message-ID",
+            "X-MC-Protocol", "X-MC-Message-ID", "X-MC-Message-Type", "X-MC-Sender",
+            "X-MC-Recipient", "X-MC-Signature", "X-MC-Public-Key"
+        )
+    ): GmailTransport.RemoteMetadata =
+        withGmailToken { gateway.getMessageMetadata(it, id, requestedHeaders) }
+
     suspend fun list(
         query: String,
         max: Int = 50,
