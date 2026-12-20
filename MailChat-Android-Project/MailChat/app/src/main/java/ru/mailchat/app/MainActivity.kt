@@ -1143,8 +1143,15 @@ class MainActivity : ComponentActivity() {
             ) {
                 acousticDiscoveryAttempts[message.senderEmail] = System.currentTimeMillis()
                 logger.info("ACOUSTIC_DISCOVERY_PEER_FOUND peer=${message.senderEmail}; initiating deterministic connection")
-                if (pinned != null) startAcousticHelloSender(message.senderEmail)
-                else startAcousticFirstContactOffer(message.senderEmail)
+                if (pinned != null) {
+                    if (repo.ensureChat(message.senderEmail)) {
+                        runOnUiThread { chats = repo.chats() }
+                        logger.info("ACOUSTIC_TRUSTED_PEER_CHAT_RESTORED peer=${message.senderEmail} node=${message.senderNodeId}")
+                        startAcousticHelloSender(message.senderEmail)
+                    } else {
+                        logger.warn("ACOUSTIC_TRUSTED_PEER_CHAT_RESTORE_FAILED peer=${message.senderEmail}")
+                    }
+                } else startAcousticFirstContactOffer(message.senderEmail)
             } else {
                 logger.info("ACOUSTIC_DISCOVERY_BEACON_RX peer=${message.senderEmail} role=${if (localIsInitiator) "initiator" else "responder_wait"}")
             }
@@ -1348,12 +1355,14 @@ class MainActivity : ComponentActivity() {
             logger.warn("AUDIO_HANDSHAKE_REJECTED reason=sequence_mismatch session=${message.sessionId} expected=$expectedSequence actual=${message.sequence}")
             return true
         }
-        val peerChat = repo.chats().firstOrNull { chat ->
-            val key = identity.trustedPeerPublicKey(chat.email) ?: identity.peerKeyCandidate(chat.email)
-            !key.isNullOrBlank() && runCatching { McUtNodeIdentity.fromPublicKey(key) == message.senderNodeId }.getOrDefault(false)
-        }
-        val peerEmail = peerChat?.email.orEmpty()
-        val peerPublicKey = peerChat?.let { identity.trustedPeerPublicKey(it.email) ?: identity.peerKeyCandidate(it.email) }
+        val trustedIdentity = identity.trustedPeerIdentityForNodeId(message.senderNodeId)
+        val peerPublicKey = trustedIdentity?.ed25519PublicKey
+            ?: repo.chats().firstNotNullOfOrNull { chat ->
+                identity.peerKeyCandidate(chat.email)?.takeIf { candidate ->
+                    runCatching { McUtNodeIdentity.fromPublicKey(candidate) == message.senderNodeId }.getOrDefault(false)
+                }
+            }
+        val peerEmail = trustedIdentity?.email.orEmpty()
         if (peerPublicKey.isNullOrBlank() || message.senderPublicKey != peerPublicKey) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
             logger.warn("AUDIO_HANDSHAKE_REJECTED reason=sender_key_mismatch session=${message.sessionId}")
@@ -1369,6 +1378,9 @@ class MainActivity : ComponentActivity() {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
             logger.warn("AUDIO_HANDSHAKE_REJECTED reason=signature_invalid session=${message.sessionId}")
             return true
+        }
+        if (peerEmail.isNotBlank() && repo.ensureChat(peerEmail)) {
+            runOnUiThread { chats = repo.chats() }
         }
         val settingsStore = AudioAdapterSettingsStore(applicationContext, profileContext)
         val adapter = runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
