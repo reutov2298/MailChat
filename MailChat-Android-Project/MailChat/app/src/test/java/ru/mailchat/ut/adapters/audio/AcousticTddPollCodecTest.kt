@@ -15,6 +15,16 @@ class AcousticTddPollCodecTest {
         assertEquals(42L, poll.sequence)
     }
 
+    @Test fun encodesAcknowledgementForTheCurrentPollTurn() {
+        val wrapped = AcousticTddPollCodec.encodeAck("node-slave", "node-master", 9L)
+        val marker = AcousticTurnMarkerCodec.unwrap(wrapped)!!
+        assertEquals(AcousticTddPollCodec.ACK_PACKET_TYPE, marker.type)
+        val ack = AcousticTddPollCodec.decodeAckPayload(marker.payload)!!
+        assertEquals("node-slave", ack.senderNodeId)
+        assertEquals("node-master", ack.recipientNodeId)
+        assertEquals(9L, ack.sequence)
+    }
+
     @Test fun rejectsMalformedPollPayloads() {
         assertNull(AcousticTddPollCodec.decodePayload(byteArrayOf(1, 2, 3)))
         assertNull(AcousticTddPollCodec.decodePayload(byteArrayOf()))
