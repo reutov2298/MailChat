@@ -4762,8 +4762,8 @@ class MainActivity : ComponentActivity() {
                                 val mid = size.height / 2f
                                 val step = size.width / (waveform.size - 1).toFloat()
                                 for (i in 0 until waveform.lastIndex) {
-                                    val y1 = mid - waveform[i].coerceIn(-1f, 1f) * mid * 0.9f
-                                    val y2 = mid - waveform[i + 1].coerceIn(-1f, 1f) * mid * 0.9f
+                                    val y1 = mid - (waveform[i] * 3f).coerceIn(-1f, 1f) * mid * 0.9f
+                                    val y2 = mid - (waveform[i + 1] * 3f).coerceIn(-1f, 1f) * mid * 0.9f
                                     drawLine(Color(0xFF20D6E8), androidx.compose.ui.geometry.Offset(i * step, y1),
                                         androidx.compose.ui.geometry.Offset((i + 1) * step, y2), 2.dp.toPx())
                                 }
@@ -4773,7 +4773,7 @@ class MainActivity : ComponentActivity() {
                             val cellWidth = size.width / rows.size.coerceAtLeast(1)
                             rows.forEachIndexed { x, bins ->
                                 bins.forEachIndexed { y, value ->
-                                    val intensity = value.coerceIn(0f, 1f)
+                                    val intensity = (value * 3f).coerceIn(0f, 1f)
                                     val color = when {
                                         intensity > 0.65f -> Color(0xFFFFD54F)
                                         intensity > 0.30f -> Color(0xFF25D6A2)
