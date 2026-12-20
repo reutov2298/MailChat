@@ -318,6 +318,14 @@ class DmtOfdmAudioAdapter(
                     }
                 }
                 if (decoded != null) {
+                    decoder.lastChannelEstimate?.let { estimate ->
+                        events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_trained", mapOf(
+                            "activeSubcarriers" to estimate.activeSubcarriers.toString(),
+                            "totalSubcarriers" to estimate.totalSubcarriers.toString(),
+                            "estimatedSnrDb" to "%.1f".format(java.util.Locale.US, estimate.estimatedSnrDb),
+                            "medianGain" to "%.4f".format(java.util.Locale.US, estimate.medianGain)
+                        )))
+                    }
                     if (helloTestMode && decoded.contentEquals("HELLO".toByteArray(Charsets.US_ASCII))) {
                         events.emit(AdapterEvent.Diagnostic("audio_morse_hello_decoded", mapOf("text" to "HELLO", "modem" to "DMT_OFDM")))
                         events.emit(AdapterEvent.Diagnostic("audio_dmt_hello_decoded", mapOf("text" to "HELLO")))
