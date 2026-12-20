@@ -52,6 +52,7 @@ jobs:
 
       - name: Run full unit test suite
         continue-on-error: true
+        timeout-minutes: 3
         env:
           GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
         run: gradle testDebugUnitTest
