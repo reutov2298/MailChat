@@ -492,7 +492,7 @@ class DmtOfdmAudioAdapter(
                     val frame = UtFrame(
                         protocolVersion = 1,
                         transferId = transferId,
-                        frameId = "acoustic-discovery-${transferId.value}",
+                        frameId = "${transferId.value}-0000",
                         senderNodeId = localNodeId,
                         recipientNodeId = broadcastNodeId,
                         createdAtMs = now,
