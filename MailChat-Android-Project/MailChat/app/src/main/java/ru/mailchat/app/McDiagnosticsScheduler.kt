@@ -13,12 +13,28 @@ import java.util.concurrent.TimeUnit
 
 /** Schedules reliable, network-aware diagnostics uploads. */
 object McDiagnosticsScheduler {
-    private const val PERIODIC_WORK = "mc_diagnostics_periodic"
-    private const val IMMEDIATE_WORK = "mc_diagnostics_immediate"
+    internal const val PERIODIC_WORK = "mc_diagnostics_periodic"
+    internal const val IMMEDIATE_WORK = "mc_diagnostics_immediate"
 
     private fun networkConstraints() = Constraints.Builder()
         .setRequiredNetworkType(NetworkType.CONNECTED)
         .build()
+
+    /** Called from Application.onCreate, before any optional subsystem can return early. */
+    fun ensureOnApplicationStart(context: Context) {
+        val appContext = context.applicationContext
+        val logger = McLogger(appContext)
+        schedule(appContext)
+        val pending = logger.pendingUploadFiles()
+        logger.info(
+            "DIAGNOSTICS_QUEUE_STATUS source=APPLICATION_START pendingFiles=${pending.size} " +
+                "pendingBytes=${logger.pendingUploadBytes()} oldestPendingAgeMs=${logger.oldestPendingAgeMs()}"
+        )
+        logger.info(
+            "DIAGNOSTICS_SCHEDULER_ENSURED source=APPLICATION_START periodicWork=$PERIODIC_WORK " +
+                "intervalMinutes=15 policy=KEEP"
+        )
+    }
 
     fun schedule(context: Context) {
         val request = PeriodicWorkRequestBuilder<McDiagnosticsUploadWorker>(
@@ -27,11 +43,14 @@ object McDiagnosticsScheduler {
             .setConstraints(networkConstraints())
             .build()
 
-        McLogger(context).info("UPLOAD_WORK_ENQUEUED type=PERIODIC id=${request.id} intervalMinutes=15 networkConstraint=CONNECTED")
         WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
             PERIODIC_WORK,
-            ExistingPeriodicWorkPolicy.UPDATE,
+            ExistingPeriodicWorkPolicy.KEEP,
             request
+        )
+        McLogger(context).info(
+            "UPLOAD_WORK_ENSURED type=PERIODIC id=${request.id} intervalMinutes=15 " +
+                "networkConstraint=CONNECTED policy=KEEP"
         )
     }
 
