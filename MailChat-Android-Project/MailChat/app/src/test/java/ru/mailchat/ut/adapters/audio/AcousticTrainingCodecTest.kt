@@ -96,7 +96,7 @@ class AcousticTrainingCodecTest {
     @Test fun sequenceTwoAndSignedSnrRoundTrip() {
         val weak = metrics.copy(
             activeSubcarriers = 12, snrDb = -4.7, medianGain = 0.73542,
-            subcarrierGains = List(32) { if (it < 12) 0.5 else 0.05 }
+            subcarrierGains = List(32) { if (it < 12) 0.5 else 0.0 }
         )
         val message = AcousticTrainingCodec.Message(
             AcousticTrainingCodec.Type.REPORT, 2, b, a, session, weak
