@@ -245,6 +245,24 @@ class McIdentity private constructor(
             .commit()
     }
 
+    /**
+     * Explicitly forgets one peer identity after the user has independently verified
+     * that the peer intentionally re-created its identity. The expected key guards
+     * against clearing a newer trust decision racing with this request.
+     */
+    @Synchronized
+    fun forgetPeerKeys(email: String, expectedEd25519PublicKey: String): Boolean {
+        val normalized = normalizePeerEmail(email)
+        val edPreference = peerKeyPreference(normalized)
+        val current = prefs.getString(edPreference, null) ?: return false
+        if (current != expectedEd25519PublicKey) return false
+        return prefs.edit()
+            .remove(edPreference)
+            .remove(peerEncryptionKeyPreference(normalized))
+            .remove(peerCandidatePreference(normalized))
+            .commit()
+    }
+
     private fun peerKeyPreference(email: String) = "trusted_peer_ed25519:" + email
     private fun peerCandidatePreference(email: String) = "candidate_peer_ed25519:" + email
     private fun peerEncryptionKeyPreference(email: String) = "trusted_peer_x25519:" + email
