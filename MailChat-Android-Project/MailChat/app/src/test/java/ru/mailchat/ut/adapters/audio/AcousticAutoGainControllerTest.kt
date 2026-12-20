@@ -28,6 +28,21 @@ class AcousticAutoGainControllerTest {
         assertEquals(before, controller.observeRemoteReceiveLevel(-1200.0), 0.0001)
     }
 
+    @Test fun disablingAutomaticTuningRestoresUnityGainAndStopsFurtherChanges() {
+        val controller = AcousticAutoGainController()
+        repeat(10) { controller.observeReceiveLevel(-45.0) }
+        repeat(10) { controller.observeRemoteReceiveLevel(-45.0) }
+        controller.setEnabled(false)
+        assertEquals(1.0, controller.receiveGain, 0.0001)
+        assertEquals(1.0, controller.transmitGain, 0.0001)
+        repeat(10) {
+            controller.observeReceiveLevel(-45.0)
+            controller.observeRemoteReceiveLevel(-45.0)
+        }
+        assertEquals(1.0, controller.receiveGain, 0.0001)
+        assertEquals(1.0, controller.transmitGain, 0.0001)
+    }
+
     @Test fun transmitGainCanBeResetForANewAcousticSession() {
         val controller = AcousticAutoGainController()
         repeat(10) { controller.observeRemoteReceiveLevel(-45.0) }
