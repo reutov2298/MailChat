@@ -138,6 +138,7 @@ class DmtOfdmAudioAdapter(
     @Volatile private var trainingReport2Received = false
     @Volatile private var trainingAck2Received = false
     @Volatile private var trainingFinalAck2Received = false
+    @Volatile private var channelTrainingFinalized = false
     private val autoGainController = AcousticAutoGainController()
     @Volatile private var lastReceiveLevelDbfs: Double? = null
     @Volatile private var recording: AudioRecord? = null
@@ -1230,6 +1231,7 @@ class DmtOfdmAudioAdapter(
         trainingReport2Received = false
         trainingAck2Received = false
         trainingFinalAck2Received = false
+        channelTrainingFinalized = false
     }
 
     private fun startChannelTraining(
@@ -1588,22 +1590,24 @@ class DmtOfdmAudioAdapter(
                         }
                     }
                 } else if (role == AcousticRendezvousPolicy.Role.INITIATOR) {
-                    trainingAck2Received = true
-                    trainingReport2Job?.cancel()
-                    scope?.launch {
-                        runCatching {
-                            sendTrainingMessage(trainingMessage(
-                                AcousticTrainingCodec.Type.ACK, 2, peerNodeId, sessionId
-                            ))
-                        }.onSuccess {
-                            finishChannelTraining(peerNodeId, sessionId, "INITIATOR")
-                        }.onFailure { error ->
-                            events.emit(AdapterEvent.Diagnostic("audio_dmt_training_final_ack_failed", mapOf(
-                                "reason" to error.javaClass.simpleName
-                            )))
+                    if (!trainingAck2Received) {
+                        trainingAck2Received = true
+                        trainingReport2Job?.cancel()
+                        scope?.launch {
+                            runCatching {
+                                sendTrainingMessage(trainingMessage(
+                                    AcousticTrainingCodec.Type.ACK, 2, peerNodeId, sessionId
+                                ))
+                            }.onSuccess {
+                                finishChannelTraining(peerNodeId, sessionId, "INITIATOR")
+                            }.onFailure { error ->
+                                events.emit(AdapterEvent.Diagnostic("audio_dmt_training_final_ack_failed", mapOf(
+                                    "reason" to error.javaClass.simpleName
+                                )))
+                            }
                         }
                     }
-                } else {
+                } else if (!trainingFinalAck2Received) {
                     trainingFinalAck2Received = true
                     trainingAck2Job?.cancel()
                     finishChannelTraining(peerNodeId, sessionId, "RESPONDER")
@@ -1630,7 +1634,9 @@ class DmtOfdmAudioAdapter(
         )))
     }
 
+    @Synchronized
     private fun finishChannelTraining(peerNodeId: String, sessionId: String, role: String) {
+        if (channelTrainingFinalized) return
         val state = protocolV2.snapshot()
         if (state.peerNodeId != peerNodeId || state.sessionId != sessionId) return
         if (state.state == AcousticProtocolV2StateMachine.State.IDENTIFICATION) {
@@ -1646,6 +1652,7 @@ class DmtOfdmAudioAdapter(
                 failChannelTraining(peerNodeId, sessionId, "no_common_subcarrier_profile")
                 return
             }
+            channelTrainingFinalized = true
             activeDmtProfile = profile
             candidateDmtProfile = profile
             trainingTimeoutJob?.cancel()
@@ -1786,7 +1793,7 @@ class DmtOfdmAudioAdapter(
 
     private suspend fun sendIdentityMessage(message: AcousticIdentityExchangeCodec.Message) {
         identityControlMutex.withLock {
-            delay(RENDEZVOUS_RESPONSE_GUARD_MS)
+            if (tddPeerNodeId == null) delay(RENDEZVOUS_RESPONSE_GUARD_MS)
             transmitPacket(
                 AcousticTurnMarkerCodec.wrap(PACKET_IDENTITY_EXCHANGE, AcousticIdentityExchangeCodec.encode(message)),
                 "IDENTITY-${message.type.name}-${message.sessionId}"
@@ -2053,16 +2060,17 @@ class DmtOfdmAudioAdapter(
                 ) return
                 val active = context ?: return
                 if (!verifyIdentitySignature(local, message, active.peerEd25519PublicKey) ||
-                    !AcousticSessionKeyDerivation.verify(
-                        active.sessionKey, "CHANNEL_PROBE", active.transcript, message.proof
-                    )
+                    !verifyEncryptedChannelProof(active, "CHANNEL_PROBE", message.proof, "MC-UT-CHANNEL-PROBE-v2")
                 ) return
                 // Receiving the initiator's first post-confirmation frame proves
                 // it received KEY_CONFIRM_ACK; only now may the responder join TDD.
                 bindTddPeer(peerNodeId, startPolling = true, source = "v2_identity_confirmed")
                 val ack = identityMessage(
                     local, AcousticIdentityExchangeCodec.Type.CHANNEL_ACK, peerNodeId, sessionId,
-                    proof = AcousticSessionKeyDerivation.proof(active.sessionKey, "CHANNEL_ACK", active.transcript)
+                    proof = AcousticSessionKeyDerivation.encrypt(
+                        active.sessionKey, "CHANNEL_ACK", active.transcript,
+                        "MC-UT-CHANNEL-ACK-v2".toByteArray(Charsets.US_ASCII)
+                    )
                 )
                 scope?.launch {
                     runCatching { sendIdentityMessage(ack) }.onFailure { error ->
@@ -2079,9 +2087,7 @@ class DmtOfdmAudioAdapter(
                 ) return
                 val active = context ?: return
                 if (!verifyIdentitySignature(local, message, active.peerEd25519PublicKey) ||
-                    !AcousticSessionKeyDerivation.verify(
-                        active.sessionKey, "CHANNEL_ACK", active.transcript, message.proof
-                    )
+                    !verifyEncryptedChannelProof(active, "CHANNEL_ACK", message.proof, "MC-UT-CHANNEL-ACK-v2")
                 ) return
                 identityChannelAckReceived = true
                 identityExchangeJob?.cancel()
@@ -2096,13 +2102,14 @@ class DmtOfdmAudioAdapter(
                 ) return
                 val active = context ?: return
                 if (!verifyIdentitySignature(local, message, active.peerEd25519PublicKey) ||
-                    !AcousticSessionKeyDerivation.verify(
-                        active.sessionKey, "CHANNEL_FINAL", active.transcript, message.proof
-                    )
+                    !verifyEncryptedChannelProof(active, "CHANNEL_FINAL", message.proof, "MC-UT-CHANNEL-FINAL-v2")
                 ) return
                 val ack = identityMessage(
                     local, AcousticIdentityExchangeCodec.Type.CHANNEL_FINAL_ACK, peerNodeId, sessionId,
-                    proof = AcousticSessionKeyDerivation.proof(active.sessionKey, "CHANNEL_FINAL_ACK", active.transcript)
+                    proof = AcousticSessionKeyDerivation.encrypt(
+                        active.sessionKey, "CHANNEL_FINAL_ACK", active.transcript,
+                        "MC-UT-CHANNEL-FINAL-ACK-v2".toByteArray(Charsets.US_ASCII)
+                    )
                 )
                 scope?.launch {
                     runCatching { sendIdentityMessage(ack) }
@@ -2124,9 +2131,7 @@ class DmtOfdmAudioAdapter(
                 ) return
                 val active = context ?: return
                 if (!verifyIdentitySignature(local, message, active.peerEd25519PublicKey) ||
-                    !AcousticSessionKeyDerivation.verify(
-                        active.sessionKey, "CHANNEL_FINAL_ACK", active.transcript, message.proof
-                    )
+                    !verifyEncryptedChannelProof(active, "CHANNEL_FINAL_ACK", message.proof, "MC-UT-CHANNEL-FINAL-ACK-v2")
                 ) return
                 identityChannelFinalAckReceived = true
                 markAcousticConnected(peerNodeId, sessionId, "INITIATOR")
@@ -2162,7 +2167,10 @@ class DmtOfdmAudioAdapter(
         val active = identityContext ?: return
         val probe = identityMessage(
             local, AcousticIdentityExchangeCodec.Type.CHANNEL_PROBE, peerNodeId, sessionId,
-            proof = AcousticSessionKeyDerivation.proof(active.sessionKey, "CHANNEL_PROBE", active.transcript)
+            proof = AcousticSessionKeyDerivation.encrypt(
+                active.sessionKey, "CHANNEL_PROBE", active.transcript,
+                "MC-UT-CHANNEL-PROBE-v2".toByteArray(Charsets.US_ASCII)
+            )
         )
         repeat(IDENTITY_MAX_ATTEMPTS) { attempt ->
             if (identityChannelAckReceived) return
@@ -2183,7 +2191,10 @@ class DmtOfdmAudioAdapter(
         val active = identityContext ?: return
         val final = identityMessage(
             local, AcousticIdentityExchangeCodec.Type.CHANNEL_FINAL, peerNodeId, sessionId,
-            proof = AcousticSessionKeyDerivation.proof(active.sessionKey, "CHANNEL_FINAL", active.transcript)
+            proof = AcousticSessionKeyDerivation.encrypt(
+                active.sessionKey, "CHANNEL_FINAL", active.transcript,
+                "MC-UT-CHANNEL-FINAL-v2".toByteArray(Charsets.US_ASCII)
+            )
         )
         repeat(IDENTITY_MAX_ATTEMPTS) { attempt ->
             if (identityChannelFinalAckReceived) return
@@ -2196,6 +2207,18 @@ class DmtOfdmAudioAdapter(
             if (attempt < IDENTITY_MAX_ATTEMPTS - 1) delay(IDENTITY_RETRY_DELAY_MS)
         }
         if (!identityChannelFinalAckReceived) failIdentityExchange(peerNodeId, sessionId, "channel_final_timeout")
+    }
+
+    private fun verifyEncryptedChannelProof(
+        context: IdentityExchangeContext,
+        label: String,
+        encoded: String,
+        expectedPlaintext: String
+    ): Boolean {
+        val plaintext = AcousticSessionKeyDerivation.decrypt(
+            context.sessionKey, label, context.transcript, encoded
+        ) ?: return false
+        return plaintext.contentEquals(expectedPlaintext.toByteArray(Charsets.US_ASCII))
     }
 
     private fun markAcousticConnected(peerNodeId: String, sessionId: String, role: String) {
@@ -2695,8 +2718,8 @@ class DmtOfdmAudioAdapter(
         private const val PACKET_TRAINING_ACK = 12
         private const val PACKET_IDENTITY_EXCHANGE = 13
         private const val IDENTITY_MAX_ATTEMPTS = 3
-        private const val IDENTITY_RETRY_DELAY_MS = 2_500L
-        private const val IDENTITY_TIMEOUT_MS = 60_000L
+        private const val IDENTITY_RETRY_DELAY_MS = 4_500L
+        private const val IDENTITY_TIMEOUT_MS = 120_000L
         private val IDENTITY_SIGNATURE_PLACEHOLDER = java.util.Base64.getEncoder().encodeToString(ByteArray(64))
         private const val TRAINING_MAX_ATTEMPTS = 3
         private const val TRAINING_RETRY_DELAY_MS = 2_200L

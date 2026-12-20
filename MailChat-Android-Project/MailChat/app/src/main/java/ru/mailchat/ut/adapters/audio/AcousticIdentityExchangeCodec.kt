@@ -123,7 +123,7 @@ internal object AcousticIdentityExchangeCodec {
             Type.KEY_ACK -> {
                 validateIdentity(message)
                 require(validNonce(message.senderNonce) && validNonce(message.peerNonce))
-                require(validProof(message.proof))
+                require(validMacProof(message.proof))
             }
             Type.KEY_CONFIRM -> {
                 require(message.senderEmail.isEmpty() && message.ed25519PublicKey.isEmpty() &&
@@ -131,7 +131,12 @@ internal object AcousticIdentityExchangeCodec {
                 require(validNonce(message.senderNonce) && validNonce(message.peerNonce))
                 require(validProof(message.proof))
             }
-            Type.KEY_CONFIRM_ACK,
+            Type.KEY_CONFIRM_ACK -> {
+                require(message.senderEmail.isEmpty() && message.ed25519PublicKey.isEmpty() &&
+                    message.x25519PublicKey.isEmpty() && message.senderNonce.isEmpty() &&
+                    message.peerNonce.isEmpty())
+                require(validMacProof(message.proof))
+            }
             Type.CHANNEL_PROBE,
             Type.CHANNEL_ACK,
             Type.CHANNEL_FINAL,
@@ -139,7 +144,7 @@ internal object AcousticIdentityExchangeCodec {
                 require(message.senderEmail.isEmpty() && message.ed25519PublicKey.isEmpty() &&
                     message.x25519PublicKey.isEmpty() && message.senderNonce.isEmpty() &&
                     message.peerNonce.isEmpty())
-                require(validProof(message.proof))
+                require(validEncryptedProof(message.proof))
             }
         }
     }
@@ -157,7 +162,12 @@ internal object AcousticIdentityExchangeCodec {
     private fun validNonce(value: String): Boolean =
         value.matches(Regex("[0-9a-f]{32}")) && value.any { it != '0' }
 
-    private fun validProof(value: String): Boolean = decodeBase64(value, 32) != null
+    private fun validMacProof(value: String): Boolean = decodeBase64(value, 32) != null
+
+    private fun validEncryptedProof(value: String): Boolean {
+        val decoded = runCatching { Base64.getDecoder().decode(value) }.getOrNull() ?: return false
+        return decoded.size in 40..512
+    }
 
     private fun decodeBase64(value: String, expectedBytes: Int): ByteArray? =
         runCatching { Base64.getDecoder().decode(value) }

@@ -574,7 +574,7 @@ MC формирует прикладное сообщение и передаё�
 
 
 ## 4.1.7. Новый базовый протокол UT Acoustic v2 (два телефона)
-**Статус: Утверждено для реализации; кодовая реализация не завершена (2026-12-21)**
+**Статус: Утверждено; live adapter path реализован до CHANNEL_VALIDATION, физическая проверка двух телефонов ещё не выполнена (2026-12-21)**
 
 Нормативная спецификация: [docs/UT_ACOUSTIC_PROTOCOL_V2.md](UT_ACOUSTIC_PROTOCOL_V2.md). При расхождении старых экспериментальных правил акустики с этим разделом и спецификацией v2 приоритет имеют v2 и последнее явно утверждённое решение пользователя.
 
@@ -615,3 +615,13 @@ CI для коммита `45b62d40` прошёл: полный unit suite, DMT m
 
 
 **CI profile-selection validation (2026-12-21):** коммит `e4d3b465a91e660a023c215f1c039b2d971ba751` прошёл workflow `50687239812`: полный unit suite, DMT modem tests, acoustic first-contact tests, signed APK build и identity/signature verification. Test Release не создавался; шаг upload artifact был skipped для push workflow. PR #75 обновлён по фактическому объёму работ, остаётся draft; base `fix/acoustic-tdd-handshake-build157`, main не изменён.
+
+
+**Актуализация Acoustic v2 — identity, channel validation и TDD (2026-12-21):**
+- После успешного двустороннего training live DMT adapter выполняет подписанный MCI2 identity exchange: KEY_OFFER → KEY_ACK → KEY_CONFIRM → KEY_CONFIRM_ACK. Полный Ed25519 public key сверяется с Node ID callsign; X25519 public key проверяется отдельно.
+- Session key выводится из X25519 через HKDF-SHA256 с каноническим transcript, двумя nonce и domain separation. All-zero shared secret запрещён. Подтверждения владения ключом — HMAC-SHA256 proofs; CHANNEL_PROBE/ACK/FINAL/FINAL_ACK используют AES-GCM encrypted payload и AAD, связанный с label/transcript.
+- TOFU pin Ed25519/X25519 выполняется только после проверки ключевых подтверждений. Уже закреплённая идентичность разрешается по Node ID, независимо от строки чата; несовпадающий email/key отклоняется. Чат восстанавливается/создаётся только после успешной channel validation.
+- TDD peer не закрепляется до криптографической идентификации. Инициатор начинает TDD polling после проверки KEY_CONFIRM_ACK; ответчик привязывает TDD peer при получении первого CHANNEL_PROBE. Ответные TX после привязки запускаются асинхронно, чтобы receive loop мог принять TDD grant.
+- Повторные финальные training ACK дедуплицируются; завершение training не должно повторно создавать identity session. Для identity/validation введён общий timeout и ограниченные повторы.
+- Предыдущий подтверждённый CI коммита ddd5dc5d прошёл полный unit suite, DMT modem tests, acoustic tests, signed APK build и signature verification. Это не физический тест двух телефонов. Следующий коммит добавляет AES-GCM validation, тест negotiated-profile decoder и дополнительные duplicate/timing guards; его CI должен быть подтверждён отдельно.
+- PR #75 остаётся draft, base fix/acoustic-tdd-handshake-build157; main не изменён. Test Release не создавался.

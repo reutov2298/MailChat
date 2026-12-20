@@ -24,6 +24,7 @@ class AcousticIdentityExchangeCodecTest {
     private val nonceB = "56".repeat(16)
     private val signature = Base64.getEncoder().encodeToString(ByteArray(64) { 7 })
     private val proof = Base64.getEncoder().encodeToString(ByteArray(32) { 9 })
+    private val encryptedProof = Base64.getEncoder().encodeToString(ByteArray(48) { 11 })
 
     private fun message(type: AcousticIdentityExchangeCodec.Type) = when (type) {
         AcousticIdentityExchangeCodec.Type.KEY_OFFER -> AcousticIdentityExchangeCodec.Message(
@@ -37,7 +38,9 @@ class AcousticIdentityExchangeCodecTest {
         )
         else -> AcousticIdentityExchangeCodec.Message(
             type, session, if (type.wire % 2 == 0) b else a,
-            if (type.wire % 2 == 0) a else b, proof = proof, signature = signature
+            if (type.wire % 2 == 0) a else b,
+            proof = if (type == AcousticIdentityExchangeCodec.Type.KEY_CONFIRM_ACK) proof else encryptedProof,
+            signature = signature
         )
     }
 
@@ -52,7 +55,7 @@ class AcousticIdentityExchangeCodecTest {
 
     @Test fun canonicalBytesBindTypeAddressSessionAndProof() {
         val original = message(AcousticIdentityExchangeCodec.Type.CHANNEL_PROBE)
-        val changed = original.copy(proof = Base64.getEncoder().encodeToString(ByteArray(32) { 8 }))
+        val changed = original.copy(proof = Base64.getEncoder().encodeToString(ByteArray(48) { 8 }))
         assertFalse(AcousticIdentityExchangeCodec.canonicalBytes(original)
             .contentEquals(AcousticIdentityExchangeCodec.canonicalBytes(changed)))
         assertFalse(AcousticIdentityExchangeCodec.canonicalBytes(original)
