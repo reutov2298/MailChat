@@ -2574,6 +2574,17 @@ class MainActivity : ComponentActivity() {
                         onRequestMicrophonePermission = {
                             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 4103)
                         },
+                        onCancelTransmission = {
+                            lifecycleScope.launch {
+                                val stopped = (application as? McApplication)
+                                    ?.cancelActiveAudioTransmission(profileContext) == true
+                                status = if (stopped) {
+                                    "Текущая аудиопередача остановлена."
+                                } else {
+                                    "Активная аудиопередача не найдена."
+                                }
+                            }
+                        },
                         modifier = Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState())
                     )
                     utSettings -> UtSettingsScreen(
