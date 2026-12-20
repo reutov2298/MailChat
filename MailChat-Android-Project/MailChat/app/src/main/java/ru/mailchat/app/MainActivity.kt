@@ -1008,6 +1008,8 @@ class MainActivity : ComponentActivity() {
         acousticKeepaliveJob?.cancel()
         acousticKeepaliveJob = null
         val normalizedPeer = peerEmail.trim().lowercase(Locale.ROOT)
+        acousticPeerModemState = "Нет данных от собеседника"
+        acousticUiEvents = emptyList()
         acousticMonitorVisible = true
         acousticUiPeerEmail = normalizedPeer
         acousticUiSessionId = UUID.randomUUID().toString()
@@ -1509,6 +1511,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startAcousticListener(peerEmail: String) {
+        acousticPeerModemState = "Нет данных от собеседника"
+        acousticReceiverEvents = emptyList()
         acousticMonitorVisible = true
         if (acousticUiStage == "completed" && acousticUiSessionId.isNotBlank()) {
             if (acousticUiPeerEmail.equals(peerEmail, true)) {
