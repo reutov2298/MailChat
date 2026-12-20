@@ -815,7 +815,7 @@ class MainActivity : ComponentActivity() {
                 "mc-audio-handshake:${message.sessionId}:${message.type.name}".toByteArray(Charsets.UTF_8)
             ).toString()
         )
-        if (message.type == AcousticHandshakeMessage.Type.COMPLETE) {
+        if (message.type == AcousticHandshakeMessage.Type.HELLO_ACK) {
             acousticCompletionTransferIds.add(transferId)
         }
         val unsignedMessage = message.copy(
@@ -829,16 +829,14 @@ class MainActivity : ComponentActivity() {
             transferId = transferId,
             recipientNodeId = message.recipientNodeId,
             payload = AcousticHandshakeMessageCodec.encode(signedMessage),
-            expiresAtMs = System.currentTimeMillis() + 120_000L,
+            expiresAtMs = System.currentTimeMillis() + 30 * 60_000L,
             priority = TransferPriority.URGENT,
             policy = DeliveryPolicy.SINGLE,
             preferredAdapterId = AcousticMorseAudioAdapter.ADAPTER_ID
         )
         acousticActiveTransferIds.add(transferId)
         runtime.submit(transfer)
-        val direction = if (message.type == AcousticHandshakeMessage.Type.HELLO ||
-            message.type == AcousticHandshakeMessage.Type.GREETING
-        ) "Инициатор" else "Ответ"
+        val direction = if (message.type == AcousticHandshakeMessage.Type.HELLO) "Инициатор" else "Ответ"
         appendAcousticMonitorEvent("↑ ${message.type.name}: ${message.text.ifBlank { "служебный кадр" }}")
         logger.info(
             "AUDIO_HANDSHAKE_TX session=${message.sessionId} type=${message.type.name} " +
@@ -869,9 +867,6 @@ class MainActivity : ComponentActivity() {
         val expectedSequence = when (message.type) {
             AcousticHandshakeMessage.Type.HELLO -> 0
             AcousticHandshakeMessage.Type.HELLO_ACK -> 1
-            AcousticHandshakeMessage.Type.GREETING -> 2
-            AcousticHandshakeMessage.Type.GREETING_REPLY -> 3
-            AcousticHandshakeMessage.Type.COMPLETE -> 4
         }
         if (message.sequence != expectedSequence) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
@@ -933,14 +928,14 @@ class MainActivity : ComponentActivity() {
         when (message.type) {
             AcousticHandshakeMessage.Type.HELLO -> {
                 acousticUiStage = "responding"
-                acousticUiStatus = "Получено приветствие. Согласуем параметры и отвечаем."
+                acousticUiStatus = "Получено «Привет!». Согласуем профиль и отправляем ответ."
                 val response = AcousticHandshakeMessage(
                     type = AcousticHandshakeMessage.Type.HELLO_ACK,
                     sessionId = message.sessionId,
                     senderNodeId = localNodeId,
                     recipientNodeId = message.senderNodeId,
                     sequence = 1,
-                    text = "HELLO_ACK",
+                    text = "Привет, принято!",
                     frequencyHz = negotiated.frequencyHz,
                     dotDurationMs = negotiated.dotDurationMs,
                     interPulseGapUnits = negotiated.interPulseGapUnits,
@@ -948,16 +943,14 @@ class MainActivity : ComponentActivity() {
                     endOfFrameGapUnits = negotiated.endOfFrameGapUnits
                 )
                 sendAcousticHandshakeTransfer(runtime, response)
-                acousticUiStage = "waiting_greeting"
-                acousticUiStatus = "Параметры согласованы. Ожидаем приветственное сообщение."
+                acousticUiStage = "waiting_peer_ack"
+                acousticUiStatus = "Ответ отправлен. Ожидаем подтверждение его доставки."
                 lifecycleScope.launch {
-                    delay(90_000L)
-                    if (acousticUiSessionId == message.sessionId &&
-                        acousticUiStage in setOf("waiting_greeting", "waiting_complete", "responding")
-                    ) {
+                    delay(30 * 60_000L)
+                    if (acousticUiSessionId == message.sessionId && acousticUiStage == "waiting_peer_ack") {
                         acousticUiStage = "failed"
-                        acousticUiStatus = "Тайм-аут акустического handshake. Продолжение не получено."
-                        appendAcousticMonitorEvent("× Тайм-аут ожидания следующего кадра")
+                        acousticUiStatus = "Тайм-аут ожидания подтверждения ответного приветствия."
+                        appendAcousticMonitorEvent("× Тайм-аут ожидания UT ACK")
                         (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter)
                             ?.clearNegotiatedProfile(message.sessionId)
                     }
@@ -965,59 +958,11 @@ class MainActivity : ComponentActivity() {
             }
             AcousticHandshakeMessage.Type.HELLO_ACK -> {
                 if (acousticUiSessionId != message.sessionId) return true
-                acousticUiStage = "sending_greeting"
-                acousticUiStatus = "Собеседник ответил. Отправляем приветствие."
-                sendAcousticHandshakeTransfer(
-                    runtime,
-                    message.copy(
-                        type = AcousticHandshakeMessage.Type.GREETING,
-                        senderNodeId = localNodeId,
-                        recipientNodeId = message.senderNodeId,
-                        sequence = 2,
-                        text = "Привет!"
-                    )
-                )
-                acousticUiStage = "waiting_reply"
-                acousticUiStatus = "Приветствие отправлено. Ожидаем ответ."
-            }
-            AcousticHandshakeMessage.Type.GREETING -> {
-                if (acousticUiSessionId != message.sessionId) return true
-                acousticUiStatus = "Приветствие принято. Отправляем ответ."
-                sendAcousticHandshakeTransfer(
-                    runtime,
-                    message.copy(
-                        type = AcousticHandshakeMessage.Type.GREETING_REPLY,
-                        senderNodeId = localNodeId,
-                        recipientNodeId = message.senderNodeId,
-                        sequence = 3,
-                        text = "Привет, принято!"
-                    )
-                )
-                acousticUiStage = "waiting_complete"
-                acousticUiStatus = "Ответ отправлен. Ждём подтверждение завершения."
-            }
-            AcousticHandshakeMessage.Type.GREETING_REPLY -> {
-                if (acousticUiSessionId != message.sessionId) return true
-                sendAcousticHandshakeTransfer(
-                    runtime,
-                    message.copy(
-                        type = AcousticHandshakeMessage.Type.COMPLETE,
-                        senderNodeId = localNodeId,
-                        recipientNodeId = message.senderNodeId,
-                        sequence = 4,
-                        text = "COMPLETE"
-                    )
-                )
-                acousticUiStage = "completed"
-                acousticUiStatus = "Двусторонний обмен завершён; ожидаем подтверждение UT."
-                appendAcousticMonitorEvent("✓ Оба приветственных сообщения доставлены; ждём UT ACK")
-            }
-            AcousticHandshakeMessage.Type.COMPLETE -> {
-                if (acousticUiSessionId != message.sessionId) return true
                 acousticUiStage = "completed"
                 acousticUiStatus = "Двусторонний обмен завершён успешно."
+                appendAcousticMonitorEvent("✓ Получено «Привет, принято!»; UT уже подтвердил приём кадра")
+                // UT sends its durable-receipt acknowledgement before emitting this Inbox item.
                 adapter?.clearNegotiatedProfile(message.sessionId)
-                appendAcousticMonitorEvent("✓ Получено подтверждение завершения")
             }
         }
         return true
@@ -1080,7 +1025,7 @@ class MainActivity : ComponentActivity() {
                         senderNodeId = localNodeId,
                         recipientNodeId = peerNodeId,
                         sequence = 0,
-                        text = "HELLO",
+                        text = "Привет!",
                         frequencyHz = settings.frequencyHz,
                         dotDurationMs = settings.dotDurationMs,
                         interPulseGapUnits = settings.interPulseGapUnits,
@@ -1097,10 +1042,9 @@ class MainActivity : ComponentActivity() {
                 acousticUiStatus = "Не удалось отправить HELLO: ${error.message ?: error.javaClass.simpleName}"
                 logger.error("AUDIO_HANDSHAKE_START_FAILED session=$sessionId type=${error.javaClass.simpleName}")
             }
-            delay(90_000L)
+            delay(30 * 60_000L)
             if (acousticUiSessionId == sessionId && acousticUiStage in setOf(
-                    "sending_hello", "waiting_hello_ack", "responding", "waiting_greeting",
-                    "sending_greeting", "waiting_reply", "waiting_complete"
+                    "sending_hello", "waiting_hello_ack", "responding", "waiting_peer_ack"
                 )
             ) {
                 acousticUiStage = "failed"
@@ -4481,10 +4425,7 @@ class MainActivity : ComponentActivity() {
             "sending_hello" -> "Отправляем HELLO"
             "waiting_hello_ack" -> "Ожидаем ответ"
             "responding" -> "Согласуем параметры"
-            "waiting_greeting" -> "Ожидаем приветствие"
-            "sending_greeting" -> "Отправляем приветствие"
-            "waiting_reply" -> "Ожидаем ответное приветствие"
-            "waiting_complete" -> "Подтверждаем завершение"
+            "waiting_peer_ack" -> "Ожидаем подтверждение ответного приветствия"
             "completed" -> "Двусторонний обмен завершён"
             "cancelled" -> "Тест остановлен"
             "failed" -> "Ошибка акустического обмена"
