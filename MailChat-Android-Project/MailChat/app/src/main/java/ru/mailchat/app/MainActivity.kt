@@ -401,7 +401,7 @@ class MainActivity : ComponentActivity() {
     // Refresh once on HTTP 401. Transient failures must not clear the persisted OAuth session.
     private suspend fun activeGmailAdapter(): GmailAdapter {
         if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
-            throw IllegalStateException("UT выключен: Gmail как отдельный транспорт недоступен")
+            throw IllegalStateException("UT выключен: операции Gmail недоступны, поскольку все транспорты работают через UT")
         }
         val app = application as? McApplication
             ?: throw IllegalStateException("UT Runtime недоступен")
