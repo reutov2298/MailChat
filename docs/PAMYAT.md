@@ -604,3 +604,8 @@ MC формирует прикладное сообщение и передаё�
 
 
 **CI rendezvous integration (2026-12-21):** commit `c22c2279` прошёл полный `testDebugUnitTest`, DMT modem tests, acoustic first-contact tests, сборку подписанного APK и проверку его идентичности/подписи. В workflow artifact создан `MC-1.2.24-build157-signed-apk`; это проверочный артефакт feature-ветки, не Test Release и не подтверждение физического соединения. Исправлена компиляционная ошибка отсутствовавшего responder expiry helper. Последний этап остаётся черновым PR; main не изменён.
+
+
+**Реализация раннего двустороннего DMT training (2026-12-21):** добавлен `AcousticTrainingCodec` с адресными session-bound кадрами PROBE/REPORT/ACK и live scheduler в `DmtOfdmAudioAdapter`. Sequence 1 измеряет инициатор→ответчик, sequence 2 — ответчик→инициатор; оба конца сохраняют две независимые оценки, включая active subcarriers, SNR, median gain. Потерянные кадры повторяются ограниченно, финальный ACK подтверждает получение второго отчёта. Training выполняется до IDENTIFICATION; слабые результаты не допускают перехода к криптографии и возвращают устройства в discovery. Полный training round retry при слабом канале ещё не реализован.
+
+CI для коммита `45b62d40` прошёл: полный unit suite, DMT modem tests, acoustic tests, signed APK build и signature verification. После него внесены guard interval/расширенная диагностика на коммите `b8ac87aa`; его CI ещё должен подтвердить. Test Release не создавался, main не изменён.
