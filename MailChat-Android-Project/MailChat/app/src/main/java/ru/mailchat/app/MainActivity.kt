@@ -892,31 +892,30 @@ class MainActivity : ComponentActivity() {
         acousticKeepaliveSequence = 1
         acousticLastKeepaliveAckMs = System.currentTimeMillis()
         acousticKeepaliveJob = lifecycleScope.launch {
+            val localEmail = repo.myEmail().trim().lowercase(Locale.ROOT)
+            // Deterministic TDD slots: the lower address transmits first, the
+            // other device sends in the opposite half of the 20-second cycle.
+            delay(if (localEmail < peerEmail) 8_000L else 18_000L)
             while (isActive && acousticUiSessionId == sessionId) {
-                delay(20_000L)
                 if (acousticUiSessionId != sessionId) break
                 val settings = AudioAdapterSettingsStore(applicationContext, profileContext).load()
                 if (!settings.enabled) break
                 if (System.currentTimeMillis() - acousticLastKeepaliveAckMs > 65_000L) {
-                    acousticUiStage = "retraining"
-                    acousticUiStatus = "Контрольный сигнал не подтверждён. Повторно обучаем акустический канал."
-                    (application as? McApplication)?.let { app ->
-                        lifecycleScope.launch {
-                            (runCatching { app.ensureUtRuntimeStarted(profileContext) }.getOrNull()
-                                ?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter)
-                                ?.markConnectionRetraining()
-                        }
-                    }
-                    appendAcousticMonitorEvent("! KEEPALIVE timeout · retraining")
+                    acousticUiStage = "reconnecting"
+                    acousticUiStatus = "KEEPALIVE не подтверждён. Восстанавливаем акустическое соединение."
+                    val runtime = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
+                    (runtime?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter)
+                        ?.markConnectionLost()
+                    appendAcousticMonitorEvent("! KEEPALIVE timeout · reconnecting")
                     logger.warn("ACOUSTIC_KEEPALIVE_TIMEOUT peer=$peerEmail session=$sessionId")
-                    startAcousticHelloSender(peerEmail)
+                    requestAcousticRetraining(peerEmail, sessionId)
                     break
                 }
                 val peerKey = identity.trustedPeerPublicKey(peerEmail) ?: break
                 val sequence = acousticKeepaliveSequence + 1
                 if (sequence > 255) {
                     logger.info("ACOUSTIC_KEEPALIVE_SEQUENCE_EXHAUSTED peer=$peerEmail; starting fresh session")
-                    startAcousticHelloSender(peerEmail)
+                    requestAcousticRetraining(peerEmail, sessionId)
                     break
                 }
                 acousticKeepaliveSequence = sequence
@@ -934,12 +933,45 @@ class MainActivity : ComponentActivity() {
                     interByteGapUnits = settings.interByteGapUnits,
                     endOfFrameGapUnits = settings.endOfFrameGapUnits
                 )
-                runCatching { sendAcousticHandshakeTransfer(
-                    (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
-                        ?: throw IllegalStateException("UT Runtime недоступен"),
-                    message
-                ) }.onFailure { error ->
+                try {
+                    val runtime = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
+                        ?: throw IllegalStateException("UT Runtime недоступен")
+                    sendAcousticHandshakeTransfer(runtime, message)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
                     logger.warn("ACOUSTIC_KEEPALIVE_SEND_FAILED peer=$peerEmail type=${error.javaClass.simpleName}")
+                }
+                delay(20_000L)
+            }
+        }
+    }
+
+    private fun requestAcousticRetraining(peerEmail: String, previousSessionId: String) {
+        val localEmail = repo.myEmail().trim().lowercase(Locale.ROOT)
+        val localNodeId = McUtNodeIdentity.local(applicationContext, profileContext)
+        val peerNodeId = identity.trustedPeerPublicKey(peerEmail)
+            ?.let { runCatching { McUtNodeIdentity.fromPublicKey(it) }.getOrNull() }
+            .orEmpty()
+        val localIsInitiator = when {
+            localEmail < peerEmail -> true
+            localEmail > peerEmail -> false
+            else -> localNodeId < peerNodeId
+        }
+        acousticKeepaliveJob?.cancel()
+        acousticKeepaliveJob = null
+        if (localIsInitiator) {
+            logger.info("ACOUSTIC_RETRAIN_REQUEST peer=$peerEmail role=initiator")
+            startAcousticHelloSender(peerEmail)
+        } else {
+            acousticUiStage = "reconnecting"
+            acousticUiStatus = "Ожидаем повторного рукопожатия от второго телефона."
+            logger.info("ACOUSTIC_RETRAIN_REQUEST peer=$peerEmail role=wait_for_initiator")
+            lifecycleScope.launch {
+                delay(30_000L)
+                if (acousticUiSessionId == previousSessionId && acousticUiStage == "reconnecting") {
+                    logger.warn("ACOUSTIC_RETRAIN_FALLBACK peer=$peerEmail reason=initiator_timeout")
+                    startAcousticHelloSender(peerEmail)
                 }
             }
         }
@@ -1785,7 +1817,7 @@ class MainActivity : ComponentActivity() {
                                 logger.warn("ACOUSTIC_CHANNEL_DEGRADED peer=${peer} active=${active}/${total} snrDb=${snr}; retraining")
                                 (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter)
                                     ?.markConnectionRetraining()
-                                startAcousticHelloSender(peer)
+                                requestAcousticRetraining(peer, acousticUiSessionId)
                             }
                         }
                         val attributes = diagnostic.attributes.toSortedMap().entries.joinToString(",") {
