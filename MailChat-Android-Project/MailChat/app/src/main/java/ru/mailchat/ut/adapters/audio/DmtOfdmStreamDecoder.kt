@@ -3,10 +3,10 @@ package ru.mailchat.ut.adapters.audio
 /**
  * Incremental PCM capture front-end for the DMT codec.
  *
- * AudioRecord chunks are arbitrary and may split an OFDM symbol. The decoder
- * therefore accumulates samples until it observes the modem's trailing quiet
- * guard, then runs one bounded frame decode. It never assumes read() boundaries
- * are frame boundaries and caps memory for noisy/unframed input.
+ * AudioRecord chunks are arbitrary and may split OFDM symbols. A 150 ms
+ * pre-roll preserves the modem's 100 ms leading guard; after carrier activity
+ * the decoder accumulates until the trailing quiet guard and then performs one
+ * bounded frame decode. Long idle microphone sessions do not grow memory.
  */
 class DmtOfdmStreamDecoder(
     private val sampleRate: Int = DmtOfdmCodec.SAMPLE_RATE,
@@ -16,12 +16,16 @@ class DmtOfdmStreamDecoder(
 ) {
     private var samples = ShortArray(16_384)
     private var size = 0
+    private val preRoll = ShortArray(sampleRate * PRE_ROLL_MS / 1_000)
+    private var preRollCursor = 0
+    private var preRollCount = 0
     private var signalSeen = false
     private var quietSamples = 0
 
     init {
         require(sampleRate == DmtOfdmCodec.SAMPLE_RATE)
         require(energyThreshold > 0.0 && trailingQuietMs in 30..500)
+        require(maxBufferedMs in 1_000..30_000)
     }
 
     /** Returns a decoded payload only after a complete frame and quiet guard. */
@@ -29,44 +33,74 @@ class DmtOfdmStreamDecoder(
     fun push(chunk: ShortArray, length: Int = chunk.size): ByteArray? {
         require(length in 0..chunk.size)
         if (length == 0) return null
-        append(chunk, length)
-        val rms = rms(chunk, length)
-        if (rms >= energyThreshold) {
+        val level = rms(chunk, length)
+        if (!signalSeen) {
+            if (level < energyThreshold) {
+                rememberQuiet(chunk, length)
+                return null
+            }
             signalSeen = true
             quietSamples = 0
-        } else if (signalSeen) {
-            quietSamples += length
+            appendPreRoll()
+            append(chunk, length)
+            return null
         }
+
+        append(chunk, length)
+        if (level >= energyThreshold) quietSamples = 0 else quietSamples += length
 
         val maxSamples = sampleRate * maxBufferedMs / 1_000
         if (size >= maxSamples) {
-            reset()
+            resetFrame()
             return null
         }
-        if (!signalSeen || quietSamples < sampleRate * trailingQuietMs / 1_000) return null
+        if (quietSamples < sampleRate * trailingQuietMs / 1_000) return null
 
-        val frame = samples.copyOf(size)
-        val decoded = DmtOfdmCodec.demodulate(frame)
-        reset()
+        val decoded = DmtOfdmCodec.demodulate(samples.copyOf(size))
+        resetFrame()
         return decoded
     }
 
     @Synchronized
     fun reset() {
+        resetFrame()
+        preRollCursor = 0
+        preRollCount = 0
+    }
+
+    private fun resetFrame() {
         size = 0
         signalSeen = false
         quietSamples = 0
     }
 
-    private fun append(chunk: ShortArray, length: Int) {
+    private fun rememberQuiet(chunk: ShortArray, length: Int) {
+        for (i in 0 until length) {
+            preRoll[preRollCursor] = chunk[i]
+            preRollCursor = (preRollCursor + 1) % preRoll.size
+            if (preRollCount < preRoll.size) preRollCount++
+        }
+    }
+
+    private fun appendPreRoll() {
+        val start = (preRollCursor - preRollCount + preRoll.size) % preRoll.size
+        val first = minOf(preRollCount, preRoll.size - start)
+        append(preRoll, start, first)
+        if (first < preRollCount) append(preRoll, 0, preRollCount - first)
+    }
+
+    private fun append(chunk: ShortArray, length: Int) = append(chunk, 0, length)
+
+    private fun append(chunk: ShortArray, offset: Int, length: Int) {
         val needed = size + length
         if (needed > samples.size) {
             var capacity = samples.size
-            while (capacity < needed) capacity = (capacity * 2).coerceAtMost(sampleRate * maxBufferedMs / 1_000)
+            val maximum = sampleRate * maxBufferedMs / 1_000
+            while (capacity < needed && capacity < maximum) capacity = (capacity * 2).coerceAtMost(maximum)
             if (capacity < needed) return
             samples = samples.copyOf(capacity)
         }
-        chunk.copyInto(samples, size, 0, length)
+        chunk.copyInto(samples, size, offset, offset + length)
         size += length
     }
 
@@ -78,4 +112,6 @@ class DmtOfdmStreamDecoder(
         }
         return kotlin.math.sqrt(energy / length)
     }
+
+    companion object { private const val PRE_ROLL_MS = 150 }
 }
