@@ -109,6 +109,7 @@ class DmtOfdmAudioAdapter(
     @Volatile private var negotiatedSessionId: String? = null
     @Volatile private var greetingPending = true
     @Volatile private var lastGreetingResponseAtMs = 0L
+    @Volatile private var greetingResponsePending = false
 
     init {
         require(localNodeId.isNotBlank() && localNodeId.length <= 256)
@@ -484,11 +485,7 @@ class DmtOfdmAudioAdapter(
                     if (greeting == AcousticGreetingCodec.Role.INITIATOR) {
                         val now = System.currentTimeMillis()
                         if (now - lastGreetingResponseAtMs >= GREETING_RESPONSE_COOLDOWN_MS) {
-                            lastGreetingResponseAtMs = now
-                            scope?.launch {
-                                delay(GREETING_RESPONSE_DELAY_MS)
-                                runCatching { transmitGreetingResponse() }
-                            }
+                            greetingResponsePending = true
                         }
                     }
                 }
@@ -534,6 +531,14 @@ class DmtOfdmAudioAdapter(
                     } else {
                         try {
                             handlePacket(decoded)
+                            if (greetingResponsePending) {
+                                greetingResponsePending = false
+                                lastGreetingResponseAtMs = System.currentTimeMillis()
+                                scope?.launch {
+                                    delay(GREETING_RESPONSE_DELAY_MS)
+                                    runCatching { transmitGreetingResponse() }
+                                }
+                            }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (error: Exception) {
