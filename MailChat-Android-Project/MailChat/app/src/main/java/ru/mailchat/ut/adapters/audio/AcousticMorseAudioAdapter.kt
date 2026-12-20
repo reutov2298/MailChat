@@ -369,6 +369,7 @@ class AcousticMorseAudioAdapter(
             var inTone = false
             var toneDurationMs = 0
             var silenceDurationMs = 0
+            var pendingSilenceMs = 0
             var carrierEverDetected = false
             var detectedPulseCount = 0
             var detectedFrequencyHz = currentSettings().frequencyHz
@@ -430,24 +431,35 @@ class AcousticMorseAudioAdapter(
                                 "frequencyHz" to detectedFrequencyHz.toString()
                             )))
                         }
+                    } else if (pendingSilenceMs > 0) {
+                        // Short detector dropouts inside a continuous tone are not new symbols.
+                        toneDurationMs += pendingSilenceMs
+                        pendingSilenceMs = 0
                     }
                     toneDurationMs += blockMs
                     silenceDurationMs = 0
                 } else {
                     if (inTone) {
-                        pulseDurations += toneDurationMs
-                        detectedPulseCount++
-                        if (detectedPulseCount % 32 == 0) {
-                            events.emit(AdapterEvent.Diagnostic("audio_morse_receive_progress", mapOf(
-                                "pulses" to detectedPulseCount.toString(),
-                                "durationMs" to toneDurationMs.toString(),
-                                "frequencyHz" to detectedFrequencyHz.toString()
-                            )))
+                        pendingSilenceMs += blockMs
+                        // The audio detector works in 10 ms blocks. Require a real,
+                        // sustained gap before splitting one pulse into two.
+                        val pulseBoundaryMs = max(30, current.dotDurationMs / 2)
+                        if (pendingSilenceMs >= pulseBoundaryMs) {
+                            pulseDurations += toneDurationMs
+                            detectedPulseCount++
+                            if (detectedPulseCount % 32 == 0) {
+                                events.emit(AdapterEvent.Diagnostic("audio_morse_receive_progress", mapOf(
+                                    "pulses" to detectedPulseCount.toString(),
+                                    "durationMs" to toneDurationMs.toString(),
+                                    "frequencyHz" to detectedFrequencyHz.toString()
+                                )))
+                            }
+                            inTone = false
+                            toneDurationMs = 0
+                            silenceDurationMs = pendingSilenceMs
+                            pendingSilenceMs = 0
+                            if (pulseDurations.size > MAX_PULSES) pulseDurations.clear()
                         }
-                        inTone = false
-                        toneDurationMs = 0
-                        silenceDurationMs = 0
-                        if (pulseDurations.size > MAX_PULSES) pulseDurations.clear()
                     } else {
                         silenceDurationMs += blockMs
                     }
