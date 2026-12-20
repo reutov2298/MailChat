@@ -1846,6 +1846,20 @@ class MainActivity : ComponentActivity() {
                                 requestAcousticRetraining(peer, acousticUiSessionId)
                             }
                         }
+                        when (diagnostic.code) {
+                            "audio_dmt_greeting_received" ->
+                                appendAcousticMonitorEvent("♪ Получено тональное приветствие · ${diagnostic.attributes["role"] ?: "unknown"}")
+                            "audio_dmt_greeting_response_sent" ->
+                                appendAcousticMonitorEvent("♫ Отправлен ответный тональный сигнал")
+                            "audio_dmt_auto_gain_rx_measured" ->
+                                appendAcousticMonitorEvent(
+                                    "RX AGC · ${diagnostic.attributes["rxLevelDbfs"] ?: "?"} dBFS · gain ${diagnostic.attributes["rxGain"] ?: "?"}"
+                                )
+                            "audio_dmt_auto_gain_tx_adjusted" ->
+                                appendAcousticMonitorEvent(
+                                    "TX AGC · peer RX ${diagnostic.attributes["peerReceivedDbfs"] ?: "?"} dBFS · gain ${diagnostic.attributes["txGain"] ?: "?"}"
+                                )
+                        }
                         val attributes = diagnostic.attributes.toSortedMap().entries.joinToString(",") {
                             "${it.key}=${it.value}"
                         }
