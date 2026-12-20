@@ -57,6 +57,7 @@ enum class TransportErrorCode {
     EXPIRED,
     CANCELLED,
     SECURITY_REJECTED,
+    AMBIGUOUS,
     INTERNAL
 }
 
