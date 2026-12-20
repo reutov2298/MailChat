@@ -338,6 +338,11 @@ class TransferCoordinator(
                     if (result is AdapterSendResult.Rejected) {
                         latestError = result.error
                         adapterAcceptedAllFrames = false
+                        if (result.error.code == TransportErrorCode.AMBIGUOUS) {
+                            // The provider may have accepted the send even though its response
+                            // was lost. Do not try another route and risk a duplicate delivery.
+                            break
+                        }
                         break
                     }
                 }
@@ -601,7 +606,8 @@ class TransferCoordinator(
         TransportErrorCode.UNSUPPORTED,
         TransportErrorCode.EXPIRED,
         TransportErrorCode.CANCELLED,
-        TransportErrorCode.SECURITY_REJECTED -> false
+        TransportErrorCode.SECURITY_REJECTED,
+        TransportErrorCode.AMBIGUOUS -> false
 
         TransportErrorCode.TEMPORARY,
         TransportErrorCode.RATE_LIMITED,
