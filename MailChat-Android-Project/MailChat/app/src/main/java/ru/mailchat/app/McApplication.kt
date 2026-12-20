@@ -112,6 +112,7 @@ class McApplication : Application(), UtRuntimeProvider {
     /** Changes one adapter locally and restarts only this profile's UT runtime. */
     suspend fun setUtAdapterEnabled(adapterId: String, enabled: Boolean, profile: ProfileContext): Boolean {
         val selectionStore = UtAdapterSelectionStore(applicationContext, profile)
+        val previousSelection = selectionStore.load()
         val audioStore = AudioAdapterSettingsStore(applicationContext, profile)
         val previousAudio = audioStore.load()
         val changed = when (adapterId) {
@@ -134,7 +135,7 @@ class McApplication : Application(), UtRuntimeProvider {
         } catch (error: Exception) {
             when (adapterId) {
                 UtAdapterSelectionStore.GMAIL_ADAPTER_ID,
-                UtAdapterSelectionStore.P2P_ADAPTER_ID -> selectionStore.setEnabled(adapterId, !enabled)
+                UtAdapterSelectionStore.P2P_ADAPTER_ID -> selectionStore.save(previousSelection)
                 AcousticMorseAudioAdapter.ADAPTER_ID -> audioStore.save(previousAudio)
             }
             WorkManagerUtDispatchScheduler.cancelProfile(applicationContext, profile)
