@@ -1827,6 +1827,13 @@ class MainActivity : ComponentActivity() {
                             val total = diagnostic.attributes["totalSubcarriers"]?.toIntOrNull() ?: 0
                             val snr = diagnostic.attributes["estimatedSnrDb"]?.toDoubleOrNull() ?: Double.NaN
                             val weak = total > 0 && (active < minOf(16, total) || snr < 6.0)
+                            if (diagnostic.attributes["connectionState"] == "SHOWTIME" &&
+                                acousticUiStage == "training"
+                            ) {
+                                acousticUiStage = "completed"
+                                acousticUiStatus = "SHOWTIME: физический канал обучен, соединение готово."
+                                appendAcousticMonitorEvent("✓ Обучение завершено · SHOWTIME")
+                            }
                             acousticPoorQualitySamples = if (weak) acousticPoorQualitySamples + 1 else 0
                             if (acousticPoorQualitySamples >= 3 && acousticUiPeerEmail.isNotBlank() &&
                                 acousticUiStage == "completed"
