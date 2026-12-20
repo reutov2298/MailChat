@@ -22,6 +22,8 @@ data class AcousticHandshakeMessage(
     val interPulseGapUnits: Int = AudioAdapterSettings.DEFAULT_INTER_PULSE_GAP_UNITS,
     val interByteGapUnits: Int = AudioAdapterSettings.DEFAULT_INTER_BYTE_GAP_UNITS,
     val endOfFrameGapUnits: Int = AudioAdapterSettings.DEFAULT_END_OF_FRAME_GAP_UNITS,
+    /** Signed report of the received peer signal, in tenths of dBFS; -1200 means unavailable. */
+    val receiveLevelDbfsX10: Int = -1200,
     val senderPublicKey: String = "",
     val signature: String = ""
 ) {
@@ -34,7 +36,7 @@ data class AcousticHandshakeMessage(
  */
 object AcousticHandshakeMessageCodec {
     private const val MAGIC = 0x4D434155 // MCAU
-    private const val VERSION = 1
+    private const val VERSION = 2
     private const val SIGNATURE_BYTES = 64
     private const val MAX_BYTES = 512
 
@@ -55,6 +57,7 @@ object AcousticHandshakeMessageCodec {
             data.writeInt(message.interPulseGapUnits)
             data.writeInt(message.interByteGapUnits)
             data.writeInt(message.endOfFrameGapUnits)
+            data.writeShort(message.receiveLevelDbfsX10)
             data.writeUTF(message.senderPublicKey)
         }
         return output.toByteArray()
@@ -65,6 +68,7 @@ object AcousticHandshakeMessageCodec {
         require(message.senderNodeId.isNotBlank() && message.senderNodeId.length <= 256)
         require(message.recipientNodeId.isNotBlank() && message.recipientNodeId.length <= 256)
         require(message.sequence in 0..255)
+        require(message.receiveLevelDbfsX10 in -1200..0)
         require(message.senderPublicKey.length in 1..1_024)
         val session = UUID.fromString(message.sessionId)
         val signatureBytes = Base64.getDecoder().decode(message.signature)
@@ -83,6 +87,7 @@ object AcousticHandshakeMessageCodec {
             data.writeByte(message.interPulseGapUnits)
             data.writeByte(message.interByteGapUnits)
             data.writeByte(message.endOfFrameGapUnits)
+            data.writeShort(message.receiveLevelDbfsX10)
             data.writeUTF(message.senderPublicKey)
             data.write(signatureBytes)
         }
@@ -114,6 +119,8 @@ object AcousticHandshakeMessageCodec {
                 val interPulseGapUnits = data.readUnsignedByte()
                 val interByteGapUnits = data.readUnsignedByte()
                 val endOfFrameGapUnits = data.readUnsignedByte()
+                val receiveLevelDbfsX10 = data.readShort().toInt()
+                require(receiveLevelDbfsX10 in -1200..0)
                 val senderPublicKey = data.readUTF()
                 val signature = Base64.getEncoder().encodeToString(ByteArray(SIGNATURE_BYTES).also(data::readFully))
                 require(data.available() == 0)
@@ -130,6 +137,7 @@ object AcousticHandshakeMessageCodec {
                     interPulseGapUnits = interPulseGapUnits,
                     interByteGapUnits = interByteGapUnits,
                     endOfFrameGapUnits = endOfFrameGapUnits,
+                    receiveLevelDbfsX10 = receiveLevelDbfsX10,
                     senderPublicKey = senderPublicKey,
                     signature = signature
                 )
