@@ -8,7 +8,7 @@ class AcousticTrainingCodecTest {
     private val b = "ed25519:" + "22".repeat(32)
     private val session = "ab".repeat(16)
     private val metrics = AcousticTrainingCodec.Metrics(
-        29, 32, 18.4, 0.66, List(32) { if (it < 29) 0.5 + it * 0.01 else 0.05 }
+        29, 32, 18.4, 0.659912, List(32) { if (it < 29) 0.5 + it * 0.01 else 0.05 }
     )
 
     @Test fun probeReportAndAckRoundTripWithSessionAndAddresses() {
