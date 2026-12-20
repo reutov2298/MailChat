@@ -76,7 +76,8 @@ object McUtRuntimeComposition {
                 AcousticMorseAudioAdapter(
                     localNodeId = localNodeId,
                     settingsProvider = { audioSettingsStore.load() },
-                    localBootstrapNodeId = McUtNodeIdentity.forGmailAddress(repository.myEmail())
+                    localBootstrapNodeId = repository.myEmail().takeIf { it.isNotBlank() }
+                        ?.let(McUtNodeIdentity::forGmailAddress)
                 )
             })
         }
