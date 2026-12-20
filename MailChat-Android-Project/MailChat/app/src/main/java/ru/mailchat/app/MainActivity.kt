@@ -273,7 +273,7 @@ class MainActivity : ComponentActivity() {
     private var acousticSignalWaveform by mutableStateOf<List<Float>>(emptyList())
     private var acousticSpectrumHistory by mutableStateOf<List<List<Float>>>(emptyList())
     private var acousticSignalLevelDb by mutableFloatStateOf(-90f)
-    private var acousticGraphMode by mutableStateOf("spectrum")
+    private var acousticGraphMode by mutableStateOf("waveform")
     private var acousticFirstContactCode by mutableStateOf("")
     private var acousticFirstContactSession by mutableStateOf("")
     private var acousticFirstContactPeer by mutableStateOf("")
@@ -3732,7 +3732,7 @@ class MainActivity : ComponentActivity() {
                             logger.info("ACOUSTIC_MONITOR_CLOSE source=user")
                             if (hasHandshakeSession) dismissAcousticMonitor()
                         },
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        modifier = Modifier.fillMaxWidth()
                     )
                 } else if (!logs && !settings && !profileManagement && !chatAppearanceSettings && !networkSettings &&
                     selectedChat != null && p2pUiSessionId.isNotBlank() &&
@@ -5452,7 +5452,7 @@ class MainActivity : ComponentActivity() {
                 ) {
                     Icon(Icons.Default.AudioFile, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(7.dp))
-                    Text("АКУСТИКА: $label", color = Color.White, fontSize = 11.sp,
+                    Text("АКУСТИКА: ${acousticMonitorStatusLabel(stage, status)}", color = Color.White, fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f))
                     Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Раскрыть акустический монитор",
@@ -5466,27 +5466,22 @@ class MainActivity : ComponentActivity() {
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF132B3C))
             ) {
                 Column(
-                    Modifier.fillMaxWidth().then(if (fullscreen) Modifier.verticalScroll(rememberScrollState()) else Modifier).padding(if (fullscreen) 12.dp else 8.dp),
+                    Modifier.fillMaxWidth().then(if (fullscreen) Modifier.verticalScroll(rememberScrollState()) else Modifier).padding(horizontal = 0.dp, vertical = if (fullscreen) 12.dp else 4.dp),
                     verticalArrangement = Arrangement.spacedBy(if (fullscreen) 8.dp else 4.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.AudioFile, contentDescription = null, tint = accent, modifier = Modifier.size(25.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("АКУСТИЧЕСКИЙ UT · ДИНАМИК / МИКРОФОН",
-                                color = Color(0xFFB9CDDE), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                            Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                        Text(if (complete) "ГОТОВО" else if (failed) "СТОП" else "LIVE",
-                            color = accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                        TextButton(onClick = { if (fullscreen) onExitFullscreen() else expanded = true },
-                            contentPadding = PaddingValues(horizontal = 5.dp)) {
-                            Text(if (fullscreen) "Свернуть" else "На весь экран", color = Color.White, fontSize = 10.sp)
-                        }
-                        if (!fullscreen) IconButton(onClick = { collapsed = true }, modifier = Modifier.size(30.dp)) {
-                            Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Свернуть монитор", tint = Color.White)
-                        }
-                        TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 3.dp)) { Text("×") }
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF1D3148))
+                            .clickable { if (fullscreen) onExitFullscreen() else collapsed = true }
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(Modifier.size(10.dp).background(accent, CircleShape))
+                        Spacer(Modifier.width(10.dp))
+                        Text(acousticMonitorStatusLabel(stage, status), color = Color.White, fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Icon(if (fullscreen) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
+                            contentDescription = "Свернуть монитор", tint = Color.White)
                     }
                     if (active) LinearProgressIndicator(Modifier.fillMaxWidth(), color = accent, trackColor = Color(0xFF294253))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -5511,13 +5506,19 @@ class MainActivity : ComponentActivity() {
                             Text(peerModemState, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(selected = graphMode == "spectrum", onClick = { onGraphModeChange("spectrum") }, label = { Text("Спектрограмма") })
-                        FilterChip(selected = graphMode == "waveform", onClick = { onGraphModeChange("waveform") }, label = { Text("Осциллограмма") })
-                    }
-                    Text(if (graphMode == "spectrum") "Спектр · 1,5–7,3 кГц · дБFS" else "Осциллограмма · последние отсчёты",
-                        color = Color(0xFF91A9BA), fontSize = 8.sp)
-                    Canvas(Modifier.fillMaxWidth().height(if (fullscreen) 230.dp else 88.dp).background(Color(0xFF071827), RoundedCornerShape(7.dp)).padding(5.dp)) {
+                    Text(
+                        when (graphMode) {
+                            "waveform" -> "Осциллограмма · последние отсчёты"
+                            "frequency" -> "Частотный спектр · 1,5–7,3 кГц"
+                            else -> "Движущаяся спектрограмма · 1,5–7,3 кГц"
+                        },
+                        color = Color(0xFF91A9BA), fontSize = 8.sp
+                    )
+                    Canvas(
+                        Modifier.fillMaxWidth().height(if (fullscreen) 276.dp else 106.dp)
+                            .clip(RoundedCornerShape(7.dp)).background(Color(0xFF071827))
+                            .clickable { onGraphModeChange(nextAcousticGraphMode(graphMode)) }.padding(5.dp)
+                    ) {
                         val grid = Color(0xFF294253)
                         for (line in 1..3) {
                             val y = size.height * line / 4f
@@ -5533,6 +5534,23 @@ class MainActivity : ComponentActivity() {
                                     drawLine(Color(0xFF20D6E8), androidx.compose.ui.geometry.Offset(i * step, y1),
                                         androidx.compose.ui.geometry.Offset((i + 1) * step, y2), 2.dp.toPx())
                                 }
+                            }
+                        } else if (graphMode == "frequency" && spectrumHistory.isNotEmpty()) {
+                            val bins = spectrumHistory.last()
+                            if (bins.size > 1) {
+                                val stepX = size.width / (bins.size - 1).toFloat()
+                                val points = bins.mapIndexed { index, value ->
+                                    androidx.compose.ui.geometry.Offset(index * stepX,
+                                        size.height * (1f - AcousticSpectrumScale.intensity(value)).coerceIn(0.02f, 0.98f))
+                                }
+                                val path = androidx.compose.ui.graphics.Path().apply {
+                                    moveTo(points.first().x, size.height)
+                                    points.forEach { lineTo(it.x, it.y) }
+                                    lineTo(points.last().x, size.height)
+                                    close()
+                                }
+                                drawPath(path, Color(0xFF1687E8).copy(alpha = 0.42f))
+                                for (i in 0 until points.lastIndex) drawLine(Color(0xFF36A8FF), points[i], points[i + 1], 2.dp.toPx())
                             }
                         } else if (spectrumHistory.isNotEmpty()) {
                             val rows = spectrumHistory.takeLast(48)
@@ -5575,29 +5593,6 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                    if (events.isNotEmpty()) {
-                        TextButton(
-                            onClick = { showEventLog = !showEventLog },
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                            modifier = Modifier.heightIn(min = 24.dp)
-                        ) {
-                            Text(
-                                if (showEventLog || fullscreen) "Скрыть журнал · ${events.size}" else "Журнал событий · ${events.size}",
-                                color = Color(0xFF91A9BA), fontSize = 9.sp
-                            )
-                        }
-                        if (showEventLog || fullscreen) {
-                            Column(
-                                Modifier.fillMaxWidth().background(Color(0xFF071827), RoundedCornerShape(7.dp)).padding(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                events.takeLast(if (fullscreen) 300 else 5).forEach { line ->
-                                    Text(line, color = Color(0xFFD4E0E9), fontSize = if (fullscreen) 11.sp else 8.sp,
-                                        lineHeight = if (fullscreen) 15.sp else 10.sp)
-                                }
-                            }
-                        }
-                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedButton(
                             onClick = onOutputTest, enabled = !active,
@@ -5627,6 +5622,29 @@ class MainActivity : ComponentActivity() {
                     }
                     Text("Сеанс ${sessionId.take(8)} · только акустический адаптер; резервный транспорт не используется.",
                         color = Color(0xFF91A9BA), fontSize = 8.sp)
+                    if (events.isNotEmpty()) {
+                        TextButton(
+                            onClick = { showEventLog = !showEventLog },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                            modifier = Modifier.heightIn(min = 24.dp)
+                        ) {
+                            Text(
+                                if (showEventLog || fullscreen) "Скрыть журнал · ${events.size}" else "Журнал событий · ${events.size}",
+                                color = Color(0xFF91A9BA), fontSize = 9.sp
+                            )
+                        }
+                        if (showEventLog || fullscreen) {
+                            Column(
+                                Modifier.fillMaxWidth().background(Color(0xFF071827), RoundedCornerShape(7.dp)).padding(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                events.takeLast(if (fullscreen) 300 else 5).forEach { line ->
+                                    Text(line, color = Color(0xFFD4E0E9), fontSize = if (fullscreen) 11.sp else 8.sp,
+                                        lineHeight = if (fullscreen) 15.sp else 10.sp)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
