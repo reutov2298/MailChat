@@ -874,7 +874,9 @@ class MainActivity : ComponentActivity() {
             policy = DeliveryPolicy.SINGLE,
             preferredAdapterId = AcousticMorseAudioAdapter.ADAPTER_ID
         )
-        acousticActiveTransferIds.add(transferId)
+        if (message.type == AcousticHandshakeMessage.Type.HELLO ||
+            message.type == AcousticHandshakeMessage.Type.HELLO_ACK
+        ) acousticActiveTransferIds.add(transferId)
         runtime.submit(transfer)
         val direction = if (message.type == AcousticHandshakeMessage.Type.HELLO) "Инициатор" else "Ответ"
         appendAcousticMonitorEvent("↑ ${message.type.name}: ${message.text.ifBlank { "служебный кадр" }}")
