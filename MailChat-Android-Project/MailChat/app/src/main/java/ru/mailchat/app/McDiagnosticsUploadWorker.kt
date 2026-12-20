@@ -36,9 +36,9 @@ class McDiagnosticsUploadWorker(
         val diagnostics = McDiagnostics(applicationContext)
         val logger = McLogger(applicationContext)
         val startedAt = System.currentTimeMillis()
-        logger.info("UPLOAD_WORK_STARTED worker=McDiagnosticsUploadWorker attempt=$runAttemptCount id=$id networkConstraint=CONNECTED")
-
         val uploadConnected = diagnostics.isConnected()
+        logger.info("DIAGNOSTICS_WORK_STATE state=RUNNING worker=McDiagnosticsUploadWorker attempt=$runAttemptCount id=$id networkConstraint=CONNECTED githubTokenConfigured=$uploadConnected")
+        logger.info("UPLOAD_WORK_STARTED worker=McDiagnosticsUploadWorker attempt=$runAttemptCount id=$id networkConstraint=CONNECTED")
 
         return try {
             // Rotate exactly once. Status events generated below remain in the active log.
@@ -199,7 +199,13 @@ class McDiagnosticsUploadWorker(
             logger.info("UPLOAD_WORK_CANCELLED durationMs=${System.currentTimeMillis() - startedAt}; pending files retained")
             throw e
         } catch (e: Exception) {
-            logger.error("UPLOAD_FAILED class=${e.javaClass.simpleName} reason=${e.message.orEmpty().take(220)}")
+            val failure = DiagnosticsUploadFailurePolicy.classify(e.message.orEmpty())
+            val safeReason = e.message.orEmpty().replace(Regex("\\s+"), " ").take(180)
+            logger.error(
+                "DIAGNOSTICS_UPLOAD_FAILED httpCode=${failure.httpCode ?: "none"} " +
+                    "category=${failure.category} exception=${e.javaClass.simpleName} reason=$safeReason"
+            )
+            logger.error("UPLOAD_FAILED class=${e.javaClass.simpleName} reason=$safeReason")
             logger.warn("DIAGNOSTICS_UPLOAD_RETRY nextAttempt=${runAttemptCount + 1}; pending files retained")
             Result.retry()
         }
