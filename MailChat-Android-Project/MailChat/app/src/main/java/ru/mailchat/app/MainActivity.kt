@@ -5383,6 +5383,7 @@ class MainActivity : ComponentActivity() {
     ) {
         var collapsed by remember(sessionId) { mutableStateOf(false) }
         var expanded by remember(sessionId) { mutableStateOf(false) }
+        var showEventLog by remember(sessionId) { mutableStateOf(false) }
         if (expanded && !fullscreen) {
             Dialog(onDismissRequest = { expanded = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
                 AcousticMonitorCard(
@@ -5456,8 +5457,8 @@ class MainActivity : ComponentActivity() {
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF132B3C))
             ) {
                 Column(
-                    Modifier.fillMaxWidth().then(if (fullscreen) Modifier.verticalScroll(rememberScrollState()) else Modifier).padding(11.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                    Modifier.fillMaxWidth().then(if (fullscreen) Modifier.verticalScroll(rememberScrollState()) else Modifier).padding(if (fullscreen) 12.dp else 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (fullscreen) 8.dp else 4.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.AudioFile, contentDescription = null, tint = accent, modifier = Modifier.size(25.dp))
@@ -5479,35 +5480,35 @@ class MainActivity : ComponentActivity() {
                         TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 3.dp)) { Text("×") }
                     }
                     if (active) LinearProgressIndicator(Modifier.fillMaxWidth(), color = accent, trackColor = Color(0xFF294253))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Column(Modifier.weight(1f)) {
                             Text("СЕССИЯ", color = Color(0xFF8FA7B9), fontSize = 8.sp, fontWeight = FontWeight.Bold)
-                            Text(timer, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                            Text(timer, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                         }
                         Column(Modifier.weight(1f)) {
                             Text("СОБЕСЕДНИК", color = Color(0xFF8FA7B9), fontSize = 8.sp, fontWeight = FontWeight.Bold)
-                            Text(peer.ifBlank { "Не определён" }, color = Color.White, fontSize = 11.sp,
+                            Text(peer.ifBlank { "Не определён" }, color = Color.White, fontSize = 10.sp,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    Text(status.ifBlank { "Ожидаем звуковые события…" }, color = Color(0xFFD4E0E9), fontSize = 11.sp)
+                    Text(status.ifBlank { "Ожидаем звуковые события…" }, color = Color(0xFFD4E0E9), fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        Column(Modifier.weight(1f).background(Color(0xFF203D50), RoundedCornerShape(8.dp)).padding(8.dp)) {
+                        Column(Modifier.weight(1f).background(Color(0xFF203D50), RoundedCornerShape(7.dp)).padding(5.dp)) {
                             Text("ЭТОТ ТЕЛЕФОН", color = Color(0xFF8FA7B9), fontSize = 8.sp, fontWeight = FontWeight.Bold)
-                            Text(localModemState, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(localModemState, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
-                        Column(Modifier.weight(1f).background(Color(0xFF203D50), RoundedCornerShape(8.dp)).padding(8.dp)) {
+                        Column(Modifier.weight(1f).background(Color(0xFF203D50), RoundedCornerShape(7.dp)).padding(5.dp)) {
                             Text("СОБЕСЕДНИК · ПОСЛЕДНЕЕ НАБЛЮДЕНИЕ", color = Color(0xFF8FA7B9), fontSize = 8.sp, fontWeight = FontWeight.Bold)
-                            Text(peerModemState, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(peerModemState, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(selected = graphMode == "spectrum", onClick = { onGraphModeChange("spectrum") }, label = { Text("Спектрограмма") })
                         FilterChip(selected = graphMode == "waveform", onClick = { onGraphModeChange("waveform") }, label = { Text("Осциллограмма") })
                     }
-                    Text(if (graphMode == "spectrum") "Частотный спектр · 0–3,2 кГц" else "Форма сигнала · последние отсчёты",
-                        color = Color(0xFF91A9BA), fontSize = 9.sp)
-                    Canvas(Modifier.fillMaxWidth().height(if (fullscreen) 230.dp else 132.dp).background(Color(0xFF071827), RoundedCornerShape(8.dp)).padding(7.dp)) {
+                    Text(if (graphMode == "spectrum") "Спектр · 1,5–7,3 кГц · дБFS" else "Осциллограмма · последние отсчёты",
+                        color = Color(0xFF91A9BA), fontSize = 8.sp)
+                    Canvas(Modifier.fillMaxWidth().height(if (fullscreen) 230.dp else 88.dp).background(Color(0xFF071827), RoundedCornerShape(7.dp)).padding(5.dp)) {
                         val grid = Color(0xFF294253)
                         for (line in 1..3) {
                             val y = size.height * line / 4f
@@ -5529,7 +5530,7 @@ class MainActivity : ComponentActivity() {
                             val cellWidth = size.width / rows.size.coerceAtLeast(1)
                             rows.forEachIndexed { x, bins ->
                                 bins.forEachIndexed { y, value ->
-                                    val intensity = (value * 3f).coerceIn(0f, 1f)
+                                    val intensity = AcousticSpectrumScale.intensity(value)
                                     val color = when {
                                         intensity > 0.65f -> Color(0xFFFFD54F)
                                         intensity > 0.30f -> Color(0xFF25D6A2)
@@ -5547,9 +5548,11 @@ class MainActivity : ComponentActivity() {
                                 androidx.compose.ui.geometry.Offset(size.width, size.height / 2f), 1.dp.toPx())
                         }
                     }
-                    Text("Уровень микрофона: ${"%.1f".format(Locale.US, signalLevelDb)} дБFS",
-                        color = Color(0xFFB9CDDE), fontSize = 10.sp)
-                    Text("Профиль: $profile", color = Color(0xFF91A9BA), fontSize = 9.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Микрофон ${"%.1f".format(Locale.US, signalLevelDb)} дБFS",
+                            color = Color(0xFFB9CDDE), fontSize = 9.sp)
+                        Text(profile, color = Color(0xFF91A9BA), fontSize = 8.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                     if (stage == "first_contact_verify" && verificationCode.matches(Regex("[0-9]{6}"))) {
                         Surface(color = Color(0xFF263F58), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -5564,32 +5567,52 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if (events.isNotEmpty()) {
-                        Column(
-                            Modifier.fillMaxWidth().background(Color(0xFF071827), RoundedCornerShape(8.dp)).padding(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        TextButton(
+                            onClick = { showEventLog = !showEventLog },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                            modifier = Modifier.heightIn(min = 24.dp)
                         ) {
-                            Text("ЖУРНАЛ СОБЫТИЙ · ${events.size}", color = Color(0xFF8FA7B9), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                            events.takeLast(if (fullscreen) 300 else 8).forEach { line ->
-                                Text(line, color = Color(0xFFD4E0E9), fontSize = if (fullscreen) 11.sp else 9.sp, lineHeight = if (fullscreen) 15.sp else 12.sp)
+                            Text(
+                                if (showEventLog || fullscreen) "Скрыть журнал · ${events.size}" else "Журнал событий · ${events.size}",
+                                color = Color(0xFF91A9BA), fontSize = 9.sp
+                            )
+                        }
+                        if (showEventLog || fullscreen) {
+                            Column(
+                                Modifier.fillMaxWidth().background(Color(0xFF071827), RoundedCornerShape(7.dp)).padding(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                events.takeLast(if (fullscreen) 300 else 5).forEach { line ->
+                                    Text(line, color = Color(0xFFD4E0E9), fontSize = if (fullscreen) 11.sp else 8.sp,
+                                        lineHeight = if (fullscreen) 15.sp else 10.sp)
+                                }
                             }
                         }
                     }
-                    OutlinedButton(
-                        onClick = onOutputTest,
-                        enabled = !active,
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("Проверить звук · тон 1 кГц") }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(onClick = onListen, enabled = !active && !complete, modifier = Modifier.weight(1f)) {
-                            Text("Включить приём")
-                        }
-                        Button(onClick = onStart, enabled = !active && !complete, modifier = Modifier.weight(1f)) {
-                            Text("Подключить чат")
-                        }
-                        OutlinedButton(onClick = onCancel, enabled = active || stage == "listening" || complete) { Text(if (complete) "Отключить" else "Прервать") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            onClick = onOutputTest, enabled = !active,
+                            modifier = Modifier.weight(1f).heightIn(min = 34.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                        ) { Text("Тон 1 кГц", fontSize = 9.sp) }
+                        OutlinedButton(
+                            onClick = onListen, enabled = !active && !complete,
+                            modifier = Modifier.weight(1f).heightIn(min = 34.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                        ) { Text("Приём", fontSize = 9.sp) }
+                        Button(
+                            onClick = onStart, enabled = !active && !complete,
+                            modifier = Modifier.weight(1f).heightIn(min = 34.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                        ) { Text("Подключить", fontSize = 9.sp) }
+                        OutlinedButton(
+                            onClick = onCancel, enabled = active || stage == "listening" || complete,
+                            modifier = Modifier.heightIn(min = 34.dp),
+                            contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp)
+                        ) { Text(if (complete) "Стоп" else "Прервать", fontSize = 9.sp) }
                     }
                     if (peer.contains("@")) {
-                        TextButton(onClick = onResetPeerTrust, modifier = Modifier.fillMaxWidth()) {
+                        TextButton(onClick = onResetPeerTrust, modifier = Modifier.fillMaxWidth().heightIn(min = 26.dp)) {
                             Text("Сбросить доверенный ключ собеседника…", color = Color(0xFFFFC078))
                         }
                     }
