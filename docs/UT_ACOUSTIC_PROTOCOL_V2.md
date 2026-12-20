@@ -274,3 +274,12 @@ KEY_ACK/KEY_CONFIRM/KEY_CONFIRM_ACK используют HMAC-SHA256 proofs с d
 - Потеря KEEPALIVE вызывает recovery и повторный Acoustic v2 discovery, а не старый HELLO/HELLO_ACK bootstrap.
 - В runtime разрешены только подписанные KEEPALIVE/KEEPALIVE_ACK; старые HELLO/HELLO_ACK и KEY_OFFER кадры отключены.
 
+
+
+### 4.5 Передача обычных MC сообщений после аутентификации
+
+- После CONNECTED акустический UT переносит обычный payload MC без изменения его application envelope.
+- Inbound authenticator принимает только два класса payload: подписанные KEEPALIVE/KEEPALIVE_ACK и обычный McUtApplicationCodec envelope. Старые first-contact/HELLO кадры отклоняются.
+- Для application envelope проверяются: pinned trusted identity по frame sender Node ID, совпадение sender email и Ed25519 public key, соответствие SHA-256 Node ID, Ed25519 signature, recipient email и, если включено E2E, расшифрование X25519/HKDF/AES-GCM ключом текущего профиля.
+- До закрепления Ed25519/X25519 identity и завершения CHANNEL_VALIDATION обычные MC payloads не допускаются. После этого UT сохраняет MC application envelope непрозрачным и не меняет его шифрование.
+

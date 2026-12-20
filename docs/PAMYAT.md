@@ -634,3 +634,6 @@ CI для коммита `45b62d40` прошёл: полный unit suite, DMT m
 
 
 **UI cutover Acoustic v2 (2026-12-21):** действие подключения в MainActivity переведено с KEY_OFFER/HELLO на старт callsign discovery и наблюдение state адаптера. После локального CONNECTED UI получает активный session ID и запускает подписанный KEEPALIVE. Слоты KEEPALIVE детерминированы Node ID; потеря канала вызывает recovery и повторный v2 discovery. Старые HELLO/HELLO_ACK в inbound authenticator и UI sender отключены; остаются только KEEPALIVE/KEEPALIVE_ACK для поддержания уже аутентифицированной сессии.
+
+
+**Acoustic v2 data plane (2026-12-21):** inbound authenticator после CONNECTED принимает обычный McUtApplicationCodec envelope только если sender email, pinned Ed25519 public key и SHA-256 Node ID совпадают с доверенной идентичностью для UT frame sender. Затем проверяет Ed25519 signature, адресата и при E2E — X25519/AES-GCM расшифрование текущего профиля. KEEPALIVE/KEEPALIVE_ACK остаются отдельными подписанными control messages; старые KEY_OFFER/HELLO кадры отклоняются.
