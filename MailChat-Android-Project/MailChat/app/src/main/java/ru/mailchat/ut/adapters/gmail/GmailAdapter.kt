@@ -80,17 +80,17 @@ class GmailAdapter(
         require(localNodeId.isNotBlank() && localNodeId.length <= 256)
     }
 
-    private suspend fun <T> withGmailToken(block: (String) -> T): T {
+    private suspend fun <T> withGmailToken(block: (String) -> T): T = withContext(Dispatchers.IO) {
         val token = tokenProvider.accessToken()
-        return try {
-            withContext(Dispatchers.IO) { block(token) }
+        try {
+            block(token)
         } catch (error: GmailTransport.GmailApiException) {
             if (error.statusCode != 401) {
                 throw GmailAdapterException(error.statusCode, error.responseBody, error.retryAfterSeconds)
             }
             val refreshed = tokenProvider.accessToken(forceRefresh = true)
             try {
-                withContext(Dispatchers.IO) { block(refreshed) }
+                block(refreshed)
             } catch (retryError: GmailTransport.GmailApiException) {
                 throw GmailAdapterException(retryError.statusCode, retryError.responseBody, retryError.retryAfterSeconds)
             }
