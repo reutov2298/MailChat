@@ -385,7 +385,10 @@ class DmtOfdmAudioAdapter(
                 return
             }
 
-            bindTddPeer(frame.senderNodeId)
+            bindTddPeer(
+                frame.senderNodeId,
+                startPolling = firstContact.type != AcousticFirstContactMessageCodec.Type.KEY_OFFER
+            )
             val now = System.currentTimeMillis()
             if (AcousticFirstContactTddPolicy.shouldGrantBootstrapReply(
                     message = firstContact,
@@ -947,7 +950,7 @@ class DmtOfdmAudioAdapter(
         }
     }
 
-    private fun bindTddPeer(peerNodeId: String) {
+    private fun bindTddPeer(peerNodeId: String, startPolling: Boolean = true) {
         if (peerNodeId.isBlank() || peerNodeId == localNodeId || peerNodeId == broadcastNodeId) return
         val previous = tddPeerNodeId
         if (previous != null && previous != peerNodeId) return
@@ -956,7 +959,7 @@ class DmtOfdmAudioAdapter(
             "peerNodeId" to peerNodeId,
             "role" to if (localNodeId < peerNodeId) "MASTER" else "SLAVE"
         )))
-        if (localNodeId < peerNodeId) startTddPolling(peerNodeId)
+        if (startPolling && localNodeId < peerNodeId) startTddPolling(peerNodeId)
     }
 
     private fun startTddPolling(peerNodeId: String) {
