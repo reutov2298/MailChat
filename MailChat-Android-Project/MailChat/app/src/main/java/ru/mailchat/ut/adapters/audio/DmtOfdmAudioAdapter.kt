@@ -1119,6 +1119,7 @@ class DmtOfdmAudioAdapter(
         private const val TDD_RESPONSE_TIMEOUT_MS = 26_000L
         private const val TDD_GRANT_TIMEOUT_MS = 35_000L
         private const val PACKET_TDD_POLL = AcousticTddPollCodec.PACKET_TYPE
+        private const val PACKET_TDD_ACK = AcousticTddPollCodec.ACK_PACKET_TYPE
         private const val PACKET_DATA = 3
         private const val PACKET_ROGER = 2
     }
