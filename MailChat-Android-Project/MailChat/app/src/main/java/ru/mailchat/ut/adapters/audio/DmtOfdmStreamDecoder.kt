@@ -96,6 +96,8 @@ class DmtOfdmStreamDecoder(
         resetFrame()
         preRollCursor = 0
         preRollCount = 0
+        lastChannelEstimate = null
+        lastFrameRmsDbfs = null
     }
 
     private fun resetFrame() {
