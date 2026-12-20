@@ -70,7 +70,8 @@ jobs:
             --tests "ru.mailchat.ut.adapters.audio.AcousticFirstContactProtocolTest" \
             --tests "ru.mailchat.ut.adapters.audio.AcousticFirstContactMessageCodecTest" \
             --tests "ru.mailchat.ut.adapters.audio.AcousticUtFrameCodecTest" \
-            --tests "ru.mailchat.ut.adapters.audio.AcousticConnectionManagerTest"
+            --tests "ru.mailchat.ut.adapters.audio.AcousticConnectionManagerTest" \
+            --tests "ru.mailchat.ut.UtInboundPipelineTest"
 
       - name: Build signed MC test APK
         env:
