@@ -18,6 +18,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -89,6 +90,10 @@ class DmtOfdmAudioAdapter(
     private val events = MutableSharedFlow<AdapterEvent>(extraBufferCapacity = 128)
     private val snapshots = MutableSharedFlow<AcousticSignalSnapshot>(extraBufferCapacity = 1)
     private val transmitMutex = Mutex()
+    private val tddGrant = Channel<Long>(Channel.CONFLATED)
+    @Volatile private var tddPeerNodeId: String? = null
+    @Volatile private var tddPollJob: Job? = null
+    @Volatile private var tddPollSequence = 0L
     private val lifecycleMutex = Mutex()
     private var appContext: Context? = null
     private var scope: CoroutineScope? = null
@@ -239,6 +244,7 @@ class DmtOfdmAudioAdapter(
             endpoint.opaqueAddress != frame.recipientNodeId || frame.senderNodeId != localNodeId
         ) return rejected(TransportErrorCode.SECURITY_REJECTED, "Audio endpoint/frame identity mismatch")
         if (frame.payload.size > MAX_FRAME_BYTES) return rejected(TransportErrorCode.TOO_LARGE, "DMT UT frame exceeds adapter limit")
+        if (frame.recipientNodeId != broadcastNodeId) bindTddPeer(frame.recipientNodeId)
         AcousticFirstContactMessageCodec.decode(frame.payload)?.let { message ->
             if (message.type == AcousticFirstContactMessageCodec.Type.KEY_OFFER &&
                 message.recipientEmail != "*" &&
@@ -338,6 +344,7 @@ class DmtOfdmAudioAdapter(
     }
 
     override suspend fun onIncomingPersisted(endpoint: AdapterEndpoint, frame: UtFrame) {
+        bindTddPeer(frame.senderNodeId)
         val firstContact = AcousticFirstContactMessageCodec.decode(frame.payload)
         if (firstContact != null) {
             if (frame.recipientNodeId == broadcastNodeId &&
@@ -437,6 +444,9 @@ class DmtOfdmAudioAdapter(
     override fun observeEvents(): Flow<AdapterEvent> = events
 
     override suspend fun shutdown() {
+        tddPollJob?.cancelAndJoin()
+        tddPollJob = null
+        tddGrant.close()
         discoveryJob?.cancelAndJoin()
         discoveryJob = null
         stopReceiving()
@@ -644,6 +654,14 @@ class DmtOfdmAudioAdapter(
             "packetType" to marked.type.toString()
         )))
         when (marked.type) {
+            PACKET_TDD_POLL -> {
+                val poll = decodeTddPoll(marked.payload) ?: return
+                if (poll.first != framePeerForTdd() || poll.second != localNodeId || localNodeId <= poll.first) return
+                tddGrant.trySend(poll.third)
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_grant_received", mapOf(
+                    "peerNodeId" to poll.first, "sequence" to poll.third.toString()
+                )))
+            }
             PACKET_DATA -> {
                 val frame = AcousticUtFrameCodec.decode(marked.payload)
                 if (frame.recipientNodeId != localNodeId &&
@@ -682,8 +700,15 @@ class DmtOfdmAudioAdapter(
     private suspend fun transmitPacket(
         packet: ByteArray,
         frameId: String,
-        includeGreeting: Boolean = false
+        includeGreeting: Boolean = false,
+        tddControl: Boolean = false
     ) {
+        val peer = tddPeerNodeId
+        val coordinated = peer != null && peer != broadcastNodeId && peer != localNodeId
+        val slave = coordinated && localNodeId > peer!!
+        val grant = if (slave && !tddControl) {
+            withTimeout(TDD_GRANT_TIMEOUT_MS) { tddGrant.receive() }
+        } else null
         val sendJob = currentCoroutineContext()[Job]
         transmitMutex.withLock {
             activeSendJob = sendJob
@@ -691,11 +716,27 @@ class DmtOfdmAudioAdapter(
             val resumeReceiver = receiverJob?.isActive == true
             if (resumeReceiver) {
                 stopReceiving()
-                events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_paused_for_tx", mapOf("frameId" to frameId)))
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_paused_for_tx", mapOf("frameId" to frameId)))
             }
             try {
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_tx_decision", mapOf(
+                    "role" to if (!coordinated) "UNCOORDINATED" else if (slave) "SLAVE" else "MASTER",
+                    "peerNodeId" to (peer ?: "none"),
+                    "grantSequence" to (grant?.toString() ?: "none"),
+                    "frameId" to frameId
+                )))
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_turn_started", mapOf("frameId" to frameId)))
                 withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(packet, includeGreeting) }
+                if (coordinated && !slave && !tddControl) {
+                    val sequence = ++tddPollSequence
+                    transmit(encodeTddPoll(localNodeId, peer!!, sequence))
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_sent", mapOf(
+                        "peerNodeId" to peer, "sequence" to sequence.toString()
+                    )))
+                    delay(TDD_RESPONSE_WINDOW_MS)
+                } else if (coordinated && tddControl && !slave) {
+                    delay(TDD_RESPONSE_WINDOW_MS)
+                }
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_turn_ended", mapOf("frameId" to frameId)))
             } finally {
                 activeSendJob = null
@@ -705,12 +746,64 @@ class DmtOfdmAudioAdapter(
                     withContext(NonCancellable + Dispatchers.IO) {
                         delay(250)
                         startReceiving()
-                        events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_resumed_after_tx", mapOf("frameId" to frameId)))
+                        events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_resumed_after_tx", mapOf("frameId" to frameId)))
                     }
                 }
             }
         }
     }
+
+    private fun bindTddPeer(peerNodeId: String) {
+        if (peerNodeId.isBlank() || peerNodeId == localNodeId || peerNodeId == broadcastNodeId) return
+        val previous = tddPeerNodeId
+        if (previous != null && previous != peerNodeId) return
+        tddPeerNodeId = peerNodeId
+        events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_tdd_role_selected", mapOf(
+            "peerNodeId" to peerNodeId,
+            "role" to if (localNodeId < peerNodeId) "MASTER" else "SLAVE"
+        )))
+        if (localNodeId < peerNodeId) startTddPolling(peerNodeId)
+    }
+
+    private fun startTddPolling(peerNodeId: String) {
+        val activeScope = scope ?: return
+        if (tddPollJob?.isActive == true) return
+        tddPollJob = activeScope.launch {
+            while (isActive && settingsProvider().enabled && tddPeerNodeId == peerNodeId) {
+                delay(TDD_POLL_INTERVAL_MS)
+                val payload = encodeTddPoll(localNodeId, peerNodeId, ++tddPollSequence)
+                runCatching { transmitPacket(payload, "TDD-POLL-$tddPollSequence", tddControl = true) }
+                    .onFailure { error ->
+                        events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_failed", mapOf(
+                            "reason" to error.javaClass.simpleName
+                        )))
+                    }
+            }
+        }
+    }
+
+    private fun framePeerForTdd(): String? = tddPeerNodeId
+
+    private fun encodeTddPoll(sender: String, recipient: String, sequence: Long): ByteArray {
+        val bytes = ByteArrayOutputStream()
+        DataOutputStream(bytes).use {
+            it.writeUTF(sender)
+            it.writeUTF(recipient)
+            it.writeLong(sequence)
+        }
+        return AcousticTurnMarkerCodec.wrap(PACKET_TDD_POLL, bytes.toByteArray())
+    }
+
+    private fun decodeTddPoll(payload: ByteArray): Triple<String, String, Long>? = runCatching {
+        DataInputStream(ByteArrayInputStream(payload)).use {
+            val sender = it.readUTF()
+            val recipient = it.readUTF()
+            val sequence = it.readLong()
+            require(sender.isNotBlank() && recipient.isNotBlank() && sender != recipient)
+            require(sequence > 0 && it.available() == 0)
+            Triple(sender, recipient, sequence)
+        }
+    }.getOrNull()
 
     private suspend fun transmit(packet: ByteArray, includeGreeting: Boolean = false) {
         require(packet.size <= DmtOfdmCodec.MAX_PAYLOAD_BYTES)
@@ -964,6 +1057,10 @@ class DmtOfdmAudioAdapter(
         private const val DISCOVERY_BEACON_TTL_MS = 60_000L
         private const val GREETING_RESPONSE_DELAY_MS = 120L
         private const val GREETING_RESPONSE_COOLDOWN_MS = 5_000L
+        private const val TDD_POLL_INTERVAL_MS = 1_500L
+        private const val TDD_RESPONSE_WINDOW_MS = 1_200L
+        private const val TDD_GRANT_TIMEOUT_MS = 20_000L
+        private const val PACKET_TDD_POLL = 4
         private const val PACKET_DATA = 3
         private const val PACKET_ROGER = 2
     }
