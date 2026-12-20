@@ -692,7 +692,7 @@ class DmtOfdmAudioAdapter(
             PACKET_TDD_ACK -> {
                 val ack = AcousticTddPollCodec.decodeAckPayload(marked.payload) ?: return
                 if (ack.senderNodeId != framePeerForTdd() || ack.recipientNodeId != localNodeId ||
-                    localNodeId >= ack.senderNodeId || ack.sequence > tddPollSequence.get()
+                    localNodeId >= ack.senderNodeId || ack.sequence != tddPollSequence.get()
                 ) return
                 tddResponseCompleted.trySend(Unit)
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_ack_received", mapOf(
@@ -1098,8 +1098,8 @@ class DmtOfdmAudioAdapter(
         private const val GREETING_RESPONSE_DELAY_MS = 120L
         private const val GREETING_RESPONSE_COOLDOWN_MS = 5_000L
         private const val TDD_POLL_INTERVAL_MS = 1_500L
-        private const val TDD_RESPONSE_TIMEOUT_MS = 23_000L
-        private const val TDD_GRANT_TIMEOUT_MS = 20_000L
+        private const val TDD_RESPONSE_TIMEOUT_MS = 26_000L
+        private const val TDD_GRANT_TIMEOUT_MS = 35_000L
         private const val PACKET_TDD_POLL = AcousticTddPollCodec.PACKET_TYPE
         private const val PACKET_DATA = 3
         private const val PACKET_ROGER = 2
