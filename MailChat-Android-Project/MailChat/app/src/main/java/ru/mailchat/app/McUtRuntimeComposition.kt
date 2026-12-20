@@ -40,6 +40,7 @@ object McUtRuntimeComposition {
             logger.warn("UT_INBOUND_AUTH_REJECTED reason=$reason")
         }
         val identity = mcIdentityForProfile(app, profile)
+        val repository = McRepository(app, profile)
         val acousticIdentityProvider: () -> AcousticLocalIdentity = {
             AcousticLocalIdentity(
                 email = repository.myEmail().trim().lowercase(java.util.Locale.ROOT),
@@ -80,7 +81,6 @@ object McUtRuntimeComposition {
             "UT_RUNTIME_CRYPTO_IDENTITY profileId=${profile.profileId.value} " +
                 "localNodeId=$localNodeId ed25519Fingerprint=${McPeerTrustPolicy.fingerprint(identity.publicKey())}"
         )
-        val repository = McRepository(app, profile)
         val gmailTransport = GmailTransport(app)
         val gmailSigner = object : GmailUtEnvelopeSigner {
             override fun senderEmail(): String = repository.myEmail()
