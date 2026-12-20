@@ -29,6 +29,12 @@ class AcousticChannelProfileSelectorTest {
         assertEquals(20, a?.indices?.size ?: -1)
     }
 
+    @Test fun refusesWhenEachDirectionIsStrongButTheirCommonCarrierSetIsTooSmall() {
+        val aToB = result(16, List(32) { if (it < 16) 0.9 else 0.05 })
+        val bToA = result(16, List(32) { if (it >= 16) 0.9 else 0.05 })
+        assertNull(AcousticChannelProfileSelector.select(aToB, bToA))
+    }
+
     @Test fun refusesUnusableDirectionOrLessThanSixteenCarriers() {
         val good = result(24, List(32) { if (it < 24) 0.8 else 0.05 })
         assertNull(AcousticChannelProfileSelector.select(good, result(15, List(32) { 0.8 })))
