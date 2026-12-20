@@ -43,7 +43,7 @@ class UtInboundProcessor(
         // after all bounded, metadata-consistent chunks have been reassembled.
         val complete = reassembler.accept(acceptedFrame, adapterId, now)
             ?: return InboundResult.Incomplete
-        val canonicalFrame = acceptedFrame.copy(
+        val canonicalFrame = frame.copy(
             frameId = "${complete.transferId.value}-0000",
             chunkIndex = 0,
             chunkCount = 1,
