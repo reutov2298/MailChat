@@ -259,7 +259,6 @@ class DmtOfdmAudioAdapter(
             return@withLock
         }
         events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_start_requested"))
-        receiverJob = activeScope.launch { receiveLoop() }
         val previousState = connectionManager.snapshot()
         val state = if (previousState.state == AcousticConnectionManager.State.DISCONNECTED ||
             previousState.state == AcousticConnectionManager.State.RECONNECTING
@@ -272,6 +271,9 @@ class DmtOfdmAudioAdapter(
             connectionManager.startDiscovery()
         } else previousState
         events.emit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf("state" to state.state.name)))
+        // Publish DISCOVERY before opening AudioRecord so an immediately arriving
+        // callsign cannot race the state-machine initialization.
+        receiverJob = activeScope.launch { receiveLoop() }
         startDiscoveryLoop(activeScope)
     }
 
@@ -544,6 +546,16 @@ class DmtOfdmAudioAdapter(
         tddPollJob = null
         discoveryJob?.cancelAndJoin()
         discoveryJob = null
+        rendezvousAttemptJob?.cancelAndJoin()
+        rendezvousAttemptJob = null
+        rendezvousExpiryJob?.cancelAndJoin()
+        rendezvousExpiryJob = null
+        resetTrainingState()
+        runCatching {
+            if (protocolV2.snapshot().state != AcousticProtocolV2StateMachine.State.DISCONNECTED) {
+                protocolV2.connectionLost()
+            }
+        }
         stopReceiving()
         val disconnected = connectionManager.stop()
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf("state" to disconnected.state.name)))
@@ -2021,7 +2033,7 @@ class DmtOfdmAudioAdapter(
         private const val PACKET_TRAINING_ACK = 12
         private const val TRAINING_MAX_ATTEMPTS = 3
         private const val TRAINING_RETRY_DELAY_MS = 1_800L
-        private const val TRAINING_TIMEOUT_MS = 25_000L
+        private const val TRAINING_TIMEOUT_MS = 45_000L
         private const val RENDEZVOUS_MAX_ATTEMPTS = 3
         private const val RENDEZVOUS_RETRY_DELAY_MS = 2_000L
         private const val RENDEZVOUS_RESPONDER_TIMEOUT_MS = 9_000L
