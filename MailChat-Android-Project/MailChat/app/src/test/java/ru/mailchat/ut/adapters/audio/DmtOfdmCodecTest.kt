@@ -78,13 +78,16 @@ class DmtOfdmCodecTest {
         val decoder = DmtOfdmStreamDecoder()
         val greetingDetector = AcousticGreetingDetector()
         var decoded: ByteArray? = null
+        var detectedGreeting: AcousticGreetingCodec.Role? = null
         var offset = 0
         val chunks = intArrayOf(240, 317, 512, 127, 701)
         var chunkIndex = 0
         while (offset < combined.size && decoded == null) {
             val count = minOf(chunks[chunkIndex++ % chunks.size], combined.size - offset)
             val block = combined.copyOfRange(offset, offset + count)
-            if (greetingDetector.push(block) != null) {
+            val greetingRole = greetingDetector.push(block)
+            if (greetingRole != null) {
+                detectedGreeting = greetingRole
                 decoder.reset()
             } else {
                 decoded = decoder.push(block)
@@ -94,6 +97,10 @@ class DmtOfdmCodecTest {
         repeat(30) {
             if (decoded == null) decoded = decoder.push(ShortArray(240))
         }
+        assertEquals(AcousticGreetingCodec.Role.INITIATOR, detectedGreeting)
+        assertTrue("No complete DMT capture after greeting; frames=${decoder.completedFrames}", decoder.completedFrames > 0)
+        assertNotNull("DMT preamble was not found after greeting", decoder.lastChannelEstimate)
+        assertNotNull("DMT payload failed after greeting", decoded)
         assertArrayEquals(payload, decoded!!)
     }
 
