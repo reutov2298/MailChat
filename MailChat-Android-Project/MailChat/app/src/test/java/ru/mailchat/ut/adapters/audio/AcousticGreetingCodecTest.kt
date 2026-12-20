@@ -39,6 +39,7 @@ class AcousticGreetingCodecTest {
         val random = Random(91)
         val noise = ShortArray(48_000) { random.nextInt(-1_000, 1_001).toShort() }
         assertNull(decode(noise))
+        assertNull(decode(DmtOfdmCodec.modulate("ordinary DMT data".toByteArray())))
         val partial = AcousticGreetingCodec.waveform(AcousticGreetingCodec.Role.INITIATOR)
             .copyOf(48_000 * 2 / 10)
         assertNull(decode(partial))
