@@ -862,7 +862,6 @@ class MainActivity : ComponentActivity() {
             interByteGapUnits = message.interByteGapUnits,
             endOfFrameGapUnits = message.endOfFrameGapUnits
         ).normalized()
-        adapter?.applyNegotiatedProfile(message.sessionId, negotiated)
         val isNewSession = message.type == AcousticHandshakeMessage.Type.HELLO
         if (!isNewSession && acousticUiSessionId != message.sessionId) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
@@ -876,6 +875,7 @@ class MainActivity : ComponentActivity() {
         }
         acousticUiPeerEmail = peerEmail
         acousticUiPeerNodeId = message.senderNodeId
+        adapter?.applyNegotiatedProfile(message.sessionId, negotiated)
         acousticUiProfile = "${negotiated.frequencyHz} Гц · точка ${negotiated.dotDurationMs} мс · паузы ${negotiated.interPulseGapUnits}/${negotiated.interByteGapUnits}/${negotiated.endOfFrameGapUnits}"
         runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
         appendAcousticMonitorEvent("↓ ${message.type.name}: ${message.text.ifBlank { "служебный кадр" }}")
@@ -951,8 +951,7 @@ class MainActivity : ComponentActivity() {
                         text = "COMPLETE"
                     )
                 )
-                adapter?.clearNegotiatedProfile(message.sessionId)
-                appendAcousticMonitorEvent("✓ Оба приветственных сообщения доставлены")
+                appendAcousticMonitorEvent("✓ Оба приветственных сообщения доставлены; ждём UT ACK")
             }
             AcousticHandshakeMessage.Type.COMPLETE -> {
                 if (acousticUiSessionId != message.sessionId) return true
@@ -1242,6 +1241,10 @@ class MainActivity : ComponentActivity() {
                         ) {
                             acousticUiStatus = "UT подтвердил получение кадра собеседником"
                             appendAcousticMonitorEvent("✓ Подтверждение UT получено")
+                            if (diagnostic.transferId?.value?.endsWith("-complete") == true) {
+                                (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter)
+                                    ?.clearNegotiatedProfile(acousticUiSessionId)
+                            }
                         }
                     }
                 }
