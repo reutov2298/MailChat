@@ -1020,6 +1020,7 @@ class MainActivity : ComponentActivity() {
                 return@launch
             }
             adapter.setSignalMonitoringEnabled(true)
+            adapter.startHelloTestReceiver()
             delay(300L)
             if (adapter.isReceiverRunning()) {
                 logger.info("AUDIO_LISTENER_READY receiverJob=active peer=$peerEmail")
@@ -1029,6 +1030,63 @@ class MainActivity : ComponentActivity() {
                 logger.warn("AUDIO_LISTENER_NOT_READY reason=receiver_job_inactive")
                 acousticReceiverStatus = "UT не запустил микрофон. Проверьте разрешение и журнал."
             }
+        }
+    }
+
+    private fun startAcousticHelloSender(peerEmail: String) {
+        acousticMonitorVisible = true
+        acousticUiSessionId = ""
+        acousticUiPeerEmail = peerEmail
+        acousticUiStage = "sending_hello"
+        acousticReceiverStartedAt = System.currentTimeMillis()
+        acousticReceiverStatus = "Передаём слово HELLO азбукой Морзе без UT-кадра."
+        logger.info("ACOUSTIC_HELLO_TEST_TX_REQUEST peer=$peerEmail")
+        val settings = AudioAdapterSettingsStore(applicationContext, profileContext).load()
+        if (!settings.enabled) {
+            acousticUiStage = "failed"
+            acousticReceiverStatus = "Акустический адаптер выключен в настройках UT."
+            logger.warn("ACOUSTIC_HELLO_TEST_TX_REJECTED reason=adapter_disabled")
+            return
+        }
+        lifecycleScope.launch {
+            val runtime = try {
+                (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                logger.error("ACOUSTIC_HELLO_TEST_TX_REJECTED reason=runtime_start_failed type=${error.javaClass.simpleName}")
+                null
+            }
+            val adapter = runtime?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+            if (adapter == null) {
+                acousticUiStage = "failed"
+                acousticReceiverStatus = "Акустический адаптер UT не запущен."
+                return@launch
+            }
+            adapter.setSignalMonitoringEnabled(true)
+            try {
+                adapter.sendHelloTest()
+                acousticUiStage = "listening"
+                acousticReceiverStatus = "HELLO передан. Приёмник снова слушает."
+                logger.info("ACOUSTIC_HELLO_TEST_TX_FINISHED peer=$peerEmail")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                acousticUiStage = "failed"
+                acousticReceiverStatus = "Не удалось передать HELLO: ${error.javaClass.simpleName}"
+                logger.error("ACOUSTIC_HELLO_TEST_TX_FAILED type=${error.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun stopAcousticHelloTest() {
+        lifecycleScope.launch {
+            val adapter = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
+                ?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+            adapter?.stopHelloTestMode()
+            acousticUiStage = "cancelled"
+            acousticReceiverStatus = "Тестовый режим Морзе остановлен."
+            logger.info("ACOUSTIC_HELLO_TEST_DISARMED")
         }
     }
 
@@ -1352,6 +1410,25 @@ class MainActivity : ComponentActivity() {
                                     acousticReceiverStatus = "Сигнал обнаружен, но кадр не прошёл синхронизацию/CRC."
                                     acousticReceiverEvents = (acousticReceiverEvents + "Ошибка декодирования").takeLast(8)
                                 }
+                                "audio_morse_hello_receiver_armed" -> {
+                                    acousticReceiverStatus = "Ожидаем HELLO по международной азбуке Морзе."
+                                    acousticReceiverEvents = (acousticReceiverEvents + "Режим буквенной азбуки Морзе включён").takeLast(8)
+                                }
+                                "audio_morse_hello_letter_decoded" -> {
+                                    val letter = diagnostic.attributes["letter"] ?: "?"
+                                    acousticReceiverStatus = "Распознана буква: $letter"
+                                    acousticReceiverEvents = (acousticReceiverEvents + "Морзе: $letter").takeLast(8)
+                                }
+                                "audio_morse_hello_decoded" -> {
+                                    val decoded = diagnostic.attributes["text"] ?: "?"
+                                    acousticReceiverStatus = "Декодировано: $decoded"
+                                    acousticReceiverEvents = (acousticReceiverEvents + "✓ Получено $decoded").takeLast(8)
+                                }
+                                "audio_morse_hello_unexpected_text" -> {
+                                    val decoded = diagnostic.attributes["text"] ?: "?"
+                                    acousticReceiverStatus = "Получен неожиданный текст: $decoded"
+                                    acousticReceiverEvents = (acousticReceiverEvents + "Ошибка: $decoded вместо HELLO").takeLast(8)
+                                }
                             }
                             val summary = when (diagnostic.code) {
                                 "audio_morse_receiver_started" -> "Приём: микрофон активен"
@@ -1372,6 +1449,10 @@ class MainActivity : ComponentActivity() {
                                 }
                                 "audio_morse_packet_decoded" -> "Приём: пакет декодирован (${diagnostic.attributes["packetBytes"] ?: "?"} Б)"
                                 "audio_morse_packet_decode_failed" -> "Приём: ошибка синхронизации/CRC"
+                                "audio_morse_hello_transmit_started" -> "Морзе: передача HELLO начата"
+                                "audio_morse_hello_transmit_completed" -> "Морзе: HELLO передано"
+                                "audio_morse_hello_decoded" -> "Морзе: декодировано ${diagnostic.attributes["text"] ?: "?"}"
+                                "audio_morse_hello_unexpected_text" -> "Морзе: принято ${diagnostic.attributes["text"] ?: "?"}, ожидалось HELLO"
                                 "audio_morse_waveform_completed" -> "Передача: звуковая последовательность завершена"
                                 "audio_morse_receiver_failed" -> "Приёмник: ошибка"
                                 else -> null
@@ -2966,8 +3047,8 @@ class MainActivity : ComponentActivity() {
                         graphMode = acousticGraphMode,
                         onGraphModeChange = { acousticGraphMode = it },
                         onListen = { startAcousticListener(selectedChat.email) },
-                        onStart = { startAcousticHandshake(selectedChat.email) },
-                        onCancel = { cancelAcousticHandshake() },
+                        onStart = { startAcousticHelloSender(selectedChat.email) },
+                        onCancel = { stopAcousticHelloTest() },
                         onDismiss = {
                             acousticMonitorVisible = false
                             lifecycleScope.launch {
@@ -4721,10 +4802,10 @@ class MainActivity : ComponentActivity() {
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedButton(onClick = onListen, enabled = !active, modifier = Modifier.weight(1f)) {
-                            Text("Запустить приём")
+                            Text("Ожидать HELLO")
                         }
                         Button(onClick = onStart, enabled = !active, modifier = Modifier.weight(1f)) {
-                            Text(if (complete || failed) "Повторить обмен" else "Начать обмен")
+                            Text("Передать HELLO")
                         }
                         OutlinedButton(onClick = onCancel, enabled = active) { Text("Прервать") }
                     }
