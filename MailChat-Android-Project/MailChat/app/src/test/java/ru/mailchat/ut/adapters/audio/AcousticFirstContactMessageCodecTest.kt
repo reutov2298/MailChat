@@ -27,6 +27,27 @@ class AcousticFirstContactMessageCodecTest {
         assertEquals(original, decoded)
     }
 
+    @Test fun signedBroadcastOfferRoundTrips() {
+        val original = message().copy(
+            recipientEmail = "*",
+            recipientNodeId = AcousticFirstContactMessageCodec.BROADCAST_NODE_ID
+        )
+        val decoded = AcousticFirstContactMessageCodec.decode(AcousticFirstContactMessageCodec.encode(original))
+        assertEquals(original, decoded)
+    }
+
+    @Test fun broadcastDestinationIsOnlyAllowedForKeyOffer() {
+        val invalid = message().copy(
+            type = AcousticFirstContactMessageCodec.Type.KEY_ACK,
+            recipientEmail = "*",
+            recipientNodeId = AcousticFirstContactMessageCodec.BROADCAST_NODE_ID,
+            peerNonce = "0123456789abcdef"
+        )
+        org.junit.Assert.assertTrue(runCatching {
+            AcousticFirstContactMessageCodec.encode(invalid)
+        }.isFailure)
+    }
+
     @Test fun rejectsOfferWithUnexpectedAckFields() {
         val invalid = message().copy(peerNonce = "0123456789abcdef")
         val encoded = runCatching { AcousticFirstContactMessageCodec.encode(invalid) }
