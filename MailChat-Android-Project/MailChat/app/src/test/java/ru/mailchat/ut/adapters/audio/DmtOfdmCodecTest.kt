@@ -44,4 +44,28 @@ class DmtOfdmCodecTest {
         assertNull(DmtOfdmCodec.demodulate(encoded.copyOf(encoded.size / 2)))
         assertNull(DmtOfdmCodec.demodulate(ShortArray(4_000)))
     }
+
+    @Test
+    fun streamDecoderHandlesArbitraryAudioRecordChunkBoundaries() {
+        val payload = ByteArray(113).also { Random(77).nextBytes(it) }
+        val waveform = DmtOfdmCodec.modulate(payload)
+        val decoder = DmtOfdmStreamDecoder()
+        var decoded: ByteArray? = null
+        var offset = 0
+        val chunkSizes = intArrayOf(240, 317, 512, 127, 701)
+        var chunkIndex = 0
+        while (offset < waveform.size && decoded == null) {
+            val count = minOf(chunkSizes[chunkIndex++ % chunkSizes.size], waveform.size - offset)
+            decoded = decoder.push(waveform.copyOfRange(offset, offset + count))
+            offset += count
+        }
+        assertArrayEquals(payload, decoded)
+    }
+
+    @Test
+    fun streamDecoderRejectsNoiseAndResetsAfterIncompleteSignal() {
+        val decoder = DmtOfdmStreamDecoder()
+        repeat(40) { decoder.push(ShortArray(240) { if (it % 2 == 0) 90 else -90 }) }
+        assertNull(decoder.push(ShortArray(240)))
+    }
 }
