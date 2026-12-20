@@ -155,7 +155,7 @@ class GmailAdapter(
         return try {
             val id = withGmailToken { gateway.sendFrame(it, endpoint.opaqueAddress, frame) }
             if (id.isBlank()) throw IOException("Gmail returned an empty message ID")
-            finalizeSentMessage(tokenProvider.accessToken(), id)
+            finalizeSentMessage(id)
             AdapterSendResult.Accepted(id)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -311,9 +311,9 @@ class GmailAdapter(
         tokenProvider.closeIfPossible()
     }
 
-    private suspend fun finalizeSentMessage(token: String, gmailMessageId: String) {
+    private suspend fun finalizeSentMessage(gmailMessageId: String) {
         try {
-            messageLifecycle.onSent(token, gmailMessageId)
+            messageLifecycle.onSent(gmailMessageId)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
