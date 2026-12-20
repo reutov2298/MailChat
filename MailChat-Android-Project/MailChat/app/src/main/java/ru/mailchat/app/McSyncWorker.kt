@@ -241,7 +241,6 @@ class McSyncWorker(
                             preferredAdapterId = GmailAdapter.ADAPTER_ID
                         )
                     )
-                    logger.info("BACKGROUND_P2P_RESPONSE_QUEUED_UT session=$sessionId peer=$peer transferId=$transferId");
                     sessionStore.completeRequest(sessionId)
                     sessionStore.saveMonitorState(
                         sessionId, parsed.sender, "responder", "probing",

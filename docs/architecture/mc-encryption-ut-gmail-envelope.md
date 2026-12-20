@@ -15,7 +15,7 @@ The application layer and transport layer are independent:
 - **UT** transports opaque application bytes. UT must not decide whether user content is encrypted and must not rewrite its meaning.
 - **Transport adapters** map UT frames/control operations to the representation required by a particular provider. Gmail-specific MIME rules belong only to the Gmail adapter.
 
-The old direct MC Gmail send/import path is migration-only and is to be removed after the UT path has complete parity and acceptance. It must not be reintroduced as a permanent fallback.
+Direct MC Gmail sending is disabled: user messages and control events must be submitted through UT. The existing MC Gmail History importer remains the ingress bridge for cursor ownership and signature verification; it hands accepted UT payloads to GmailAdapter and is not a parallel sender.
 
 ## 2. User message presentation in Gmail
 
@@ -113,8 +113,8 @@ Implement dedicated typed send/receive methods rather than overloading the gener
 
 - UT remains the target and primary transport subsystem.
 - Gmail is a UT adapter only.
-- Existing direct MC Gmail parsing/sending remains temporarily for migration compatibility only.
-- Remove old direct paths only after UT handles all message types, receipts, edits/deletes, profile isolation, notifications, mailbox cursor ownership and retry/dedup semantics.
+- Direct MC Gmail sending is disabled; no text/edit/delete/P2P control message may call GmailTransport.send outside GmailUtGateway.
+- The existing MC Gmail History importer remains a compatibility ingress bridge until cursor/query ownership is migrated into UT. It must pass UT payloads through GmailAdapter and must not import UT service envelopes as ordinary chat messages.
 - Do not silently duplicate a message by retrying through both UT and the old path after an ambiguous send result.
 - Do not remove the legacy path in the same commit that introduces an unverified replacement; use staged migration and acceptance.
 
@@ -124,11 +124,11 @@ Implement dedicated typed send/receive methods rather than overloading the gener
 2. Encryption enabled: receiver decrypts exact text; Gmail body/headers/attachments/logs do not disclose plaintext.
 3. Encryption requested but peer key missing/changed: send fails closed; no plaintext fallback.
 4. UT frame mail begins with a meaningful human-readable description.
-5. UT receipt mail begins with a meaningful human-readable description.
+5. Gmail does not emit peer receipt mail; legacy incoming `ut_receipt` is ignored.
 6. Machine payload is in the dedicated MIME part, not the visible service text.
 7. MIME parser handles nested multipart, inline body.data and attachmentId.
 8. Corrupt/missing/duplicate typed parts are rejected without advancing Gmail history state.
-9. Existing UT frame identity, deduplication, durable Inbox and peer receipt semantics remain intact.
+9. Gmail uses SERVICE_ACCEPTED with no peer receipt; P2P peer receipt semantics remain intact.
 10. Multi-profile sender/recipient identity and encryption keys remain isolated.
 11. No user plaintext or key material appears in diagnostics.
 12. Cross-client Gmail display and two-device Android tests pass.
