@@ -94,7 +94,7 @@ class AcousticMorseAudioAdapter(
     @Volatile private var signalMonitoringEnabled = false
     fun signalSnapshots(): Flow<AcousticSignalSnapshot> = signalSnapshots
     fun setSignalMonitoringEnabled(enabled: Boolean) { signalMonitoringEnabled = enabled }
-    fun isReceiverRunning(): Boolean = receiverJob?.isActive == true
+    fun isReceiverRunning(): Boolean = recording?.recordingState == AudioRecord.RECORDSTATE_RECORDING
     private val transmitMutex = Mutex()
     private val receiverLifecycleMutex = Mutex()
     private var appContext: Context? = null
