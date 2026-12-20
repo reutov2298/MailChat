@@ -405,15 +405,33 @@ class DmtOfdmAudioAdapter(
             level != AdapterAcknowledgementLevel.PEER_UT_RECEIVED ||
             !frameId.matches(Regex("[A-Za-z0-9._:-]{1,256}"))
         ) return false
-        return try {
-            transmitPacket(encodeReceiptPacket(frameId, localNodeId, endpoint.endpointId, level), frameId)
-            true
-        } catch (_: TimeoutCancellationException) {
-            events.emit(AdapterEvent.Diagnostic("audio_dmt_receipt_timeout", mapOf("frameId" to frameId)))
-            false
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) { false }
+        // Deterministic stagger prevents both half-duplex peers from transmitting
+        // their Roger at the same instant after simultaneous inbound transfers.
+        val turnDelayMs = if (localNodeId <= endpoint.endpointId) 120L else 360L
+        delay(turnDelayMs)
+        repeat(3) { attempt ->
+            try {
+                transmitPacket(encodeReceiptPacket(frameId, localNodeId, endpoint.endpointId, level), frameId)
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_sent", mapOf(
+                    "frameId" to frameId, "attempt" to (attempt + 1).toString(),
+                    "turnDelayMs" to turnDelayMs.toString()
+                )))
+                return true
+            } catch (timeout: TimeoutCancellationException) {
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_receipt_timeout", mapOf(
+                    "frameId" to frameId, "attempt" to (attempt + 1).toString()
+                )))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_receipt_retry", mapOf(
+                    "frameId" to frameId, "attempt" to (attempt + 1).toString(),
+                    "reason" to error.javaClass.simpleName
+                )))
+            }
+            if (attempt < 2) delay(250L * (attempt + 1))
+        }
+        return false
     }
 
     override fun observeEvents(): Flow<AdapterEvent> = events
@@ -614,10 +632,17 @@ class DmtOfdmAudioAdapter(
     }
 
     private suspend fun handlePacket(packet: ByteArray) {
-        if (packet.isEmpty()) return
-        when (packet[0].toInt() and 0xFF) {
+        val marked = AcousticTurnMarkerCodec.unwrap(packet)
+        if (marked == null) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_turn_marker_rejected", mapOf(
+                "reason" to "missing_or_invalid_start_end_marker",
+                "bytes" to packet.size.toString()
+            )))
+            return
+        }
+        when (marked.type) {
             PACKET_DATA -> {
-                val frame = AcousticUtFrameCodec.decode(packet.copyOfRange(1, packet.size))
+                val frame = AcousticUtFrameCodec.decode(marked.payload)
                 if (frame.recipientNodeId != localNodeId &&
                     frame.recipientNodeId != localBootstrapNodeId &&
                     frame.recipientNodeId != broadcastNodeId) return
@@ -635,14 +660,17 @@ class DmtOfdmAudioAdapter(
                     "frameId" to frame.frameId, "bytes" to frame.payload.size.toString()
                 )))
             }
-            PACKET_RECEIPT -> {
-                val input = DataInputStream(ByteArrayInputStream(packet, 1, packet.size - 1))
+            PACKET_ROGER -> {
+                val input = DataInputStream(ByteArrayInputStream(marked.payload))
                 val frameId = input.readUTF()
                 val senderNodeId = input.readUTF()
                 val recipientNodeId = input.readUTF()
                 val level = AdapterAcknowledgementLevel.valueOf(input.readUTF())
                 if (senderNodeId == recipientNodeId || recipientNodeId != localNodeId || input.available() != 0) return
                 events.emit(AdapterEvent.ReceiptObserved(frameId, level))
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_received", mapOf(
+                    "frameId" to frameId, "senderNodeId" to senderNodeId
+                )))
             }
             else -> events.emit(AdapterEvent.Diagnostic("audio_dmt_unknown_packet_type"))
         }
@@ -858,7 +886,7 @@ class DmtOfdmAudioAdapter(
     }
 
     private fun encodeDataPacket(frame: UtFrame): ByteArray =
-        byteArrayOf(PACKET_DATA.toByte()) + AcousticUtFrameCodec.encode(frame)
+        AcousticTurnMarkerCodec.wrap(PACKET_DATA, AcousticUtFrameCodec.encode(frame))
 
     private fun encodeReceiptPacket(
         frameId: String, senderNodeId: String, recipientNodeId: String, level: AdapterAcknowledgementLevel
@@ -871,7 +899,7 @@ class DmtOfdmAudioAdapter(
             output.writeUTF(recipientNodeId)
             output.writeUTF(level.name)
         }
-        return bytes.toByteArray()
+        return AcousticTurnMarkerCodec.wrap(PACKET_ROGER, bytes.toByteArray())
     }
 
     private fun hasRecordPermission(): Boolean =
@@ -933,7 +961,7 @@ class DmtOfdmAudioAdapter(
         private const val GREETING_RESPONSE_DELAY_MS = 120L
         private const val GREETING_RESPONSE_COOLDOWN_MS = 5_000L
         private const val PACKET_DATA = 3
-        private const val PACKET_RECEIPT = 2
+        private const val PACKET_ROGER = 2
     }
 }
 
