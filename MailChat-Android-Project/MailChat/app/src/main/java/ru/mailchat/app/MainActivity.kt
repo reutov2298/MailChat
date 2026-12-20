@@ -1564,7 +1564,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun sendMessage(to: String, message: McMessage, messageType: String, done: (String?) -> Unit) {
-        val p2pSessionActive = messageType == "text" &&
+        val acousticSessionActive = isAcousticSessionActiveFor(to)
+        val p2pSessionActive = !acousticSessionActive && messageType == "text" &&
             UtAdapterSelectionStore(applicationContext, profileContext).load().p2pEnabled &&
             p2pUiPeer.equals(to, true) && McP2PConnectionStatePolicy.isActive(p2pUiStage)
         if (p2pSessionActive) {
