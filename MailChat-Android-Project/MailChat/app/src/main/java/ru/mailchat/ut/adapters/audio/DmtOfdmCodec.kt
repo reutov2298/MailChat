@@ -189,11 +189,6 @@ object DmtOfdmCodec {
         // Two adjacent training symbols are identical. If the strongest
         // correlation landed on the second one, shift back to the first;
         // accepting a lone pilot can misalign the whole payload by one symbol.
-        val nextPilotScore = correlationScore(
-            samples, bestOffset + SYMBOL_SAMPLES, reference, referenceEnergy
-        )
-        if (nextPilotScore >= SYNC_THRESHOLD) return bestOffset
-
         val previousPilotOffset = bestOffset - SYMBOL_SAMPLES
         if (previousPilotOffset >= 0) {
             val previousPilotScore = correlationScore(
@@ -201,6 +196,11 @@ object DmtOfdmCodec {
             )
             if (previousPilotScore >= SYNC_THRESHOLD) return previousPilotOffset
         }
+
+        val nextPilotScore = correlationScore(
+            samples, bestOffset + SYMBOL_SAMPLES, reference, referenceEnergy
+        )
+        if (nextPilotScore >= SYNC_THRESHOLD) return bestOffset
         return null
     }
 
