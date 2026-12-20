@@ -21,6 +21,8 @@ import java.util.Base64
  * No automatic migration is performed here: migration must be an explicit, verified,
  * idempotent operation so an existing identity can never be silently replaced.
  */
+data class McTrustedPeerIdentity(val email: String, val ed25519PublicKey: String)
+
 class McIdentity private constructor(
     context: Context,
     private val preferencesName: String,
@@ -261,6 +263,26 @@ class McIdentity private constructor(
             .remove(peerEncryptionKeyPreference(normalized))
             .remove(peerCandidatePreference(normalized))
             .commit()
+    }
+
+    /**
+     * Resolve a pinned peer by its cryptographic Node ID without depending on chat rows.
+     * Chat deletion must not make an existing trust decision undiscoverable.
+     * Ambiguous mappings are rejected rather than selecting an arbitrary email.
+     */
+    @Synchronized
+    fun trustedPeerIdentityForNodeId(nodeId: String): McTrustedPeerIdentity? {
+        if (!nodeId.matches(Regex("ed25519:[0-9a-f]{64}"))) return null
+        val prefix = "trusted_peer_ed25519:"
+        val matches = prefs.all.entries.mapNotNull { entry ->
+            val email = entry.key.takeIf { it.startsWith(prefix) }?.removePrefix(prefix) ?: return@mapNotNull null
+            val publicKey = entry.value as? String ?: return@mapNotNull null
+            val matchesNode = runCatching {
+                McUtNodeIdentity.fromPublicKey(publicKey) == nodeId
+            }.getOrDefault(false)
+            if (matchesNode) McTrustedPeerIdentity(email, publicKey) else null
+        }
+        return matches.singleOrNull()
     }
 
     private fun peerKeyPreference(email: String) = "trusted_peer_ed25519:" + email
