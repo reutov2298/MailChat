@@ -110,6 +110,7 @@ class DmtOfdmAudioAdapter(
     private val protocolV2 = AcousticProtocolV2StateMachine()
     private val rendezvousControlMutex = Mutex()
     @Volatile private var rendezvousAttemptJob: Job? = null
+    @Volatile private var rendezvousExpiryJob: Job? = null
     private val autoGainController = AcousticAutoGainController()
     @Volatile private var lastReceiveLevelDbfs: Double? = null
     @Volatile private var recording: AudioRecord? = null
@@ -167,6 +168,8 @@ class DmtOfdmAudioAdapter(
         greetingPending = true
         rendezvousAttemptJob?.cancel()
         rendezvousAttemptJob = null
+        rendezvousExpiryJob?.cancel()
+        rendezvousExpiryJob = null
         runCatching {
             if (protocolV2.snapshot().state != AcousticProtocolV2StateMachine.State.DISCONNECTED) protocolV2.connectionLost()
         }
@@ -978,6 +981,22 @@ class DmtOfdmAudioAdapter(
                 val selected = protocolV2.snapshot()
                 if (selected.sessionId == null) {
                     protocolV2.selectRoles(localNodeId, message.senderNodeId, message.sessionId)
+                    rendezvousExpiryJob?.cancel()
+                    rendezvousExpiryJob = scope?.launch {
+                        delay(RENDEZVOUS_RESPONDER_TIMEOUT_MS)
+                        val pending = protocolV2.snapshot()
+                        if (pending.state == AcousticProtocolV2StateMachine.State.RENDEZVOUS &&
+                            pending.peerNodeId == message.senderNodeId && pending.sessionId == message.sessionId
+                        ) {
+                            events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_timeout", mapOf(
+                                "peerNodeId" to message.senderNodeId, "sessionId" to message.sessionId,
+                                "role" to "RESPONDER"
+                            )))
+                            protocolV2.connectionLost()
+                            protocolV2.startDiscovery()
+                            connectionManager.startDiscovery()
+                        }
+                    }
                 } else if (selected.sessionId != message.sessionId) {
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_frame_rejected", mapOf(
                         "reason" to "session_id_conflict", "peerNodeId" to message.senderNodeId
@@ -1030,6 +1049,7 @@ class DmtOfdmAudioAdapter(
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_accept_received", mapOf(
                     "peerNodeId" to message.senderNodeId, "sessionId" to message.sessionId
                 )))
+                rendezvousAttemptJob?.cancel()
                 scope?.launch {
                     rendezvousControlMutex.withLock {
                         repeat(RENDEZVOUS_MAX_ATTEMPTS) { attempt ->
@@ -1082,6 +1102,9 @@ class DmtOfdmAudioAdapter(
         val current = protocolV2.snapshot()
         if (current.peerNodeId != peerNodeId || current.sessionId != sessionId) return
         if (current.state == AcousticProtocolV2StateMachine.State.RENDEZVOUS) {
+            rendezvousExpiryJob?.cancel()
+            rendezvousExpiryJob = null
+            rendezvousAttemptJob?.cancel()
             val next = protocolV2.rendezvousCompleted(peerNodeId, sessionId)
             connectionManager.beginTraining(peerNodeId)
             events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_completed", mapOf(
@@ -1522,6 +1545,7 @@ class DmtOfdmAudioAdapter(
         private const val PACKET_CONNECT_CONFIRM = 9
         private const val RENDEZVOUS_MAX_ATTEMPTS = 3
         private const val RENDEZVOUS_RETRY_DELAY_MS = 2_000L
+        private const val RENDEZVOUS_RESPONDER_TIMEOUT_MS = 9_000L
         private const val RENDEZVOUS_RESPONSE_GUARD_MS = 350L
         private const val MAX_CALLSIGN_BYTES = 64
         private const val PACKET_ROGER = 2
