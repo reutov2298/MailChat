@@ -249,6 +249,26 @@ class AcousticMorseAudioAdapter(
         return true
     }
 
+    override suspend fun onIncomingPersisted(endpoint: AdapterEndpoint, frame: UtFrame) {
+        val message = AcousticHandshakeMessageCodec.decode(frame.payload) ?: return
+        if (message.type !in setOf(
+                AcousticHandshakeMessage.Type.HELLO,
+                AcousticHandshakeMessage.Type.HELLO_ACK
+            )
+        ) return
+        if (message.recipientNodeId != localNodeId || message.senderNodeId != frame.senderNodeId) return
+        applyNegotiatedProfile(
+            message.sessionId,
+            currentSettings().copy(
+                frequencyHz = message.frequencyHz,
+                dotDurationMs = message.dotDurationMs,
+                interPulseGapUnits = message.interPulseGapUnits,
+                interByteGapUnits = message.interByteGapUnits,
+                endOfFrameGapUnits = message.endOfFrameGapUnits
+            )
+        )
+    }
+
     override suspend fun sendReceipt(
         endpoint: AdapterEndpoint,
         frameId: String,
@@ -267,7 +287,7 @@ class AcousticMorseAudioAdapter(
                 activeFrameId = frameId
                 activeSendJob = sendJob
                 try {
-                    withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(packet, settingsProvider().normalized()) }
+                    withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(packet, currentSettings()) }
                 } finally {
                     activeFrameId = null
                     activeSendJob = null
