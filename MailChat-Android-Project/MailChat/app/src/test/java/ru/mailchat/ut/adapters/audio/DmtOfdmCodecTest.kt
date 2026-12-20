@@ -59,6 +59,9 @@ class DmtOfdmCodecTest {
             decoded = decoder.push(waveform.copyOfRange(offset, offset + count))
             offset += count
         }
+        repeat(20) {
+            if (decoded == null) decoded = decoder.push(ShortArray(240))
+        }
         assertArrayEquals(payload, decoded)
     }
 
