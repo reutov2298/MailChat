@@ -1083,6 +1083,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             val adapter = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
                 ?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+            adapter?.cancel("HELLO-TEST")
             adapter?.stopHelloTestMode()
             acousticUiStage = "cancelled"
             acousticReceiverStatus = "Тестовый режим Морзе остановлен."
