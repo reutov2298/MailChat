@@ -13,7 +13,9 @@ class DmtOfdmStreamDecoder(
     private val trailingQuietMs: Int = 70,
     private val maxBufferedMs: Int = 12_500,
     private val autoGain: AcousticAutoGainController = AcousticAutoGainController(),
-    private val profileProvider: () -> DmtOfdmCodec.SubcarrierProfile = { DmtOfdmCodec.DEFAULT_PROFILE }
+    private val profileCandidatesProvider: () -> List<DmtOfdmCodec.SubcarrierProfile> = {
+        listOf(DmtOfdmCodec.DEFAULT_PROFILE)
+    }
 ) {
     private var samples = ShortArray(16_384)
     private var size = 0
@@ -87,13 +89,14 @@ class DmtOfdmStreamDecoder(
             autoGain.observeReceiveLevel(lastFrameRmsDbfs!!)
         }
         completedFrames++
-        val profile = profileProvider()
-        val decoded = DmtOfdmCodec.demodulate(captured, profile)
-            ?: if (profile != DmtOfdmCodec.DEFAULT_PROFILE) {
-                // During profile activation, accept a final in-flight default-profile
-                // control frame as well as frames using the newly selected profile.
-                DmtOfdmCodec.demodulate(captured, DmtOfdmCodec.DEFAULT_PROFILE)
-            } else null
+        val profiles = profileCandidatesProvider().distinct().ifEmpty {
+            listOf(DmtOfdmCodec.DEFAULT_PROFILE)
+        }
+        var decoded: ByteArray? = null
+        for (profile in profiles) {
+            decoded = DmtOfdmCodec.demodulate(captured, profile)
+            if (decoded != null) break
+        }
         resetFrame()
         return decoded
     }
