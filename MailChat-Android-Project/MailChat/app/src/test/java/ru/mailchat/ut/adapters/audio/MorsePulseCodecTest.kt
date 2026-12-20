@@ -3,6 +3,8 @@ package ru.mailchat.ut.adapters.audio
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MorsePulseCodecTest {
@@ -46,6 +48,19 @@ class MorsePulseCodecTest {
     @Test(expected = IllegalArgumentException::class)
     fun payloadLengthCannotOverflowUnsignedShortHeader() {
         MorsePulseCodec.encode(ByteArray(65_536))
+    }
+
+    @Test
+    fun playbackDrainWaitsUntilEveryQueuedSampleHasPlayed() {
+        assertFalse(AudioPlaybackProgress.hasDrained(48_000L, 47_999))
+        assertTrue(AudioPlaybackProgress.hasDrained(48_000L, 48_000))
+        assertTrue(AudioPlaybackProgress.hasDrained(48_000L, 60_000))
+    }
+
+    @Test
+    fun playbackHeadPositionIsComparedAsUnsignedCounter() {
+        assertTrue(AudioPlaybackProgress.hasDrained(2_147_483_648L, Int.MIN_VALUE))
+        assertFalse(AudioPlaybackProgress.hasDrained(2_147_483_649L, Int.MIN_VALUE))
     }
 
     @Test
