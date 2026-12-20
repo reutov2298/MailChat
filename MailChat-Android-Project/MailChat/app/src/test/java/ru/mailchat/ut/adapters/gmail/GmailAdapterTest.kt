@@ -17,6 +17,8 @@ class GmailAdapterTest {
 
     private class Gateway : GmailUtGateway {
         val sentFrames = mutableListOf<Pair<String, UtFrame>>()
+        val labeledMessages = mutableListOf<Pair<String, String>>()
+        var ensureLabelCalls = 0
         var sendError: Exception? = null
         override fun sendFrame(token: String, to: String, frame: UtFrame): String {
             assertEquals("test-token", token)
@@ -26,7 +28,10 @@ class GmailAdapterTest {
         }
         override fun profile(token: String) = GmailTransport.Profile("mc@example.com", "history-1")
         override fun ownProfile(token: String) = GmailTransport.OwnProfile("MC", null)
-        override fun ensureMcLabel(token: String) = "MC_LABEL"
+        override fun ensureMcLabel(token: String): String {
+            ensureLabelCalls++
+            return "MC_LABEL"
+        }
         override fun history(token: String, startHistoryId: String) =
             GmailTransport.HistoryChanges(startHistoryId, emptyList())
         override fun getMessages(token: String, ids: List<String>) = emptyList<GmailTransport.RemoteMessage>()
@@ -37,7 +42,10 @@ class GmailAdapterTest {
         ): GmailTransport.RemoteMetadata = error("not used in this test")
         override fun list(token: String, query: String, max: Int, excludeIds: Set<String>) =
             emptyList<GmailTransport.RemoteMessage>()
-        override fun labelIncoming(token: String, messageId: String, labelId: String) = messageId
+        override fun labelIncoming(token: String, messageId: String, labelId: String): String {
+            labeledMessages += messageId to labelId
+            return labelId
+        }
         override fun quotaCooldownRemainingMs() = 0L
         override fun configureDiagnostics(
             onRequestStarted: () -> Unit,
@@ -137,6 +145,9 @@ class GmailAdapterTest {
 
         assertTrue(adapter.markIncomingPersisted(peerNode, incomingFrame.transferId))
         assertEquals(listOf("gmail-history-id-1"), lifecycle.finalized)
+        assertEquals(listOf("MC_LABEL"), lifecycle.finalizedLabelIds)
+        assertEquals(listOf("gmail-history-id-1" to "MC_LABEL"), gateway.labeledMessages)
+        assertEquals(1, gateway.ensureLabelCalls)
         assertTrue(lifecycle.sent.isEmpty())
         adapter.shutdown()
     }
@@ -152,6 +163,11 @@ class GmailAdapterTest {
         assertTrue(adapter.acceptIncomingFrame(endpoint, incomingFrame, "gmail-id-b"))
         assertTrue(adapter.markIncomingPersisted(peerNode, incomingFrame.transferId))
         assertEquals(setOf("gmail-id-a", "gmail-id-b"), lifecycle.finalized.toSet())
+        assertEquals(
+            setOf("gmail-id-a" to "MC_LABEL", "gmail-id-b" to "MC_LABEL"),
+            gateway.labeledMessages.toSet()
+        )
+        assertEquals(listOf("MC_LABEL"), lifecycle.finalizedLabelIds)
         adapter.shutdown()
     }
 
