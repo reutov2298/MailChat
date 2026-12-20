@@ -62,8 +62,26 @@ internal object AcousticFirstContactMessageCodec {
         validateFields(message, requireSignature = true)
         val signature = Base64.getDecoder().decode(message.signature)
         require(signature.size == SIGNATURE_BYTES)
-        val canonical = canonicalBytes(message)
-        return (canonical + signature).also { require(it.size <= MAX_BYTES) }
+        val session = UUID.fromString(message.sessionId)
+        val output = ByteArrayOutputStream()
+        DataOutputStream(output).use { data ->
+            data.writeInt(MAGIC)
+            data.writeByte(VERSION)
+            data.writeByte(message.type.ordinal)
+            data.writeLong(session.mostSignificantBits)
+            data.writeLong(session.leastSignificantBits)
+            data.writeUTF(message.senderEmail)
+            data.writeUTF(message.recipientEmail)
+            data.writeUTF(message.senderNodeId)
+            data.writeUTF(message.recipientNodeId)
+            data.writeUTF(message.ed25519PublicKey)
+            data.writeUTF(message.x25519PublicKey)
+            data.writeUTF(message.senderNonce)
+            data.writeUTF(message.peerNonce)
+            data.writeUTF(message.verificationCode)
+            data.write(signature)
+        }
+        return output.toByteArray().also { require(it.size <= MAX_BYTES) }
     }
 
     fun isMessage(payload: ByteArray): Boolean =
