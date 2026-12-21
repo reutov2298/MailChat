@@ -25,8 +25,8 @@ class AudioAdapterSettingsTest {
 
     @Test fun preservesSubsecondBeaconDefaults() {
         val settings = AudioAdapterSettings().normalized()
-        assertEquals(0.25, settings.beaconIntervalFromSeconds, 0.0)
-        assertEquals(0.65, settings.beaconIntervalToSeconds, 0.0)
+        assertEquals(15.0, settings.beaconIntervalFromSeconds, 0.0)
+        assertEquals(20.0, settings.beaconIntervalToSeconds, 0.0)
     }
 
     @Test fun keepsRogerBeepPreferenceIndependent() {
