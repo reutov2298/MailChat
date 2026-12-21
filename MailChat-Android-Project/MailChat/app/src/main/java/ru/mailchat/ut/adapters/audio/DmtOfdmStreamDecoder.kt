@@ -18,7 +18,8 @@ class DmtOfdmStreamDecoder(
     },
     private val frequencyFirstBinsProvider: () -> List<Int> = {
         listOf(DmtOfdmCodec.DEFAULT_FIRST_BIN)
-    }
+    },
+    private val energyThresholdProvider: () -> Double = { energyThreshold }
 ) {
     private var samples = ShortArray(16_384)
     private var size = 0
@@ -36,6 +37,8 @@ class DmtOfdmStreamDecoder(
     @Volatile var lastDecodedFirstBin: Int? = null
         private set
     @Volatile var lastFrameRmsDbfs: Double? = null
+        private set
+    @Volatile var lastFrameReceiveGain: Double = 1.0
         private set
     @Volatile var completedFrames: Long = 0L
         private set
@@ -93,8 +96,9 @@ class DmtOfdmStreamDecoder(
         require(length in 0..chunk.size)
         if (length == 0) return null
         val level = rms(chunk, length)
+        val activeEnergyThreshold = energyThresholdProvider().coerceAtLeast(1.0)
         if (!signalSeen) {
-            if (level < energyThreshold) {
+            if (level < activeEnergyThreshold) {
                 rememberQuiet(chunk, length)
                 return null
             }
@@ -119,10 +123,11 @@ class DmtOfdmStreamDecoder(
         }
         appendScaled(chunk, 0, length, frameGain)
         accumulateInputEnergy(chunk, length)
-        if (level >= energyThreshold) quietSamples = 0 else quietSamples += length
+        if (level >= activeEnergyThreshold) quietSamples = 0 else quietSamples += length
         if (quietSamples < sampleRate * trailingQuietMs / 1_000) return null
 
         val captured = samples.copyOf(size)
+        lastFrameReceiveGain = frameGain
         lastDecodedFirstBin = null
         lastChannelEstimate = null
         val rawRms = if (frameInputSamples > 0L) {
@@ -203,6 +208,7 @@ class DmtOfdmStreamDecoder(
         lastChannelEstimate = null
         lastDecodedFirstBin = null
         lastFrameRmsDbfs = null
+        lastFrameReceiveGain = 1.0
         lastDecodeFailureReason = null
         lastFrameSampleCount = 0
         lastDecodeProfileCount = 0
