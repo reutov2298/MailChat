@@ -3839,7 +3839,6 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         },
-                            },
                             onStop = {
                                 lifecycleScope.launch {
                                     val runtime = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
