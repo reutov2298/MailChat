@@ -3801,6 +3801,10 @@ class MainActivity : ComponentActivity() {
                                 if (changed) {
                                     audioSettings = audioSettings.copy(enabled = enabled)
                                     acousticLocalModemState = if (enabled) "DISCOVERY" else "DISCONNECTED"
+                                    acousticPeerModemState = "Нет данных от собеседника"
+                                    acousticUiStage = if (enabled) "discovery" else "cancelled"
+                                    acousticUiStatus = if (enabled) "Акустический адаптер запущен. Поиск позывного." else "Акустический адаптер остановлен."
+                                    acousticReceiverStatus = if (enabled) "Акустический адаптер запущен. Поиск позывного." else "Акустический адаптер остановлен."
                                     restartUtIntegrationCollectors()
                                     status = if (enabled) "Акустический адаптер запущен." else "Акустический адаптер остановлен."
                                 } else {
