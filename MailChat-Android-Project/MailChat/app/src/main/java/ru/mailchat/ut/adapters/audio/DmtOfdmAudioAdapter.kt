@@ -402,7 +402,7 @@ class DmtOfdmAudioAdapter(
                 val complete = forwardReceived.size == AcousticChannelSurveyCodec.FIRST_BINS.size &&
                     reverseAcked.size == AcousticChannelSurveyCodec.FIRST_BINS.size &&
                     finalStatus?.type == AcousticChannelSurveyCodec.Type.DONE_ACK &&
-                    finalStatus.windowIndex == 1
+                    finalStatus?.windowIndex == 1
                 if (!complete) {
                     throw IllegalStateException(
                         "Неполный тест: принято окон ${forwardReceived.size}/5, подтверждено окон ${reverseAcked.size}/5; финальное подтверждение отсутствует"
