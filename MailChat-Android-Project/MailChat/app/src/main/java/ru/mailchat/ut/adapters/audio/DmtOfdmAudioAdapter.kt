@@ -1904,7 +1904,6 @@ class DmtOfdmAudioAdapter(
         var duplicateResends = 0
         repeat(AcousticTrainingStopAndWaitPolicy.MAX_ATTEMPTS) { attemptIndex ->
             val attempt = attemptIndex + 1
-            val turnStartedNs = System.nanoTime()
             events.emit(AdapterEvent.Diagnostic("TRAINING_TURN_STARTED", mapOf(
                 "peerNodeId" to peerNodeId,
                 "sessionId" to sessionId,
