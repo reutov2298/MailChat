@@ -1735,6 +1735,13 @@ class DmtOfdmAudioAdapter(
                         }
                     }
                     if (!finalAckSent) throw IllegalStateException("training_final_ack_tx_failed")
+                    awaitTerminalTrainingAckQuiet(
+                        outgoing = outgoing,
+                        previousInbound = previousInbound,
+                        peerNodeId = peerNodeId,
+                        sessionId = sessionId,
+                        inbound = inbound
+                    )
                     events.emit(AdapterEvent.Diagnostic("TRAINING_SESSION_COMPLETED", mapOf(
                         "peerNodeId" to peerNodeId,
                         "sessionId" to sessionId,
@@ -1795,6 +1802,54 @@ class DmtOfdmAudioAdapter(
             }
             inbound.close()
         }
+    }
+
+    private suspend fun awaitTerminalTrainingAckQuiet(
+        outgoing: AcousticTrainingCodec.Message,
+        previousInbound: AcousticTrainingCodec.Message?,
+        peerNodeId: String,
+        sessionId: String,
+        inbound: Channel<TrainingInboundFrame>
+    ) {
+        var duplicateResends = 0
+        var deadline = System.nanoTime() +
+            AcousticTrainingStopAndWaitPolicy.RESPONSE_TIMEOUT_MS * 1_000_000L
+        events.emit(AdapterEvent.Diagnostic("TRAINING_RX_WINDOW_STARTED", mapOf(
+            "peerNodeId" to peerNodeId,
+            "sessionId" to sessionId,
+            "expected" to "QUIET_OR_DUPLICATE_ACK_2",
+            "timeoutMs" to AcousticTrainingStopAndWaitPolicy.RESPONSE_TIMEOUT_MS.toString()
+        )))
+        while (true) {
+            val remainingMs = ((deadline - System.nanoTime()) / 1_000_000L).coerceAtLeast(1L)
+            val received = withTimeoutOrNull(remainingMs) { inbound.receive() } ?: break
+            if (previousInbound != null &&
+                AcousticTrainingStopAndWaitPolicy.isDuplicate(received.message, previousInbound)
+            ) {
+                if (duplicateResends < AcousticTrainingStopAndWaitPolicy.MAX_ATTEMPTS) {
+                    duplicateResends++
+                    events.emit(AdapterEvent.Diagnostic("TRAINING_RETRY", mapOf(
+                        "peerNodeId" to peerNodeId,
+                        "sessionId" to sessionId,
+                        "reason" to "duplicate_terminal_ack2",
+                        "duplicateResend" to duplicateResends.toString()
+                    )))
+                    sendTrainingMessage(outgoing)
+                    deadline = System.nanoTime() +
+                        AcousticTrainingStopAndWaitPolicy.RESPONSE_TIMEOUT_MS * 1_000_000L
+                    continue
+                }
+                emitTrainingFrameRejected(received.message, peerNodeId, sessionId, "terminal_duplicate_resend_limit")
+            } else {
+                emitTrainingFrameRejected(received.message, peerNodeId, sessionId, "expected_quiet_after_final_ack")
+            }
+        }
+        events.emit(AdapterEvent.Diagnostic("TRAINING_RX_WINDOW_COMPLETED", mapOf(
+            "peerNodeId" to peerNodeId,
+            "sessionId" to sessionId,
+            "expected" to "QUIET_OR_DUPLICATE_ACK_2",
+            "duplicateResends" to duplicateResends.toString()
+        )))
     }
 
     private suspend fun awaitInitialTrainingProbe(
