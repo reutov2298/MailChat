@@ -106,8 +106,8 @@ internal fun AudioAdapterSettingsScreen(
     onRequestMicrophonePermission: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val beaconFromTextState = androidx.compose.runtime.remember(settings.beaconIntervalFromSeconds) { androidx.compose.runtime.mutableStateOf(settings.beaconIntervalFromSeconds.toString()) }
-    val beaconToTextState = androidx.compose.runtime.remember(settings.beaconIntervalToSeconds) { androidx.compose.runtime.mutableStateOf(settings.beaconIntervalToSeconds.toString()) }
+    val beaconFromTextState = androidx.compose.runtime.remember(settings.beaconIntervalFromSeconds) { androidx.compose.runtime.mutableStateOf(String.format(java.util.Locale.US, "%.2f", settings.beaconIntervalFromSeconds)) }
+    val beaconToTextState = androidx.compose.runtime.remember(settings.beaconIntervalToSeconds) { androidx.compose.runtime.mutableStateOf(String.format(java.util.Locale.US, "%.2f", settings.beaconIntervalToSeconds)) }
     Column(
         modifier = modifier.padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
