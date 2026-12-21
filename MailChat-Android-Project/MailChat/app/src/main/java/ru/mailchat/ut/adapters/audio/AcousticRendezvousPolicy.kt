@@ -3,8 +3,9 @@ package ru.mailchat.ut.adapters.audio
 /**
  * Deterministic tie-break policy for crossed UT Acoustic v2 rendezvous requests.
  *
- * The first phone to hear a callsign initiates; a CONNECT_REQUEST receiver responds.
- * Stable Ed25519 Node IDs are used only when both sides initiated simultaneously.
+ * The first phone to hear a callsign initiates. The higher Node ID briefly
+ * defers its first request so a simultaneous lower-ID initiator can be heard.
+ * If requests still cross, the lower Node ID keeps the initiator role.
  */
 internal object AcousticRendezvousPolicy {
     enum class Role { INITIATOR, RESPONDER }
@@ -32,6 +33,15 @@ internal object AcousticRendezvousPolicy {
         )
     }
 
+    /**
+     * The higher Node ID gives the lower Node ID a short opportunity to send
+     * the deterministic winning request before starting its own attempt.
+     */
+    fun initialRequestArbitrationDelayMs(localNodeId: String, peerNodeId: String): Long {
+        selectNodeIds(localNodeId, peerNodeId)
+        return if (localNodeId > peerNodeId) SIMULTANEOUS_REQUEST_ARBITRATION_DELAY_MS else 0L
+    }
+
     /** In a crossed-request race, the lower Node ID keeps the initiator role. */
     fun shouldYieldToIncomingRequest(localNodeId: String, peerNodeId: String): Boolean {
         selectNodeIds(localNodeId, peerNodeId)
@@ -40,4 +50,6 @@ internal object AcousticRendezvousPolicy {
 
     private fun isValidNodeId(value: String): Boolean =
         value.matches(Regex("ed25519:[0-9a-f]{64}"))
+
+    const val SIMULTANEOUS_REQUEST_ARBITRATION_DELAY_MS = 650L
 }
