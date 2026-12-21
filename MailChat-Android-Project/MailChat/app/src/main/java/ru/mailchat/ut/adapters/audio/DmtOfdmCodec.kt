@@ -2,6 +2,7 @@ package ru.mailchat.ut.adapters.audio
 
 import java.util.zip.CRC32
 import kotlin.math.PI
+import kotlin.math.atan2
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -64,7 +65,28 @@ object DmtOfdmCodec {
         val payload: ByteArray?,
         val failureReason: String?,
         val payloadLength: Int? = null,
-        val availableSymbols: Int = 0
+        val availableSymbols: Int = 0,
+        val preambleOffsetSamples: Int? = null,
+        val preambleCorrelation: Double? = null,
+        val estimatedCfoHz: Double? = null,
+        val pilotPhaseDeltaRadians: Double? = null,
+        val pilotPhaseSpreadRadians: Double? = null,
+        val pilotGainDeltaDb: Double? = null,
+        val firstDataPhaseErrorRadians: Double? = null,
+        val lastDataPhaseErrorRadians: Double? = null,
+        val maxDataPhaseErrorRadians: Double? = null
+    )
+
+    private data class PreambleDetection(val offsetSamples: Int, val correlation: Double)
+    private data class PilotMetrics(
+        val estimatedCfoHz: Double,
+        val phaseDeltaRadians: Double,
+        val phaseSpreadRadians: Double,
+        val gainDeltaDb: Double
+    )
+    private data class SymbolDemodulation(
+        val bits: BooleanArray,
+        val commonPhaseErrorRadians: Double
     )
 
     /** Modulates an opaque byte payload into a framed DMT/OFDM PCM16 waveform. */
@@ -129,46 +151,60 @@ object DmtOfdmCodec {
         samples: ShortArray,
         profile: SubcarrierProfile = DEFAULT_PROFILE
     ): DemodulationResult {
-        val start = findPreamble(samples)
+        val preamble = findPreambleDetailed(samples)
             ?: return DemodulationResult(null, "preamble_not_found")
+        val start = preamble.offsetSamples
         val firstPilot = readSymbol(samples, start)
-            ?: return DemodulationResult(null, "first_pilot_incomplete")
+            ?: return DemodulationResult(
+                null, "first_pilot_incomplete",
+                preambleOffsetSamples = start, preambleCorrelation = preamble.correlation
+            )
         val secondPilot = readSymbol(samples, start + SYMBOL_SAMPLES)
-            ?: return DemodulationResult(null, "second_pilot_incomplete")
+            ?: return DemodulationResult(
+                null, "second_pilot_incomplete",
+                preambleOffsetSamples = start, preambleCorrelation = preamble.correlation
+            )
+        val pilotMetrics = estimatePilotMetrics(firstPilot, secondPilot)
         val channel = estimateComplexChannel(firstPilot, secondPilot)
 
         val dataStart = start + SYMBOL_SAMPLES * 2
         val availableSymbols = (samples.size - dataStart) / SYMBOL_SAMPLES
-        if (availableSymbols <= 0) {
-            return DemodulationResult(null, "data_symbols_missing", availableSymbols = availableSymbols)
-        }
+        var firstDataPhaseError: Double? = null
+        var lastDataPhaseError: Double? = null
+        var maxDataPhaseError = 0.0
+        fun failure(reason: String, payloadLength: Int? = null): DemodulationResult =
+            DemodulationResult(
+                null, reason, payloadLength, availableSymbols,
+                start, preamble.correlation, pilotMetrics.estimatedCfoHz,
+                pilotMetrics.phaseDeltaRadians, pilotMetrics.phaseSpreadRadians,
+                pilotMetrics.gainDeltaDb, firstDataPhaseError, lastDataPhaseError,
+                maxDataPhaseError
+            )
+        if (availableSymbols <= 0) return failure("data_symbols_missing")
+
         val encodedBits = ArrayList<Boolean>(availableSymbols * SUBCARRIER_COUNT * 2)
         repeat(availableSymbols) { symbolIndex ->
             val symbol = readSymbol(samples, dataStart + symbolIndex * SYMBOL_SAMPLES)
-                ?: return DemodulationResult(null, "data_symbol_incomplete", availableSymbols = availableSymbols)
-            encodedBits.addAll(demodulateSymbol(symbol, channel, profile).asList())
+                ?: return failure("data_symbol_incomplete")
+            val demodulated = demodulateSymbol(symbol, channel, profile)
+            encodedBits.addAll(demodulated.bits.asList())
+            if (firstDataPhaseError == null) firstDataPhaseError = demodulated.commonPhaseErrorRadians
+            lastDataPhaseError = demodulated.commonPhaseErrorRadians
+            maxDataPhaseError = max(maxDataPhaseError, abs(demodulated.commonPhaseErrorRadians))
         }
 
         val headerBits = decodeRepeatedBits(encodedBits, 32)
-            ?: return DemodulationResult(null, "header_fec_incomplete", availableSymbols = availableSymbols)
+            ?: return failure("header_fec_incomplete")
         val header = bitsToBytes(headerBits)
         if ((header[0].toInt() and 0xFF) != FRAME_MAGIC_0 ||
             (header[1].toInt() and 0xFF) != FRAME_MAGIC_1
-        ) {
-            return DemodulationResult(null, "header_magic_mismatch", availableSymbols = availableSymbols)
-        }
+        ) return failure("header_magic_mismatch")
         val payloadLength = ((header[2].toInt() and 0xFF) shl 8) or (header[3].toInt() and 0xFF)
-        if (payloadLength !in 0..MAX_PAYLOAD_BYTES) {
-            return DemodulationResult(
-                null, "payload_length_invalid", payloadLength, availableSymbols
-            )
-        }
+        if (payloadLength !in 0..MAX_PAYLOAD_BYTES) return failure("payload_length_invalid", payloadLength)
 
         val frameByteCount = 4 + payloadLength + 4
         val decodedBits = decodeRepeatedBits(encodedBits, frameByteCount * 8)
-            ?: return DemodulationResult(
-                null, "payload_fec_incomplete", payloadLength, availableSymbols
-            )
+            ?: return failure("payload_fec_incomplete", payloadLength)
         val frame = bitsToBytes(decodedBits)
         val payload = frame.copyOfRange(4, 4 + payloadLength)
         val expectedCrc = ((frame[4 + payloadLength].toLong() and 0xFF) shl 24) or
@@ -176,12 +212,14 @@ object DmtOfdmCodec {
             ((frame[6 + payloadLength].toLong() and 0xFF) shl 8) or
             (frame[7 + payloadLength].toLong() and 0xFF)
         val actualCrc = CRC32().apply { update(payload) }.value
-        if (expectedCrc != actualCrc) {
-            return DemodulationResult(
-                null, "phy_crc_mismatch", payloadLength, availableSymbols
-            )
-        }
-        return DemodulationResult(payload, null, payloadLength, availableSymbols)
+        if (expectedCrc != actualCrc) return failure("phy_crc_mismatch", payloadLength)
+        return DemodulationResult(
+            payload, null, payloadLength, availableSymbols,
+            start, preamble.correlation, pilotMetrics.estimatedCfoHz,
+            pilotMetrics.phaseDeltaRadians, pilotMetrics.phaseSpreadRadians,
+            pilotMetrics.gainDeltaDb, firstDataPhaseError, lastDataPhaseError,
+            maxDataPhaseError
+        )
     }
 
     /** Measures the channel from a captured DMT preamble for monitor/diagnostics. */
@@ -214,7 +252,10 @@ object DmtOfdmCodec {
         }
     }
 
-    private fun findPreamble(samples: ShortArray): Int? {
+    private fun findPreamble(samples: ShortArray): Int? =
+        findPreambleDetailed(samples)?.offsetSamples
+
+    private fun findPreambleDetailed(samples: ShortArray): PreambleDetection? {
         if (samples.size < SYMBOL_SAMPLES * 2) return null
         val reference = buildOfdmSymbol(pilot, 1.0)
         val referenceEnergy = reference.sumOf { it.toDouble() * it.toDouble() }
@@ -242,22 +283,56 @@ object DmtOfdmCodec {
             }
         }
 
-        // Two adjacent training symbols are identical. If the strongest
-        // correlation landed on the second one, shift back to the first;
-        // accepting a lone pilot can misalign the whole payload by one symbol.
+        // The two adjacent training symbols are identical. Prefer the first
+        // pilot when the correlation peak lands on the second one.
         val previousPilotOffset = bestOffset - SYMBOL_SAMPLES
         if (previousPilotOffset >= 0) {
-            val previousPilotScore = correlationScore(
-                samples, previousPilotOffset, reference, referenceEnergy
-            )
-            if (previousPilotScore >= SYNC_THRESHOLD) return previousPilotOffset
+            val previousPilotScore = correlationScore(samples, previousPilotOffset, reference, referenceEnergy)
+            if (previousPilotScore >= SYNC_THRESHOLD) {
+                return PreambleDetection(previousPilotOffset, previousPilotScore)
+            }
         }
-
-        val nextPilotScore = correlationScore(
-            samples, bestOffset + SYMBOL_SAMPLES, reference, referenceEnergy
-        )
-        if (nextPilotScore >= SYNC_THRESHOLD) return bestOffset
+        val nextPilotScore = correlationScore(samples, bestOffset + SYMBOL_SAMPLES, reference, referenceEnergy)
+        if (nextPilotScore >= SYNC_THRESHOLD) return PreambleDetection(bestOffset, bestScore)
         return null
+    }
+
+    private fun estimatePilotMetrics(first: DoubleArray, second: DoubleArray): PilotMetrics {
+        val firstSpectrum = fftReal(first.copyOfRange(CYCLIC_PREFIX_SAMPLES, SYMBOL_SAMPLES))
+        val secondSpectrum = fftReal(second.copyOfRange(CYCLIC_PREFIX_SAMPLES, SYMBOL_SAMPLES))
+        var crossReal = 0.0
+        var crossImaginary = 0.0
+        val phaseDeltas = ArrayList<Double>(SUBCARRIER_COUNT)
+        val gainDeltas = ArrayList<Double>(SUBCARRIER_COUNT)
+        for (index in 0 until SUBCARRIER_COUNT) {
+            val bin = bins[index]
+            val expected = pilot[index]
+            val h1 = complexDivide(firstSpectrum.first[bin], firstSpectrum.second[bin], expected.first, expected.second)
+            val h2 = complexDivide(secondSpectrum.first[bin], secondSpectrum.second[bin], expected.first, expected.second)
+            val crossR = h2.first * h1.first + h2.second * h1.second
+            val crossI = h2.second * h1.first - h2.first * h1.second
+            crossReal += crossR
+            crossImaginary += crossI
+            phaseDeltas += atan2(crossI, crossR)
+            val gain1 = hypot(h1.first, h1.second).coerceAtLeast(1e-12)
+            val gain2 = hypot(h2.first, h2.second).coerceAtLeast(1e-12)
+            gainDeltas += 20.0 * log10(gain2 / gain1)
+        }
+        val meanPhase = atan2(crossImaginary, crossReal)
+        val phaseSpread = sqrt(phaseDeltas.map { delta ->
+            val error = wrapPhase(delta - meanPhase)
+            error * error
+        }.average())
+        val gainDelta = gainDeltas.sorted()[gainDeltas.size / 2]
+        val cfoHz = meanPhase * SAMPLE_RATE / (2.0 * PI * SYMBOL_SAMPLES)
+        return PilotMetrics(cfoHz, meanPhase, phaseSpread, gainDelta)
+    }
+
+    private fun wrapPhase(value: Double): Double {
+        var angle = value
+        while (angle > PI) angle -= 2.0 * PI
+        while (angle < -PI) angle += 2.0 * PI
+        return angle
     }
 
     private fun correlationScore(
@@ -293,18 +368,27 @@ object DmtOfdmCodec {
         samples: DoubleArray,
         channel: Array<Pair<Double, Double>>,
         profile: SubcarrierProfile
-    ): BooleanArray {
+    ): SymbolDemodulation {
         val spectrum = fftReal(samples.copyOfRange(CYCLIC_PREFIX_SAMPLES, SYMBOL_SAMPLES))
         val bits = BooleanArray(profile.indices.size * 2)
+        var phaseCos = 0.0
+        var phaseSin = 0.0
         for (i in profile.indices.indices) {
             val carrierIndex = profile.indices[i]
             val bin = bins[carrierIndex]
             val h = channel[carrierIndex]
             val equalized = complexDivide(spectrum.first[bin], spectrum.second[bin], h.first, h.second)
-            bits[i * 2] = equalized.first >= 0.0
-            bits[i * 2 + 1] = equalized.second >= 0.0
+            val inPhase = equalized.first >= 0.0
+            val quadrature = equalized.second >= 0.0
+            bits[i * 2] = inPhase
+            bits[i * 2 + 1] = quadrature
+            val actualPhase = atan2(equalized.second, equalized.first)
+            val idealPhase = atan2(if (quadrature) 1.0 else -1.0, if (inPhase) 1.0 else -1.0)
+            val error = wrapPhase(actualPhase - idealPhase)
+            phaseCos += kotlin.math.cos(error)
+            phaseSin += kotlin.math.sin(error)
         }
-        return bits
+        return SymbolDemodulation(bits, atan2(phaseSin, phaseCos))
     }
 
     private fun buildOfdmSymbol(
