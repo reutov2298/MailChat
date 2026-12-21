@@ -3820,8 +3820,9 @@ class MainActivity : ComponentActivity() {
                                     while (adapter.isChannelSurveyActive()) {
                                         delay(400L)
                                         channelSurveyStatus = when (adapter.channelSurveyStatus()) {
-                                            "waiting_peer" -> "На втором телефоне откройте акустический монитор и нажмите «ТЕСТ КАНАЛА»."
-                                            "measuring" -> "Измеряем 5 полос в обоих направлениях: 1,5–19,875 кГц…"
+                                            "waiting_peer" -> "Поиск второго телефона. Запустите тест на втором устройстве; после обнаружения роли выберутся автоматически."
+                                            "coordinator_measuring" -> "Роль: КООРДИНАТОР. Сначала измеряется направление от этого телефона ко второму, затем обратное."
+                                            "responder_measuring" -> "Роль: ОТВЕТЧИК. Принимаю первый проход и после команды выполняю обратный."
                                             else -> adapter.channelSurveyStatus()
                                         }
                                     }
