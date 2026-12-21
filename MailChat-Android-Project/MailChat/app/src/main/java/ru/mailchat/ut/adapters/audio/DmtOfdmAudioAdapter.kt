@@ -208,6 +208,9 @@ class DmtOfdmAudioAdapter(
     suspend fun startChannelSurvey(): String {
         if (!settingsProvider().enabled) throw IllegalStateException("Акустический адаптер выключен")
         if (!hasRecordPermission()) throw IllegalStateException("Нет разрешения на микрофон")
+        if (protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.CONNECTED) {
+            throw IllegalStateException("Перед тестом остановите обычную акустическую сессию на обоих телефонах")
+        }
         if (channelSurveyActive) return "already_running"
         if (!isReceiverRunning()) startReceiving()
         if (!isReceiverRunning()) throw IllegalStateException("Микрофон не запущен")
@@ -273,6 +276,13 @@ class DmtOfdmAudioAdapter(
                             message.senderToken != localToken -> {
                             peerToken = message.senderToken
                             peerAcknowledgedUs = true
+                            // Complete the symmetric ready exchange so the peer can leave rendezvous too.
+                            transmitSurveyMessage(
+                                AcousticChannelSurveyCodec.Message(
+                                    AcousticChannelSurveyCodec.Type.READY_ACK, localToken, message.senderToken
+                                ),
+                                DmtOfdmCodec.DEFAULT_FIRST_BIN
+                            )
                         }
                     }
                 }
@@ -1104,11 +1114,15 @@ class DmtOfdmAudioAdapter(
         val decoder = DmtOfdmStreamDecoder(
             autoGain = autoGainController,
             profileCandidatesProvider = {
-                listOfNotNull(
-                    activeDmtProfile,
-                    candidateDmtProfile,
-                    DmtOfdmCodec.DEFAULT_PROFILE
-                ).distinct()
+                if (channelSurveyActive) {
+                    listOf(DmtOfdmCodec.DEFAULT_PROFILE)
+                } else {
+                    listOfNotNull(
+                        activeDmtProfile,
+                        candidateDmtProfile,
+                        DmtOfdmCodec.DEFAULT_PROFILE
+                    ).distinct()
+                }
             },
             frequencyFirstBinsProvider = {
                 when {
