@@ -44,10 +44,12 @@
 - единый testId и направление передачи;
 - номер окна, первый FFT-bin и частоты первой/последней поднесущей;
 - SNR, median gain и gain каждой из 32 поднесущих;
-- RMS принятого кадра и фактически декодированный частотный профиль;
+- RMS принятого кадра, receive gain, transmit amplitude и фактически декодированный частотный профиль;
 - отдельные события неудачного декодирования с PHY-причиной, если кадр обнаружен, но payload не прошёл проверку.
 
-События: `audio_dmt_channel_survey_started`, `audio_dmt_channel_survey_peer_ready`, `audio_dmt_channel_survey_tx`, `audio_dmt_channel_survey_measurement`, `audio_dmt_channel_survey_frame_not_decoded`, `audio_dmt_channel_survey_completed`, `audio_dmt_channel_survey_failed`.
+События: `audio_dmt_channel_survey_started`, `audio_dmt_channel_survey_peer_ready`, `audio_dmt_channel_survey_tx`, `audio_dmt_channel_survey_measurement`, `audio_dmt_channel_survey_frame_not_decoded`, `audio_dmt_channel_survey_window_failed`, `audio_dmt_channel_survey_completed`, `audio_dmt_channel_survey_failed`.
+
+Если отдельное окно не декодируется или не получает ACK, тест фиксирует неудачу этого окна и продолжает проверку следующих частот; одна слабая полоса не должна прерывать весь скан. Во время теста порог обнаружения входного уровня снижается до 60 PCM-единиц, после теста возвращается штатный порог 180.
 
 Сырые PCM-данные в лог не записываются.
 
