@@ -47,6 +47,8 @@ class DmtOfdmStreamDecoderTest {
         assertTrue(decoder.lastFrameSampleCount > 0)
         assertTrue(decoder.lastDecodePayloadLength == marked.size)
         assertTrue(decoder.lastDecodeAvailableSymbols > 0)
+        assertTrue((decoder.lastDecodeRequiredSymbols ?: 0) > 0)
+        assertTrue(decoder.lastDecodeAvailableSymbols >= (decoder.lastDecodeRequiredSymbols ?: Int.MAX_VALUE))
     }
 
     @Test fun streamDecoderRetainsPilotAndTimingDiagnostics() {
