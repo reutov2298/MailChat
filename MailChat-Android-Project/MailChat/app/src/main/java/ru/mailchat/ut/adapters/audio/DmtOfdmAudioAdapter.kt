@@ -803,7 +803,11 @@ class DmtOfdmAudioAdapter(
                 ).distinct()
             },
             frequencyFirstBinsProvider = {
-                listOf(DmtOfdmCodec.BEACON_FIRST_BIN, DmtOfdmCodec.DEFAULT_FIRST_BIN)
+                if (protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.DISCOVERY) {
+                    listOf(DmtOfdmCodec.BEACON_FIRST_BIN, DmtOfdmCodec.DEFAULT_FIRST_BIN)
+                } else {
+                    listOf(DmtOfdmCodec.DEFAULT_FIRST_BIN)
+                }
             }
         )
         try {
