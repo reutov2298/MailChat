@@ -147,6 +147,7 @@ class DmtOfdmAudioAdapter(
     @Volatile private var monitoringEnabled = false
     @Volatile private var monitorSnapshotCount = 0L
     @Volatile private var receiverStopping = false
+    @Volatile private var receiverRequested = false
     @Volatile private var helloTestMode = false
     @Volatile private var negotiatedSettings: AudioAdapterSettings? = null
     @Volatile private var negotiatedSessionId: String? = null
@@ -383,19 +384,29 @@ class DmtOfdmAudioAdapter(
     }
 
     override suspend fun startReceiving() = lifecycleMutex.withLock {
+        receiverRequested = true
+        startReceiverLoopLocked()
+    }
+
+    private suspend fun startReceiverLoopLocked() {
         receiverStopping = false
         if (!settingsProvider().enabled || !hasRecordPermission()) {
             events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_start_skipped", mapOf(
-                "reason" to if (!settingsProvider().enabled) "disabled" else "record_permission_missing"
+                "reason" to if (!settingsProvider().enabled) "disabled" else "record_permission_missing",
+                "receiverRequested" to receiverRequested.toString()
             )))
-            return@withLock
+            return
         }
         val activeScope = checkNotNull(scope) { "DmtOfdmAudioAdapter is not initialized" }
         if (receiverJob?.isActive == true) {
             startDiscoveryLoop(activeScope)
-            return@withLock
+            return
         }
-        events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_start_requested"))
+        events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_start_requested", mapOf(
+            "reason" to "lifecycle_or_recovery",
+            "receiverRequested" to receiverRequested.toString(),
+            "previousJobActive" to (receiverJob?.isActive == true).toString()
+        )))
         val previousState = connectionManager.snapshot()
         val state = if (previousState.state == AcousticConnectionManager.State.DISCONNECTED ||
             previousState.state == AcousticConnectionManager.State.RECONNECTING
@@ -416,15 +427,79 @@ class DmtOfdmAudioAdapter(
     }
 
     override suspend fun stopReceiving() = lifecycleMutex.withLock {
+        receiverRequested = false
+        stopReceiverLoopLocked("explicit_stop")
+    }
+
+    private suspend fun stopReceiverLoopLocked(reason: String) {
         receiverStopping = true
         val job = receiverJob
         val input = recording
+        events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_stop_requested", mapOf(
+            "reason" to reason,
+            "receiverRequested" to receiverRequested.toString(),
+            "jobActive" to (job?.isActive == true).toString(),
+            "recordingState" to (input?.recordingState?.toString() ?: "none")
+        )))
         runCatching { input?.stop() }
         job?.cancelAndJoin()
         if (receiverJob === job) receiverJob = null
         if (recording === input) recording = null
         runCatching { input?.release() }
-        Unit
+    }
+
+    private suspend fun pauseReceiverForTransmission(): Boolean = lifecycleMutex.withLock {
+        val shouldResume = receiverRequested
+        if (shouldResume) stopReceiverLoopLocked("transmission_pause")
+        shouldResume
+    }
+
+    private suspend fun resumeReceiverAfterTransmission(frameId: String) {
+        delay(250L)
+        lifecycleMutex.withLock {
+            if (receiverRequested && settingsProvider().enabled) {
+                val wasActive = receiverJob?.isActive == true
+                startReceiverLoopLocked()
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_resumed_after_tx", mapOf(
+                    "frameId" to frameId,
+                    "receiverRequested" to receiverRequested.toString(),
+                    "previousJobActive" to wasActive.toString(),
+                    "receiverJobActive" to (receiverJob?.isActive == true).toString(),
+                    "recordingState" to (recording?.recordingState?.toString() ?: "none")
+                )))
+            } else {
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_resume_skipped", mapOf(
+                    "frameId" to frameId,
+                    "receiverRequested" to receiverRequested.toString(),
+                    "enabled" to settingsProvider().enabled.toString()
+                )))
+            }
+        }
+    }
+
+    private suspend fun ensureReceiverForIdentity(peerNodeId: String, sessionId: String) {
+        lifecycleMutex.withLock {
+            if (!receiverRequested || !settingsProvider().enabled) {
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_identity_rx_not_armed", mapOf(
+                    "peerNodeId" to peerNodeId,
+                    "sessionId" to sessionId,
+                    "receiverRequested" to receiverRequested.toString(),
+                    "enabled" to settingsProvider().enabled.toString()
+                )))
+                return@withLock
+            }
+            val wasActive = receiverJob?.isActive == true
+            val wasRecording = recording?.recordingState == AudioRecord.RECORDSTATE_RECORDING
+            if (!wasActive || !wasRecording) startReceiverLoopLocked()
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_identity_rx_armed", mapOf(
+                "peerNodeId" to peerNodeId,
+                "sessionId" to sessionId,
+                "previousJobActive" to wasActive.toString(),
+                "previousRecording" to wasRecording.toString(),
+                "receiverJobActive" to (receiverJob?.isActive == true).toString(),
+                "recordingState" to (recording?.recordingState?.toString() ?: "none")
+            )))
+        }
     }
 
     override suspend fun send(endpoint: AdapterEndpoint, frame: UtFrame): AdapterSendResult {
@@ -503,8 +578,7 @@ class DmtOfdmAudioAdapter(
             transmitMutex.withLock {
                 activeSendJob = sendJob
                 activeFrameId = "AUDIO-OUTPUT-TEST"
-            val resumeReceiver = receiverJob?.isActive == true
-            if (resumeReceiver) stopReceiving()
+            val resumeReceiver = pauseReceiverForTransmission()
             try {
                 withTimeout(6_000L) {
                     playPcm(createOutputTestTone(), payloadBytes = 0, modulation = "TEST_TONE_1000HZ")
@@ -513,10 +587,9 @@ class DmtOfdmAudioAdapter(
                 activeSendJob = null
                 activeFrameId = null
                 activeTrack = null
-                if (resumeReceiver && settingsProvider().enabled) {
+                if (resumeReceiver) {
                     withContext(NonCancellable + Dispatchers.IO) {
-                        delay(250)
-                        startReceiving()
+                        resumeReceiverAfterTransmission("AUDIO-OUTPUT-TEST")
                     }
                 }
                 }
@@ -2292,6 +2365,8 @@ class DmtOfdmAudioAdapter(
                 "selectedSubcarriers" to profile.indices.joinToString(","),
                 "profileAgreement" to "deterministic_from_both_directional_reports"
             )))
+            // Arm the responder's microphone before the initiator sends KEY_OFFER.
+            scope?.launch { ensureReceiverForIdentity(peerNodeId, sessionId) }
         } else if (state.state == AcousticProtocolV2StateMachine.State.CONNECTED &&
             state.identityVerified && state.keysEstablished
         ) {
@@ -3121,11 +3196,14 @@ class DmtOfdmAudioAdapter(
                 transmitMutex.withLock {
                     activeSendJob = sendJob
                     activeFrameId = frameId
-                    val resumeReceiver = receiverJob?.isActive == true
-                    if (resumeReceiver) {
-                        stopReceiving()
-                        events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_paused_for_tx", mapOf("frameId" to frameId)))
-                    }
+                    val receiverWasActive = receiverJob?.isActive == true &&
+                        recording?.recordingState == AudioRecord.RECORDSTATE_RECORDING
+                    val resumeReceiver = pauseReceiverForTransmission()
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_paused_for_tx", mapOf(
+                        "frameId" to frameId,
+                        "receiverRequested" to resumeReceiver.toString(),
+                        "receiverWasActive" to receiverWasActive.toString()
+                    )))
                     try {
                         events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_tx_decision", mapOf(
                             "role" to if (!coordinated) "UNCOORDINATED" else if (slave) "SLAVE" else "MASTER",
@@ -3188,11 +3266,9 @@ class DmtOfdmAudioAdapter(
                         activeSendJob = null
                         activeFrameId = null
                         activeTrack = null
-                        if (resumeReceiver && settingsProvider().enabled) {
+                        if (resumeReceiver) {
                             withContext(NonCancellable + Dispatchers.IO) {
-                                delay(250)
-                                startReceiving()
-                                events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_resumed_after_tx", mapOf("frameId" to frameId)))
+                                resumeReceiverAfterTransmission(frameId)
                             }
                         }
                     }
