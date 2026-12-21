@@ -2000,6 +2000,8 @@ class MainActivity : ComponentActivity() {
                                 appendAcousticMonitorEvent("RENDEZVOUS: ACCEPT получен в RX-окне · попытка ${diagnostic.attributes["attempt"] ?: "?"}")
                             "audio_dmt_rendezvous_accept_waiter_signaled" ->
                                 appendAcousticMonitorEvent("RENDEZVOUS: ACCEPT привязан к ожидающей сессии · ${diagnostic.attributes["waiterSignaled"] ?: "?"}")
+                            "audio_dmt_rendezvous_accept_rejected", "audio_dmt_rendezvous_confirm_rejected" ->
+                                appendAcousticMonitorEvent("RENDEZVOUS: устаревший/чужой ответ отклонён · ${diagnostic.attributes["reason"] ?: "unknown"}")
                             "audio_dmt_rendezvous_responder_expiry_armed" ->
                                 appendAcousticMonitorEvent("RENDEZVOUS: таймер ожидания CONFIRM · ${diagnostic.attributes["timeoutMs"] ?: "?"} мс")
                             "audio_dmt_greeting_received" ->
