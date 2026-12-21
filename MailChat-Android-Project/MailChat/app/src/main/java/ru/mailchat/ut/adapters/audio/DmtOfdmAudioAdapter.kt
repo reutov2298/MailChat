@@ -893,7 +893,7 @@ class DmtOfdmAudioAdapter(
         events.emit(AdapterEvent.Diagnostic("audio_dmt_turn_end_received", mapOf(
             "packetType" to marked.type.toString()
         )))
-        if (marked.type != PACKET_CALLSIGN && marked.type != PACKET_ROGER_BEEP) {
+        if (marked.type !in setOf(PACKET_CALLSIGN, PACKET_ROGER_BEEP, PACKET_TDD_POLL)) {
             lastPeerPacketReceivedAtMs = System.currentTimeMillis()
             lastPeerPacketRequiresRogerBeep = marked.rogerBeepRequired
             events.emit(AdapterEvent.Diagnostic("audio_dmt_peer_turn_end_observed", mapOf(
@@ -2907,7 +2907,7 @@ class DmtOfdmAudioAdapter(
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_turn_boundary_timeout", mapOf(
                     "reason" to "roger_beep_not_detected", "waitedMs" to ROGER_BEEP_WAIT_TIMEOUT_MS.toString()
                 )))
-                throw TimeoutCancellationException("Acoustic Roger Beep was not detected")
+                throw IllegalStateException("Acoustic Roger Beep was not detected")
             }
         } else {
             val remaining = ROGER_BEEP_DISABLED_GUARD_MS - (System.currentTimeMillis() - packetAt)
