@@ -43,6 +43,6 @@ class DmtOfdmPhyDiagnosticsTest {
 
         assertArrayEquals(payload, result.payload)
         assertEquals(DmtOfdmCodec.SAMPLE_RATE / 10 + leadingSamples, result.preambleOffsetSamples)
-        assertTrue(result.preambleCorrelation ?: 0.0 > 0.95)
+        assertTrue((result.preambleCorrelation ?: 0.0) > 0.95)
     }
 }
