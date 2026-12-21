@@ -17,7 +17,7 @@ object AcousticChannelSurveyCodec {
         PROBE(5), PROBE_ACK(6), SWITCH_DIRECTION(7), DONE(8), CANCEL(9);
 
         companion object {
-            fun fromWire(value: Int): Type? = entries.firstOrNull { it.wire == value }
+            fun fromWire(value: Int): Type? = values().firstOrNull { it.wire == value }
         }
     }
 
