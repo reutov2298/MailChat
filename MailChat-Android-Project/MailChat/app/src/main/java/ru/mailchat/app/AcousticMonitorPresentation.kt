@@ -11,6 +11,9 @@ internal enum class AcousticGraphMode(val key: String) {
     }
 }
 internal fun nextAcousticGraphMode(current: String): String = AcousticGraphMode.fromKey(current).next().key
+
+internal fun acousticMonitorSamplingEnabled(monitorVisible: Boolean, adapterEnabled: Boolean): Boolean =
+    monitorVisible && adapterEnabled
 internal fun acousticMonitorStatusLabel(stage: String, status: String): String = when (stage) {
     "starting_listener" -> "Запуск приёмника"
     "listening" -> "Поиск сигнала"
