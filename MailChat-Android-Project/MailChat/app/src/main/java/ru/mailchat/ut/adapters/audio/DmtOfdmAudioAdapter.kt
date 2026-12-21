@@ -183,22 +183,6 @@ class DmtOfdmAudioAdapter(
 
     fun restartDiscoveryAfterConnectionLoss(reason: String = "keepalive_timeout") {
         markConnectionLost(reason)
-        val activeScope = scope ?: return
-        activeScope.launch {
-            delay(500L + Random.nextLong(1_500L))
-            if (!settingsProvider().enabled || !currentCoroutineContext().isActive) return@launch
-            val stateBeforeRestart = protocolV2.snapshot().state
-            if (stateBeforeRestart != AcousticProtocolV2StateMachine.State.RECOVERY &&
-                stateBeforeRestart != AcousticProtocolV2StateMachine.State.DISCONNECTED
-            ) return@launch
-            discoveredPeers.clear()
-            protocolV2.startDiscovery()
-            val state = connectionManager.startDiscovery()
-            events.emit(AdapterEvent.Diagnostic("audio_dmt_discovery_restarted", mapOf(
-                "reason" to reason,
-                "state" to state.state.name
-            )))
-        }
     }
     fun lastReceiveLevelDbfsX10(): Int =
         ((lastReceiveLevelDbfs ?: -120.0) * 10.0).toInt().coerceIn(-1200, 0)
@@ -339,7 +323,7 @@ class DmtOfdmAudioAdapter(
         )))
         scope?.launch {
             delay(Random.nextLong(150L, 451L))
-            restartDiscoveryAfterRecovery()
+            restartDiscoveryAfterRecovery(reason)
         }
     }
 
@@ -874,13 +858,17 @@ class DmtOfdmAudioAdapter(
         ))
     }
 
-    private fun restartDiscoveryAfterRecovery() {
+    private fun restartDiscoveryAfterRecovery(reason: String = "protocol_recovery") {
         val state = protocolV2.snapshot().state
         if (state == AcousticProtocolV2StateMachine.State.RECOVERY ||
             state == AcousticProtocolV2StateMachine.State.DISCONNECTED
         ) protocolV2.startDiscovery()
-        connectionManager.startDiscovery()
+        discoveredPeers.clear()
+        val legacy = connectionManager.startDiscovery()
         if (receiverJob?.isActive == true) scope?.let(::startDiscoveryLoop)
+        events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_discovery_restarted", mapOf(
+            "reason" to reason, "state" to legacy.state.name
+        )))
     }
 
     private suspend fun handlePacket(
@@ -2649,15 +2637,6 @@ class DmtOfdmAudioAdapter(
             "peerNodeId" to peerNodeId, "sessionId" to sessionId
         )))
         markConnectionLost("identity_exchange_${reason}")
-        scope?.launch {
-            delay(Random.nextLong(500L, 2_001L))
-            if (protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.RECOVERY) {
-                restartDiscoveryAfterRecovery()
-                events.emit(AdapterEvent.Diagnostic("audio_dmt_identity_recovery_to_discovery", mapOf(
-                    "peerNodeId" to peerNodeId, "sessionId" to sessionId
-                )))
-            }
-        }
     }
 
     private fun failChannelTraining(peerNodeId: String, sessionId: String, reason: String) {
