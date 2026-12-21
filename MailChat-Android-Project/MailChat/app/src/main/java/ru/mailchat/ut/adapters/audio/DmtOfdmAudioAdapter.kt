@@ -888,6 +888,9 @@ class DmtOfdmAudioAdapter(
         ) protocolV2.startDiscovery()
         discoveredPeers.clear()
         val legacy = connectionManager.startDiscovery()
+        lastPeerPacketReceivedAtMs = 0L
+        lastPeerRogerBeepReceivedAtMs = 0L
+        lastPeerPacketRequiresRogerBeep = false
         if (receiverJob?.isActive == true) scope?.let(::startDiscoveryLoop)
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_discovery_restarted", mapOf(
             "reason" to reason, "state" to legacy.state.name
@@ -2755,7 +2758,7 @@ class DmtOfdmAudioAdapter(
                         "frameId" to frameId
                     )))
                 }
-                if (tddPollPeerNodeId != null) awaitPeerTurnBoundary()
+                if (!frameId.startsWith("CALLSIGN-")) awaitPeerTurnBoundary()
                 transmitMutex.withLock {
                     activeSendJob = sendJob
                     activeFrameId = frameId
