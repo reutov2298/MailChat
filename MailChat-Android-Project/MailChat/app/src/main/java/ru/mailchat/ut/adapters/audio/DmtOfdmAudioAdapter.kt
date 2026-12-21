@@ -230,7 +230,15 @@ class DmtOfdmAudioAdapter(
         channelSurveyPeerDoneWindows = -1
         channelSurveyActive = true
         channelSurveyStatus = "waiting_peer"
-        stopDiscoveryBeacon("channel_survey_started")
+        // Acquire exclusive survey ownership before cancelling discovery. A discovery
+        // job that was already inside its beacon path must finish before survey TX.
+        val discoveryToStop = discoveryJob
+        discoveryJob = null
+        discoveryToStop?.cancelAndJoin()
+        events.emit(AdapterEvent.Diagnostic("acoustic_beacon_stopped", mapOf(
+            "reason" to "channel_survey_started",
+            "state" to protocolV2.snapshot().state.name
+        )))
         events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_started", mapOf(
             "localToken" to token,
             "sampleRate" to SAMPLE_RATE.toString(),
@@ -1549,6 +1557,12 @@ class DmtOfdmAudioAdapter(
     }
 
     private fun startDiscoveryLoop(activeScope: CoroutineScope) {
+        if (channelSurveyActive) {
+            events.tryEmit(AdapterEvent.Diagnostic("acoustic_discovery_start_blocked", mapOf(
+                "reason" to "channel_survey_exclusive"
+            )))
+            return
+        }
         if (discoveryBeaconProvider == null || discoveryJob?.isActive == true) return
         events.tryEmit(AdapterEvent.Diagnostic("acoustic_discovery_started", mapOf(
             "state" to protocolV2.snapshot().state.name
@@ -1562,7 +1576,7 @@ class DmtOfdmAudioAdapter(
             delay(DISCOVERY_INITIAL_DELAY_MS + Random.nextLong(DISCOVERY_INITIAL_JITTER_MS))
             var activeSettings = settingsProvider().normalized()
             var nextBeaconAtMs = System.currentTimeMillis() + randomBeaconIntervalMs()
-            while (isActive && settingsProvider().enabled) {
+            while (isActive && settingsProvider().enabled && !channelSurveyActive) {
                 val latestSettings = settingsProvider().normalized()
                 if (latestSettings.beaconIntervalFromSeconds != activeSettings.beaconIntervalFromSeconds ||
                     latestSettings.beaconIntervalToSeconds != activeSettings.beaconIntervalToSeconds
@@ -1576,7 +1590,8 @@ class DmtOfdmAudioAdapter(
                 }
                 if (System.currentTimeMillis() >= nextBeaconAtMs) {
                     val state = connectionManager.snapshot().state
-                    if (protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.DISCOVERY &&
+                    if (!channelSurveyActive &&
+                        protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.DISCOVERY &&
                         (state == AcousticConnectionManager.State.SCANNING ||
                             state == AcousticConnectionManager.State.DISCOVERED)
                     ) {
@@ -1637,6 +1652,13 @@ class DmtOfdmAudioAdapter(
     }
 
     private fun restartDiscoveryAfterRecovery(reason: String = "protocol_recovery") {
+        if (channelSurveyActive) {
+            events.tryEmit(AdapterEvent.Diagnostic("acoustic_discovery_restart_deferred", mapOf(
+                "reason" to "channel_survey_exclusive",
+                "trigger" to reason
+            )))
+            return
+        }
         val state = protocolV2.snapshot().state
         if (state == AcousticProtocolV2StateMachine.State.RECOVERY ||
             state == AcousticProtocolV2StateMachine.State.DISCONNECTED
