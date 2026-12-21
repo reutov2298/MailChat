@@ -45,7 +45,7 @@ internal object AcousticTrainingStopAndWaitPolicy {
             message.recipientNodeId == localNodeId &&
             message.sessionId == sessionId
 
-    /** Exact control identity; REPORT metrics are deliberately excluded. */
+    /** Exact frame identity, including REPORT metrics, for safe idempotent replay. */
     fun isDuplicate(
         message: AcousticTrainingCodec.Message,
         previous: AcousticTrainingCodec.Message
@@ -54,7 +54,8 @@ internal object AcousticTrainingStopAndWaitPolicy {
             message.sequence == previous.sequence &&
             message.senderNodeId == previous.senderNodeId &&
             message.recipientNodeId == previous.recipientNodeId &&
-            message.sessionId == previous.sessionId
+            message.sessionId == previous.sessionId &&
+            message.metrics == previous.metrics
 
     fun expectedLabel(turn: Turn): String =
         turn.expectedType?.let { "${it.name}_${turn.expectedSequence}" } ?: "NONE"
