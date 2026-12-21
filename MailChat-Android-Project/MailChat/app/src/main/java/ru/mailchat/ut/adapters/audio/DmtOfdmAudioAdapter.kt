@@ -4150,7 +4150,7 @@ class DmtOfdmAudioAdapter(
         val start = (samples.size - window.size).coerceAtLeast(0)
         for (i in window.indices) window[i] = samples[start + i.coerceAtMost(samples.lastIndex)]
         val spectrum = (0 until 32).map { index ->
-            val frequencyBin = 16 + index * 2
+            val frequencyBin = AcousticSpectrumScale.frequencyBin(index)
             var re = 0.0
             var im = 0.0
             for (n in window.indices) {
