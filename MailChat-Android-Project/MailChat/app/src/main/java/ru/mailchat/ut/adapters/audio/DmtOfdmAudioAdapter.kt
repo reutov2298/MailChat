@@ -96,6 +96,9 @@ class DmtOfdmAudioAdapter(
     private val pendingTddSends = AtomicInteger(0)
     @Volatile private var tddPeerNodeId: String? = null
     @Volatile private var lastReceivedTddPollSequence = 0L
+    @Volatile private var lastPeerPacketReceivedAtMs = 0L
+    @Volatile private var lastPeerRogerBeepReceivedAtMs = 0L
+    @Volatile private var lastPeerPacketRequiresRogerBeep = false
     @Volatile private var tddPollJob: Job? = null
     private val tddPollTracker = AcousticTddPollTracker()
     private val lifecycleMutex = Mutex()
@@ -786,6 +789,13 @@ class DmtOfdmAudioAdapter(
         }
     }
 
+    private fun randomBeaconIntervalMs(): Long {
+        val settings = settingsProvider().normalized()
+        val fromMs = settings.beaconIntervalFromSeconds * 1_000L
+        val toMs = settings.beaconIntervalToSeconds * 1_000L
+        return if (fromMs == toMs) fromMs else Random.nextLong(fromMs, toMs + 1L)
+    }
+
     private fun startDiscoveryLoop(activeScope: CoroutineScope) {
         if (discoveryBeaconProvider == null || discoveryJob?.isActive == true) return
         events.tryEmit(AdapterEvent.Diagnostic("acoustic_discovery_started", mapOf(
@@ -821,10 +831,7 @@ class DmtOfdmAudioAdapter(
                         ))
                     }
                 }
-                delay(
-                    DISCOVERY_INTERVAL_MS - DISCOVERY_INTERVAL_JITTER_MS +
-                        Random.nextLong(DISCOVERY_INTERVAL_JITTER_MS * 2 + 1)
-                )
+                delay(randomBeaconIntervalMs())
             }
         }
     }
@@ -886,7 +893,26 @@ class DmtOfdmAudioAdapter(
         events.emit(AdapterEvent.Diagnostic("audio_dmt_turn_end_received", mapOf(
             "packetType" to marked.type.toString()
         )))
+        if (marked.type != PACKET_CALLSIGN && marked.type != PACKET_ROGER_BEEP) {
+            lastPeerPacketReceivedAtMs = System.currentTimeMillis()
+            lastPeerPacketRequiresRogerBeep = marked.rogerBeepRequired
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_peer_turn_end_observed", mapOf(
+                "rogerBeepRequired" to marked.rogerBeepRequired.toString(),
+                "packetType" to marked.type.toString()
+            )))
+        }
         when (marked.type) {
+            PACKET_ROGER_BEEP -> {
+                if (!marked.payload.contentEquals(ROGER_BEEP_MAGIC)) {
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_rejected", mapOf("reason" to "invalid_marker")))
+                    return
+                }
+                lastPeerRogerBeepReceivedAtMs = System.currentTimeMillis()
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_received", mapOf(
+                    "peerNodeId" to (tddPeerNodeId ?: "unbound"),
+                    "waitMs" to (lastPeerRogerBeepReceivedAtMs - lastPeerPacketReceivedAtMs).coerceAtLeast(0L).toString()
+                )))
+            }
             PACKET_CALLSIGN -> {
                 val callsign = AcousticCallsignCodec.decode(marked.payload)
                 if (callsign == null || callsign.nodeId == localNodeId) {
@@ -963,6 +989,14 @@ class DmtOfdmAudioAdapter(
                     return
                 }
                 val acceptedPoll = requireNotNull(poll)
+                val boundaryReady = peerTurnBoundaryReady()
+                if (!boundaryReady) {
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_rejected", mapOf(
+                        "reason" to if (lastPeerPacketRequiresRogerBeep) "roger_beep_not_detected" else "300ms_turn_guard_not_elapsed",
+                        "rogerBeepRequired" to lastPeerPacketRequiresRogerBeep.toString()
+                    )))
+                    return
+                }
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_received", mapOf(
                     "peerNodeId" to acceptedPoll.senderNodeId,
                     "sequence" to acceptedPoll.sequence.toString(),
@@ -2705,6 +2739,7 @@ class DmtOfdmAudioAdapter(
                         "frameId" to frameId
                     )))
                 }
+                if (tddPollPeerNodeId != null) awaitPeerTurnBoundary()
                 transmitMutex.withLock {
                     activeSendJob = sendJob
                     activeFrameId = frameId
@@ -2732,7 +2767,24 @@ class DmtOfdmAudioAdapter(
                             )))
                             encodeAuthenticatedTddPoll(tddPollPeerNodeId, sequence)
                         } else packet
-                        withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(packetToTransmit) }
+                        val markedOutgoing = AcousticTurnMarkerCodec.unwrap(packetToTransmit)
+                        val isBeacon = markedOutgoing?.type == PACKET_CALLSIGN || frameId.startsWith("CALLSIGN-")
+                        val requiresRogerBeep = settingsProvider().rogerBeepEnabled && !isBeacon && tddPollPeerNodeId == null
+                        val framedOutgoing = if (markedOutgoing != null && !isBeacon) {
+                            AcousticTurnMarkerCodec.wrap(markedOutgoing.type, markedOutgoing.payload, requiresRogerBeep)
+                        } else packetToTransmit
+                        withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(framedOutgoing) }
+                        if (!isBeacon && tddPollPeerNodeId == null) {
+                            if (requiresRogerBeep) {
+                                withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(encodeRogerBeepPacket()) }
+                                events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_sent", mapOf("frameId" to frameId)))
+                            } else {
+                                delay(ROGER_BEEP_DISABLED_GUARD_MS)
+                                events.emit(AdapterEvent.Diagnostic("audio_dmt_turn_guard_elapsed", mapOf(
+                                    "frameId" to frameId, "guardMs" to ROGER_BEEP_DISABLED_GUARD_MS.toString()
+                                )))
+                            }
+                        }
                         // MASTER must hand the channel to SLAVE after every
                         // addressed frame, including KEY_ACK/KEY_CONFIRM control frames.
                         // Waiting for a peer response without first sending POLL leaves
@@ -2832,6 +2884,34 @@ class DmtOfdmAudioAdapter(
                         )))
                     }
             }
+        }
+    }
+
+    private fun peerTurnBoundaryReady(): Boolean {
+        val packetAt = lastPeerPacketReceivedAtMs
+        if (packetAt <= 0L) return true
+        return if (lastPeerPacketRequiresRogerBeep) {
+            lastPeerRogerBeepReceivedAtMs >= packetAt
+        } else {
+            System.currentTimeMillis() - packetAt >= ROGER_BEEP_DISABLED_GUARD_MS
+        }
+    }
+
+    private suspend fun awaitPeerTurnBoundary() {
+        val packetAt = lastPeerPacketReceivedAtMs
+        if (packetAt <= 0L) return
+        if (lastPeerPacketRequiresRogerBeep) {
+            val deadline = packetAt + ROGER_BEEP_WAIT_TIMEOUT_MS
+            while (lastPeerRogerBeepReceivedAtMs < packetAt && System.currentTimeMillis() < deadline) delay(20L)
+            if (lastPeerRogerBeepReceivedAtMs < packetAt) {
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_turn_boundary_timeout", mapOf(
+                    "reason" to "roger_beep_not_detected", "waitedMs" to ROGER_BEEP_WAIT_TIMEOUT_MS.toString()
+                )))
+                throw TimeoutCancellationException("Acoustic Roger Beep was not detected")
+            }
+        } else {
+            val remaining = ROGER_BEEP_DISABLED_GUARD_MS - (System.currentTimeMillis() - packetAt)
+            if (remaining > 0L) delay(remaining)
         }
     }
 
@@ -3024,6 +3104,9 @@ class DmtOfdmAudioAdapter(
     private fun encodeDataPacket(frame: UtFrame): ByteArray =
         AcousticTurnMarkerCodec.wrap(PACKET_DATA, AcousticUtFrameCodec.encode(frame))
 
+    private fun encodeRogerBeepPacket(): ByteArray =
+        AcousticTurnMarkerCodec.wrap(PACKET_ROGER_BEEP, ROGER_BEEP_MAGIC)
+
     private fun encodeReceiptPacket(
         frameId: String, senderNodeId: String, recipientNodeId: String, level: AdapterAcknowledgementLevel
     ): ByteArray {
@@ -3090,8 +3173,8 @@ class DmtOfdmAudioAdapter(
         private const val MAX_TRANSMISSION_TIME_MS = 30L * 60L * 1_000L
         private const val DISCOVERY_INITIAL_DELAY_MS = 0L
         private const val DISCOVERY_INITIAL_JITTER_MS = 350L
-        private const val DISCOVERY_INTERVAL_MS = 450L
-        private const val DISCOVERY_INTERVAL_JITTER_MS = 200L
+        private const val ROGER_BEEP_DISABLED_GUARD_MS = 300L
+        private const val ROGER_BEEP_WAIT_TIMEOUT_MS = 2_500L
         private const val DISCOVERY_BEACON_TTL_MS = 60_000L
         private const val PACKET_TDD_POLL = AcousticTddPollCodec.PACKET_TYPE
         private const val PACKET_TDD_ACK = AcousticTddPollCodec.ACK_PACKET_TYPE
@@ -3120,6 +3203,8 @@ class DmtOfdmAudioAdapter(
         private const val IDENTITY_RESPONSE_GUARD_MS = 350L
         private const val MAX_CALLSIGN_BYTES = 64
         private const val PACKET_ROGER = 2
+        private const val PACKET_ROGER_BEEP = 14
+        private val ROGER_BEEP_MAGIC = "UT-ROGER-BEEP-v1".toByteArray(Charsets.US_ASCII)
     }
 }
 
