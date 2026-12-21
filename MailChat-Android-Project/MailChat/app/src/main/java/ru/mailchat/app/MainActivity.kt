@@ -1614,9 +1614,10 @@ class MainActivity : ComponentActivity() {
                 if (enabled) startUtIntegration()
                 return@launch
             }
-            adapter.setSignalMonitoringEnabled(enabled)
-            if (enabled && utSignalJob?.isActive != true) startUtIntegration()
-            logger.info("ACOUSTIC_MONITOR_SAMPLING source=" + source + " enabled=" + enabled + " receiverRunning=" + adapter.isReceiverRunning() + " signalCollectorActive=" + (utSignalJob?.isActive == true))
+            val shouldSample = acousticMonitorSamplingEnabled(acousticMonitorVisible, enabled && audioSettings.enabled)
+            adapter.setSignalMonitoringEnabled(shouldSample)
+            if (shouldSample && utSignalJob?.isActive != true) startUtIntegration()
+            logger.info("ACOUSTIC_MONITOR_SAMPLING source=" + source + " requested=" + enabled + " effective=" + shouldSample + " receiverRunning=" + adapter.isReceiverRunning() + " signalCollectorActive=" + (utSignalJob?.isActive == true))
         }
     }
 
@@ -3799,7 +3800,7 @@ class MainActivity : ComponentActivity() {
                                 ) == true
                                 if (changed) {
                                     audioSettings = audioSettings.copy(enabled = enabled)
-                                    setAcousticMonitorSampling(enabled && acousticMonitorVisible, "monitor_adapter_toggle")
+                                    setAcousticMonitorSampling(acousticMonitorSamplingEnabled(acousticMonitorVisible, enabled), "monitor_adapter_toggle")
                                     acousticLocalModemState = if (enabled) "DISCOVERY" else "DISCONNECTED"
                                     acousticPeerModemState = "Нет данных от собеседника"
                                     acousticUiStage = if (enabled) "discovery" else "cancelled"
@@ -4580,7 +4581,7 @@ class MainActivity : ComponentActivity() {
                             onOpenAcousticMonitor = {
                                 acousticMonitorVisible = true
                                 acousticSpectrumHistory = emptyList()
-                                setAcousticMonitorSampling(audioSettings.enabled, "composer_open")
+                                setAcousticMonitorSampling(acousticMonitorSamplingEnabled(true, audioSettings.enabled), "composer_open")
                             },
                             audioAdapterEnabled = audioSettings.enabled,
                             onSend = { body, editing ->
