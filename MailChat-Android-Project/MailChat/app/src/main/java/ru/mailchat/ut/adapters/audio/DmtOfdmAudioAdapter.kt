@@ -137,11 +137,6 @@ class DmtOfdmAudioAdapter(
     @Volatile private var lastCompletedPeerRetrainingRequestProof: String? = null
     @Volatile private var trainingProbe1Metrics: AcousticTrainingCodec.Metrics? = null
     @Volatile private var trainingProbe2Metrics: AcousticTrainingCodec.Metrics? = null
-    @Volatile private var trainingReport1Received = false
-    @Volatile private var trainingProbe2Received = false
-    @Volatile private var trainingReport2Received = false
-    @Volatile private var trainingAck2Received = false
-    @Volatile private var trainingFinalAck2Received = false
     @Volatile private var channelTrainingFinalized = false
     private val autoGainController = AcousticAutoGainController()
     @Volatile private var lastReceiveLevelDbfs: Double? = null
@@ -1561,11 +1556,6 @@ class DmtOfdmAudioAdapter(
         retrainingRequestAccepted = false
         trainingProbe1Metrics = null
         trainingProbe2Metrics = null
-        trainingReport1Received = false
-        trainingProbe2Received = false
-        trainingReport2Received = false
-        trainingAck2Received = false
-        trainingFinalAck2Received = false
         channelTrainingFinalized = false
     }
 
@@ -2058,13 +2048,11 @@ class DmtOfdmAudioAdapter(
                 val metrics = message.metrics
                     ?: throw IllegalStateException("training_report_metrics_missing_seq_${message.sequence}")
                 if (message.sequence == 1) {
-                    trainingReport1Received = true
                     protocolV2.recordTraining(
                         AcousticProtocolV2StateMachine.Direction.LOCAL_TO_PEER,
                         toTrainingResult(metrics)
                     )
                 } else {
-                    trainingReport2Received = true
                     protocolV2.recordTraining(
                         AcousticProtocolV2StateMachine.Direction.LOCAL_TO_PEER,
                         toTrainingResult(metrics)
@@ -2079,16 +2067,7 @@ class DmtOfdmAudioAdapter(
                     "snrDb" to metrics.snrDb.toString()
                 )))
             }
-            AcousticTrainingCodec.Type.ACK -> {
-                if (message.sequence == 1) trainingProbe2Received = true
-                else if (message.sequence == 2) {
-                    if (protocolV2.snapshot().role == AcousticRendezvousPolicy.Role.INITIATOR) {
-                        trainingAck2Received = true
-                    } else {
-                        trainingFinalAck2Received = true
-                    }
-                }
-            }
+            AcousticTrainingCodec.Type.ACK -> Unit
         }
     }
 
