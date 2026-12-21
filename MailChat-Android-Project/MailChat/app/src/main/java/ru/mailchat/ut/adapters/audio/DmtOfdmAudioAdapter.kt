@@ -825,12 +825,26 @@ class DmtOfdmAudioAdapter(
             var monitorSamples = ShortArray(0)
             var lastMonitorAt = System.nanoTime()
             var observedCompletedFrames = 0L
+            var observedBufferOverflows = 0L
             while (currentCoroutineContext().isActive && !receiverStopping) {
                 val count = input.read(block, 0, block.size, AudioRecord.READ_BLOCKING)
                 if (count < 0) throw IllegalStateException("AudioRecord read failed: $count")
                 if (count == 0) continue
                 autoGainController.setEnabled(settingsProvider().automaticTuning)
                 val decoded = decoder.push(block, count)
+                if (decoder.bufferOverflowCount != observedBufferOverflows) {
+                    observedBufferOverflows = decoder.bufferOverflowCount
+                    val protocol = protocolV2.snapshot()
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_capture_buffer_overflow", mapOf(
+                        "bufferOverflowCount" to decoder.bufferOverflowCount.toString(),
+                        "bufferedSamples" to decoder.lastBufferOverflowSamples.toString(),
+                        "bufferedDurationMs" to (decoder.lastBufferOverflowSamples * 1_000L / SAMPLE_RATE).toString(),
+                        "maxBufferedMs" to "12500",
+                        "peerNodeId" to (protocol.peerNodeId ?: "none"),
+                        "sessionId" to (protocol.sessionId ?: "none"),
+                        "protocolState" to protocol.state.name
+                    )))
+                }
                 if (decoder.completedFrames != observedCompletedFrames) {
                     observedCompletedFrames = decoder.completedFrames
                     val estimate = decoder.lastChannelEstimate
@@ -843,6 +857,8 @@ class DmtOfdmAudioAdapter(
                             "profileCandidates" to decoder.lastDecodeProfileCount.toString(),
                             "selectedSubcarriers" to activeDmtProfile.indices.size.toString(),
                             "decodedPayloadBytes" to (decoder.lastDecodedPayloadBytes?.toString() ?: "none"),
+                            "payloadLength" to (decoder.lastDecodePayloadLength?.toString() ?: "unknown"),
+                            "availableSymbols" to decoder.lastDecodeAvailableSymbols.toString(),
                             "frameRmsDbfs" to (decoder.lastFrameRmsDbfs?.let {
                                 "%.1f".format(java.util.Locale.US, it)
                             } ?: "unknown"),
