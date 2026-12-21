@@ -30,8 +30,9 @@ object DmtOfdmCodec {
     const val MAX_PAYLOAD_BYTES = 2_048
     const val SYMBOL_SAMPLES = FFT_SIZE + CYCLIC_PREFIX_SAMPLES
 
-    private const val FIRST_BIN = 16
+    const val DEFAULT_FIRST_BIN = 16
     const val BEACON_FIRST_BIN = 150
+    private const val FIRST_BIN = DEFAULT_FIRST_BIN
     private const val BIN_STEP = 2
     private const val PREAMBLE_SILENCE_SAMPLES = SAMPLE_RATE / 10
     private const val TAIL_SILENCE_SAMPLES = SAMPLE_RATE / 20
@@ -244,16 +245,17 @@ object DmtOfdmCodec {
     }
 
     /** Measures the channel from a captured DMT preamble for monitor/diagnostics. */
-    fun analyzeChannel(samples: ShortArray): ChannelEstimate? {
-        val start = findPreamble(samples) ?: return null
+    fun analyzeChannel(samples: ShortArray, firstBin: Int = FIRST_BIN): ChannelEstimate? {
+        val carrierBins = carrierBins(firstBin)
+        val start = findPreambleDetailed(samples, carrierBins)?.offsetSamples ?: return null
         val a = readSymbol(samples, start) ?: return null
         val b = readSymbol(samples, start + SYMBOL_SAMPLES) ?: return null
-        val channel = estimateComplexChannel(a, b)
+        val channel = estimateComplexChannel(a, b, carrierBins)
         val gains = channel.map { hypot(it.first, it.second) }
         val sorted = gains.sorted()
         val median = sorted[sorted.size / 2]
         val active = gains.count { it >= median * 0.15 && it > 1e-7 }
-        val inactiveBins = (1 until FFT_SIZE / 2).filter { bin -> bins.none { it == bin } }
+        val inactiveBins = (1 until FFT_SIZE / 2).filter { bin -> carrierBins.none { it == bin } }
         val noise = (fftReal(a.copyOfRange(CYCLIC_PREFIX_SAMPLES, SYMBOL_SAMPLES)).let { spectrum ->
             inactiveBins.map { bin -> hypot(spectrum.first[bin], spectrum.second[bin]) }
         }).sorted().let { it.getOrElse(it.size / 2) { 1e-9 } }
