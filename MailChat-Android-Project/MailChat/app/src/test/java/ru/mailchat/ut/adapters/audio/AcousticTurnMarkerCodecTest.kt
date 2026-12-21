@@ -20,6 +20,16 @@ class AcousticTurnMarkerCodecTest {
         assertArrayEquals(byteArrayOf(1, 2, 3), roger?.payload)
     }
 
+    @Test fun carriesRogerBeepRequirementInTurnMarker() {
+        val packet = AcousticTurnMarkerCodec.wrap(3, byteArrayOf(4, 5), rogerBeepRequired = true)
+        val decoded = AcousticTurnMarkerCodec.unwrap(packet)
+        assertEquals(3, decoded?.type)
+        assertEquals(true, decoded?.rogerBeepRequired)
+        assertArrayEquals(byteArrayOf(4, 5), decoded?.payload)
+        val legacy = AcousticTurnMarkerCodec.unwrap(AcousticTurnMarkerCodec.wrap(3, byteArrayOf(4, 5)))
+        assertEquals(false, legacy?.rogerBeepRequired)
+    }
+
     @Test fun rejectsMissingOrCorruptedStartAndEndMarkers() {
         val wrapped = AcousticTurnMarkerCodec.wrap(3, byteArrayOf(7, 8, 9))
         assertNull(AcousticTurnMarkerCodec.unwrap(wrapped.copyOfRange(1, wrapped.size)))

@@ -8,17 +8,17 @@ package ru.mailchat.ut.adapters.audio
  * replace UT transfer authentication or the peer Roger receipt.
  */
 object AcousticTurnMarkerCodec {
-    data class Packet(val type: Int, val payload: ByteArray)
+    data class Packet(val type: Int, val payload: ByteArray, val rogerBeepRequired: Boolean = false)
 
     private val start = byteArrayOf(0x55, 0x54, 0x53, 0x31) // UTS1
     private val end = byteArrayOf(0x55, 0x54, 0x52, 0x31)   // UTR1
 
-    fun wrap(type: Int, payload: ByteArray): ByteArray {
-        require(type in 0..255)
+    fun wrap(type: Int, payload: ByteArray, rogerBeepRequired: Boolean = false): ByteArray {
+        require(type in 0..127)
         require(payload.isNotEmpty())
         return ByteArray(start.size + 1 + payload.size + end.size).also { result ->
             start.copyInto(result, 0)
-            result[start.size] = type.toByte()
+            result[start.size] = (type or if (rogerBeepRequired) 0x80 else 0).toByte()
             payload.copyInto(result, start.size + 1)
             end.copyInto(result, start.size + 1 + payload.size)
         }
@@ -30,8 +30,9 @@ object AcousticTurnMarkerCodec {
         val endOffset = packet.size - end.size
         if (!packet.copyOfRange(endOffset, packet.size).contentEquals(end)) return null
         return Packet(
-            type = packet[start.size].toInt() and 0xFF,
-            payload = packet.copyOfRange(start.size + 1, endOffset)
+            type = packet[start.size].toInt() and 0x7F,
+            payload = packet.copyOfRange(start.size + 1, endOffset),
+            rogerBeepRequired = (packet[start.size].toInt() and 0x80) != 0
         )
     }
 }

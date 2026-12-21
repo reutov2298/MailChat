@@ -16,7 +16,10 @@ data class AudioAdapterSettings(
     val receiveThreshold: Int = DEFAULT_RECEIVE_THRESHOLD,
     val interPulseGapUnits: Int = DEFAULT_INTER_PULSE_GAP_UNITS,
     val interByteGapUnits: Int = DEFAULT_INTER_BYTE_GAP_UNITS,
-    val endOfFrameGapUnits: Int = DEFAULT_END_OF_FRAME_GAP_UNITS
+    val endOfFrameGapUnits: Int = DEFAULT_END_OF_FRAME_GAP_UNITS,
+    val beaconIntervalFromSeconds: Double = DEFAULT_BEACON_INTERVAL_FROM_SECONDS,
+    val beaconIntervalToSeconds: Double = DEFAULT_BEACON_INTERVAL_TO_SECONDS,
+    val rogerBeepEnabled: Boolean = false
 ) {
     fun normalized(): AudioAdapterSettings = copy(
         frequencyHz = frequencyHz.coerceIn(MIN_FREQUENCY_HZ, MAX_FREQUENCY_HZ),
@@ -28,6 +31,11 @@ data class AudioAdapterSettings(
         endOfFrameGapUnits = endOfFrameGapUnits.coerceIn(
             maxOf(MIN_END_OF_FRAME_GAP_UNITS, interByteGapUnits.coerceIn(MIN_INTER_BYTE_GAP_UNITS, MAX_INTER_BYTE_GAP_UNITS) + 2),
             MAX_END_OF_FRAME_GAP_UNITS
+        ),
+        beaconIntervalFromSeconds = beaconIntervalFromSeconds.coerceIn(MIN_BEACON_INTERVAL_SECONDS, MAX_BEACON_INTERVAL_SECONDS),
+        beaconIntervalToSeconds = beaconIntervalToSeconds.coerceIn(
+            beaconIntervalFromSeconds.coerceIn(MIN_BEACON_INTERVAL_SECONDS, MAX_BEACON_INTERVAL_SECONDS),
+            MAX_BEACON_INTERVAL_SECONDS
         )
     )
 
@@ -53,6 +61,10 @@ data class AudioAdapterSettings(
         const val DEFAULT_END_OF_FRAME_GAP_UNITS = 8
         const val MIN_END_OF_FRAME_GAP_UNITS = 5
         const val MAX_END_OF_FRAME_GAP_UNITS = 15
+        const val DEFAULT_BEACON_INTERVAL_FROM_SECONDS = 0.25
+        const val DEFAULT_BEACON_INTERVAL_TO_SECONDS = 0.65
+        const val MIN_BEACON_INTERVAL_SECONDS = 0.1
+        const val MAX_BEACON_INTERVAL_SECONDS = 60.0
     }
 }
 
@@ -97,7 +109,10 @@ class AudioAdapterSettingsStore(
         endOfFrameGapUnits = preferences.getInt(
             KEY_END_OF_FRAME_GAP_UNITS,
             AudioAdapterSettings.DEFAULT_END_OF_FRAME_GAP_UNITS
-        )
+        ),
+        beaconIntervalFromSeconds = preferences.getString(KEY_BEACON_INTERVAL_FROM_SECONDS, AudioAdapterSettings.DEFAULT_BEACON_INTERVAL_FROM_SECONDS.toString())?.toDoubleOrNull() ?: AudioAdapterSettings.DEFAULT_BEACON_INTERVAL_FROM_SECONDS,
+        beaconIntervalToSeconds = preferences.getString(KEY_BEACON_INTERVAL_TO_SECONDS, AudioAdapterSettings.DEFAULT_BEACON_INTERVAL_TO_SECONDS.toString())?.toDoubleOrNull() ?: AudioAdapterSettings.DEFAULT_BEACON_INTERVAL_TO_SECONDS,
+        rogerBeepEnabled = preferences.getBoolean(KEY_ROGER_BEEP_ENABLED, false)
     ).normalized()
 
     @Synchronized
@@ -114,6 +129,9 @@ class AudioAdapterSettingsStore(
             .putInt(KEY_INTER_PULSE_GAP_UNITS, value.interPulseGapUnits)
             .putInt(KEY_INTER_BYTE_GAP_UNITS, value.interByteGapUnits)
             .putInt(KEY_END_OF_FRAME_GAP_UNITS, value.endOfFrameGapUnits)
+            .putString(KEY_BEACON_INTERVAL_FROM_SECONDS, value.beaconIntervalFromSeconds.toString())
+            .putString(KEY_BEACON_INTERVAL_TO_SECONDS, value.beaconIntervalToSeconds.toString())
+            .putBoolean(KEY_ROGER_BEEP_ENABLED, value.rogerBeepEnabled)
             .commit()
     }
 
@@ -130,5 +148,8 @@ class AudioAdapterSettingsStore(
         private const val KEY_INTER_PULSE_GAP_UNITS = "inter_pulse_gap_units"
         private const val KEY_INTER_BYTE_GAP_UNITS = "inter_byte_gap_units"
         private const val KEY_END_OF_FRAME_GAP_UNITS = "end_of_frame_gap_units"
+        private const val KEY_BEACON_INTERVAL_FROM_SECONDS = "beacon_interval_from_seconds"
+        private const val KEY_BEACON_INTERVAL_TO_SECONDS = "beacon_interval_to_seconds"
+        private const val KEY_ROGER_BEEP_ENABLED = "roger_beep_enabled"
     }
 }
