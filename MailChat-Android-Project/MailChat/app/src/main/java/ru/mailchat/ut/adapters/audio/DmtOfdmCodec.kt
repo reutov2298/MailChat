@@ -66,6 +66,7 @@ object DmtOfdmCodec {
         val failureReason: String?,
         val payloadLength: Int? = null,
         val availableSymbols: Int = 0,
+        val requiredDataSymbols: Int? = null,
         val preambleOffsetSamples: Int? = null,
         val preambleCorrelation: Double? = null,
         val estimatedCfoHz: Double? = null,
@@ -169,12 +170,13 @@ object DmtOfdmCodec {
 
         val dataStart = start + SYMBOL_SAMPLES * 2
         val availableSymbols = (samples.size - dataStart) / SYMBOL_SAMPLES
+        var requiredDataSymbols: Int? = null
         var firstDataPhaseError: Double? = null
         var lastDataPhaseError: Double? = null
         var maxDataPhaseError = 0.0
         fun failure(reason: String, payloadLength: Int? = null): DemodulationResult =
             DemodulationResult(
-                null, reason, payloadLength, availableSymbols,
+                null, reason, payloadLength, availableSymbols, requiredDataSymbols,
                 start, preamble.correlation, pilotMetrics.estimatedCfoHz,
                 pilotMetrics.phaseDeltaRadians, pilotMetrics.phaseSpreadRadians,
                 pilotMetrics.gainDeltaDb, firstDataPhaseError, lastDataPhaseError,
@@ -203,6 +205,7 @@ object DmtOfdmCodec {
         if (payloadLength !in 0..MAX_PAYLOAD_BYTES) return failure("payload_length_invalid", payloadLength)
 
         val frameByteCount = 4 + payloadLength + 4
+        requiredDataSymbols = ceil((frameByteCount * 8 * 3).toDouble() / (profile.indices.size * 2)).toInt()
         val decodedBits = decodeRepeatedBits(encodedBits, frameByteCount * 8)
             ?: return failure("payload_fec_incomplete", payloadLength)
         val frame = bitsToBytes(decodedBits)
@@ -214,7 +217,7 @@ object DmtOfdmCodec {
         val actualCrc = CRC32().apply { update(payload) }.value
         if (expectedCrc != actualCrc) return failure("phy_crc_mismatch", payloadLength)
         return DemodulationResult(
-            payload, null, payloadLength, availableSymbols,
+            payload, null, payloadLength, availableSymbols, requiredDataSymbols,
             start, preamble.correlation, pilotMetrics.estimatedCfoHz,
             pilotMetrics.phaseDeltaRadians, pilotMetrics.phaseSpreadRadians,
             pilotMetrics.gainDeltaDb, firstDataPhaseError, lastDataPhaseError,
