@@ -9,6 +9,23 @@ import kotlin.math.pow
 internal object AcousticSpectrumScale {
     const val FLOOR_DBFS = -105f
     const val CEILING_DBFS = -30f
+    const val MONITOR_FIRST_BIN = 16
+    const val MONITOR_BIN_STEP = 2
+    const val MONITOR_BIN_COUNT = 32
+    const val MONITOR_SAMPLE_RATE = 48_000
+    const val MONITOR_FFT_SIZE = 512
+
+    fun frequencyHz(index: Int): Double {
+        require(index in 0 until MONITOR_BIN_COUNT)
+        return (MONITOR_FIRST_BIN + index * MONITOR_BIN_STEP).toDouble() *
+            MONITOR_SAMPLE_RATE / MONITOR_FFT_SIZE
+    }
+
+    fun frequencyAtPositionHz(position: Double): Double {
+        require(position.isFinite() && position in 0.0..(MONITOR_BIN_COUNT - 1).toDouble())
+        return (MONITOR_FIRST_BIN + position * MONITOR_BIN_STEP) *
+            MONITOR_SAMPLE_RATE.toDouble() / MONITOR_FFT_SIZE
+    }
 
     fun intensity(dbfs: Float): Float {
         if (!dbfs.isFinite()) return 0f
