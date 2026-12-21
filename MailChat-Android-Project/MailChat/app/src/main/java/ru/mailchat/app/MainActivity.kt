@@ -5415,7 +5415,6 @@ class MainActivity : ComponentActivity() {
     ) {
         var collapsed by remember(sessionId) { mutableStateOf(false) }
         var expanded by remember(sessionId) { mutableStateOf(false) }
-        var showEventLog by remember(sessionId) { mutableStateOf(false) }
         if (expanded && !fullscreen) {
             Dialog(onDismissRequest = { expanded = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
                 AcousticMonitorCard(
@@ -5466,7 +5465,7 @@ class MainActivity : ComponentActivity() {
         }
         if (collapsed) {
             Surface(
-                modifier = modifier.fillMaxWidth().clickable { expanded = true },
+                modifier = modifier.fillMaxWidth(),
                 color = Color(0xFF285F78),
                 shape = RoundedCornerShape(7.dp)
             ) {
@@ -5495,7 +5494,6 @@ class MainActivity : ComponentActivity() {
                 ) {
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF1D3148))
-                            .clickable { if (fullscreen) onExitFullscreen() else collapsed = true }
                             .padding(horizontal = 10.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -5622,7 +5620,6 @@ class MainActivity : ComponentActivity() {
                     Text("Сеанс ${sessionId.take(8)} · только акустический адаптер; резервный транспорт не используется.",
                         color = Color(0xFF91A9BA), fontSize = 8.sp)
                     if (events.isNotEmpty()) {
-                        if (true) {
                             Column(
                                 Modifier.fillMaxWidth().background(Color(0xFF071827), RoundedCornerShape(7.dp)).padding(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -5632,7 +5629,6 @@ class MainActivity : ComponentActivity() {
                                         lineHeight = if (fullscreen) 15.sp else 10.sp)
                                 }
                             }
-                        }
                     }
                 }
             }
