@@ -5678,15 +5678,10 @@ class MainActivity : ComponentActivity() {
                                 bins.forEachIndexed { y, value ->
                                     val intensity = AcousticSpectrumScale.intensity(value)
                                     val color = when {
-                                        intensity < 0.33f -> androidx.compose.ui.graphics.lerp(
-                                            Color(0xFF071827), Color(0xFF1687E8), intensity / 0.33f
-                                        )
-                                        intensity < 0.66f -> androidx.compose.ui.graphics.lerp(
-                                            Color(0xFF1687E8), Color(0xFF25D6A2), (intensity - 0.33f) / 0.33f
-                                        )
-                                        else -> androidx.compose.ui.graphics.lerp(
-                                            Color(0xFF25D6A2), Color(0xFFFFD54F), (intensity - 0.66f) / 0.34f
-                                        )
+                                        intensity > 0.65f -> Color(0xFFFFD54F)
+                                        intensity > 0.30f -> Color(0xFF25D6A2)
+                                        intensity > 0.10f -> Color(0xFF1687E8)
+                                        else -> Color(0xFF0B2945)
                                     }
                                     val cellHeight = size.height / bins.size.coerceAtLeast(1)
                                     drawRect(color.copy(alpha = 0.25f + intensity * 0.75f),
