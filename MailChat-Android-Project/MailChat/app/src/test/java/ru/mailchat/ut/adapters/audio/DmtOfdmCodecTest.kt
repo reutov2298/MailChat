@@ -23,32 +23,21 @@ class DmtOfdmCodecTest {
     }
 
     @Test
-    fun highFrequencyBeaconBandRoundTripsWithoutChangingDefaultDataBand() {
-        val payload = "HIGH-FREQUENCY-CALLSIGN".toByteArray()
-        val beacon = DmtOfdmCodec.modulate(
-            payload,
-            firstBin = DmtOfdmCodec.BEACON_FIRST_BIN
-        )
-        assertEquals(14_062.5, DmtOfdmCodec.frequencyHzForSubcarrier(0, DmtOfdmCodec.BEACON_FIRST_BIN), 0.001)
-        assertEquals(19_875.0, DmtOfdmCodec.frequencyHzForSubcarrier(31, DmtOfdmCodec.BEACON_FIRST_BIN), 0.001)
-        assertArrayEquals(
-            payload,
-            DmtOfdmCodec.demodulate(beacon, firstBin = DmtOfdmCodec.BEACON_FIRST_BIN)!!
-        )
-
-        val ordinary = DmtOfdmCodec.modulate(payload)
-        assertArrayEquals(payload, DmtOfdmCodec.demodulate(ordinary)!!)
-        assertNull(DmtOfdmCodec.demodulate(beacon))
+    fun callsignBeaconUsesTheRestoredLegacyBand() {
+        val payload = "CALLSIGN-LEGACY-BAND".toByteArray()
+        assertEquals(DmtOfdmCodec.DEFAULT_FIRST_BIN, DmtOfdmCodec.BEACON_FIRST_BIN)
+        val beacon = DmtOfdmCodec.modulate(payload, firstBin = DmtOfdmCodec.BEACON_FIRST_BIN)
+        assertEquals(1_500.0, DmtOfdmCodec.frequencyHzForSubcarrier(0, DmtOfdmCodec.BEACON_FIRST_BIN), 0.001)
+        assertEquals(7_312.5, DmtOfdmCodec.frequencyHzForSubcarrier(31, DmtOfdmCodec.BEACON_FIRST_BIN), 0.001)
+        assertArrayEquals(payload, DmtOfdmCodec.demodulate(beacon)!!)
     }
 
     @Test
-    fun streamDecoderFindsHighFrequencyBeaconAndKeepsDefaultBandSupport() {
-        val payload = "HIGH-FREQUENCY-CALLSIGN".toByteArray()
+    fun discoveryDecoderUsesOnlyTheRestoredLegacyBand() {
+        val payload = "CALLSIGN-LEGACY-BAND".toByteArray()
         val beacon = DmtOfdmCodec.modulate(payload, firstBin = DmtOfdmCodec.BEACON_FIRST_BIN)
         val decoder = DmtOfdmStreamDecoder(
-            frequencyFirstBinsProvider = {
-                listOf(DmtOfdmCodec.BEACON_FIRST_BIN, DmtOfdmCodec.DEFAULT_FIRST_BIN)
-            }
+            frequencyFirstBinsProvider = { listOf(DmtOfdmCodec.DEFAULT_FIRST_BIN) }
         )
         var decoded: ByteArray? = null
         var offset = 0
@@ -57,9 +46,7 @@ class DmtOfdmCodecTest {
             decoded = decoder.push(beacon.copyOfRange(offset, offset + count))
             offset += count
         }
-        repeat(20) {
-            if (decoded == null) decoded = decoder.push(ShortArray(240))
-        }
+        repeat(20) { if (decoded == null) decoded = decoder.push(ShortArray(240)) }
         assertArrayEquals(payload, decoded!!)
     }
 

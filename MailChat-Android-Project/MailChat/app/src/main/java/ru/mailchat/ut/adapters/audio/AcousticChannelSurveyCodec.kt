@@ -14,7 +14,7 @@ object AcousticChannelSurveyCodec {
 
     enum class Type(val wire: Int) {
         READY(1), READY_ACK(2), START(3), START_ACK(4),
-        PROBE(5), PROBE_ACK(6), SWITCH_DIRECTION(7), DONE(8), CANCEL(9);
+        PROBE(5), PROBE_ACK(6), SWITCH_DIRECTION(7), DONE(8), CANCEL(9), DONE_ACK(10);
 
         companion object {
             fun fromWire(value: Int): Type? = values().firstOrNull { it.wire == value }

@@ -3816,12 +3816,12 @@ class MainActivity : ComponentActivity() {
                                     adapter.setSignalMonitoringEnabled(true)
                                     adapter.startChannelSurvey()
                                     channelSurveyStage = "running"
-                                    channelSurveyStatus = "Ищем второй телефон. Нажмите «Тест канала» на обоих устройствах."
+                                    channelSurveyStatus = "Теперь нажмите «ТЕСТ КАНАЛА» на втором телефоне. Время ожидания — 45 секунд."
                                     while (adapter.isChannelSurveyActive()) {
                                         delay(400L)
                                         channelSurveyStatus = when (adapter.channelSurveyStatus()) {
-                                            "waiting_peer" -> "Ожидание второго телефона…"
-                                            "measuring" -> "Последовательное измерение диапазона 1,5–19,875 кГц…"
+                                            "waiting_peer" -> "На втором телефоне откройте акустический монитор и нажмите «ТЕСТ КАНАЛА»."
+                                            "measuring" -> "Измеряем 5 полос в обоих направлениях: 1,5–19,875 кГц…"
                                             else -> adapter.channelSurveyStatus()
                                         }
                                     }
@@ -5787,7 +5787,7 @@ class MainActivity : ComponentActivity() {
                         Text("ТЕСТ АКУСТИЧЕСКОГО КАНАЛА", color = Color(0xFFB9CDDE),
                             fontSize = 9.sp, fontWeight = FontWeight.Bold)
                         Text(channelSurvey.status, color = Color.White, fontSize = 10.sp,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            maxLines = 3, overflow = TextOverflow.Ellipsis)
                         Button(
                             onClick = if (channelSurvey.stage == "running") channelSurvey.onStop else channelSurvey.onStart,
                             enabled = audioEnabled && channelSurvey.stage != "starting",
