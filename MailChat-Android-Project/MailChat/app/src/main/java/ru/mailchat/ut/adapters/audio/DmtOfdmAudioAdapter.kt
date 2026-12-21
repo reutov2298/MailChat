@@ -219,6 +219,7 @@ class DmtOfdmAudioAdapter(
             .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
         channelSurveyActive = true
         channelSurveyStatus = "waiting_peer"
+        stopDiscoveryBeacon("channel_survey_started")
         events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_started", mapOf(
             "localToken" to token,
             "sampleRate" to SAMPLE_RATE.toString(),
@@ -426,6 +427,11 @@ class DmtOfdmAudioAdapter(
         } finally {
             channelSurveyActive = false
             channelSurveyJob = null
+            if (settingsProvider().enabled &&
+                protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.DISCOVERY
+            ) {
+                scope?.let(::startDiscoveryLoop)
+            }
         }
     }
 
@@ -1306,13 +1312,20 @@ class DmtOfdmAudioAdapter(
                 }
                 if (decoded != null) {
                     val surveyMessage = if (channelSurveyActive) AcousticChannelSurveyCodec.decode(decoded) else null
-                    if (surveyMessage != null) {
-                        channelSurveyInbound.trySend(ChannelSurveyInbound(
-                            message = surveyMessage,
-                            decodedFirstBin = decoder.lastDecodedFirstBin,
-                            estimate = decoder.lastChannelEstimate,
-                            frameRmsDbfs = decoder.lastFrameRmsDbfs
-                        ))
+                    if (channelSurveyActive) {
+                        if (surveyMessage != null) {
+                            channelSurveyInbound.trySend(ChannelSurveyInbound(
+                                message = surveyMessage,
+                                decodedFirstBin = decoder.lastDecodedFirstBin,
+                                estimate = decoder.lastChannelEstimate,
+                                frameRmsDbfs = decoder.lastFrameRmsDbfs
+                            ))
+                        } else {
+                            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_ignored_non_survey_frame", mapOf(
+                                "bytes" to decoded.size.toString(),
+                                "firstBin" to (decoder.lastDecodedFirstBin?.toString() ?: "unknown")
+                            )))
+                        }
                     } else if (helloTestMode && decoded.contentEquals("HELLO".toByteArray(Charsets.US_ASCII))) {
                         events.emit(AdapterEvent.Diagnostic("audio_morse_hello_decoded", mapOf("text" to "HELLO", "modem" to "DMT_OFDM")))
                         events.emit(AdapterEvent.Diagnostic("audio_dmt_hello_decoded", mapOf("text" to "HELLO")))
