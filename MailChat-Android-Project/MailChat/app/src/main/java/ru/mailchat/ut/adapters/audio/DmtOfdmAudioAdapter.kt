@@ -1169,6 +1169,15 @@ class DmtOfdmAudioAdapter(
                 if (decoder.completedFrames != observedCompletedFrames) {
                     observedCompletedFrames = decoder.completedFrames
                     val estimate = decoder.lastChannelEstimate
+                    if (channelSurveyActive && decoded == null) {
+                        events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_frame_not_decoded", mapOf(
+                            "firstBin" to (decoder.lastDecodedFirstBin?.toString() ?: "unknown"),
+                            "failureReason" to (decoder.lastDecodeFailureReason ?: "unknown"),
+                            "estimatedSnrDb" to (estimate?.estimatedSnrDb?.let { "%.2f".format(java.util.Locale.US, it) } ?: "unknown"),
+                            "medianGain" to (estimate?.medianGain?.let { "%.6f".format(java.util.Locale.US, it) } ?: "unknown"),
+                            "frameRmsDbfs" to (decoder.lastFrameRmsDbfs?.let { "%.2f".format(java.util.Locale.US, it) } ?: "unknown")
+                        )))
+                    }
                     val protocol = protocolV2.snapshot()
                     fun metric(value: Double?): String =
                         value?.let { "%.5f".format(java.util.Locale.US, it) } ?: "unknown"
