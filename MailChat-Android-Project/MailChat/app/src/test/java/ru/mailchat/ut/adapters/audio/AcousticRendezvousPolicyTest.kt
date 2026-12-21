@@ -24,7 +24,7 @@ class AcousticRendezvousPolicyTest {
         assertNotEquals(fromA.localRole, fromB.localRole)
     }
 
-    @Test fun roleSelectionDoesNotDependOnEmailOrDiscoveryOrder() {
+    @Test fun simultaneousRequestTieBreakIsStableForTheSameNodePair() {
         val a = key(3)
         val b = key(4)
         val first = AcousticRendezvousPolicy.select(a, b)
