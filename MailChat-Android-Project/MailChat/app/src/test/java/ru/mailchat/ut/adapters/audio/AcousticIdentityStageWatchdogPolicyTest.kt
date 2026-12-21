@@ -16,9 +16,9 @@ class AcousticIdentityStageWatchdogPolicyTest {
         val policy = AcousticIdentityStageWatchdogPolicy()
         policy.beginSession("peer", "session", 100L)
         val step = policy.beginStep("peer", "session", "CHANNEL_ACK", 500L)!!
-        assertNull(policy.completeStep("other-peer", "session", "CHANNEL_ACK"))
-        assertNull(policy.completeStep("peer", "old-session", "CHANNEL_ACK"))
-        assertNull(policy.completeStep("peer", "session", "KEY_ACK"))
+        assertFalse(policy.acceptProgress("other-peer", "session", "CHANNEL_ACK", 600L).accepted)
+        assertFalse(policy.acceptProgress("peer", "old-session", "CHANNEL_ACK", 600L).accepted)
+        assertTrue(policy.acceptProgress("peer", "session", "KEY_ACK", 600L).accepted)
         assertTrue(policy.isCurrent(step))
         assertTrue(policy.isExpired(step, step.deadlineAtMs))
     }
@@ -27,9 +27,12 @@ class AcousticIdentityStageWatchdogPolicyTest {
         val policy = AcousticIdentityStageWatchdogPolicy()
         policy.beginSession("peer", "session", 0L)
         val first = policy.beginStep("peer", "session", "KEY_ACK", 1_000L)!!
-        assertEquals(first, policy.completeStep("peer", "session", "KEY_ACK"))
+        val completed = policy.acceptProgress("peer", "session", "KEY_ACK", 2_000L)
+        assertTrue(completed.accepted)
+        assertTrue(completed.matchedExpected)
+        assertEquals(first, completed.completedStep)
         assertFalse(policy.isCurrent(first))
-        assertNull(policy.completeStep("peer", "session", "KEY_ACK"))
+        assertFalse(policy.acceptProgress("peer", "session", "KEY_ACK", 2_100L).matchedExpected)
         val second = policy.beginStep("peer", "session", "CHANNEL_ACK", 8_000L)!!
         assertTrue(policy.isCurrent(second))
     }
@@ -61,5 +64,14 @@ class AcousticIdentityStageWatchdogPolicyTest {
         assertFalse(policy.isCurrent(step))
         assertFalse(policy.isSessionExpired(session, Long.MAX_VALUE))
         assertNull(policy.sessionDeadline())
+    }
+ 
+    @Test fun responseAtOrAfterStepDeadlineCannotCompleteTheStep() {
+        val policy = AcousticIdentityStageWatchdogPolicy()
+        policy.beginSession("peer", "session", 0L)
+        val step = policy.beginStep("peer", "session", "CHANNEL_FINAL_ACK", 1_000L)!!
+        val late = policy.acceptProgress("peer", "session", "CHANNEL_FINAL_ACK", step.deadlineAtMs)
+        assertFalse(late.accepted)
+        assertTrue(policy.isCurrent(step))
     }
 }
