@@ -50,6 +50,19 @@ class AcousticRendezvousPolicyTest {
         )
     }
 
+    @Test fun initiatorWaitsForAFullResponseWindowBeforeRetrying() {
+        assertEquals(3, AcousticRendezvousPolicy.MAX_ATTEMPTS)
+        assertTrue(AcousticRendezvousPolicy.ACCEPT_RESPONSE_TIMEOUT_MS >= 7_000L)
+        assertTrue(AcousticRendezvousPolicy.RETRY_DELAY_MS < AcousticRendezvousPolicy.ACCEPT_RESPONSE_TIMEOUT_MS)
+    }
+
+    @Test fun responderDeadlineCoversAcceptAndConfirmTurns() {
+        // Each addressed DMT control turn can take several seconds on the
+        // half-duplex audio channel, including its Roger Beep marker.
+        val minimumRoundTripBudget = 2L * 5_000L + 2L * 250L
+        assertTrue(AcousticRendezvousPolicy.RESPONDER_TIMEOUT_MS > minimumRoundTripBudget)
+    }
+
     @Test fun equalIdentityIsRejectedRatherThanCreatingAmbiguousRoles() {
         val same = key(5)
         val rejected = runCatching { AcousticRendezvousPolicy.select(same, same) }.isFailure
