@@ -116,7 +116,6 @@ class DmtOfdmAudioAdapter(
     @Volatile private var rendezvousAcceptResponses = 0
     @Volatile private var rendezvousAcceptSessionId: String? = null
     @Volatile private var rendezvousAcceptSignal: CompletableDeferred<Unit>? = null
-    private val trainingControlMutex = Mutex()
     private val identityControlMutex = Mutex()
     @Volatile private var identityExchangeJob: Job? = null
     @Volatile private var identityTimeoutJob: Job? = null
@@ -128,12 +127,8 @@ class DmtOfdmAudioAdapter(
     @Volatile private var identityChannelFinalAckReceived = false
     @Volatile private var activeDmtProfile = DmtOfdmCodec.DEFAULT_PROFILE
     @Volatile private var candidateDmtProfile: DmtOfdmCodec.SubcarrierProfile? = null
-    @Volatile private var trainingProbe1Job: Job? = null
-    @Volatile private var trainingAck1Job: Job? = null
-    @Volatile private var trainingProbe2Job: Job? = null
-    @Volatile private var trainingReport2Job: Job? = null
-    @Volatile private var trainingAck2Job: Job? = null
-    @Volatile private var trainingFinalAck2Job: Job? = null
+    @Volatile private var trainingExchangeJob: Job? = null
+    @Volatile private var trainingInboundFrames: Channel<TrainingInboundFrame>? = null
     @Volatile private var trainingTimeoutJob: Job? = null
     @Volatile private var retrainingRequestJob: Job? = null
     @Volatile private var retrainingRequestAccepted = false
@@ -142,11 +137,6 @@ class DmtOfdmAudioAdapter(
     @Volatile private var lastCompletedPeerRetrainingRequestProof: String? = null
     @Volatile private var trainingProbe1Metrics: AcousticTrainingCodec.Metrics? = null
     @Volatile private var trainingProbe2Metrics: AcousticTrainingCodec.Metrics? = null
-    @Volatile private var trainingReport1Received = false
-    @Volatile private var trainingProbe2Received = false
-    @Volatile private var trainingReport2Received = false
-    @Volatile private var trainingAck2Received = false
-    @Volatile private var trainingFinalAck2Received = false
     @Volatile private var channelTrainingFinalized = false
     private val autoGainController = AcousticAutoGainController()
     @Volatile private var lastReceiveLevelDbfs: Double? = null
@@ -168,6 +158,11 @@ class DmtOfdmAudioAdapter(
         val responderNonce: String,
         val transcript: ByteArray,
         val sessionKey: ByteArray
+    )
+
+    private data class TrainingInboundFrame(
+        val message: AcousticTrainingCodec.Message,
+        val channelEstimate: DmtOfdmCodec.ChannelEstimate?
     )
 
     init {
@@ -1550,18 +1545,10 @@ class DmtOfdmAudioAdapter(
     }
 
     private fun resetTrainingState() {
-        trainingProbe1Job?.cancel()
-        trainingProbe1Job = null
-        trainingAck1Job?.cancel()
-        trainingAck1Job = null
-        trainingProbe2Job?.cancel()
-        trainingProbe2Job = null
-        trainingReport2Job?.cancel()
-        trainingReport2Job = null
-        trainingAck2Job?.cancel()
-        trainingAck2Job = null
-        trainingFinalAck2Job?.cancel()
-        trainingFinalAck2Job = null
+        trainingExchangeJob?.cancel()
+        trainingExchangeJob = null
+        trainingInboundFrames?.close()
+        trainingInboundFrames = null
         trainingTimeoutJob?.cancel()
         trainingTimeoutJob = null
         retrainingRequestJob?.cancel()
@@ -1569,11 +1556,6 @@ class DmtOfdmAudioAdapter(
         retrainingRequestAccepted = false
         trainingProbe1Metrics = null
         trainingProbe2Metrics = null
-        trainingReport1Received = false
-        trainingProbe2Received = false
-        trainingReport2Received = false
-        trainingAck2Received = false
-        trainingFinalAck2Received = false
         channelTrainingFinalized = false
     }
 
@@ -1610,8 +1592,15 @@ class DmtOfdmAudioAdapter(
             "peerNodeId" to peerNodeId, "sessionId" to sessionId,
             "role" to (role?.name ?: "unknown")
         )))
-        if (role == AcousticRendezvousPolicy.Role.INITIATOR) {
-            trainingProbe1Job = scope?.launch { runInitiatorTrainingProbe1(peerNodeId, sessionId) }
+        val activeRole = role ?: run {
+            failChannelTraining(peerNodeId, sessionId, "training_role_missing")
+            return
+        }
+        // Pre-authentication control traffic is strictly bounded in memory.
+        val inbound = Channel<TrainingInboundFrame>(capacity = 8)
+        trainingInboundFrames = inbound
+        trainingExchangeJob = scope?.launch {
+            runTrainingExchange(peerNodeId, sessionId, activeRole, inbound)
         }
     }
 
@@ -1656,174 +1645,475 @@ class DmtOfdmAudioAdapter(
             AcousticTrainingCodec.Type.REPORT -> PACKET_TRAINING_REPORT
             AcousticTrainingCodec.Type.ACK -> PACKET_TRAINING_ACK
         }
-        trainingControlMutex.withLock {
-            delay(RENDEZVOUS_RESPONSE_GUARD_MS)
-            transmitPacket(
-                AcousticTurnMarkerCodec.wrap(packetType, AcousticTrainingCodec.encode(message)),
-                "TRAINING-" + message.type.name + "-" + message.sequence + "-" + message.sessionId
-            )
-        }
+        val frameId = "TRAINING-${message.type.name}-${message.sequence}-${message.sessionId}"
+        events.emit(AdapterEvent.Diagnostic("TRAINING_TX_STARTED", mapOf(
+            "sessionId" to message.sessionId,
+            "peerNodeId" to message.recipientNodeId,
+            "type" to message.type.name,
+            "sequence" to message.sequence.toString(),
+            "frameId" to frameId
+        )))
+        delay(RENDEZVOUS_RESPONSE_GUARD_MS)
+        transmitPacket(
+            AcousticTurnMarkerCodec.wrap(packetType, AcousticTrainingCodec.encode(message)),
+            frameId
+        )
+        events.emit(AdapterEvent.Diagnostic("TRAINING_TX_COMPLETED", mapOf(
+            "sessionId" to message.sessionId,
+            "peerNodeId" to message.recipientNodeId,
+            "type" to message.type.name,
+            "sequence" to message.sequence.toString(),
+            "frameId" to frameId
+        )))
     }
 
-    private suspend fun runInitiatorTrainingProbe1(peerNodeId: String, sessionId: String) {
-        repeat(TRAINING_MAX_ATTEMPTS) { attempt ->
-            if (trainingReport1Received) return
-            val state = protocolV2.snapshot()
-            if (state.peerNodeId != peerNodeId || state.sessionId != sessionId) return
-            try {
-                sendTrainingMessage(trainingMessage(
-                    AcousticTrainingCodec.Type.PROBE, 1, peerNodeId, sessionId
-                ))
-                events.emit(AdapterEvent.Diagnostic("audio_dmt_training_probe_sent", mapOf(
-                    "sequence" to "1", "attempt" to (attempt + 1).toString(),
-                    "peerNodeId" to peerNodeId, "sessionId" to sessionId
-                )))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                events.emit(AdapterEvent.Diagnostic("audio_dmt_training_probe_failed", mapOf(
-                    "sequence" to "1", "attempt" to (attempt + 1).toString(),
-                    "reason" to error.javaClass.simpleName
-                )))
+    private fun trainingMessageForTurn(
+        turn: AcousticTrainingStopAndWaitPolicy.Turn,
+        peerNodeId: String,
+        sessionId: String
+    ): AcousticTrainingCodec.Message {
+        val metrics = if (turn.outboundType == AcousticTrainingCodec.Type.REPORT) {
+            if (turn.outboundSequence == 1) trainingProbe1Metrics else trainingProbe2Metrics
+        } else null
+        if (turn.outboundType == AcousticTrainingCodec.Type.REPORT && metrics == null) {
+            throw IllegalStateException("training_report_metrics_missing_seq_${turn.outboundSequence}")
+        }
+        return trainingMessage(
+            turn.outboundType, turn.outboundSequence, peerNodeId, sessionId, metrics
+        )
+    }
+
+    private suspend fun runTrainingExchange(
+        peerNodeId: String,
+        sessionId: String,
+        role: AcousticRendezvousPolicy.Role,
+        inbound: Channel<TrainingInboundFrame>
+    ) {
+        try {
+            var previousInbound: AcousticTrainingCodec.Message? = null
+
+            if (role == AcousticRendezvousPolicy.Role.RESPONDER) {
+                val first = awaitInitialTrainingProbe(peerNodeId, sessionId, inbound)
+                acceptTrainingInbound(first)
+                previousInbound = first.message
             }
-            if (attempt < TRAINING_MAX_ATTEMPTS - 1) delay(TRAINING_RETRY_DELAY_MS)
-        }
-        if (!trainingReport1Received) failChannelTraining(peerNodeId, sessionId, "probe1_no_report")
-    }
 
-    private suspend fun runInitiatorTrainingAck1(peerNodeId: String, sessionId: String) {
-        repeat(TRAINING_MAX_ATTEMPTS) { attempt ->
-            if (trainingProbe2Received) return
-            val state = protocolV2.snapshot()
-            if (state.peerNodeId != peerNodeId || state.sessionId != sessionId) return
-            try {
-                sendTrainingMessage(trainingMessage(
-                    AcousticTrainingCodec.Type.ACK, 1, peerNodeId, sessionId
-                ))
-                events.emit(AdapterEvent.Diagnostic("audio_dmt_training_ack_sent", mapOf(
-                    "sequence" to "1", "attempt" to (attempt + 1).toString(),
-                    "peerNodeId" to peerNodeId, "sessionId" to sessionId
-                )))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                events.emit(AdapterEvent.Diagnostic("audio_dmt_training_ack_failed", mapOf(
-                    "sequence" to "1", "attempt" to (attempt + 1).toString(),
-                    "reason" to error.javaClass.simpleName
-                )))
-            }
-            if (attempt < TRAINING_MAX_ATTEMPTS - 1) delay(TRAINING_RETRY_DELAY_MS)
-        }
-    }
+            val turns = AcousticTrainingStopAndWaitPolicy.turns(role)
+            for (turn in turns) {
+                val outgoing = trainingMessageForTurn(turn, peerNodeId, sessionId)
+                val expectedType = turn.expectedType
+                if (expectedType == null) {
+                    // The final ACK is terminal: its successful local TX is not
+                    // represented as proof that the peer received it.
+                    var finalAckSent = false
+                    repeat(AcousticTrainingStopAndWaitPolicy.MAX_ATTEMPTS) { finalAttempt ->
+                        if (finalAckSent) return@repeat
+                        try {
+                            sendTrainingMessage(outgoing)
+                            finalAckSent = true
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            events.emit(AdapterEvent.Diagnostic("TRAINING_TX_FAILED", mapOf(
+                                "peerNodeId" to peerNodeId,
+                                "sessionId" to sessionId,
+                                "type" to outgoing.type.name,
+                                "sequence" to outgoing.sequence.toString(),
+                                "attempt" to (finalAttempt + 1).toString(),
+                                "reason" to error.javaClass.simpleName
+                            )))
+                        }
+                    }
+                    if (!finalAckSent) throw IllegalStateException("training_final_ack_tx_failed")
+                    awaitTerminalTrainingAckQuiet(
+                        outgoing = outgoing,
+                        previousInbound = previousInbound,
+                        peerNodeId = peerNodeId,
+                        sessionId = sessionId,
+                        inbound = inbound
+                    )
+                    finishChannelTraining(peerNodeId, sessionId, role.name)
+                    if (channelTrainingFinalized) {
+                        events.emit(AdapterEvent.Diagnostic("TRAINING_SESSION_COMPLETED", mapOf(
+                            "peerNodeId" to peerNodeId,
+                            "sessionId" to sessionId,
+                            "role" to role.name,
+                            "finalAckTransmitted" to "true",
+                            "peerReceiptKnown" to "false"
+                        )))
+                    }
+                    return
+                }
 
-    private suspend fun runResponderTrainingProbe2(peerNodeId: String, sessionId: String) {
-        repeat(TRAINING_MAX_ATTEMPTS) { attempt ->
-            if (trainingReport2Received) return
-            val state = protocolV2.snapshot()
-            if (state.peerNodeId != peerNodeId || state.sessionId != sessionId) return
-            try {
-                sendTrainingMessage(trainingMessage(
-                    AcousticTrainingCodec.Type.PROBE, 2, peerNodeId, sessionId
-                ))
-                events.emit(AdapterEvent.Diagnostic("audio_dmt_training_probe_sent", mapOf(
-                    "sequence" to "2", "attempt" to (attempt + 1).toString(),
-                    "peerNodeId" to peerNodeId, "sessionId" to sessionId
-                )))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                events.emit(AdapterEvent.Diagnostic("audio_dmt_training_probe_failed", mapOf(
-                    "sequence" to "2", "attempt" to (attempt + 1).toString(),
-                    "reason" to error.javaClass.simpleName
-                )))
-            }
-            if (attempt < TRAINING_MAX_ATTEMPTS - 1) delay(TRAINING_RETRY_DELAY_MS)
-        }
-        if (!trainingReport2Received) failChannelTraining(peerNodeId, sessionId, "probe2_no_report")
-    }
-
-    private suspend fun runInitiatorTrainingReport2(peerNodeId: String, sessionId: String) {
-        val metrics = trainingProbe2Metrics ?: return
-        repeat(TRAINING_MAX_ATTEMPTS) { attempt ->
-            if (trainingAck2Received) return
-            val state = protocolV2.snapshot()
-            if (state.peerNodeId != peerNodeId || state.sessionId != sessionId) return
-            try {
-                sendTrainingMessage(trainingMessage(
-                    AcousticTrainingCodec.Type.REPORT, 2, peerNodeId, sessionId, metrics
-                ))
-                events.emit(AdapterEvent.Diagnostic("audio_dmt_training_report_sent", mapOf(
-                    "sequence" to "2", "attempt" to (attempt + 1).toString(),
-                    "peerNodeId" to peerNodeId, "sessionId" to sessionId
-                )))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                events.emit(AdapterEvent.Diagnostic("audio_dmt_training_report_failed", mapOf(
-                    "sequence" to "2", "attempt" to (attempt + 1).toString(),
-                    "reason" to error.javaClass.simpleName
-                )))
-            }
-            if (attempt < TRAINING_MAX_ATTEMPTS - 1) delay(TRAINING_RETRY_DELAY_MS)
-        }
-        if (!trainingAck2Received) failChannelTraining(peerNodeId, sessionId, "report2_no_ack")
-    }
-
-    private suspend fun runInitiatorTrainingFinalAck2(peerNodeId: String, sessionId: String) {
-        var sentAny = false
-        repeat(TRAINING_MAX_ATTEMPTS) { attempt ->
-            if (channelTrainingFinalized) return
-            val state = protocolV2.snapshot()
-            if (state.peerNodeId != peerNodeId || state.sessionId != sessionId) return
-            try {
-                sendTrainingMessage(trainingMessage(
-                    AcousticTrainingCodec.Type.ACK, 2, peerNodeId, sessionId
-                ))
-                sentAny = true
-                events.emit(AdapterEvent.Diagnostic("audio_dmt_training_final_ack_sent", mapOf(
-                    "sequence" to "2",
-                    "attempt" to (attempt + 1).toString(),
+                val response = sendTrainingTurnAndAwait(
+                    outgoing = outgoing,
+                    turn = turn,
+                    peerNodeId = peerNodeId,
+                    sessionId = sessionId,
+                    inbound = inbound,
+                    previousInbound = previousInbound
+                )
+                acceptTrainingInbound(response)
+                events.emit(AdapterEvent.Diagnostic("TRAINING_STEP_COMPLETED", mapOf(
                     "peerNodeId" to peerNodeId,
-                    "sessionId" to sessionId
+                    "sessionId" to sessionId,
+                    "outboundType" to outgoing.type.name,
+                    "outboundSequence" to outgoing.sequence.toString(),
+                    "responseType" to response.message.type.name,
+                    "responseSequence" to response.message.sequence.toString()
                 )))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                events.emit(AdapterEvent.Diagnostic("audio_dmt_training_final_ack_failed", mapOf(
-                    "attempt" to (attempt + 1).toString(),
-                    "reason" to error.javaClass.simpleName
+                previousInbound = response.message
+            }
+            finishChannelTraining(peerNodeId, sessionId, role.name)
+            if (channelTrainingFinalized) {
+                events.emit(AdapterEvent.Diagnostic("TRAINING_SESSION_COMPLETED", mapOf(
+                    "peerNodeId" to peerNodeId,
+                    "sessionId" to sessionId,
+                    "role" to role.name,
+                    "finalAckTransmitted" to "true",
+                    "peerReceiptKnown" to "true"
                 )))
             }
-            if (attempt < TRAINING_MAX_ATTEMPTS - 1) delay(TRAINING_RETRY_DELAY_MS)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            trainingExchangeJob = null
+            failChannelTraining(
+                peerNodeId, sessionId,
+                error.message?.takeIf { it.isNotBlank() } ?: "training_exchange_error"
+            )
+        } finally {
+            if (trainingInboundFrames === inbound) {
+                trainingInboundFrames = null
+                trainingExchangeJob = null
+            }
+            inbound.close()
         }
-        if (sentAny) finishChannelTraining(peerNodeId, sessionId, "INITIATOR")
-        else failChannelTraining(peerNodeId, sessionId, "final_ack2_transmit_failed")
     }
 
-    private suspend fun runResponderTrainingAck2(peerNodeId: String, sessionId: String) {
-        repeat(TRAINING_MAX_ATTEMPTS) { attempt ->
-            if (trainingFinalAck2Received) return
-            val state = protocolV2.snapshot()
-            if (state.peerNodeId != peerNodeId || state.sessionId != sessionId) return
-            try {
-                sendTrainingMessage(trainingMessage(
-                    AcousticTrainingCodec.Type.ACK, 2, peerNodeId, sessionId
-                ))
-                events.emit(AdapterEvent.Diagnostic("audio_dmt_training_ack_sent", mapOf(
-                    "sequence" to "2", "attempt" to (attempt + 1).toString(),
-                    "peerNodeId" to peerNodeId, "sessionId" to sessionId
+    private suspend fun awaitTerminalTrainingAckQuiet(
+        outgoing: AcousticTrainingCodec.Message,
+        previousInbound: AcousticTrainingCodec.Message?,
+        peerNodeId: String,
+        sessionId: String,
+        inbound: Channel<TrainingInboundFrame>
+    ) {
+        var duplicateResends = 0
+        var deadline = System.nanoTime() +
+            AcousticTrainingStopAndWaitPolicy.RESPONSE_TIMEOUT_MS * 1_000_000L
+        events.emit(AdapterEvent.Diagnostic("TRAINING_RX_WINDOW_STARTED", mapOf(
+            "peerNodeId" to peerNodeId,
+            "sessionId" to sessionId,
+            "expected" to "QUIET_OR_DUPLICATE_ACK_2",
+            "timeoutMs" to AcousticTrainingStopAndWaitPolicy.RESPONSE_TIMEOUT_MS.toString()
+        )))
+        while (true) {
+            val remainingMs = ((deadline - System.nanoTime()) / 1_000_000L).coerceAtLeast(1L)
+            val received = withTimeoutOrNull(remainingMs) { inbound.receive() } ?: break
+            if (previousInbound != null &&
+                AcousticTrainingStopAndWaitPolicy.isDuplicate(received.message, previousInbound)
+            ) {
+                if (duplicateResends < AcousticTrainingStopAndWaitPolicy.MAX_ATTEMPTS) {
+                    duplicateResends++
+                    events.emit(AdapterEvent.Diagnostic("TRAINING_RETRY", mapOf(
+                        "peerNodeId" to peerNodeId,
+                        "sessionId" to sessionId,
+                        "reason" to "duplicate_terminal_ack2",
+                        "duplicateResend" to duplicateResends.toString()
+                    )))
+                    sendTrainingMessage(outgoing)
+                    deadline = System.nanoTime() +
+                        AcousticTrainingStopAndWaitPolicy.RESPONSE_TIMEOUT_MS * 1_000_000L
+                    continue
+                }
+                emitTrainingFrameRejected(received.message, peerNodeId, sessionId, "terminal_duplicate_resend_limit")
+            } else {
+                emitTrainingFrameRejected(received.message, peerNodeId, sessionId, "expected_quiet_after_final_ack")
+            }
+        }
+        events.emit(AdapterEvent.Diagnostic("TRAINING_RX_WINDOW_COMPLETED", mapOf(
+            "peerNodeId" to peerNodeId,
+            "sessionId" to sessionId,
+            "expected" to "QUIET_OR_DUPLICATE_ACK_2",
+            "duplicateResends" to duplicateResends.toString()
+        )))
+    }
+
+    private suspend fun awaitInitialTrainingProbe(
+        peerNodeId: String,
+        sessionId: String,
+        inbound: Channel<TrainingInboundFrame>
+    ): TrainingInboundFrame {
+        val initialWindowMs = AcousticTrainingStopAndWaitPolicy.RESPONSE_TIMEOUT_MS *
+            AcousticTrainingStopAndWaitPolicy.MAX_ATTEMPTS
+        val deadline = System.nanoTime() + initialWindowMs * 1_000_000L
+        events.emit(AdapterEvent.Diagnostic("TRAINING_RX_WINDOW_STARTED", mapOf(
+            "peerNodeId" to peerNodeId,
+            "sessionId" to sessionId,
+            "expected" to "PROBE_1",
+            "timeoutMs" to initialWindowMs.toString(),
+            "stage" to "initial_probe"
+        )))
+        while (true) {
+            val remainingMs = ((deadline - System.nanoTime()) / 1_000_000L).coerceAtLeast(1L)
+            val frame = withTimeoutOrNull(remainingMs) { inbound.receive() }
+                ?: run {
+                    events.emit(AdapterEvent.Diagnostic("TRAINING_RX_TIMEOUT", mapOf(
+                        "peerNodeId" to peerNodeId,
+                        "sessionId" to sessionId,
+                        "expected" to "PROBE_1",
+                        "timeoutMs" to initialWindowMs.toString(),
+                        "stage" to "initial_probe"
+                    )))
+                    throw IllegalStateException("training_initial_probe_timeout")
+                }
+            val expected = frame.message.type == AcousticTrainingCodec.Type.PROBE &&
+                frame.message.sequence == 1 &&
+                frame.message.senderNodeId == peerNodeId &&
+                frame.message.recipientNodeId == localNodeId &&
+                frame.message.sessionId == sessionId
+            if (expected) {
+                events.emit(AdapterEvent.Diagnostic("TRAINING_RX_FRAME_ACCEPTED", mapOf(
+                    "peerNodeId" to peerNodeId,
+                    "sessionId" to sessionId,
+                    "type" to frame.message.type.name,
+                    "sequence" to frame.message.sequence.toString(),
+                    "stage" to "initial_probe"
                 )))
+                events.emit(AdapterEvent.Diagnostic("TRAINING_RX_WINDOW_COMPLETED", mapOf(
+                    "peerNodeId" to peerNodeId,
+                    "sessionId" to sessionId,
+                    "expected" to "PROBE_1",
+                    "stage" to "initial_probe",
+                    "elapsedMs" to ((initialWindowMs * 1_000_000L - (deadline - System.nanoTime())) / 1_000_000L).toString()
+                )))
+                return frame
+            }
+            emitTrainingFrameRejected(frame.message, peerNodeId, sessionId, "expected_initial_probe_1")
+        }
+    }
+
+    private suspend fun sendTrainingTurnAndAwait(
+        outgoing: AcousticTrainingCodec.Message,
+        turn: AcousticTrainingStopAndWaitPolicy.Turn,
+        peerNodeId: String,
+        sessionId: String,
+        inbound: Channel<TrainingInboundFrame>,
+        previousInbound: AcousticTrainingCodec.Message?
+    ): TrainingInboundFrame {
+        var duplicateResends = 0
+        repeat(AcousticTrainingStopAndWaitPolicy.MAX_ATTEMPTS) { attemptIndex ->
+            val attempt = attemptIndex + 1
+            events.emit(AdapterEvent.Diagnostic("TRAINING_TURN_STARTED", mapOf(
+                "peerNodeId" to peerNodeId,
+                "sessionId" to sessionId,
+                "role" to (protocolV2.snapshot().role?.name ?: "unknown"),
+                "outboundType" to outgoing.type.name,
+                "outboundSequence" to outgoing.sequence.toString(),
+                "expected" to AcousticTrainingStopAndWaitPolicy.expectedLabel(turn),
+                "attempt" to attempt.toString()
+            )))
+            try {
+                sendTrainingMessage(outgoing)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                events.emit(AdapterEvent.Diagnostic("audio_dmt_training_ack_failed", mapOf(
-                    "sequence" to "2", "attempt" to (attempt + 1).toString(),
-                    "reason" to error.javaClass.simpleName
+                events.emit(AdapterEvent.Diagnostic("TRAINING_TX_FAILED", mapOf(
+                    "peerNodeId" to peerNodeId,
+                    "sessionId" to sessionId,
+                    "type" to outgoing.type.name,
+                    "sequence" to outgoing.sequence.toString(),
+                    "attempt" to attempt.toString(),
+                    "reason" to error.javaClass.simpleName,
+                    "message" to (error.message ?: "")
+                )))
+                if (attempt < AcousticTrainingStopAndWaitPolicy.MAX_ATTEMPTS) {
+                    events.emit(AdapterEvent.Diagnostic("TRAINING_RETRY", mapOf(
+                        "peerNodeId" to peerNodeId,
+                        "sessionId" to sessionId,
+                        "outboundType" to outgoing.type.name,
+                        "outboundSequence" to outgoing.sequence.toString(),
+                        "nextAttempt" to (attempt + 1).toString(),
+                        "reason" to "tx_failed"
+                    )))
+                }
+                return@repeat
+            }
+
+            var windowStartedNs = System.nanoTime()
+            var deadline = windowStartedNs +
+                AcousticTrainingStopAndWaitPolicy.RESPONSE_TIMEOUT_MS * 1_000_000L
+            events.emit(AdapterEvent.Diagnostic("TRAINING_RX_WINDOW_STARTED", mapOf(
+                "peerNodeId" to peerNodeId,
+                "sessionId" to sessionId,
+                "expected" to AcousticTrainingStopAndWaitPolicy.expectedLabel(turn),
+                "attempt" to attempt.toString(),
+                "timeoutMs" to AcousticTrainingStopAndWaitPolicy.RESPONSE_TIMEOUT_MS.toString()
+            )))
+            while (true) {
+                val remainingMs = ((deadline - System.nanoTime()) / 1_000_000L).coerceAtLeast(1L)
+                val received = withTimeoutOrNull(remainingMs) { inbound.receive() }
+                if (received == null) break
+
+                if (AcousticTrainingStopAndWaitPolicy.isExpected(
+                    received.message, turn, localNodeId, peerNodeId, sessionId
+                )) {
+                    events.emit(AdapterEvent.Diagnostic("TRAINING_RX_FRAME_ACCEPTED", mapOf(
+                        "peerNodeId" to peerNodeId,
+                        "sessionId" to sessionId,
+                        "type" to received.message.type.name,
+                        "sequence" to received.message.sequence.toString(),
+                        "expected" to AcousticTrainingStopAndWaitPolicy.expectedLabel(turn),
+                        "attempt" to attempt.toString()
+                    )))
+                    events.emit(AdapterEvent.Diagnostic("TRAINING_RX_WINDOW_COMPLETED", mapOf(
+                        "peerNodeId" to peerNodeId,
+                        "sessionId" to sessionId,
+                        "expected" to AcousticTrainingStopAndWaitPolicy.expectedLabel(turn),
+                        "attempt" to attempt.toString(),
+                        "elapsedMs" to ((System.nanoTime() - windowStartedNs) / 1_000_000L).toString()
+                    )))
+                    return received
+                }
+
+                if (previousInbound != null &&
+                    AcousticTrainingStopAndWaitPolicy.isDuplicate(received.message, previousInbound)
+                ) {
+                    if (duplicateResends < AcousticTrainingStopAndWaitPolicy.MAX_ATTEMPTS) {
+                        duplicateResends++
+                        events.emit(AdapterEvent.Diagnostic("TRAINING_RETRY", mapOf(
+                            "peerNodeId" to peerNodeId,
+                            "sessionId" to sessionId,
+                            "reason" to "duplicate_previous_frame",
+                            "duplicateType" to received.message.type.name,
+                            "duplicateSequence" to received.message.sequence.toString(),
+                            "resendType" to outgoing.type.name,
+                            "resendSequence" to outgoing.sequence.toString(),
+                            "duplicateResend" to duplicateResends.toString()
+                        )))
+                        sendTrainingMessage(outgoing)
+                        windowStartedNs = System.nanoTime()
+                        deadline = windowStartedNs +
+                            AcousticTrainingStopAndWaitPolicy.RESPONSE_TIMEOUT_MS * 1_000_000L
+                        events.emit(AdapterEvent.Diagnostic("TRAINING_RX_WINDOW_STARTED", mapOf(
+                            "peerNodeId" to peerNodeId,
+                            "sessionId" to sessionId,
+                            "expected" to AcousticTrainingStopAndWaitPolicy.expectedLabel(turn),
+                            "attempt" to attempt.toString(),
+                            "timeoutMs" to AcousticTrainingStopAndWaitPolicy.RESPONSE_TIMEOUT_MS.toString(),
+                            "reason" to "duplicate_previous_frame_resend"
+                        )))
+                        continue
+                    }
+                    emitTrainingFrameRejected(received.message, peerNodeId, sessionId, "duplicate_resend_limit")
+                    continue
+                }
+                emitTrainingFrameRejected(
+                    received.message, peerNodeId, sessionId,
+                    "expected_${AcousticTrainingStopAndWaitPolicy.expectedLabel(turn)}"
+                )
+            }
+
+            events.emit(AdapterEvent.Diagnostic("TRAINING_RX_TIMEOUT", mapOf(
+                "peerNodeId" to peerNodeId,
+                "sessionId" to sessionId,
+                "expected" to AcousticTrainingStopAndWaitPolicy.expectedLabel(turn),
+                "attempt" to attempt.toString(),
+                "timeoutMs" to AcousticTrainingStopAndWaitPolicy.RESPONSE_TIMEOUT_MS.toString()
+            )))
+            if (attempt < AcousticTrainingStopAndWaitPolicy.MAX_ATTEMPTS) {
+                events.emit(AdapterEvent.Diagnostic("TRAINING_RETRY", mapOf(
+                    "peerNodeId" to peerNodeId,
+                    "sessionId" to sessionId,
+                    "outboundType" to outgoing.type.name,
+                    "outboundSequence" to outgoing.sequence.toString(),
+                    "expected" to AcousticTrainingStopAndWaitPolicy.expectedLabel(turn),
+                    "nextAttempt" to (attempt + 1).toString(),
+                    "reason" to "response_timeout"
                 )))
             }
-            if (attempt < TRAINING_MAX_ATTEMPTS - 1) delay(TRAINING_RETRY_DELAY_MS)
         }
-        if (!trainingFinalAck2Received) failChannelTraining(peerNodeId, sessionId, "ack2_no_final_ack")
+        throw IllegalStateException(
+            "training_response_exhausted_${turn.outboundType.name.toLowerCase()}_${turn.outboundSequence}_waiting_${AcousticTrainingStopAndWaitPolicy.expectedLabel(turn)}"
+        )
+    }
+
+    private suspend fun acceptTrainingInbound(frame: TrainingInboundFrame) {
+        val message = frame.message
+        when (message.type) {
+            AcousticTrainingCodec.Type.PROBE -> {
+                val metrics = (if (message.sequence == 1) trainingProbe1Metrics else trainingProbe2Metrics)
+                    ?: frame.channelEstimate?.let(::toTrainingMetrics)
+                    ?: throw IllegalStateException("training_probe_unmeasured_seq_${message.sequence}")
+                if (message.sequence == 1) {
+                    trainingProbe1Metrics = metrics
+                    protocolV2.recordTraining(
+                        AcousticProtocolV2StateMachine.Direction.PEER_TO_LOCAL,
+                        toTrainingResult(metrics)
+                    )
+                } else {
+                    trainingProbe2Metrics = metrics
+                    protocolV2.recordTraining(
+                        AcousticProtocolV2StateMachine.Direction.PEER_TO_LOCAL,
+                        toTrainingResult(metrics)
+                    )
+                    prepareCandidateDmtProfile(message.senderNodeId, message.sessionId)
+                }
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_training_probe_measured", mapOf(
+                    "sequence" to message.sequence.toString(),
+                    "peerNodeId" to message.senderNodeId,
+                    "sessionId" to message.sessionId,
+                    "activeSubcarriers" to metrics.activeSubcarriers.toString(),
+                    "totalSubcarriers" to metrics.totalSubcarriers.toString(),
+                    "snrDb" to metrics.snrDb.toString(),
+                    "medianGain" to metrics.medianGain.toString(),
+                    "subcarrierGains" to (frame.channelEstimate?.gains?.joinToString(",") {
+                        "%.4f".format(java.util.Locale.US, it)
+                    } ?: "")
+                )))
+            }
+            AcousticTrainingCodec.Type.REPORT -> {
+                val metrics = message.metrics
+                    ?: throw IllegalStateException("training_report_metrics_missing_seq_${message.sequence}")
+                if (message.sequence == 1) {
+                    protocolV2.recordTraining(
+                        AcousticProtocolV2StateMachine.Direction.LOCAL_TO_PEER,
+                        toTrainingResult(metrics)
+                    )
+                } else {
+                    protocolV2.recordTraining(
+                        AcousticProtocolV2StateMachine.Direction.LOCAL_TO_PEER,
+                        toTrainingResult(metrics)
+                    )
+                    prepareCandidateDmtProfile(message.senderNodeId, message.sessionId)
+                }
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_training_report_received", mapOf(
+                    "sequence" to message.sequence.toString(),
+                    "peerNodeId" to message.senderNodeId,
+                    "sessionId" to message.sessionId,
+                    "activeSubcarriers" to metrics.activeSubcarriers.toString(),
+                    "snrDb" to metrics.snrDb.toString()
+                )))
+            }
+            AcousticTrainingCodec.Type.ACK -> Unit
+        }
+    }
+
+    private fun emitTrainingFrameRejected(
+        message: AcousticTrainingCodec.Message,
+        peerNodeId: String,
+        sessionId: String,
+        reason: String
+    ) {
+        events.tryEmit(AdapterEvent.Diagnostic("TRAINING_RX_FRAME_REJECTED", mapOf(
+            "peerNodeId" to peerNodeId,
+            "sessionId" to sessionId,
+            "type" to message.type.name,
+            "sequence" to message.sequence.toString(),
+            "senderNodeId" to message.senderNodeId,
+            "recipientNodeId" to message.recipientNodeId,
+            "reason" to reason
+        )))
     }
 
     private suspend fun handleTrainingControl(
@@ -1839,154 +2129,50 @@ class DmtOfdmAudioAdapter(
             else -> return
         }
         val current = protocolV2.snapshot()
-        if (message == null || message.type != expectedType ||
-            message.recipientNodeId != localNodeId || message.senderNodeId != current.peerNodeId ||
-            message.sessionId != current.sessionId ||
-            (current.state !in setOf(
-                AcousticProtocolV2StateMachine.State.CHANNEL_TRAINING,
-                AcousticProtocolV2StateMachine.State.IDENTIFICATION,
-                AcousticProtocolV2StateMachine.State.RETRAINING
-            ) && !(current.state == AcousticProtocolV2StateMachine.State.CONNECTED && !channelTrainingFinalized))
-        ) {
-            events.emit(AdapterEvent.Diagnostic("audio_dmt_training_frame_rejected", mapOf(
-                "reason" to "invalid_envelope_peer_session_or_state",
-                "packetType" to packetType.toString()
+        val stateAllowed = current.state in setOf(
+            AcousticProtocolV2StateMachine.State.CHANNEL_TRAINING,
+            AcousticProtocolV2StateMachine.State.IDENTIFICATION,
+            AcousticProtocolV2StateMachine.State.RETRAINING
+        ) || (current.state == AcousticProtocolV2StateMachine.State.CONNECTED && !channelTrainingFinalized)
+        val rejection = when {
+            message == null -> "decode_failed"
+            message.type != expectedType -> "packet_type_mismatch"
+            message.recipientNodeId != localNodeId -> "wrong_recipient"
+            message.senderNodeId != current.peerNodeId -> "wrong_peer"
+            message.sessionId != current.sessionId -> "wrong_session"
+            !stateAllowed -> "wrong_protocol_state_${current.state.name}"
+            trainingInboundFrames == null -> "coordinator_unavailable"
+            else -> null
+        }
+        if (rejection != null) {
+            events.emit(AdapterEvent.Diagnostic("TRAINING_RX_FRAME_REJECTED", mapOf(
+                "reason" to rejection,
+                "packetType" to packetType.toString(),
+                "peerNodeId" to (current.peerNodeId ?: "none"),
+                "sessionId" to (current.sessionId ?: "none")
             )))
             return
         }
-        val role = current.role ?: return
-        val peerNodeId = message.senderNodeId
-        val sessionId = message.sessionId
-        reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CHANNEL_TRAINING, "TRAINING_" + message.type.name)
 
-        when (message.type) {
-            AcousticTrainingCodec.Type.PROBE -> {
-                val expectedRole = if (message.sequence == 1) {
-                    AcousticRendezvousPolicy.Role.RESPONDER
-                } else AcousticRendezvousPolicy.Role.INITIATOR
-                if (role != expectedRole) return
-                if (message.sequence == 2 && role == AcousticRendezvousPolicy.Role.INITIATOR) {
-                    trainingProbe2Received = true
-                    trainingAck1Job?.cancel()
-                }
-                val cached = if (message.sequence == 1) trainingProbe1Metrics else trainingProbe2Metrics
-                val metrics = cached ?: channelEstimate?.let(::toTrainingMetrics)
-                if (metrics == null) {
-                    events.emit(AdapterEvent.Diagnostic("audio_dmt_training_probe_unmeasured", mapOf(
-                        "sequence" to message.sequence.toString(), "peerNodeId" to peerNodeId
-                    )))
-                    return
-                }
-                if (cached == null) {
-                    if (message.sequence == 1) {
-                        trainingProbe1Metrics = metrics
-                        protocolV2.recordTraining(
-                            AcousticProtocolV2StateMachine.Direction.PEER_TO_LOCAL,
-                            toTrainingResult(metrics)
-                        )
-                    } else {
-                        trainingProbe2Metrics = metrics
-                        protocolV2.recordTraining(
-                            AcousticProtocolV2StateMachine.Direction.PEER_TO_LOCAL,
-                            toTrainingResult(metrics)
-                        )
-                        prepareCandidateDmtProfile(peerNodeId, sessionId)
-                    }
-                    events.emit(AdapterEvent.Diagnostic("audio_dmt_training_probe_measured", mapOf(
-                        "sequence" to message.sequence.toString(),
-                        "activeSubcarriers" to metrics.activeSubcarriers.toString(),
-                        "totalSubcarriers" to metrics.totalSubcarriers.toString(),
-                        "snrDb" to metrics.snrDb.toString(),
-                        "medianGain" to metrics.medianGain.toString(),
-                        "subcarrierGains" to (channelEstimate?.gains?.joinToString(",") {
-                            "%.4f".format(java.util.Locale.US, it)
-                        } ?: "")
-                    )))
-                }
-                if (message.sequence == 1) {
-                    scope?.launch {
-                        runCatching {
-                            sendTrainingMessage(trainingMessage(
-                                AcousticTrainingCodec.Type.REPORT, 1, peerNodeId, sessionId, metrics
-                            ))
-                        }.onFailure { error ->
-                            events.emit(AdapterEvent.Diagnostic("audio_dmt_training_report_failed", mapOf(
-                                "sequence" to "1", "reason" to error.javaClass.simpleName
-                            )))
-                        }
-                    }
-                } else if (trainingReport2Job?.isActive != true && !trainingAck2Received) {
-                    trainingReport2Job = scope?.launch {
-                        runInitiatorTrainingReport2(peerNodeId, sessionId)
-                    }
-                }
+        val valid = message ?: return
+        reportPeerProtocolState(
+            AcousticProtocolV2StateMachine.State.CHANNEL_TRAINING,
+            "TRAINING_" + valid.type.name
+        )
+        val sent = trainingInboundFrames?.trySend(TrainingInboundFrame(valid, channelEstimate))
+        if (sent == null || sent.isFailure) {
+            val reason = when {
+                sent == null -> "coordinator_unavailable"
+                sent.isClosed -> "coordinator_channel_closed"
+                else -> "coordinator_queue_full"
             }
-            AcousticTrainingCodec.Type.REPORT -> {
-                val metrics = message.metrics ?: return
-                if (message.sequence == 1) {
-                    if (role != AcousticRendezvousPolicy.Role.INITIATOR) return
-                    if (!trainingReport1Received) {
-                        trainingReport1Received = true
-                        protocolV2.recordTraining(
-                            AcousticProtocolV2StateMachine.Direction.LOCAL_TO_PEER,
-                            toTrainingResult(metrics)
-                        )
-                        trainingProbe1Job?.cancel()
-                        events.emit(AdapterEvent.Diagnostic("audio_dmt_training_report_received", mapOf(
-                            "sequence" to "1", "peerNodeId" to peerNodeId,
-                            "activeSubcarriers" to metrics.activeSubcarriers.toString(),
-                            "snrDb" to metrics.snrDb.toString()
-                        )))
-                    }
-                    if (trainingAck1Job?.isActive != true && !trainingProbe2Received) {
-                        trainingAck1Job = scope?.launch {
-                            runInitiatorTrainingAck1(peerNodeId, sessionId)
-                        }
-                    }
-                } else {
-                    if (role != AcousticRendezvousPolicy.Role.RESPONDER) return
-                    if (!trainingReport2Received) {
-                        trainingReport2Received = true
-                        protocolV2.recordTraining(
-                            AcousticProtocolV2StateMachine.Direction.LOCAL_TO_PEER,
-                            toTrainingResult(metrics)
-                        )
-                        prepareCandidateDmtProfile(peerNodeId, sessionId)
-                        events.emit(AdapterEvent.Diagnostic("audio_dmt_training_report_received", mapOf(
-                            "sequence" to "2", "peerNodeId" to peerNodeId,
-                            "activeSubcarriers" to metrics.activeSubcarriers.toString(),
-                            "snrDb" to metrics.snrDb.toString()
-                        )))
-                    }
-                    if (trainingAck2Job?.isActive != true && !trainingFinalAck2Received) {
-                        trainingAck2Job = scope?.launch {
-                            runResponderTrainingAck2(peerNodeId, sessionId)
-                        }
-                    }
-                }
-            }
-            AcousticTrainingCodec.Type.ACK -> {
-                if (message.sequence == 1) {
-                    if (role != AcousticRendezvousPolicy.Role.RESPONDER) return
-                    if (trainingProbe2Job?.isActive != true && !trainingReport2Received) {
-                        trainingProbe2Job = scope?.launch {
-                            runResponderTrainingProbe2(peerNodeId, sessionId)
-                        }
-                    }
-                } else if (role == AcousticRendezvousPolicy.Role.INITIATOR) {
-                    if (!trainingAck2Received) {
-                        trainingAck2Received = true
-                        trainingReport2Job?.cancel()
-                        trainingFinalAck2Job = scope?.launch {
-                            runInitiatorTrainingFinalAck2(peerNodeId, sessionId)
-                        }
-                    }
-                } else if (!trainingFinalAck2Received) {
-                    trainingFinalAck2Received = true
-                    trainingAck2Job?.cancel()
-                    finishChannelTraining(peerNodeId, sessionId, "RESPONDER")
-                }
-            }
+            events.emit(AdapterEvent.Diagnostic("TRAINING_RX_FRAME_REJECTED", mapOf(
+                "reason" to reason,
+                "type" to valid.type.name,
+                "sequence" to valid.sequence.toString(),
+                "peerNodeId" to valid.senderNodeId,
+                "sessionId" to valid.sessionId
+            )))
         }
     }
 
@@ -2821,12 +3007,18 @@ class DmtOfdmAudioAdapter(
     private fun failChannelTraining(peerNodeId: String, sessionId: String, reason: String) {
         val state = protocolV2.snapshot()
         if (state.peerNodeId != peerNodeId || state.sessionId != sessionId ||
-            state.state !in setOf(
+            (state.state !in setOf(
                 AcousticProtocolV2StateMachine.State.CHANNEL_TRAINING,
                 AcousticProtocolV2StateMachine.State.IDENTIFICATION,
                 AcousticProtocolV2StateMachine.State.RETRAINING
-            )
+            ) && !(state.state == AcousticProtocolV2StateMachine.State.CONNECTED && !channelTrainingFinalized))
         ) return
+        events.tryEmit(AdapterEvent.Diagnostic("TRAINING_SESSION_FAILED", mapOf(
+            "peerNodeId" to peerNodeId,
+            "sessionId" to sessionId,
+            "reason" to reason,
+            "state" to state.state.name
+        )))
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_channel_training_failed", mapOf(
             "peerNodeId" to peerNodeId, "sessionId" to sessionId, "reason" to reason,
             "state" to state.state.name
@@ -3414,11 +3606,10 @@ class DmtOfdmAudioAdapter(
         private const val IDENTITY_RETRY_DELAY_MS = 4_500L
         private const val IDENTITY_TIMEOUT_MS = 30_000L
         private val IDENTITY_SIGNATURE_PLACEHOLDER = java.util.Base64.getEncoder().encodeToString(ByteArray(64))
-        private const val TRAINING_MAX_ATTEMPTS = 3
-        private const val TRAINING_RETRY_DELAY_MS = 2_200L
         private const val RETRAIN_REQUEST_MAX_ATTEMPTS = 3
         private const val RETRAIN_REQUEST_RETRY_MS = 1_800L
-        private const val TRAINING_TIMEOUT_MS = 25_000L
+        // Hard ceiling for the six sequential response windows, retries and complete TX turns.
+        private const val TRAINING_TIMEOUT_MS = 90_000L
         private const val RENDEZVOUS_MAX_ATTEMPTS = AcousticRendezvousPolicy.MAX_ATTEMPTS
         private const val RENDEZVOUS_RETRY_DELAY_MS = AcousticRendezvousPolicy.RETRY_DELAY_MS
         private const val RENDEZVOUS_ACCEPT_RESPONSE_TIMEOUT_MS = AcousticRendezvousPolicy.ACCEPT_RESPONSE_TIMEOUT_MS
