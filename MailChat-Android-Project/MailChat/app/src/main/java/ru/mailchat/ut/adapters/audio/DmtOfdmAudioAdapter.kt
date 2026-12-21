@@ -2501,6 +2501,7 @@ class DmtOfdmAudioAdapter(
     }
 
 
+    @Synchronized
     private fun resetIdentityExchangeState() {
         identityExchangeJob?.cancel()
         identityExchangeJob = null
@@ -2525,6 +2526,7 @@ class DmtOfdmAudioAdapter(
 
     private fun monotonicElapsedMs(): Long = System.nanoTime() / 1_000_000L
 
+    @Synchronized
     private fun startIdentitySessionDeadline(peerNodeId: String, sessionId: String) {
         val existing = identityStageWatchdogPolicy.sessionDeadline()
         if (existing != null && existing.peerNodeId == peerNodeId && existing.sessionId == sessionId) return
@@ -2560,6 +2562,7 @@ class DmtOfdmAudioAdapter(
         }
     }
 
+    @Synchronized
     private fun armIdentityStageWatchdog(peerNodeId: String, sessionId: String, expectedType: String) {
         val current = protocolV2.snapshot()
         if (current.peerNodeId != peerNodeId || current.sessionId != sessionId ||
@@ -2615,6 +2618,7 @@ class DmtOfdmAudioAdapter(
         }
     }
 
+    @Synchronized
     private fun completeIdentityStage(peerNodeId: String, sessionId: String, receivedType: String): Boolean {
         val framePhase = AcousticIdentityStageWatchdogPolicy.protocolPhaseForType(receivedType) ?: return false
         val now = monotonicElapsedMs()
@@ -2703,6 +2707,7 @@ class DmtOfdmAudioAdapter(
         )))
     }
 
+    @Synchronized
     private fun cancelIdentityWatchdogs() {
         identityStageTimeoutJob?.cancel()
         identityStageTimeoutJob = null
