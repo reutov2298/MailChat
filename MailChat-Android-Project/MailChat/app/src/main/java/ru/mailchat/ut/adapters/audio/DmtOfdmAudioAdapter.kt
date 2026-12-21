@@ -130,6 +130,7 @@ class DmtOfdmAudioAdapter(
     @Volatile private var identityChannelFinalAckReceived = false
     @Volatile private var identityReadyAckReceived = false
     @Volatile private var identityFinalAckSent = false
+    @Volatile private var identityProgressRank = 0
     @Volatile private var activeDmtProfile = DmtOfdmCodec.DEFAULT_PROFILE
     @Volatile private var candidateDmtProfile: DmtOfdmCodec.SubcarrierProfile? = null
     @Volatile private var trainingExchangeJob: Job? = null
@@ -2519,6 +2520,7 @@ class DmtOfdmAudioAdapter(
         identityChannelFinalAckReceived = false
         identityReadyAckReceived = false
         identityFinalAckSent = false
+        identityProgressRank = 0
     }
 
     private fun monotonicElapsedMs(): Long = System.nanoTime() / 1_000_000L
@@ -2527,6 +2529,9 @@ class DmtOfdmAudioAdapter(
         val existing = identityStageWatchdogPolicy.sessionDeadline()
         if (existing != null && existing.peerNodeId == peerNodeId && existing.sessionId == sessionId) return
         identitySessionDeadlineJob?.cancel()
+        identityStageTimeoutJob?.cancel()
+        identityStageTimeoutJob = null
+        identityProgressRank = 0
         val token = identityStageWatchdogPolicy.beginSession(peerNodeId, sessionId, monotonicElapsedMs())
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_protocol_session_deadline", mapOf(
             "peerNodeId" to peerNodeId,
@@ -2560,6 +2565,18 @@ class DmtOfdmAudioAdapter(
         if (current.peerNodeId != peerNodeId || current.sessionId != sessionId ||
             current.state == AcousticProtocolV2StateMachine.State.CONNECTED
         ) return
+        val expectedPhase = AcousticIdentityStageWatchdogPolicy.protocolPhaseForType(expectedType) ?: return
+        if (identityProgressRank != expectedPhase) {
+            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_protocol_step_wait_skipped", mapOf(
+                "peerNodeId" to peerNodeId,
+                "sessionId" to sessionId,
+                "expectedType" to expectedType,
+                "expectedPhase" to expectedPhase.toString(),
+                "currentPhase" to identityProgressRank.toString(),
+                "reason" to "protocol_already_advanced_or_not_ready"
+            )))
+            return
+        }
         val currentStep = identityStageWatchdogPolicy.currentStep()
         if (currentStep != null && currentStep.peerNodeId == peerNodeId &&
             currentStep.sessionId == sessionId && currentStep.expectedType == expectedType
@@ -2599,12 +2616,25 @@ class DmtOfdmAudioAdapter(
     }
 
     private fun completeIdentityStage(peerNodeId: String, sessionId: String, receivedType: String): Boolean {
+        val framePhase = AcousticIdentityStageWatchdogPolicy.protocolPhaseForType(receivedType) ?: return false
         val now = monotonicElapsedMs()
-        val progress = identityStageWatchdogPolicy.acceptProgress(peerNodeId, sessionId, receivedType, now)
         val state = protocolV2.snapshot()
         val alreadyConnected = state.peerNodeId == peerNodeId && state.sessionId == sessionId &&
             state.state == AcousticProtocolV2StateMachine.State.CONNECTED
-        if (!progress.accepted && !alreadyConnected) {
+        if (framePhase > identityProgressRank) {
+            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_protocol_step_progress_rejected", mapOf(
+                "peerNodeId" to peerNodeId,
+                "sessionId" to sessionId,
+                "receivedType" to receivedType,
+                "reason" to "out_of_order_protocol_phase",
+                "expectedPhase" to identityProgressRank.toString(),
+                "receivedPhase" to framePhase.toString()
+            )))
+            return false
+        }
+        val duplicate = framePhase < identityProgressRank
+        val progress = identityStageWatchdogPolicy.acceptProgress(peerNodeId, sessionId, receivedType, now)
+        if (!progress.accepted && !(alreadyConnected && duplicate)) {
             events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_protocol_step_progress_rejected", mapOf(
                 "peerNodeId" to peerNodeId,
                 "sessionId" to sessionId,
@@ -2613,6 +2643,7 @@ class DmtOfdmAudioAdapter(
             )))
             return false
         }
+        if (!duplicate) identityProgressRank = framePhase + 1
         val token = progress.completedStep
         if (token != null) {
             identityStageTimeoutJob?.cancel()
@@ -2624,6 +2655,8 @@ class DmtOfdmAudioAdapter(
             "receivedType" to receivedType,
             "expectedType" to receivedType,
             "matchedExpected" to progress.matchedExpected.toString(),
+            "duplicate" to duplicate.toString(),
+            "phase" to framePhase.toString(),
             "elapsedMs" to (token?.let { now - it.startedAtMs }?.toString() ?: "0")
         )))
         if (token != null) {
