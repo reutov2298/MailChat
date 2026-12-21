@@ -278,6 +278,13 @@ class MainActivity : ComponentActivity() {
     private var acousticGraphMode by mutableStateOf("waveform")
     private var channelSurveyStage by mutableStateOf("idle")
     private var channelSurveyStatus by mutableStateOf("Тест не запущен")
+
+    private data class AcousticChannelSurveyUiState(
+        val stage: String,
+        val status: String,
+        val onStart: () -> Unit,
+        val onStop: () -> Unit
+    )
     private var acousticFirstContactCode by mutableStateOf("")
     private var acousticFirstContactSession by mutableStateOf("")
     private var acousticFirstContactPeer by mutableStateOf("")
@@ -3791,9 +3798,10 @@ class MainActivity : ComponentActivity() {
                         signalLevelDb = acousticSignalLevelDb,
                         graphMode = acousticGraphMode,
                         onGraphModeChange = { acousticGraphMode = it },
-                        channelSurveyStage = channelSurveyStage,
-                        channelSurveyStatus = channelSurveyStatus,
-                        onStartChannelSurvey = {
+                        channelSurvey = AcousticChannelSurveyUiState(
+                            stage = channelSurveyStage,
+                            status = channelSurveyStatus,
+                            onStart = {
                             lifecycleScope.launch {
                                 try {
                                     val runtime = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
@@ -3831,15 +3839,17 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         },
-                        onStopChannelSurvey = {
-                            lifecycleScope.launch {
-                                val runtime = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
-                                val adapter = runtime?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
-                                adapter?.stopChannelSurvey()
-                                channelSurveyStage = "cancelled"
-                                channelSurveyStatus = "Тест остановлен."
+                            },
+                            onStop = {
+                                lifecycleScope.launch {
+                                    val runtime = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
+                                    val adapter = runtime?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+                                    adapter?.stopChannelSurvey()
+                                    channelSurveyStage = "cancelled"
+                                    channelSurveyStatus = "Тест остановлен."
+                                }
                             }
-                        },
+                        ),
                         localModemState = acousticModemStateLabel(acousticLocalModemState),
                         peerModemState = acousticPeerModemState,
                         audioEnabled = audioSettings.enabled,
@@ -5535,10 +5545,7 @@ class MainActivity : ComponentActivity() {
         signalLevelDb: Float,
         graphMode: String,
         onGraphModeChange: (String) -> Unit,
-        channelSurveyStage: String,
-        channelSurveyStatus: String,
-        onStartChannelSurvey: () -> Unit,
-        onStopChannelSurvey: () -> Unit,
+        channelSurvey: AcousticChannelSurveyUiState,
         localModemState: String,
         peerModemState: String,
         audioEnabled: Boolean,
@@ -5564,10 +5571,7 @@ class MainActivity : ComponentActivity() {
                     events = events, waveform = waveform, spectrumHistory = spectrumHistory,
                     signalLevelDb = signalLevelDb, graphMode = graphMode,
                     onGraphModeChange = onGraphModeChange,
-                    channelSurveyStage = channelSurveyStage,
-                    channelSurveyStatus = channelSurveyStatus,
-                    onStartChannelSurvey = onStartChannelSurvey,
-                    onStopChannelSurvey = onStopChannelSurvey,
+                    channelSurvey = channelSurvey,
                     localModemState = localModemState, peerModemState = peerModemState,
                     audioEnabled = audioEnabled, onAudioEnabledChange = onAudioEnabledChange,
                     fullscreen = true, onExitFullscreen = { expanded = false; collapsed = true },
@@ -5781,19 +5785,19 @@ class MainActivity : ComponentActivity() {
                     ) {
                         Text("ТЕСТ АКУСТИЧЕСКОГО КАНАЛА", color = Color(0xFFB9CDDE),
                             fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                        Text(channelSurveyStatus, color = Color.White, fontSize = 10.sp,
+                        Text(channelSurvey.status, color = Color.White, fontSize = 10.sp,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Button(
-                            onClick = if (channelSurveyStage == "running") onStopChannelSurvey else onStartChannelSurvey,
-                            enabled = audioEnabled && channelSurveyStage !in setOf("starting"),
+                            onClick = if (channelSurvey.stage == "running") channelSurvey.onStop else channelSurvey.onStart,
+                            enabled = audioEnabled && channelSurvey.stage != "starting",
                             modifier = Modifier.fillMaxWidth().height(34.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (channelSurveyStage == "running") Color(0xFFB94747) else Color(0xFF23865D)
+                                containerColor = if (channelSurvey.stage == "running") Color(0xFFB94747) else Color(0xFF23865D)
                             )
                         ) {
                             Text(
-                                if (channelSurveyStage == "running") "ОСТАНОВИТЬ ТЕСТ"
-                                else if (channelSurveyStage == "completed") "ПОВТОРИТЬ ТЕСТ"
+                                if (channelSurvey.stage == "running") "ОСТАНОВИТЬ ТЕСТ"
+                                else if (channelSurvey.stage == "completed") "ПОВТОРИТЬ ТЕСТ"
                                 else "ТЕСТ КАНАЛА",
                                 fontWeight = FontWeight.Bold, fontSize = 10.sp
                             )
