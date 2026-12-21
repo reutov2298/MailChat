@@ -154,7 +154,7 @@ internal fun AudioAdapterSettingsScreen(
                     }
                 },
                 label = { Text("До, сек.") }, modifier = Modifier.weight(1f), singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
             )
         }
         Text("Допустимый диапазон: 0,1–60 секунд; поддерживаются доли секунды. «До» не может быть меньше «От».", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
