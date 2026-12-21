@@ -129,23 +129,23 @@ internal fun AudioAdapterSettingsScreen(
             OutlinedTextField(
                 value = beaconFromTextState.value,
                 onValueChange = { raw: String ->
-                    beaconFromTextState.value = raw.filter { it.isDigit() }.take(2)
-                    beaconFromTextState.value.toIntOrNull()?.let { onSettingsChange(settings.copy(beaconIntervalFromSeconds = it)) }
+                    beaconFromTextState.value = raw.filter { it.isDigit() || it == '.' || it == ',' }.replace(',', '.').take(5)
+                    beaconFromTextState.value.toDoubleOrNull()?.takeIf { it in AudioAdapterSettings.MIN_BEACON_INTERVAL_SECONDS..AudioAdapterSettings.MAX_BEACON_INTERVAL_SECONDS }?.let { onSettingsChange(settings.copy(beaconIntervalFromSeconds = it)) }
                 },
                 label = { Text("От, сек.") }, modifier = Modifier.weight(1f), singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
             )
             OutlinedTextField(
                 value = beaconToTextState.value,
                 onValueChange = { raw: String ->
-                    beaconToTextState.value = raw.filter { it.isDigit() }.take(2)
-                    beaconToTextState.value.toIntOrNull()?.let { onSettingsChange(settings.copy(beaconIntervalToSeconds = it)) }
+                    beaconToTextState.value = raw.filter { it.isDigit() || it == '.' || it == ',' }.replace(',', '.').take(5)
+                    beaconToTextState.value.toDoubleOrNull()?.takeIf { it in AudioAdapterSettings.MIN_BEACON_INTERVAL_SECONDS..AudioAdapterSettings.MAX_BEACON_INTERVAL_SECONDS }?.let { onSettingsChange(settings.copy(beaconIntervalToSeconds = it)) }
                 },
                 label = { Text("До, сек.") }, modifier = Modifier.weight(1f), singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
             )
         }
-        Text("Допустимый диапазон: 1–60 секунд; «До» не может быть меньше «От».", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Text("Допустимый диапазон: 0,1–60 секунд; поддерживаются доли секунды. «До» не может быть меньше «От».", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = settings.rogerBeepEnabled, onCheckedChange = { onSettingsChange(settings.copy(rogerBeepEnabled = it)) })
             Column(Modifier.weight(1f)) {
