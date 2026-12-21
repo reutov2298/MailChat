@@ -1732,14 +1732,16 @@ class DmtOfdmAudioAdapter(
                         sessionId = sessionId,
                         inbound = inbound
                     )
-                    events.emit(AdapterEvent.Diagnostic("TRAINING_SESSION_COMPLETED", mapOf(
-                        "peerNodeId" to peerNodeId,
-                        "sessionId" to sessionId,
-                        "role" to role.name,
-                        "finalAckTransmitted" to "true",
-                        "peerReceiptKnown" to "false"
-                    )))
                     finishChannelTraining(peerNodeId, sessionId, role.name)
+                    if (channelTrainingFinalized) {
+                        events.emit(AdapterEvent.Diagnostic("TRAINING_SESSION_COMPLETED", mapOf(
+                            "peerNodeId" to peerNodeId,
+                            "sessionId" to sessionId,
+                            "role" to role.name,
+                            "finalAckTransmitted" to "true",
+                            "peerReceiptKnown" to "false"
+                        )))
+                    }
                     return
                 }
 
@@ -1762,22 +1764,19 @@ class DmtOfdmAudioAdapter(
                 )))
                 previousInbound = response.message
             }
-            events.emit(AdapterEvent.Diagnostic("TRAINING_SESSION_COMPLETED", mapOf(
-                "peerNodeId" to peerNodeId,
-                "sessionId" to sessionId,
-                "role" to role.name,
-                "finalAckTransmitted" to "true",
-                "peerReceiptKnown" to "true"
-            )))
             finishChannelTraining(peerNodeId, sessionId, role.name)
+            if (channelTrainingFinalized) {
+                events.emit(AdapterEvent.Diagnostic("TRAINING_SESSION_COMPLETED", mapOf(
+                    "peerNodeId" to peerNodeId,
+                    "sessionId" to sessionId,
+                    "role" to role.name,
+                    "finalAckTransmitted" to "true",
+                    "peerReceiptKnown" to "true"
+                )))
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            events.tryEmit(AdapterEvent.Diagnostic("TRAINING_SESSION_FAILED", mapOf(
-                "peerNodeId" to peerNodeId,
-                "sessionId" to sessionId,
-                "reason" to (error.message ?: error.javaClass.simpleName)
-            )))
             trainingExchangeJob = null
             failChannelTraining(
                 peerNodeId, sessionId,
@@ -3008,12 +3007,18 @@ class DmtOfdmAudioAdapter(
     private fun failChannelTraining(peerNodeId: String, sessionId: String, reason: String) {
         val state = protocolV2.snapshot()
         if (state.peerNodeId != peerNodeId || state.sessionId != sessionId ||
-            state.state !in setOf(
+            (state.state !in setOf(
                 AcousticProtocolV2StateMachine.State.CHANNEL_TRAINING,
                 AcousticProtocolV2StateMachine.State.IDENTIFICATION,
                 AcousticProtocolV2StateMachine.State.RETRAINING
-            )
+            ) && !(state.state == AcousticProtocolV2StateMachine.State.CONNECTED && !channelTrainingFinalized))
         ) return
+        events.tryEmit(AdapterEvent.Diagnostic("TRAINING_SESSION_FAILED", mapOf(
+            "peerNodeId" to peerNodeId,
+            "sessionId" to sessionId,
+            "reason" to reason,
+            "state" to state.state.name
+        )))
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_channel_training_failed", mapOf(
             "peerNodeId" to peerNodeId, "sessionId" to sessionId, "reason" to reason,
             "state" to state.state.name
