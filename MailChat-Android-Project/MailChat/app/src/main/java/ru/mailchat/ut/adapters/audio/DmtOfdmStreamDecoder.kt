@@ -33,6 +33,8 @@ class DmtOfdmStreamDecoder(
 
     @Volatile var lastChannelEstimate: DmtOfdmCodec.ChannelEstimate? = null
         private set
+    @Volatile var lastDecodedFirstBin: Int? = null
+        private set
     @Volatile var lastFrameRmsDbfs: Double? = null
         private set
     @Volatile var completedFrames: Long = 0L
@@ -121,8 +123,8 @@ class DmtOfdmStreamDecoder(
         if (quietSamples < sampleRate * trailingQuietMs / 1_000) return null
 
         val captured = samples.copyOf(size)
-        lastChannelEstimate = DmtOfdmCodec.analyzeChannel(captured, DmtOfdmCodec.BEACON_FIRST_BIN)
-            ?: DmtOfdmCodec.analyzeChannel(captured, DmtOfdmCodec.DEFAULT_FIRST_BIN)
+        lastDecodedFirstBin = null
+        lastChannelEstimate = null
         val rawRms = if (frameInputSamples > 0L) {
             kotlin.math.sqrt(frameInputEnergy / frameInputSamples)
         } else 0.0
@@ -142,6 +144,7 @@ class DmtOfdmStreamDecoder(
         }
         lastDecodeProfileCount = profiles.size * firstBins.size
         var decoded: ByteArray? = null
+        var decodedFirstBin: Int? = null
         var lastFailure: DmtOfdmCodec.DemodulationResult? = null
         var selectedResult: DmtOfdmCodec.DemodulationResult? = null
         decodeCandidates@ for (firstBin in firstBins) {
@@ -149,6 +152,7 @@ class DmtOfdmStreamDecoder(
                 val result = DmtOfdmCodec.demodulateWithDiagnostics(captured, profile, firstBin)
                 decoded = result.payload
                 if (decoded != null) {
+                    decodedFirstBin = firstBin
                     selectedResult = result
                     break@decodeCandidates
                 }
@@ -157,6 +161,10 @@ class DmtOfdmStreamDecoder(
                 }
             }
         }
+        lastDecodedFirstBin = decodedFirstBin
+        lastChannelEstimate = decodedFirstBin?.let { DmtOfdmCodec.analyzeChannel(captured, it) }
+            ?: DmtOfdmCodec.analyzeChannel(captured, DmtOfdmCodec.BEACON_FIRST_BIN)
+            ?: DmtOfdmCodec.analyzeChannel(captured, DmtOfdmCodec.DEFAULT_FIRST_BIN)
         selectedResult = selectedResult ?: lastFailure
         lastDecodeFailureReason = if (decoded == null) selectedResult?.failureReason else null
         lastDecodedPayloadBytes = decoded?.size
@@ -182,6 +190,7 @@ class DmtOfdmStreamDecoder(
         preRollCursor = 0
         preRollCount = 0
         lastChannelEstimate = null
+        lastDecodedFirstBin = null
         lastFrameRmsDbfs = null
         lastDecodeFailureReason = null
         lastFrameSampleCount = 0
