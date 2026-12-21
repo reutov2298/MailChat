@@ -1988,6 +1988,8 @@ class MainActivity : ComponentActivity() {
                                 appendAcousticMonitorEvent("TDD: ответ не получен · повторный опрос")
                             "audio_dmt_tdd_poll_failed" ->
                                 appendAcousticMonitorEvent("TDD: ошибка опроса · ${diagnostic.attributes["reason"] ?: "unknown"}")
+                            "audio_dmt_rendezvous_arbitration_wait" ->
+                                appendAcousticMonitorEvent("RENDEZVOUS: арбитраж встречных запросов · ожидание ${diagnostic.attributes["delayMs"] ?: "?"} мс")
                             "audio_dmt_greeting_received" ->
                                 appendAcousticMonitorEvent("♪ Получено тональное приветствие · ${diagnostic.attributes["role"] ?: "unknown"}")
                             "audio_dmt_turn_started" ->
@@ -1996,6 +1998,18 @@ class MainActivity : ComponentActivity() {
                                 appendAcousticMonitorEvent("TX: конец передачи кадра ${diagnostic.attributes["frameId"] ?: "?"} · возврат к RX")
                             "audio_dmt_turn_end_received" ->
                                 appendAcousticMonitorEvent("RX: получен маркер конца кадра")
+                            "audio_dmt_roger_beep_audio_started" ->
+                                appendAcousticMonitorEvent("♫ Roger Beep: начало звукового сигнала ${diagnostic.attributes["frequencyHz"] ?: "?"} Гц")
+                            "audio_dmt_roger_beep_audio_completed" ->
+                                appendAcousticMonitorEvent("♫ Roger Beep: AudioTrack завершил вывод PCM-сигнала")
+                            "audio_dmt_roger_beep_audio_failed" ->
+                                appendAcousticMonitorEvent("! Roger Beep: ошибка воспроизведения ${diagnostic.attributes["reason"] ?: "unknown"}")
+                            "audio_dmt_roger_beep_marker_failed" ->
+                                appendAcousticMonitorEvent("! Roger Beep: не удалось отправить DMT-маркер ${diagnostic.attributes["reason"] ?: "unknown"}")
+                            "audio_dmt_roger_beep_sent" ->
+                                appendAcousticMonitorEvent("♫ Roger Beep: звуковой сигнал и DMT-маркер отправлены")
+                            "audio_dmt_roger_beep_received" ->
+                                appendAcousticMonitorEvent("♫ Roger Beep: DMT-маркер принят после звукового сигнала")
                             "audio_dmt_roger_sent" ->
                                 appendAcousticMonitorEvent("ROGER: отправлено подтверждение ${diagnostic.attributes["frameId"] ?: "?"}")
                             "audio_dmt_roger_received" ->
@@ -5502,6 +5516,14 @@ class MainActivity : ComponentActivity() {
                         Text(acousticMonitorStatusLabel(stage, status), color = Color.White, fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f),
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Button(
+                            onClick = { onAudioEnabledChange(!audioEnabled) },
+                            modifier = Modifier.height(30.dp),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 9.dp, vertical = 0.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (audioEnabled) Color(0xFFB94747) else Color(0xFF23865D)
+                            )
+                        ) { Text(if (audioEnabled) "Стоп" else "Старт", fontWeight = FontWeight.Bold, fontSize = 11.sp) }
                         Icon(if (fullscreen) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
                             contentDescription = "Свернуть монитор", tint = Color.White)
                     }
@@ -5612,11 +5634,6 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                    Button(
-                        onClick = { onAudioEnabledChange(!audioEnabled) },
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = if (audioEnabled) Color(0xFFB94747) else Color(0xFF23865D))
-                    ) { Text(if (audioEnabled) "Стоп" else "Старт", fontWeight = FontWeight.Bold) }
                     Text("Сеанс ${sessionId.take(8)} · только акустический адаптер; резервный транспорт не используется.",
                         color = Color(0xFF91A9BA), fontSize = 8.sp)
                     if (events.isNotEmpty()) {

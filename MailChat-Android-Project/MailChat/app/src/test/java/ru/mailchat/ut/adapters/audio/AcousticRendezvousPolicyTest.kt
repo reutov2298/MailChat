@@ -40,6 +40,16 @@ class AcousticRendezvousPolicyTest {
         assertEquals(true, AcousticRendezvousPolicy.shouldYieldToIncomingRequest(ids[1], ids[0]))
     }
 
+    @Test fun higherNodeIdDefersItsFirstRequestForDeterministicArbitration() {
+        val pair = AcousticRendezvousPolicy.select(key(8), key(9))
+        val ids = listOf(pair.localNodeId, pair.peerNodeId).sorted()
+        assertEquals(0L, AcousticRendezvousPolicy.initialRequestArbitrationDelayMs(ids[0], ids[1]))
+        assertEquals(
+            AcousticRendezvousPolicy.SIMULTANEOUS_REQUEST_ARBITRATION_DELAY_MS,
+            AcousticRendezvousPolicy.initialRequestArbitrationDelayMs(ids[1], ids[0])
+        )
+    }
+
     @Test fun equalIdentityIsRejectedRatherThanCreatingAmbiguousRoles() {
         val same = key(5)
         val rejected = runCatching { AcousticRendezvousPolicy.select(same, same) }.isFailure

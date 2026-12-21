@@ -1118,6 +1118,21 @@ class DmtOfdmAudioAdapter(
     }
 
     private suspend fun runInitiatorRendezvous(peerNodeId: String, sessionId: String) {
+        val arbitrationDelay = AcousticRendezvousPolicy.initialRequestArbitrationDelayMs(localNodeId, peerNodeId)
+        if (arbitrationDelay > 0L) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_arbitration_wait", mapOf(
+                "peerNodeId" to peerNodeId,
+                "sessionId" to sessionId,
+                "delayMs" to arbitrationDelay.toString(),
+                "winnerNodeId" to minOf(localNodeId, peerNodeId)
+            )))
+            delay(arbitrationDelay)
+            val afterArbitration = protocolV2.snapshot()
+            if (afterArbitration.state != AcousticProtocolV2StateMachine.State.RENDEZVOUS ||
+                afterArbitration.peerNodeId != peerNodeId || afterArbitration.sessionId != sessionId ||
+                afterArbitration.role != AcousticRendezvousPolicy.Role.INITIATOR
+            ) return
+        }
         repeat(RENDEZVOUS_MAX_ATTEMPTS) { attempt ->
             val snapshot = protocolV2.snapshot()
             if (snapshot.state != AcousticProtocolV2StateMachine.State.RENDEZVOUS ||
@@ -1199,6 +1214,23 @@ class DmtOfdmAudioAdapter(
                 if (selected.state == AcousticProtocolV2StateMachine.State.DISCOVERY) {
                     stopDiscoveryBeacon("connect_request_received")
                     protocolV2.onCallsignDetected(message.senderNodeId)
+                    if (!AcousticRendezvousPolicy.shouldYieldToIncomingRequest(localNodeId, message.senderNodeId)) {
+                        // The lower Node ID owns the initiator role even if the
+                        // higher-ID request reached it before the peer callsign.
+                        val localSessionId = AcousticRendezvousCodec.newSessionId()
+                        protocolV2.selectRoles(localNodeId, message.senderNodeId, localSessionId)
+                        events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_frame_rejected", mapOf(
+                            "reason" to "simultaneous_request_tie_break_local_initiator",
+                            "peerNodeId" to message.senderNodeId,
+                            "incomingSessionId" to message.sessionId,
+                            "localSessionId" to localSessionId
+                        )))
+                        rendezvousAttemptJob?.cancel()
+                        rendezvousAttemptJob = scope?.launch {
+                            runInitiatorRendezvous(message.senderNodeId, localSessionId)
+                        }
+                        return
+                    }
                     protocolV2.selectRoles(
                         localNodeId, message.senderNodeId, message.sessionId,
                         preferredRole = AcousticRendezvousPolicy.Role.RESPONDER
@@ -2795,8 +2827,7 @@ class DmtOfdmAudioAdapter(
                         withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(framedOutgoing) }
                         if (!isBeacon && tddPollPeerNodeId == null) {
                             if (requiresRogerBeep) {
-                                withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(encodeRogerBeepPacket()) }
-                                events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_sent", mapOf("frameId" to frameId)))
+                                withTimeout(MAX_TRANSMISSION_TIME_MS) { transmitRogerBeep(frameId) }
                             } else {
                                 delay(ROGER_BEEP_DISABLED_GUARD_MS)
                                 events.emit(AdapterEvent.Diagnostic("audio_dmt_turn_guard_elapsed", mapOf(
@@ -3144,6 +3175,63 @@ class DmtOfdmAudioAdapter(
 
     private fun encodeDataPacket(frame: UtFrame): ByteArray =
         AcousticTurnMarkerCodec.wrap(PACKET_DATA, AcousticUtFrameCodec.encode(frame))
+
+    private suspend fun transmitRogerBeep(frameId: String) {
+        val settings = currentSettings()
+        val autoGain = if (settings.automaticTuning) autoGainController.transmitGain else 1.0
+        val amplitude = (settings.transmitVolumePercent / 100.0 * autoGain).coerceIn(0.05, 1.0)
+        events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_audio_started", mapOf(
+            "frameId" to frameId,
+            "frequencyHz" to AcousticRogerBeepSignal.FREQUENCY_HZ.toString(),
+            "durationMs" to AcousticRogerBeepSignal.DURATION_MS.toString(),
+            "amplitude" to amplitude.toString()
+        )))
+        try {
+            // The audible cue must finish before the digital marker is emitted.
+            // The receiver opens its next-turn gate only after decoding that marker.
+            playPcm(
+                AcousticRogerBeepSignal.generate(SAMPLE_RATE, amplitude),
+                0,
+                "ROGER_BEEP_880HZ"
+            )
+        } catch (cancelled: CancellationException) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_audio_failed", mapOf(
+                "frameId" to frameId,
+                "reason" to if (cancelled is TimeoutCancellationException) "timeout" else "cancelled"
+            )))
+            throw cancelled
+        } catch (error: Exception) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_audio_failed", mapOf(
+                "frameId" to frameId, "reason" to error.javaClass.simpleName,
+                "message" to (error.message ?: "")
+            )))
+            throw error
+        }
+        events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_audio_completed", mapOf(
+            "frameId" to frameId,
+            "frequencyHz" to AcousticRogerBeepSignal.FREQUENCY_HZ.toString(),
+            "durationMs" to AcousticRogerBeepSignal.DURATION_MS.toString()
+        )))
+        try {
+            transmit(encodeRogerBeepPacket())
+        } catch (cancelled: CancellationException) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_marker_failed", mapOf(
+                "frameId" to frameId,
+                "reason" to if (cancelled is TimeoutCancellationException) "timeout" else "cancelled"
+            )))
+            throw cancelled
+        } catch (error: Exception) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_marker_failed", mapOf(
+                "frameId" to frameId, "reason" to error.javaClass.simpleName,
+                "message" to (error.message ?: "")
+            )))
+            throw error
+        }
+        events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_sent", mapOf(
+            "frameId" to frameId,
+            "audioCueCompleted" to "true"
+        )))
+    }
 
     private fun encodeRogerBeepPacket(): ByteArray =
         AcousticTurnMarkerCodec.wrap(PACKET_ROGER_BEEP, ROGER_BEEP_MAGIC)

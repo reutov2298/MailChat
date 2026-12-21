@@ -61,8 +61,8 @@ data class AudioAdapterSettings(
         const val DEFAULT_END_OF_FRAME_GAP_UNITS = 8
         const val MIN_END_OF_FRAME_GAP_UNITS = 5
         const val MAX_END_OF_FRAME_GAP_UNITS = 15
-        const val DEFAULT_BEACON_INTERVAL_FROM_SECONDS = 0.25
-        const val DEFAULT_BEACON_INTERVAL_TO_SECONDS = 0.65
+        const val DEFAULT_BEACON_INTERVAL_FROM_SECONDS = 15.0
+        const val DEFAULT_BEACON_INTERVAL_TO_SECONDS = 20.0
         const val MIN_BEACON_INTERVAL_SECONDS = 0.1
         const val MAX_BEACON_INTERVAL_SECONDS = 60.0
     }
