@@ -4580,7 +4580,9 @@ class MainActivity : ComponentActivity() {
                             onStartP2P = { startP2PTest(it) },
                             onOpenAcousticMonitor = {
                                 acousticMonitorVisible = true
+                                acousticSignalWaveform = emptyList()
                                 acousticSpectrumHistory = emptyList()
+                                acousticSignalLevelDb = -90f
                                 setAcousticMonitorSampling(acousticMonitorSamplingEnabled(true, audioSettings.enabled), "composer_open")
                             },
                             audioAdapterEnabled = audioSettings.enabled,
