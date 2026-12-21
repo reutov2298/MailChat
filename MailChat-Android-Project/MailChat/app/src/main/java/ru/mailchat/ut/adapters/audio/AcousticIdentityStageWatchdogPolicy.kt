@@ -20,6 +20,12 @@ internal class AcousticIdentityStageWatchdogPolicy {
         val deadlineAtMs: Long
     )
 
+    data class ProgressResult(
+        val accepted: Boolean,
+        val matchedExpected: Boolean,
+        val completedStep: StepToken? = null
+    )
+
     private var session: SessionToken? = null
     private var step: StepToken? = null
 
@@ -57,16 +63,36 @@ internal class AcousticIdentityStageWatchdogPolicy {
         ).also { step = it }
     }
 
-    /** Only the exact authenticated response for this peer/session/step completes the watchdog. */
+    /**
+     * Accept progress only for the active peer/session and before its absolute deadline.
+     * A valid duplicate/out-of-order frame does not complete or restart the current step;
+     * protocol state guards decide whether it may be handled idempotently.
+     */
     @Synchronized
-    fun completeStep(peerNodeId: String, sessionId: String, receivedType: String): StepToken? {
-        val active = step ?: return null
-        if (active.peerNodeId != peerNodeId || active.sessionId != sessionId ||
-            active.expectedType != receivedType
-        ) return null
+    fun acceptProgress(
+        peerNodeId: String,
+        sessionId: String,
+        receivedType: String,
+        nowMs: Long
+    ): ProgressResult {
+        val activeSession = session ?: return ProgressResult(false, false)
+        if (activeSession.peerNodeId != peerNodeId || activeSession.sessionId != sessionId ||
+            nowMs >= activeSession.deadlineAtMs
+        ) return ProgressResult(false, false)
+        val activeStep = step ?: return ProgressResult(true, false)
+        if (activeStep.peerNodeId != peerNodeId || activeStep.sessionId != sessionId) {
+            return ProgressResult(false, false)
+        }
+        if (activeStep.expectedType != receivedType) {
+            return ProgressResult(true, false)
+        }
+        if (nowMs >= activeStep.deadlineAtMs) return ProgressResult(false, false)
         step = null
-        return active
+        return ProgressResult(true, true, activeStep)
     }
+
+    @Synchronized
+    fun currentStep(): StepToken? = step
 
     @Synchronized
     fun isCurrent(token: StepToken): Boolean = step == token
@@ -94,7 +120,7 @@ internal class AcousticIdentityStageWatchdogPolicy {
         const val STEP_TIMEOUT_MS = 30_000L
         // Five stop-and-wait steps: (two retry gaps + a full final response window) each.
         const val REQUIRED_MAX_EXCHANGE_MS =
-            5L * ((MAX_ATTEMPTS - 1L) * RETRY_DELAY_MS + STEP_TIMEOUT_MS)
+            5L * ((MAX_ATTEMPTS.toLong() - 1L) * RETRY_DELAY_MS + STEP_TIMEOUT_MS)
         const val SESSION_TIMEOUT_MS = 240_000L
     }
 }
