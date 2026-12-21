@@ -1599,7 +1599,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun setAcousticMonitorSampling(enabled: Boolean, source: String) {
-        acousticMonitorVisible = enabled
         lifecycleScope.launch {
             val runtime = try {
                 (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
@@ -3800,6 +3799,7 @@ class MainActivity : ComponentActivity() {
                                 ) == true
                                 if (changed) {
                                     audioSettings = audioSettings.copy(enabled = enabled)
+                                    setAcousticMonitorSampling(enabled && acousticMonitorVisible, "monitor_adapter_toggle")
                                     acousticLocalModemState = if (enabled) "DISCOVERY" else "DISCONNECTED"
                                     acousticPeerModemState = "Нет данных от собеседника"
                                     acousticUiStage = if (enabled) "discovery" else "cancelled"
@@ -3814,6 +3814,7 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onListen = {
+                            acousticMonitorVisible = true
                             if (acousticUiSessionId.isNotBlank() &&
                                 acousticUiStage !in setOf("idle", "failed", "cancelled")
                             ) {
@@ -3826,6 +3827,7 @@ class MainActivity : ComponentActivity() {
                         onConfirmFirstContact = { confirmAcousticFirstContact() },
                         onResetPeerTrust = { pendingAcousticTrustResetPeer = selectedChat.email },
                         onDismiss = {
+                            acousticMonitorVisible = false
                             setAcousticMonitorSampling(false, "dismiss")
                             logger.info("ACOUSTIC_MONITOR_CLOSE source=user")
                             if (hasHandshakeSession) dismissAcousticMonitor()
@@ -4575,7 +4577,11 @@ class MainActivity : ComponentActivity() {
                             p2pSendBytesPerSecond = p2pUiSendBytesPerSecond,
                             p2pReceiveBytesPerSecond = p2pUiReceiveBytesPerSecond,
                             onStartP2P = { startP2PTest(it) },
-                            onOpenAcousticMonitor = { acousticMonitorVisible = true },
+                            onOpenAcousticMonitor = {
+                                acousticMonitorVisible = true
+                                acousticSpectrumHistory = emptyList()
+                                setAcousticMonitorSampling(audioSettings.enabled, "composer_open")
+                            },
                             audioAdapterEnabled = audioSettings.enabled,
                             onSend = { body, editing ->
                                 val outgoing = if (editing == null) {
