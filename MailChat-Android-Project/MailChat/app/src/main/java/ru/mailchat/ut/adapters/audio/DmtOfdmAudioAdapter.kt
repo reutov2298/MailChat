@@ -1118,6 +1118,21 @@ class DmtOfdmAudioAdapter(
     }
 
     private suspend fun runInitiatorRendezvous(peerNodeId: String, sessionId: String) {
+        val arbitrationDelay = AcousticRendezvousPolicy.initialRequestArbitrationDelayMs(localNodeId, peerNodeId)
+        if (arbitrationDelay > 0L) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_arbitration_wait", mapOf(
+                "peerNodeId" to peerNodeId,
+                "sessionId" to sessionId,
+                "delayMs" to arbitrationDelay.toString(),
+                "winnerNodeId" to minOf(localNodeId, peerNodeId)
+            )))
+            delay(arbitrationDelay)
+            val afterArbitration = protocolV2.snapshot()
+            if (afterArbitration.state != AcousticProtocolV2StateMachine.State.RENDEZVOUS ||
+                afterArbitration.peerNodeId != peerNodeId || afterArbitration.sessionId != sessionId ||
+                afterArbitration.role != AcousticRendezvousPolicy.Role.INITIATOR
+            ) return
+        }
         repeat(RENDEZVOUS_MAX_ATTEMPTS) { attempt ->
             val snapshot = protocolV2.snapshot()
             if (snapshot.state != AcousticProtocolV2StateMachine.State.RENDEZVOUS ||
@@ -1199,6 +1214,23 @@ class DmtOfdmAudioAdapter(
                 if (selected.state == AcousticProtocolV2StateMachine.State.DISCOVERY) {
                     stopDiscoveryBeacon("connect_request_received")
                     protocolV2.onCallsignDetected(message.senderNodeId)
+                    if (!AcousticRendezvousPolicy.shouldYieldToIncomingRequest(localNodeId, message.senderNodeId)) {
+                        // The lower Node ID owns the initiator role even if the
+                        // higher-ID request reached it before the peer callsign.
+                        val localSessionId = AcousticRendezvousCodec.newSessionId()
+                        protocolV2.selectRoles(localNodeId, message.senderNodeId, localSessionId)
+                        events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_frame_rejected", mapOf(
+                            "reason" to "simultaneous_request_tie_break_local_initiator",
+                            "peerNodeId" to message.senderNodeId,
+                            "incomingSessionId" to message.sessionId,
+                            "localSessionId" to localSessionId
+                        )))
+                        rendezvousAttemptJob?.cancel()
+                        rendezvousAttemptJob = scope?.launch {
+                            runInitiatorRendezvous(message.senderNodeId, localSessionId)
+                        }
+                        return
+                    }
                     protocolV2.selectRoles(
                         localNodeId, message.senderNodeId, message.sessionId,
                         preferredRole = AcousticRendezvousPolicy.Role.RESPONDER
