@@ -1716,6 +1716,13 @@ class DmtOfdmAudioAdapter(
                     // The final ACK is terminal: its successful local TX is not
                     // represented as proof that the peer received it.
                     sendTrainingMessage(outgoing)
+                    events.emit(AdapterEvent.Diagnostic("TRAINING_SESSION_COMPLETED", mapOf(
+                        "peerNodeId" to peerNodeId,
+                        "sessionId" to sessionId,
+                        "role" to role.name,
+                        "finalAckTransmitted" to "true",
+                        "peerReceiptKnown" to "false"
+                    )))
                     finishChannelTraining(peerNodeId, sessionId, role.name)
                     return
                 }
@@ -1730,9 +1737,24 @@ class DmtOfdmAudioAdapter(
                     previousResponse = previousResponse
                 )
                 acceptTrainingInbound(response)
+                events.emit(AdapterEvent.Diagnostic("TRAINING_STEP_COMPLETED", mapOf(
+                    "peerNodeId" to peerNodeId,
+                    "sessionId" to sessionId,
+                    "outboundType" to outgoing.type.name,
+                    "outboundSequence" to outgoing.sequence.toString(),
+                    "responseType" to response.message.type.name,
+                    "responseSequence" to response.message.sequence.toString()
+                )))
                 previousInbound = response.message
                 previousResponse = outgoing
             }
+            events.emit(AdapterEvent.Diagnostic("TRAINING_SESSION_COMPLETED", mapOf(
+                "peerNodeId" to peerNodeId,
+                "sessionId" to sessionId,
+                "role" to role.name,
+                "finalAckTransmitted" to "true",
+                "peerReceiptKnown" to "true"
+            )))
             finishChannelTraining(peerNodeId, sessionId, role.name)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -1748,9 +1770,11 @@ class DmtOfdmAudioAdapter(
                 error.message?.takeIf { it.isNotBlank() } ?: "training_exchange_error"
             )
         } finally {
-            if (trainingInboundFrames === inbound) trainingInboundFrames = null
+            if (trainingInboundFrames === inbound) {
+                trainingInboundFrames = null
+                trainingExchangeJob = null
+            }
             inbound.close()
-            if (trainingExchangeJob?.isActive == false) trainingExchangeJob = null
         }
     }
 
@@ -3465,7 +3489,6 @@ class DmtOfdmAudioAdapter(
         private const val IDENTITY_RETRY_DELAY_MS = 4_500L
         private const val IDENTITY_TIMEOUT_MS = 30_000L
         private val IDENTITY_SIGNATURE_PLACEHOLDER = java.util.Base64.getEncoder().encodeToString(ByteArray(64))
-        private const val TRAINING_MAX_ATTEMPTS = AcousticTrainingStopAndWaitPolicy.MAX_ATTEMPTS
         private const val RETRAIN_REQUEST_MAX_ATTEMPTS = 3
         private const val RETRAIN_REQUEST_RETRY_MS = 1_800L
         // 5 response windows × 3 attempts × 5 s plus full TX/Roger-Beep time.
