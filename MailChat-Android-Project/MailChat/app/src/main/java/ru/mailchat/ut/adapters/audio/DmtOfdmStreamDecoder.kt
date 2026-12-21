@@ -42,6 +42,14 @@ class DmtOfdmStreamDecoder(
         private set
     @Volatile var lastDecodedPayloadBytes: Int? = null
         private set
+    @Volatile var lastDecodePayloadLength: Int? = null
+        private set
+    @Volatile var lastDecodeAvailableSymbols: Int = 0
+        private set
+    @Volatile var bufferOverflowCount: Long = 0L
+        private set
+    @Volatile var lastBufferOverflowSamples: Int = 0
+        private set
 
     val currentReceiveGain: Double get() = autoGain.receiveGain
 
@@ -79,6 +87,8 @@ class DmtOfdmStreamDecoder(
 
         val maxSamples = sampleRate * maxBufferedMs / 1_000
         if (size >= maxSamples) {
+            bufferOverflowCount++
+            lastBufferOverflowSamples = size
             resetFrame()
             return null
         }
@@ -104,16 +114,23 @@ class DmtOfdmStreamDecoder(
         lastDecodeProfileCount = profiles.size
         var decoded: ByteArray? = null
         var lastFailure: DmtOfdmCodec.DemodulationResult? = null
+        var selectedResult: DmtOfdmCodec.DemodulationResult? = null
         for (profile in profiles) {
             val result = DmtOfdmCodec.demodulateWithDiagnostics(captured, profile)
             decoded = result.payload
-            if (decoded != null) break
+            if (decoded != null) {
+                selectedResult = result
+                break
+            }
             if (result.failureReason != "preamble_not_found" || lastFailure == null) {
                 lastFailure = result
             }
         }
-        lastDecodeFailureReason = if (decoded == null) lastFailure?.failureReason else null
+        selectedResult = selectedResult ?: lastFailure
+        lastDecodeFailureReason = if (decoded == null) selectedResult?.failureReason else null
         lastDecodedPayloadBytes = decoded?.size
+        lastDecodePayloadLength = selectedResult?.payloadLength
+        lastDecodeAvailableSymbols = selectedResult?.availableSymbols ?: 0
         resetFrame()
         return decoded
     }
@@ -129,6 +146,9 @@ class DmtOfdmStreamDecoder(
         lastFrameSampleCount = 0
         lastDecodeProfileCount = 0
         lastDecodedPayloadBytes = null
+        lastDecodePayloadLength = null
+        lastDecodeAvailableSymbols = 0
+        lastBufferOverflowSamples = 0
     }
 
     private fun resetFrame() {
