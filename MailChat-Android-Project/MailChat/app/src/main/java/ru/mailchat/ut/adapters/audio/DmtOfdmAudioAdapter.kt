@@ -328,18 +328,7 @@ class DmtOfdmAudioAdapter(
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_phase_started", mapOf(
                     "testId" to testId, "direction" to "coordinator_to_responder"
                 )))
-                AcousticChannelSurveyCodec.FIRST_BINS.forEachIndexed { index, firstBin ->
-                    if (!channelSurveyActive) return@forEachIndexed
-                    transmitSurveyMessage(
-                        AcousticChannelSurveyCodec.Message(
-                            AcousticChannelSurveyCodec.Type.PROBE, localToken, remoteToken, index, firstBin
-                        ), firstBin
-                    )
-                    val ack = awaitSurveyMessage(testId, 4_000L) {
-                        it.type == AcousticChannelSurveyCodec.Type.PROBE_ACK && it.windowIndex == index
-                    } ?: throw IllegalStateException("Нет ответа на контрольный кадр окна $index")
-                    logChannelSurveyMeasurement(testId, "responder_to_coordinator", ack)
-                }
+                sendSurveyProbes(testId, localToken, remoteToken, "responder_to_coordinator")
                 transmitSurveyMessage(
                     AcousticChannelSurveyCodec.Message(
                         AcousticChannelSurveyCodec.Type.SWITCH_DIRECTION, localToken, remoteToken
@@ -348,22 +337,14 @@ class DmtOfdmAudioAdapter(
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_phase_started", mapOf(
                     "testId" to testId, "direction" to "responder_to_coordinator"
                 )))
-                AcousticChannelSurveyCodec.FIRST_BINS.forEachIndexed { index, firstBin ->
-                    if (!channelSurveyActive) return@forEachIndexed
-                    val probe = awaitSurveyMessage(testId, 4_000L) {
-                        it.type == AcousticChannelSurveyCodec.Type.PROBE && it.windowIndex == index
-                    } ?: throw IllegalStateException("Не получен обратный контрольный кадр окна $index")
-                    logChannelSurveyMeasurement(testId, "responder_to_coordinator", probe)
-                    transmitSurveyMessage(
-                        AcousticChannelSurveyCodec.Message(
-                            AcousticChannelSurveyCodec.Type.PROBE_ACK, localToken, remoteToken, index, firstBin
-                        ), firstBin
-                    )
-                }
-                val done = awaitSurveyMessage(testId, 5_000L) {
-                    it.type == AcousticChannelSurveyCodec.Type.DONE
-                }
-                if (done == null) throw IllegalStateException("Не получен завершающий кадр")
+                receiveSurveyProbesUntil(
+                    testId = testId,
+                    localToken = localToken,
+                    remoteToken = remoteToken,
+                    direction = "responder_to_coordinator",
+                    terminalType = AcousticChannelSurveyCodec.Type.DONE,
+                    timeoutMs = 45_000L
+                )
             } else {
                 val start = awaitSurveyMessage(testId, 20_000L) {
                     it.type == AcousticChannelSurveyCodec.Type.START
@@ -373,33 +354,15 @@ class DmtOfdmAudioAdapter(
                         AcousticChannelSurveyCodec.Type.START_ACK, localToken, remoteToken
                     ), DmtOfdmCodec.DEFAULT_FIRST_BIN
                 )
-                AcousticChannelSurveyCodec.FIRST_BINS.forEachIndexed { index, firstBin ->
-                    if (!channelSurveyActive) return@forEachIndexed
-                    val probe = awaitSurveyMessage(testId, 4_000L) {
-                        it.type == AcousticChannelSurveyCodec.Type.PROBE && it.windowIndex == index
-                    } ?: throw IllegalStateException("Не получен прямой контрольный кадр окна $index")
-                    logChannelSurveyMeasurement(testId, "coordinator_to_responder", probe)
-                    transmitSurveyMessage(
-                        AcousticChannelSurveyCodec.Message(
-                            AcousticChannelSurveyCodec.Type.PROBE_ACK, localToken, remoteToken, index, firstBin
-                        ), firstBin
-                    )
-                }
-                awaitSurveyMessage(testId, 5_000L) {
-                    it.type == AcousticChannelSurveyCodec.Type.SWITCH_DIRECTION
-                } ?: throw IllegalStateException("Не получена команда смены направления")
-                AcousticChannelSurveyCodec.FIRST_BINS.forEachIndexed { index, firstBin ->
-                    if (!channelSurveyActive) return@forEachIndexed
-                    transmitSurveyMessage(
-                        AcousticChannelSurveyCodec.Message(
-                            AcousticChannelSurveyCodec.Type.PROBE, localToken, remoteToken, index, firstBin
-                        ), firstBin
-                    )
-                    val ack = awaitSurveyMessage(testId, 4_000L) {
-                        it.type == AcousticChannelSurveyCodec.Type.PROBE_ACK && it.windowIndex == index
-                    } ?: throw IllegalStateException("Нет ответа на обратный контрольный кадр окна $index")
-                    logChannelSurveyMeasurement(testId, "coordinator_to_responder", ack)
-                }
+                receiveSurveyProbesUntil(
+                    testId = testId,
+                    localToken = localToken,
+                    remoteToken = remoteToken,
+                    direction = "coordinator_to_responder",
+                    terminalType = AcousticChannelSurveyCodec.Type.SWITCH_DIRECTION,
+                    timeoutMs = 45_000L
+                )
+                sendSurveyProbes(testId, localToken, remoteToken, "coordinator_to_responder")
                 repeat(2) {
                     transmitSurveyMessage(
                         AcousticChannelSurveyCodec.Message(
@@ -436,6 +399,96 @@ class DmtOfdmAudioAdapter(
                 scope?.let(::startDiscoveryLoop)
             }
         }
+    }
+
+    private suspend fun sendSurveyProbes(
+        testId: String,
+        localToken: String,
+        remoteToken: String,
+        receivedAckDirection: String
+    ) {
+        AcousticChannelSurveyCodec.FIRST_BINS.forEachIndexed { index, firstBin ->
+            if (!channelSurveyActive) return@forEachIndexed
+            transmitSurveyMessage(
+                AcousticChannelSurveyCodec.Message(
+                    AcousticChannelSurveyCodec.Type.PROBE, localToken, remoteToken, index, firstBin
+                ), firstBin
+            )
+            val ack = awaitSurveyMessage(testId, 4_000L) {
+                it.type == AcousticChannelSurveyCodec.Type.PROBE_ACK && it.windowIndex == index
+            }
+            if (ack == null) {
+                logChannelSurveyWindowFailure(
+                    testId, receivedAckDirection, index, firstBin, "probe_ack_timeout"
+                )
+            } else {
+                logChannelSurveyMeasurement(testId, receivedAckDirection, ack)
+            }
+        }
+    }
+
+    private suspend fun receiveSurveyProbesUntil(
+        testId: String,
+        localToken: String,
+        remoteToken: String,
+        direction: String,
+        terminalType: AcousticChannelSurveyCodec.Type,
+        timeoutMs: Long
+    ) {
+        val receivedWindows = mutableSetOf<Int>()
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var terminalReceived = false
+        while (channelSurveyActive && !terminalReceived && System.currentTimeMillis() < deadline) {
+            val inbound = withTimeoutOrNull(6_000L) { channelSurveyInbound.receive() } ?: continue
+            val message = inbound.message
+            if (message.testId != testId) continue
+            when (message.type) {
+                AcousticChannelSurveyCodec.Type.PROBE -> {
+                    val index = message.windowIndex
+                    if (index in AcousticChannelSurveyCodec.FIRST_BINS.indices && receivedWindows.add(index)) {
+                        logChannelSurveyMeasurement(testId, direction, inbound)
+                        transmitSurveyMessage(
+                            AcousticChannelSurveyCodec.Message(
+                                AcousticChannelSurveyCodec.Type.PROBE_ACK,
+                                localToken,
+                                remoteToken,
+                                index,
+                                AcousticChannelSurveyCodec.FIRST_BINS[index]
+                            ),
+                            AcousticChannelSurveyCodec.FIRST_BINS[index]
+                        )
+                    }
+                }
+                terminalType -> terminalReceived = true
+                else -> Unit
+            }
+        }
+        AcousticChannelSurveyCodec.FIRST_BINS.forEachIndexed { index, firstBin ->
+            if (index !in receivedWindows) {
+                logChannelSurveyWindowFailure(testId, direction, index, firstBin, "probe_not_received")
+            }
+        }
+        if (!terminalReceived && channelSurveyActive) {
+            throw IllegalStateException("Не получен завершающий кадр ${terminalType.name}")
+        }
+    }
+
+    private suspend fun logChannelSurveyWindowFailure(
+        testId: String,
+        direction: String,
+        index: Int,
+        firstBin: Int,
+        reason: String
+    ) {
+        events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_window_failed", mapOf(
+            "testId" to testId,
+            "direction" to direction,
+            "window" to index.toString(),
+            "firstBin" to firstBin.toString(),
+            "firstFrequencyHz" to DmtOfdmCodec.frequencyHzForSubcarrier(0, firstBin).toString(),
+            "lastFrequencyHz" to DmtOfdmCodec.frequencyHzForSubcarrier(31, firstBin).toString(),
+            "reason" to reason
+        )))
     }
 
     private suspend fun awaitSurveyMessage(
