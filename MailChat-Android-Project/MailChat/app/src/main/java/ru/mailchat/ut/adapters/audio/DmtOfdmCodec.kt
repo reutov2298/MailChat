@@ -31,7 +31,7 @@ object DmtOfdmCodec {
     const val SYMBOL_SAMPLES = FFT_SIZE + CYCLIC_PREFIX_SAMPLES
 
     const val DEFAULT_FIRST_BIN = 16
-    const val BEACON_FIRST_BIN = 150
+    const val BEACON_FIRST_BIN = DEFAULT_FIRST_BIN
     private const val FIRST_BIN = DEFAULT_FIRST_BIN
     private const val BIN_STEP = 2
     private const val PREAMBLE_SILENCE_SAMPLES = SAMPLE_RATE / 10
