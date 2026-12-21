@@ -31,6 +31,7 @@ object DmtOfdmCodec {
     const val SYMBOL_SAMPLES = FFT_SIZE + CYCLIC_PREFIX_SAMPLES
 
     private const val FIRST_BIN = 16
+    const val BEACON_FIRST_BIN = 150
     private const val BIN_STEP = 2
     private const val PREAMBLE_SILENCE_SAMPLES = SAMPLE_RATE / 10
     private const val TAIL_SILENCE_SAMPLES = SAMPLE_RATE / 20
@@ -40,8 +41,20 @@ object DmtOfdmCodec {
     private const val DEFAULT_AMPLITUDE = 0.78
     private const val SYNC_THRESHOLD = 0.22
 
-    private val bins = IntArray(SUBCARRIER_COUNT) { FIRST_BIN + it * BIN_STEP }
+    private val bins = carrierBins(FIRST_BIN)
     private val pilot = makePilot()
+
+    fun frequencyHzForSubcarrier(index: Int, firstBin: Int = FIRST_BIN): Double {
+        require(index in 0 until SUBCARRIER_COUNT)
+        return (firstBin + index * BIN_STEP) * SAMPLE_RATE.toDouble() / FFT_SIZE
+    }
+
+    private fun carrierBins(firstBin: Int): IntArray {
+        require(firstBin >= 1 && firstBin + (SUBCARRIER_COUNT - 1) * BIN_STEP < FFT_SIZE / 2) {
+            "DMT carrier band must fit below Nyquist"
+        }
+        return IntArray(SUBCARRIER_COUNT) { firstBin + it * BIN_STEP }
+    }
 
     data class ChannelEstimate(
         val activeSubcarriers: Int,
@@ -94,8 +107,10 @@ object DmtOfdmCodec {
     fun modulate(
         payload: ByteArray,
         amplitude: Double = DEFAULT_AMPLITUDE,
-        profile: SubcarrierProfile = DEFAULT_PROFILE
+        profile: SubcarrierProfile = DEFAULT_PROFILE,
+        firstBin: Int = FIRST_BIN
     ): ShortArray {
+        val carrierBins = carrierBins(firstBin)
         require(payload.size <= MAX_PAYLOAD_BYTES) { "DMT payload exceeds $MAX_PAYLOAD_BYTES bytes" }
         require(amplitude in 0.05..1.0) { "Amplitude must be in 0.05..1.0" }
 
@@ -115,7 +130,7 @@ object DmtOfdmCodec {
             PREAMBLE_SILENCE_SAMPLES + SYMBOL_SAMPLES * (2 + dataSymbolCount) + TAIL_SILENCE_SAMPLES
         )
         var offset = PREAMBLE_SILENCE_SAMPLES
-        val pilotSymbol = buildOfdmSymbol(pilot, amplitude)
+        val pilotSymbol = buildOfdmSymbol(pilot, amplitude, carrierBins)
         pilotSymbol.copyInto(output, offset)
         offset += SYMBOL_SAMPLES
         pilotSymbol.copyInto(output, offset)
@@ -127,7 +142,7 @@ object DmtOfdmCodec {
             for (i in symbolBits.indices) {
                 symbolBits[i] = encodedBits.getOrElse(bitOffset++) { false }
             }
-            buildOfdmSymbol(symbolBits, amplitude, profile).copyInto(output, offset)
+            buildOfdmSymbol(symbolBits, amplitude, profile, carrierBins).copyInto(output, offset)
             offset += SYMBOL_SAMPLES
         }
         return output
@@ -140,8 +155,9 @@ object DmtOfdmCodec {
      */
     fun demodulate(
         samples: ShortArray,
-        profile: SubcarrierProfile = DEFAULT_PROFILE
-    ): ByteArray? = demodulateWithDiagnostics(samples, profile).payload
+        profile: SubcarrierProfile = DEFAULT_PROFILE,
+        firstBin: Int = FIRST_BIN
+    ): ByteArray? = demodulateWithDiagnostics(samples, profile, firstBin).payload
 
     /**
      * Same decoder as [demodulate], but preserves the exact rejection stage.
@@ -150,9 +166,11 @@ object DmtOfdmCodec {
      */
     fun demodulateWithDiagnostics(
         samples: ShortArray,
-        profile: SubcarrierProfile = DEFAULT_PROFILE
+        profile: SubcarrierProfile = DEFAULT_PROFILE,
+        firstBin: Int = FIRST_BIN
     ): DemodulationResult {
-        val preamble = findPreambleDetailed(samples)
+        val carrierBins = carrierBins(firstBin)
+        val preamble = findPreambleDetailed(samples, carrierBins)
             ?: return DemodulationResult(null, "preamble_not_found")
         val start = preamble.offsetSamples
         val firstPilot = readSymbol(samples, start)
@@ -165,8 +183,8 @@ object DmtOfdmCodec {
                 null, "second_pilot_incomplete",
                 preambleOffsetSamples = start, preambleCorrelation = preamble.correlation
             )
-        val pilotMetrics = estimatePilotMetrics(firstPilot, secondPilot)
-        val channel = estimateComplexChannel(firstPilot, secondPilot)
+        val pilotMetrics = estimatePilotMetrics(firstPilot, secondPilot, carrierBins)
+        val channel = estimateComplexChannel(firstPilot, secondPilot, carrierBins)
 
         val dataStart = start + SYMBOL_SAMPLES * 2
         val availableSymbols = (samples.size - dataStart) / SYMBOL_SAMPLES
@@ -188,7 +206,7 @@ object DmtOfdmCodec {
         repeat(availableSymbols) { symbolIndex ->
             val symbol = readSymbol(samples, dataStart + symbolIndex * SYMBOL_SAMPLES)
                 ?: return failure("data_symbol_incomplete")
-            val demodulated = demodulateSymbol(symbol, channel, profile)
+            val demodulated = demodulateSymbol(symbol, channel, profile, carrierBins)
             encodedBits.addAll(demodulated.bits.asList())
             if (firstDataPhaseError == null) firstDataPhaseError = demodulated.commonPhaseErrorRadians
             lastDataPhaseError = demodulated.commonPhaseErrorRadians
@@ -258,9 +276,9 @@ object DmtOfdmCodec {
     private fun findPreamble(samples: ShortArray): Int? =
         findPreambleDetailed(samples)?.offsetSamples
 
-    private fun findPreambleDetailed(samples: ShortArray): PreambleDetection? {
+    private fun findPreambleDetailed(samples: ShortArray, carrierBins: IntArray = bins): PreambleDetection? {
         if (samples.size < SYMBOL_SAMPLES * 2) return null
-        val reference = buildOfdmSymbol(pilot, 1.0)
+        val reference = buildOfdmSymbol(pilot, 1.0, carrierBins)
         val referenceEnergy = reference.sumOf { it.toDouble() * it.toDouble() }
         val searchEnd = min(samples.size - SYMBOL_SAMPLES, SAMPLE_RATE / 2)
         var bestOffset = -1
@@ -300,7 +318,7 @@ object DmtOfdmCodec {
         return null
     }
 
-    private fun estimatePilotMetrics(first: DoubleArray, second: DoubleArray): PilotMetrics {
+    private fun estimatePilotMetrics(first: DoubleArray, second: DoubleArray, carrierBins: IntArray = bins): PilotMetrics {
         val firstSpectrum = fftReal(first.copyOfRange(CYCLIC_PREFIX_SAMPLES, SYMBOL_SAMPLES))
         val secondSpectrum = fftReal(second.copyOfRange(CYCLIC_PREFIX_SAMPLES, SYMBOL_SAMPLES))
         var crossReal = 0.0
@@ -308,7 +326,7 @@ object DmtOfdmCodec {
         val phaseDeltas = ArrayList<Double>(SUBCARRIER_COUNT)
         val gainDeltas = ArrayList<Double>(SUBCARRIER_COUNT)
         for (index in 0 until SUBCARRIER_COUNT) {
-            val bin = bins[index]
+            val bin = carrierBins[index]
             val expected = pilot[index]
             val h1 = complexDivide(firstSpectrum.first[bin], firstSpectrum.second[bin], expected.first, expected.second)
             val h2 = complexDivide(secondSpectrum.first[bin], secondSpectrum.second[bin], expected.first, expected.second)
@@ -355,11 +373,11 @@ object DmtOfdmCodec {
         return abs(dot) / sqrt((energy * referenceEnergy).coerceAtLeast(1e-18))
     }
 
-    private fun estimateComplexChannel(first: DoubleArray, second: DoubleArray): Array<Pair<Double, Double>> {
+    private fun estimateComplexChannel(first: DoubleArray, second: DoubleArray, carrierBins: IntArray = bins): Array<Pair<Double, Double>> {
         val f1 = fftReal(first.copyOfRange(CYCLIC_PREFIX_SAMPLES, SYMBOL_SAMPLES))
         val f2 = fftReal(second.copyOfRange(CYCLIC_PREFIX_SAMPLES, SYMBOL_SAMPLES))
         return Array(SUBCARRIER_COUNT) { index ->
-            val bin = bins[index]
+            val bin = carrierBins[index]
             val expected = pilot[index]
             val h1 = complexDivide(f1.first[bin], f1.second[bin], expected.first, expected.second)
             val h2 = complexDivide(f2.first[bin], f2.second[bin], expected.first, expected.second)
@@ -370,7 +388,8 @@ object DmtOfdmCodec {
     private fun demodulateSymbol(
         samples: DoubleArray,
         channel: Array<Pair<Double, Double>>,
-        profile: SubcarrierProfile
+        profile: SubcarrierProfile,
+        carrierBins: IntArray = bins
     ): SymbolDemodulation {
         val spectrum = fftReal(samples.copyOfRange(CYCLIC_PREFIX_SAMPLES, SYMBOL_SAMPLES))
         val bits = BooleanArray(profile.indices.size * 2)
@@ -378,7 +397,7 @@ object DmtOfdmCodec {
         var phaseSin = 0.0
         for (i in profile.indices.indices) {
             val carrierIndex = profile.indices[i]
-            val bin = bins[carrierIndex]
+            val bin = carrierBins[carrierIndex]
             val h = channel[carrierIndex]
             val equalized = complexDivide(spectrum.first[bin], spectrum.second[bin], h.first, h.second)
             val inPhase = equalized.first >= 0.0
@@ -397,7 +416,8 @@ object DmtOfdmCodec {
     private fun buildOfdmSymbol(
         bits: BooleanArray,
         amplitude: Double,
-        profile: SubcarrierProfile = DEFAULT_PROFILE
+        profile: SubcarrierProfile = DEFAULT_PROFILE,
+        carrierBins: IntArray = bins
     ): ShortArray {
         val real = DoubleArray(FFT_SIZE)
         val imaginary = DoubleArray(FFT_SIZE)
@@ -406,7 +426,7 @@ object DmtOfdmCodec {
             val quadrature = if (bits[i * 2 + 1]) 1.0 else -1.0
             val re = inPhase * QPSK_SCALE
             val im = quadrature * QPSK_SCALE
-            val bin = bins[profile.indices[i]]
+            val bin = carrierBins[profile.indices[i]]
             real[bin] = re
             imaginary[bin] = im
             real[FFT_SIZE - bin] = re
@@ -437,13 +457,17 @@ object DmtOfdmCodec {
         }
     }
 
-    private fun buildOfdmSymbol(values: Array<Pair<Double, Double>>, amplitude: Double): ShortArray {
+    private fun buildOfdmSymbol(
+        values: Array<Pair<Double, Double>>,
+        amplitude: Double,
+        carrierBins: IntArray = bins
+    ): ShortArray {
         val bits = BooleanArray(SUBCARRIER_COUNT * 2)
         for (i in values.indices) {
             bits[i * 2] = values[i].first > 0.0
             bits[i * 2 + 1] = values[i].second > 0.0
         }
-        return buildOfdmSymbol(bits, amplitude)
+        return buildOfdmSymbol(bits, amplitude, carrierBins = carrierBins)
     }
 
     private fun bytesToBits(bytes: ByteArray): List<Boolean> =
