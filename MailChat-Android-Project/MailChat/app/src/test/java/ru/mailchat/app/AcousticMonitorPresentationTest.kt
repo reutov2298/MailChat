@@ -10,6 +10,11 @@ class AcousticMonitorPresentationTest {
         assertEquals("waveform", nextAcousticGraphMode("frequency"))
     }
     @Test fun unknownModeReturnsToMovingSpectrogram() { assertEquals("frequency", nextAcousticGraphMode("unexpected")) }
+    @Test fun frequencyAxisLabelsUseTheDmtBand() {
+        assertEquals("1,5 кГц", acousticSpectrumFrequencyLabel(0.0))
+        assertEquals("4,4 кГц", acousticSpectrumFrequencyLabel(15.5))
+        assertEquals("7,3 кГц", acousticSpectrumFrequencyLabel(31.0))
+    }
     @Test fun samplingRequiresVisibleMonitorAndEnabledAdapter() {
         assertEquals(false, acousticMonitorSamplingEnabled(false, true))
         assertEquals(false, acousticMonitorSamplingEnabled(true, false))
