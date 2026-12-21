@@ -3106,13 +3106,13 @@ class DmtOfdmAudioAdapter(
         private const val PACKET_IDENTITY_EXCHANGE = 13
         private const val IDENTITY_MAX_ATTEMPTS = 3
         private const val IDENTITY_RETRY_DELAY_MS = 4_500L
-        private const val IDENTITY_TIMEOUT_MS = 120_000L
+        private const val IDENTITY_TIMEOUT_MS = 30_000L
         private val IDENTITY_SIGNATURE_PLACEHOLDER = java.util.Base64.getEncoder().encodeToString(ByteArray(64))
         private const val TRAINING_MAX_ATTEMPTS = 3
         private const val TRAINING_RETRY_DELAY_MS = 2_200L
         private const val RETRAIN_REQUEST_MAX_ATTEMPTS = 3
         private const val RETRAIN_REQUEST_RETRY_MS = 1_800L
-        private const val TRAINING_TIMEOUT_MS = 45_000L
+        private const val TRAINING_TIMEOUT_MS = 25_000L
         private const val RENDEZVOUS_MAX_ATTEMPTS = 3
         private const val RENDEZVOUS_RETRY_DELAY_MS = 500L
         private const val RENDEZVOUS_RESPONDER_TIMEOUT_MS = 4_000L
