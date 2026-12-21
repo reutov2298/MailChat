@@ -791,8 +791,8 @@ class DmtOfdmAudioAdapter(
 
     private fun randomBeaconIntervalMs(): Long {
         val settings = settingsProvider().normalized()
-        val fromMs = (settings.beaconIntervalFromSeconds * 1_000.0).toLong()
-        val toMs = (settings.beaconIntervalToSeconds * 1_000.0).toLong()
+        val fromMs = kotlin.math.round(settings.beaconIntervalFromSeconds * 1_000.0).toLong()
+        val toMs = kotlin.math.round(settings.beaconIntervalToSeconds * 1_000.0).toLong()
         return if (fromMs == toMs) fromMs else Random.nextLong(fromMs, toMs + 1L)
     }
 
@@ -804,8 +804,8 @@ class DmtOfdmAudioAdapter(
         discoveryJob = activeScope.launch {
             events.tryEmit(AdapterEvent.Diagnostic("acoustic_beacon_started", mapOf(
                 "mode" to "randomized_bursts",
-                "intervalMinMs" to (settingsProvider().beaconIntervalFromSeconds * 1_000.0).toLong().toString(),
-                "intervalMaxMs" to (settingsProvider().beaconIntervalToSeconds * 1_000.0).toLong().toString()
+                "intervalMinMs" to kotlin.math.round(settingsProvider().beaconIntervalFromSeconds * 1_000.0).toLong().toString(),
+                "intervalMaxMs" to kotlin.math.round(settingsProvider().beaconIntervalToSeconds * 1_000.0).toLong().toString()
             )))
             delay(DISCOVERY_INITIAL_DELAY_MS + Random.nextLong(DISCOVERY_INITIAL_JITTER_MS))
             var activeSettings = settingsProvider().normalized()
@@ -818,8 +818,8 @@ class DmtOfdmAudioAdapter(
                     activeSettings = latestSettings
                     nextBeaconAtMs = System.currentTimeMillis() + randomBeaconIntervalMs()
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_beacon_interval_applied", mapOf(
-                        "fromMs" to (activeSettings.beaconIntervalFromSeconds * 1_000.0).toLong().toString(),
-                        "toMs" to (activeSettings.beaconIntervalToSeconds * 1_000.0).toLong().toString()
+                        "fromMs" to kotlin.math.round(activeSettings.beaconIntervalFromSeconds * 1_000.0).toLong().toString(),
+                        "toMs" to kotlin.math.round(activeSettings.beaconIntervalToSeconds * 1_000.0).toLong().toString()
                     )))
                 }
                 if (System.currentTimeMillis() >= nextBeaconAtMs) {
