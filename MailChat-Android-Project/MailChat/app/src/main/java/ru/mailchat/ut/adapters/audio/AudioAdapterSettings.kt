@@ -17,8 +17,8 @@ data class AudioAdapterSettings(
     val interPulseGapUnits: Int = DEFAULT_INTER_PULSE_GAP_UNITS,
     val interByteGapUnits: Int = DEFAULT_INTER_BYTE_GAP_UNITS,
     val endOfFrameGapUnits: Int = DEFAULT_END_OF_FRAME_GAP_UNITS,
-    val beaconIntervalFromSeconds: Int = DEFAULT_BEACON_INTERVAL_FROM_SECONDS,
-    val beaconIntervalToSeconds: Int = DEFAULT_BEACON_INTERVAL_TO_SECONDS,
+    val beaconIntervalFromSeconds: Double = DEFAULT_BEACON_INTERVAL_FROM_SECONDS,
+    val beaconIntervalToSeconds: Double = DEFAULT_BEACON_INTERVAL_TO_SECONDS,
     val rogerBeepEnabled: Boolean = false
 ) {
     fun normalized(): AudioAdapterSettings = copy(
@@ -61,10 +61,10 @@ data class AudioAdapterSettings(
         const val DEFAULT_END_OF_FRAME_GAP_UNITS = 8
         const val MIN_END_OF_FRAME_GAP_UNITS = 5
         const val MAX_END_OF_FRAME_GAP_UNITS = 15
-        const val DEFAULT_BEACON_INTERVAL_FROM_SECONDS = 1
-        const val DEFAULT_BEACON_INTERVAL_TO_SECONDS = 3
-        const val MIN_BEACON_INTERVAL_SECONDS = 1
-        const val MAX_BEACON_INTERVAL_SECONDS = 60
+        const val DEFAULT_BEACON_INTERVAL_FROM_SECONDS = 0.25
+        const val DEFAULT_BEACON_INTERVAL_TO_SECONDS = 0.65
+        const val MIN_BEACON_INTERVAL_SECONDS = 0.1
+        const val MAX_BEACON_INTERVAL_SECONDS = 60.0
     }
 }
 
@@ -110,8 +110,8 @@ class AudioAdapterSettingsStore(
             KEY_END_OF_FRAME_GAP_UNITS,
             AudioAdapterSettings.DEFAULT_END_OF_FRAME_GAP_UNITS
         ),
-        beaconIntervalFromSeconds = preferences.getInt(KEY_BEACON_INTERVAL_FROM_SECONDS, AudioAdapterSettings.DEFAULT_BEACON_INTERVAL_FROM_SECONDS),
-        beaconIntervalToSeconds = preferences.getInt(KEY_BEACON_INTERVAL_TO_SECONDS, AudioAdapterSettings.DEFAULT_BEACON_INTERVAL_TO_SECONDS),
+        beaconIntervalFromSeconds = preferences.getFloat(KEY_BEACON_INTERVAL_FROM_SECONDS, AudioAdapterSettings.DEFAULT_BEACON_INTERVAL_FROM_SECONDS.toFloat()).toDouble(),
+        beaconIntervalToSeconds = preferences.getFloat(KEY_BEACON_INTERVAL_TO_SECONDS, AudioAdapterSettings.DEFAULT_BEACON_INTERVAL_TO_SECONDS.toFloat()).toDouble(),
         rogerBeepEnabled = preferences.getBoolean(KEY_ROGER_BEEP_ENABLED, false)
     ).normalized()
 
@@ -129,8 +129,8 @@ class AudioAdapterSettingsStore(
             .putInt(KEY_INTER_PULSE_GAP_UNITS, value.interPulseGapUnits)
             .putInt(KEY_INTER_BYTE_GAP_UNITS, value.interByteGapUnits)
             .putInt(KEY_END_OF_FRAME_GAP_UNITS, value.endOfFrameGapUnits)
-            .putInt(KEY_BEACON_INTERVAL_FROM_SECONDS, value.beaconIntervalFromSeconds)
-            .putInt(KEY_BEACON_INTERVAL_TO_SECONDS, value.beaconIntervalToSeconds)
+            .putFloat(KEY_BEACON_INTERVAL_FROM_SECONDS, value.beaconIntervalFromSeconds.toFloat())
+            .putFloat(KEY_BEACON_INTERVAL_TO_SECONDS, value.beaconIntervalToSeconds.toFloat())
             .putBoolean(KEY_ROGER_BEEP_ENABLED, value.rogerBeepEnabled)
             .commit()
     }
