@@ -11,6 +11,16 @@ internal enum class AcousticGraphMode(val key: String) {
     }
 }
 internal fun nextAcousticGraphMode(current: String): String = AcousticGraphMode.fromKey(current).next().key
+
+internal fun acousticMonitorSamplingEnabled(monitorVisible: Boolean, adapterEnabled: Boolean): Boolean =
+    monitorVisible && adapterEnabled
+
+internal fun acousticSpectrumFrequencyLabel(position: Double): String =
+    String.format(
+        java.util.Locale.US,
+        "%.1f",
+        ru.mailchat.ut.adapters.audio.AcousticSpectrumScale.frequencyAtPositionHz(position) / 1_000.0
+    ).replace('.', ',') + " кГц"
 internal fun acousticMonitorStatusLabel(stage: String, status: String): String = when (stage) {
     "starting_listener" -> "Запуск приёмника"
     "listening" -> "Поиск сигнала"

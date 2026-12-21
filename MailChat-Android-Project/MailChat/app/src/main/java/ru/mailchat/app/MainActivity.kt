@@ -1599,7 +1599,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun setAcousticMonitorSampling(enabled: Boolean, source: String) {
-        acousticMonitorVisible = enabled
         lifecycleScope.launch {
             val runtime = try {
                 (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
@@ -1615,9 +1614,10 @@ class MainActivity : ComponentActivity() {
                 if (enabled) startUtIntegration()
                 return@launch
             }
-            adapter.setSignalMonitoringEnabled(enabled)
-            if (enabled && utSignalJob?.isActive != true) startUtIntegration()
-            logger.info("ACOUSTIC_MONITOR_SAMPLING source=" + source + " enabled=" + enabled + " receiverRunning=" + adapter.isReceiverRunning() + " signalCollectorActive=" + (utSignalJob?.isActive == true))
+            val shouldSample = acousticMonitorSamplingEnabled(acousticMonitorVisible, enabled)
+            adapter.setSignalMonitoringEnabled(shouldSample)
+            if (shouldSample && utSignalJob?.isActive != true) startUtIntegration()
+            logger.info("ACOUSTIC_MONITOR_SAMPLING source=" + source + " requested=" + enabled + " effective=" + shouldSample + " receiverRunning=" + adapter.isReceiverRunning() + " signalCollectorActive=" + (utSignalJob?.isActive == true))
         }
     }
 
@@ -3800,6 +3800,7 @@ class MainActivity : ComponentActivity() {
                                 ) == true
                                 if (changed) {
                                     audioSettings = audioSettings.copy(enabled = enabled)
+                                    setAcousticMonitorSampling(acousticMonitorSamplingEnabled(acousticMonitorVisible, enabled), "monitor_adapter_toggle")
                                     acousticLocalModemState = if (enabled) "DISCOVERY" else "DISCONNECTED"
                                     acousticPeerModemState = "Нет данных от собеседника"
                                     acousticUiStage = if (enabled) "discovery" else "cancelled"
@@ -3814,6 +3815,7 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onListen = {
+                            acousticMonitorVisible = true
                             if (acousticUiSessionId.isNotBlank() &&
                                 acousticUiStage !in setOf("idle", "failed", "cancelled")
                             ) {
@@ -3826,6 +3828,7 @@ class MainActivity : ComponentActivity() {
                         onConfirmFirstContact = { confirmAcousticFirstContact() },
                         onResetPeerTrust = { pendingAcousticTrustResetPeer = selectedChat.email },
                         onDismiss = {
+                            acousticMonitorVisible = false
                             setAcousticMonitorSampling(false, "dismiss")
                             logger.info("ACOUSTIC_MONITOR_CLOSE source=user")
                             if (hasHandshakeSession) dismissAcousticMonitor()
@@ -4575,7 +4578,13 @@ class MainActivity : ComponentActivity() {
                             p2pSendBytesPerSecond = p2pUiSendBytesPerSecond,
                             p2pReceiveBytesPerSecond = p2pUiReceiveBytesPerSecond,
                             onStartP2P = { startP2PTest(it) },
-                            onOpenAcousticMonitor = { acousticMonitorVisible = true },
+                            onOpenAcousticMonitor = {
+                                acousticMonitorVisible = true
+                                acousticSignalWaveform = emptyList()
+                                acousticSpectrumHistory = emptyList()
+                                acousticSignalLevelDb = -90f
+                                setAcousticMonitorSampling(acousticMonitorSamplingEnabled(true, audioSettings.enabled), "composer_open")
+                            },
                             audioAdapterEnabled = audioSettings.enabled,
                             onSend = { body, editing ->
                                 val outgoing = if (editing == null) {
@@ -5669,15 +5678,10 @@ class MainActivity : ComponentActivity() {
                                 bins.forEachIndexed { y, value ->
                                     val intensity = AcousticSpectrumScale.intensity(value)
                                     val color = when {
-                                        intensity < 0.33f -> androidx.compose.ui.graphics.lerp(
-                                            Color(0xFF071827), Color(0xFF1687E8), intensity / 0.33f
-                                        )
-                                        intensity < 0.66f -> androidx.compose.ui.graphics.lerp(
-                                            Color(0xFF1687E8), Color(0xFF25D6A2), (intensity - 0.33f) / 0.33f
-                                        )
-                                        else -> androidx.compose.ui.graphics.lerp(
-                                            Color(0xFF25D6A2), Color(0xFFFFD54F), (intensity - 0.66f) / 0.34f
-                                        )
+                                        intensity > 0.65f -> Color(0xFFFFD54F)
+                                        intensity > 0.30f -> Color(0xFF25D6A2)
+                                        intensity > 0.10f -> Color(0xFF1687E8)
+                                        else -> Color(0xFF0B2945)
                                     }
                                     val cellHeight = size.height / bins.size.coerceAtLeast(1)
                                     drawRect(color.copy(alpha = 0.25f + intensity * 0.75f),
@@ -5688,6 +5692,13 @@ class MainActivity : ComponentActivity() {
                         } else {
                             drawLine(Color(0xFF537086), androidx.compose.ui.geometry.Offset(0f, size.height / 2f),
                                 androidx.compose.ui.geometry.Offset(size.width, size.height / 2f), 1.dp.toPx())
+                        }
+                    }
+                    if (graphMode == "frequency") {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(acousticSpectrumFrequencyLabel(0.0), color = Color(0xFF91A9BA), fontSize = 8.sp)
+                            Text(acousticSpectrumFrequencyLabel(15.5), color = Color(0xFF91A9BA), fontSize = 8.sp)
+                            Text(acousticSpectrumFrequencyLabel(31.0), color = Color(0xFF91A9BA), fontSize = 8.sp)
                         }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
