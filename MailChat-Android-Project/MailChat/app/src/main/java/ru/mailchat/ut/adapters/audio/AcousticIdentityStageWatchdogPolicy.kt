@@ -115,6 +115,15 @@ internal class AcousticIdentityStageWatchdogPolicy {
     }
 
     companion object {
+        fun protocolPhaseForType(type: String): Int? = when (type) {
+            "KEY_OFFER", "KEY_ACK" -> 0
+            "KEY_CONFIRM", "KEY_CONFIRM_ACK" -> 1
+            "CHANNEL_PROBE", "CHANNEL_ACK" -> 2
+            "CHANNEL_FINAL", "CHANNEL_FINAL_ACK" -> 3
+            "CHANNEL_READY", "CHANNEL_READY_ACK" -> 4
+            else -> null
+        }
+
         const val MAX_ATTEMPTS = 3
         const val RETRY_DELAY_MS = 4_500L
         const val STEP_TIMEOUT_MS = 30_000L
