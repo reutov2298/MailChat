@@ -275,14 +275,17 @@ class DmtOfdmAudioAdapter(
                             message.recipientToken == localToken &&
                             message.senderToken != localToken -> {
                             peerToken = message.senderToken
+                            val firstAcknowledgement = !peerAcknowledgedUs
                             peerAcknowledgedUs = true
-                            // Complete the symmetric ready exchange so the peer can leave rendezvous too.
-                            transmitSurveyMessage(
-                                AcousticChannelSurveyCodec.Message(
-                                    AcousticChannelSurveyCodec.Type.READY_ACK, localToken, message.senderToken
-                                ),
-                                DmtOfdmCodec.DEFAULT_FIRST_BIN
-                            )
+                            // One reciprocal ACK completes rendezvous; further ACKs are ignored to avoid a ping-pong.
+                            if (firstAcknowledgement) {
+                                transmitSurveyMessage(
+                                    AcousticChannelSurveyCodec.Message(
+                                        AcousticChannelSurveyCodec.Type.READY_ACK, localToken, message.senderToken
+                                    ),
+                                    DmtOfdmCodec.DEFAULT_FIRST_BIN
+                                )
+                            }
                         }
                     }
                 }
