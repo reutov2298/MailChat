@@ -1990,6 +1990,18 @@ class MainActivity : ComponentActivity() {
                                 appendAcousticMonitorEvent("TDD: ошибка опроса · ${diagnostic.attributes["reason"] ?: "unknown"}")
                             "audio_dmt_rendezvous_arbitration_wait" ->
                                 appendAcousticMonitorEvent("RENDEZVOUS: арбитраж встречных запросов · ожидание ${diagnostic.attributes["delayMs"] ?: "?"} мс")
+                            "audio_dmt_rendezvous_accept_waiter_armed" ->
+                                appendAcousticMonitorEvent("RENDEZVOUS: ожидание ACCEPT · окно ${diagnostic.attributes["responseTimeoutMs"] ?: "?"} мс")
+                            "audio_dmt_rendezvous_response_window_started" ->
+                                appendAcousticMonitorEvent("RENDEZVOUS: RX-окно ACCEPT · попытка ${diagnostic.attributes["attempt"] ?: "?"}")
+                            "audio_dmt_rendezvous_response_window_expired" ->
+                                appendAcousticMonitorEvent("RENDEZVOUS: ACCEPT не получен за ${diagnostic.attributes["waitedMs"] ?: "?"} мс · разрешён повтор")
+                            "audio_dmt_rendezvous_response_window_completed" ->
+                                appendAcousticMonitorEvent("RENDEZVOUS: ACCEPT получен в RX-окне · попытка ${diagnostic.attributes["attempt"] ?: "?"}")
+                            "audio_dmt_rendezvous_accept_waiter_signaled" ->
+                                appendAcousticMonitorEvent("RENDEZVOUS: ACCEPT привязан к ожидающей сессии · ${diagnostic.attributes["waiterSignaled"] ?: "?"}")
+                            "audio_dmt_rendezvous_responder_expiry_armed" ->
+                                appendAcousticMonitorEvent("RENDEZVOUS: таймер ожидания CONFIRM · ${diagnostic.attributes["timeoutMs"] ?: "?"} мс")
                             "audio_dmt_greeting_received" ->
                                 appendAcousticMonitorEvent("♪ Получено тональное приветствие · ${diagnostic.attributes["role"] ?: "unknown"}")
                             "audio_dmt_turn_started" ->
