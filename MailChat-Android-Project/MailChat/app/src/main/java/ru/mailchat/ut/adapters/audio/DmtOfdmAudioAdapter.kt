@@ -848,15 +848,49 @@ class DmtOfdmAudioAdapter(
                 if (decoder.completedFrames != observedCompletedFrames) {
                     observedCompletedFrames = decoder.completedFrames
                     val estimate = decoder.lastChannelEstimate
+                    val protocol = protocolV2.snapshot()
+                    fun metric(value: Double?): String =
+                        value?.let { "%.5f".format(java.util.Locale.US, it) } ?: "unknown"
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_frame_decode_result", mapOf(
+                        "result" to if (decoded != null) "success" else "failure",
+                        "reason" to (decoder.lastDecodeFailureReason ?: "none"),
+                        "captureSamples" to decoder.lastFrameSampleCount.toString(),
+                        "captureDurationMs" to (decoder.lastFrameSampleCount * 1_000L / SAMPLE_RATE).toString(),
+                        "profileCandidates" to decoder.lastDecodeProfileCount.toString(),
+                        "selectedSubcarriers" to activeDmtProfile.indices.size.toString(),
+                        "decodedPayloadBytes" to (decoder.lastDecodedPayloadBytes?.toString() ?: "none"),
+                        "payloadLength" to (decoder.lastDecodePayloadLength?.toString() ?: "unknown"),
+                        "availableSymbols" to decoder.lastDecodeAvailableSymbols.toString(),
+                        "requiredSymbols" to (decoder.lastDecodeRequiredSymbols?.toString() ?: "unknown"),
+                        "preambleOffsetSamples" to (decoder.lastPreambleOffsetSamples?.toString() ?: "unknown"),
+                        "preambleCorrelation" to metric(decoder.lastPreambleCorrelation),
+                        "estimatedCfoHz" to metric(decoder.lastEstimatedCfoHz),
+                        "pilotPhaseDeltaRadians" to metric(decoder.lastPilotPhaseDeltaRadians),
+                        "pilotPhaseSpreadRadians" to metric(decoder.lastPilotPhaseSpreadRadians),
+                        "pilotGainDeltaDb" to metric(decoder.lastPilotGainDeltaDb),
+                        "firstDataPhaseErrorRadians" to metric(decoder.lastFirstDataPhaseErrorRadians),
+                        "lastDataPhaseErrorRadians" to metric(decoder.lastLastDataPhaseErrorRadians),
+                        "maxDataPhaseErrorRadians" to metric(decoder.lastMaxDataPhaseErrorRadians),
+                        "clippedSamples" to decoder.lastFrameClippedSamples.toString(),
+                        "frameRmsDbfs" to (decoder.lastFrameRmsDbfs?.let {
+                            "%.1f".format(java.util.Locale.US, it)
+                        } ?: "unknown"),
+                        "activeSubcarriers" to (estimate?.activeSubcarriers?.toString() ?: "unknown"),
+                        "estimatedSnrDb" to (estimate?.estimatedSnrDb?.let {
+                            "%.1f".format(java.util.Locale.US, it)
+                        } ?: "unknown"),
+                        "peerNodeId" to (protocol.peerNodeId ?: "none"),
+                        "sessionId" to (protocol.sessionId ?: "none"),
+                        "protocolState" to protocol.state.name
+                    )))
                     if (decoded == null && estimate != null) {
-                        val protocol = protocolV2.snapshot()
                         events.emit(AdapterEvent.Diagnostic("audio_dmt_frame_decode_failed", mapOf(
                             "reason" to (decoder.lastDecodeFailureReason ?: "unknown"),
                             "captureSamples" to decoder.lastFrameSampleCount.toString(),
                             "captureDurationMs" to (decoder.lastFrameSampleCount * 1_000L / SAMPLE_RATE).toString(),
                             "profileCandidates" to decoder.lastDecodeProfileCount.toString(),
                             "selectedSubcarriers" to activeDmtProfile.indices.size.toString(),
-                            "decodedPayloadBytes" to (decoder.lastDecodedPayloadBytes?.toString() ?: "none"),
+                            "decodedPayloadBytes" to "none",
                             "payloadLength" to (decoder.lastDecodePayloadLength?.toString() ?: "unknown"),
                             "availableSymbols" to decoder.lastDecodeAvailableSymbols.toString(),
                             "frameRmsDbfs" to (decoder.lastFrameRmsDbfs?.let {
@@ -995,6 +1029,9 @@ class DmtOfdmAudioAdapter(
                     ) {
                         val payload = runCatching { discoveryBeaconProvider.invoke() }.getOrNull()
                         if (payload != null && payload.isNotEmpty() && payload.size <= MAX_CALLSIGN_BYTES) {
+                            events.emit(AdapterEvent.Diagnostic("audio_dmt_callsign_transmit_started", mapOf(
+                                "bytes" to payload.size.toString()
+                            )))
                             val result = runCatching {
                                 transmitPacket(
                                     AcousticTurnMarkerCodec.wrap(PACKET_CALLSIGN, payload),

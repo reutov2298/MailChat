@@ -869,23 +869,18 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun acousticModemStateLabel(state: String): String = when (state) {
-        "DISCOVERY" -> "DISCOVERY · поиск позывного"
-        "RENDEZVOUS" -> "RENDEZVOUS · установление связи"
-        "CHANNEL_TRAINING" -> "CHANNEL_TRAINING · обучение канала"
-        "IDENTIFICATION" -> "IDENTIFICATION · проверка личности"
-        "KEY_ESTABLISHMENT" -> "KEY_ESTABLISHMENT · обмен ключами"
-        "CHANNEL_VALIDATION" -> "CHANNEL_VALIDATION · проверка канала"
-        "CONNECTED" -> "CONNECTED · канал готов"
-        "RECOVERY" -> "RECOVERY · восстановление"
-        "DISCONNECTED" -> "Отключён"
-        "SCANNING" -> "Поиск абонента"
-        "DISCOVERED" -> "Абонент обнаружен"
-        "HANDSHAKE" -> "Обмен приветствием / ключами"
-        "TRAINING" -> "Обучение канала"
-        "SHOWTIME" -> "Канал готов · SHOWTIME"
-        "KEEPALIVE" -> "Проверка активности канала"
-        "RETRAINING" -> "Повторное обучение"
-        "RECONNECTING" -> "Восстановление соединения"
+        "DISCOVERY", "SCANNING" -> "Слушаю эфир"
+        "RENDEZVOUS" -> "Найден абонент · устанавливаю связь"
+        "CHANNEL_TRAINING", "TRAINING" -> "Обучение канала"
+        "IDENTIFICATION" -> "Идентификация абонента"
+        "KEY_ESTABLISHMENT" -> "Авторизация"
+        "CHANNEL_VALIDATION" -> "Проверка канала"
+        "CONNECTED", "SHOWTIME", "KEEPALIVE" -> "Акустический канал установлен"
+        "RECOVERY", "RECONNECTING" -> "Восстановление акустического соединения"
+        "DISCONNECTED" -> "Соединение отсутствует"
+        "DISCOVERED" -> "Найден абонент"
+        "HANDSHAKE" -> "Отправляю приветствие"
+        "RETRAINING" -> "Повторное обучение канала"
         else -> state.ifBlank { "Состояние неизвестно" }
     }
 
@@ -2148,6 +2143,21 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             val summary = when (diagnostic.code) {
+                                "acoustic_discovery_started", "acoustic_beacon_started" -> "Слушаю эфир"
+                                "audio_dmt_callsign_transmit_started" -> "Отправляю маяк"
+                                "audio_dmt_callsign_transmitted" -> "Маяк отправлен · слушаю эфир"
+                                "acoustic_callsign_detected", "audio_dmt_callsign_received" -> "Найден абонент"
+                                "audio_dmt_rendezvous_request_sent", "audio_dmt_rendezvous_accept_sent",
+                                "audio_dmt_rendezvous_confirm_sent" -> "Отправляю приветствие"
+                                "acoustic_rendezvous_completed" -> "Приветствие подтверждено · начинаю обучение канала"
+                                "acoustic_channel_training_started" -> "Обучение канала"
+                                "acoustic_channel_training_completed" -> "Обучение завершено · идентификация абонента"
+                                "acoustic_key_exchange_started" -> "Авторизация"
+                                "acoustic_key_exchange_completed" -> "Авторизация завершена · проверка канала"
+                                "acoustic_channel_validation_started" -> "Проверка канала"
+                                "acoustic_connected" -> "Акустический канал установлен"
+                                "acoustic_connection_failed" -> "Ошибка связи: ${diagnostic.attributes["reason"] ?: "причина не указана"}"
+                                "audio_dmt_discovery_restarted" -> "Восстанавливаю связь · слушаю эфир"
                                 "audio_morse_receiver_started" -> "Приём: микрофон активен"
                                 "audio_morse_carrier_acquired" -> "Приём: обнаружен звуковой сигнал"
                                 "audio_morse_carrier_frequency_detected" -> "Автонастройка: частота ${diagnostic.attributes["frequencyHz"] ?: "?"} Гц"
@@ -5516,10 +5526,7 @@ class MainActivity : ComponentActivity() {
         }
         if (collapsed) {
             Surface(
-                modifier = modifier.fillMaxWidth().clickable {
-                    onListen()
-                    expanded = true
-                },
+                modifier = modifier.fillMaxWidth().clickable { expanded = true },
                 color = Color(0xFF285F78),
                 shape = RoundedCornerShape(7.dp)
             ) {
@@ -5554,17 +5561,13 @@ class MainActivity : ComponentActivity() {
                     ) {
                         Box(Modifier.size(10.dp).background(accent, CircleShape))
                         Spacer(Modifier.width(10.dp))
-                        Text(acousticMonitorStatusLabel(stage, status), color = Color.White, fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f),
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Button(
-                            onClick = { onAudioEnabledChange(!audioEnabled) },
-                            modifier = Modifier.height(30.dp),
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 9.dp, vertical = 0.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (audioEnabled) Color(0xFFB94747) else Color(0xFF23865D)
-                            )
-                        ) { Text(if (audioEnabled) "Стоп" else "Старт", fontWeight = FontWeight.Bold, fontSize = 11.sp) }
+                        val channelConnected = localModemState == "Акустический канал установлен"
+                        if (channelConnected) Box(Modifier.size(7.dp).background(Color(0xFF35C98A), CircleShape))
+                        Text(
+                            if (localModemState.isNotBlank()) localModemState else acousticMonitorStatusLabel(stage, status),
+                            color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
                         Icon(if (fullscreen) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
                             contentDescription = "Свернуть монитор", tint = Color.White)
                     }
@@ -5634,8 +5637,14 @@ class MainActivity : ComponentActivity() {
                                     lineTo(points.last().x, size.height)
                                     close()
                                 }
-                                drawPath(path, Color(0xFF1687E8).copy(alpha = 0.42f))
-                                for (i in 0 until points.lastIndex) drawLine(Color(0xFF36A8FF), points[i], points[i + 1], 2.dp.toPx())
+                                drawPath(path, brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                                    listOf(Color(0xFFFFD166).copy(alpha = 0.88f), Color(0xFF25D6A2).copy(alpha = 0.62f), Color(0xFF1687E8).copy(alpha = 0.12f))
+                                ))
+                                for (i in 0 until points.lastIndex) {
+                                    val intensity = AcousticSpectrumScale.intensity(bins[i])
+                                    drawLine(androidx.compose.ui.graphics.lerp(Color(0xFF1687E8), Color(0xFFFFD166), intensity),
+                                        points[i], points[i + 1], 2.2.dp.toPx())
+                                }
                             }
                         } else if (spectrumHistory.isNotEmpty()) {
                             val rows = spectrumHistory.takeLast(48)
@@ -5660,6 +5669,16 @@ class MainActivity : ComponentActivity() {
                                 androidx.compose.ui.geometry.Offset(size.width, size.height / 2f), 1.dp.toPx())
                         }
                     }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        Button(
+                            onClick = { onAudioEnabledChange(!audioEnabled) },
+                            modifier = Modifier.height(28.dp),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (audioEnabled) Color(0xFFB94747) else Color(0xFF23865D)
+                            )
+                        ) { Text(if (audioEnabled) "Стоп" else "Старт", fontWeight = FontWeight.Bold, fontSize = 10.sp) }
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Микрофон ${"%.1f".format(Locale.US, signalLevelDb)} дБFS",
                             color = Color(0xFFB9CDDE), fontSize = 9.sp)
@@ -5678,15 +5697,28 @@ class MainActivity : ComponentActivity() {
                     Text("Сеанс ${sessionId.take(8)} · только акустический адаптер; резервный транспорт не используется.",
                         color = Color(0xFF91A9BA), fontSize = 8.sp)
                     if (events.isNotEmpty()) {
-                            Column(
-                                Modifier.fillMaxWidth().background(Color(0xFF071827), RoundedCornerShape(7.dp)).padding(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                events.takeLast(if (fullscreen) 300 else 5).forEach { line ->
-                                    Text(line, color = Color(0xFFD4E0E9), fontSize = if (fullscreen) 11.sp else 8.sp,
-                                        lineHeight = if (fullscreen) 15.sp else 10.sp)
-                                }
+                        val logState = rememberLazyListState()
+                        val atEnd by remember {
+                            derivedStateOf {
+                                logState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
+                                    ?.let { it >= events.lastIndex - 1 } ?: true
                             }
+                        }
+                        LaunchedEffect(events.size) {
+                            if (atEnd && !logState.isScrollInProgress) logState.animateScrollToItem(events.lastIndex)
+                        }
+                        LazyColumn(
+                            state = logState,
+                            modifier = Modifier.fillMaxWidth()
+                                .heightIn(min = 48.dp, max = if (fullscreen) 260.dp else 112.dp)
+                                .background(Color(0xFF071827), RoundedCornerShape(7.dp)).padding(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            items(events.takeLast(300)) { line ->
+                                Text(line, color = Color(0xFFD4E0E9), fontSize = if (fullscreen) 11.sp else 8.sp,
+                                    lineHeight = if (fullscreen) 15.sp else 10.sp)
+                            }
+                        }
                     }
                 }
             }
