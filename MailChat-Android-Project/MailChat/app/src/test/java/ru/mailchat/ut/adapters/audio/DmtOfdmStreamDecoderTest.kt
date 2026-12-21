@@ -49,6 +49,32 @@ class DmtOfdmStreamDecoderTest {
         assertTrue(decoder.lastDecodeAvailableSymbols > 0)
     }
 
+    @Test fun streamDecoderRetainsPilotAndTimingDiagnostics() {
+        val payload = "stream diagnostic propagation".toByteArray(Charsets.US_ASCII)
+        val waveform = DmtOfdmCodec.modulate(payload)
+        val decoder = DmtOfdmStreamDecoder()
+        var decoded: ByteArray? = null
+        var offset = 0
+        while (offset < waveform.size) {
+            val count = minOf(240, waveform.size - offset)
+            decoder.push(waveform.copyOfRange(offset, offset + count))?.let { decoded = it }
+            offset += count
+        }
+        repeat(12) {
+            decoder.push(ShortArray(240))?.let { decoded = it }
+        }
+
+        assertArrayEquals(payload, decoded)
+        assertTrue(decoder.lastPreambleOffsetSamples != null)
+        assertTrue(decoder.lastPreambleOffsetSamples!! > 0)
+        assertTrue((decoder.lastPreambleCorrelation ?: 0.0) > 0.95)
+        assertTrue(decoder.lastEstimatedCfoHz != null)
+        assertTrue(kotlin.math.abs(decoder.lastEstimatedCfoHz!!) < 0.5)
+        assertTrue(decoder.lastPilotPhaseSpreadRadians != null)
+        assertTrue(decoder.lastFrameClippedSamples == 0)
+        assertTrue(decoder.lastFrameRmsDbfs != null)
+    }
+
     @Test fun reportsCaptureBufferOverflowInsteadOfSilentlyDroppingFrame() {
         val payload = ByteArray(300) { (it % 251).toByte() }
         val waveform = DmtOfdmCodec.modulate(
