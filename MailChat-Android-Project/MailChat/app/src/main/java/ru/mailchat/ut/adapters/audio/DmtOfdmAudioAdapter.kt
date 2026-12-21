@@ -55,6 +55,7 @@ import java.io.DataOutputStream
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
+import java.util.UUID
 import kotlin.math.max
 import kotlin.math.sqrt
 
@@ -163,6 +164,17 @@ class DmtOfdmAudioAdapter(
         val channelEstimate: DmtOfdmCodec.ChannelEstimate?
     )
 
+    private data class ChannelSurveyInbound(
+        val message: AcousticChannelSurveyCodec.Message,
+        val decodedFirstBin: Int?,
+        val estimate: DmtOfdmCodec.ChannelEstimate?,
+        val frameRmsDbfs: Double?
+    )
+
+    private val channelSurveyInbound = Channel<ChannelSurveyInbound>(Channel.BUFFERED)
+    @Volatile private var channelSurveyActive = false
+    @Volatile private var channelSurveyJob: Job? = null
+
     private data class IdentityExchangeContext(
         val peerEmail: String,
         val peerEd25519PublicKey: String,
@@ -187,6 +199,292 @@ class DmtOfdmAudioAdapter(
     override fun acceptedRecipientNodeIds(): Set<String> = setOf(localNodeId)
 
     fun signalSnapshots(): Flow<AcousticSignalSnapshot> = snapshots
+
+    /**
+     * Starts a standalone, unauthenticated two-phone channel survey. The normal
+     * UT protocol and its cryptographic state are not used or modified.
+     */
+    suspend fun startChannelSurvey(): String {
+        if (!settingsProvider().enabled) throw IllegalStateException("Акустический адаптер выключен")
+        if (!hasRecordPermission()) throw IllegalStateException("Нет разрешения на микрофон")
+        if (channelSurveyActive) return "already_running"
+        if (!isReceiverRunning()) startReceiving()
+        if (!isReceiverRunning()) throw IllegalStateException("Микрофон не запущен")
+        val activeScope = scope ?: throw IllegalStateException("Адаптер не инициализирован")
+        while (channelSurveyInbound.tryReceive().isSuccess) { }
+        val token = UUID.randomUUID().toString().replace("-", "").take(AcousticChannelSurveyCodec.TOKEN_LENGTH)
+        channelSurveyActive = true
+        events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_started", mapOf(
+            "localToken" to token,
+            "sampleRate" to SAMPLE_RATE.toString(),
+            "firstBins" to AcousticChannelSurveyCodec.FIRST_BINS.joinToString(","),
+            "cryptography" to "none"
+        )))
+        channelSurveyJob = activeScope.launch { runChannelSurvey(token) }
+        return token
+    }
+
+    suspend fun stopChannelSurvey(reason: String = "user_cancelled") {
+        channelSurveyActive = false
+        val job = channelSurveyJob
+        channelSurveyJob = null
+        job?.cancelAndJoin()
+        events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_stopped", mapOf("reason" to reason)))
+    }
+
+    private suspend fun runChannelSurvey(localToken: String) {
+        var peerToken: String? = null
+        var testId = ""
+        try {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_waiting_peer", mapOf("localToken" to localToken)))
+            var peerAcknowledgedUs = false
+            val rendezvousDeadline = System.currentTimeMillis() + 45_000L
+            while (channelSurveyActive && System.currentTimeMillis() < rendezvousDeadline &&
+                (peerToken == null || !peerAcknowledgedUs)
+            ) {
+                transmitSurveyMessage(
+                    AcousticChannelSurveyCodec.Message(
+                        AcousticChannelSurveyCodec.Type.READY, localToken, "000000000000"
+                    ),
+                    DmtOfdmCodec.DEFAULT_FIRST_BIN
+                )
+                val inbound = withTimeoutOrNull(1_200L) { channelSurveyInbound.receive() }
+                if (inbound != null) {
+                    val message = inbound.message
+                    when {
+                        message.type == AcousticChannelSurveyCodec.Type.READY &&
+                            message.senderToken != localToken -> {
+                            peerToken = message.senderToken
+                            transmitSurveyMessage(
+                                AcousticChannelSurveyCodec.Message(
+                                    AcousticChannelSurveyCodec.Type.READY_ACK, localToken, message.senderToken
+                                ),
+                                DmtOfdmCodec.DEFAULT_FIRST_BIN
+                            )
+                        }
+                        message.type == AcousticChannelSurveyCodec.Type.READY_ACK &&
+                            message.recipientToken == localToken &&
+                            message.senderToken != localToken -> {
+                            peerToken = message.senderToken
+                            peerAcknowledgedUs = true
+                        }
+                    }
+                }
+                if (peerToken != null && !peerAcknowledgedUs) delay(Random.nextLong(150L, 450L))
+            }
+            val remoteToken = peerToken
+            if (!channelSurveyActive) return
+            if (remoteToken == null || !peerAcknowledgedUs) {
+                throw IllegalStateException("Второй телефон не подтвердил готовность за 45 секунд")
+            }
+            testId = listOf(localToken, remoteToken).sorted().joinToString("-")
+            val coordinator = localToken < remoteToken
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_peer_ready", mapOf(
+                "testId" to testId,
+                "role" to if (coordinator) "coordinator" else "responder",
+                "peerToken" to remoteToken
+            )))
+            if (coordinator) {
+                var started = false
+                repeat(4) {
+                    if (started || !channelSurveyActive) return@repeat
+                    transmitSurveyMessage(
+                        AcousticChannelSurveyCodec.Message(
+                            AcousticChannelSurveyCodec.Type.START, localToken, remoteToken
+                        ),
+                        DmtOfdmCodec.DEFAULT_FIRST_BIN
+                    )
+                    val ack = awaitSurveyMessage(testId, 2_000L) {
+                        it.type == AcousticChannelSurveyCodec.Type.START_ACK
+                    }
+                    started = ack != null
+                }
+                if (!started) throw IllegalStateException("START не подтверждён вторым телефоном")
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_phase_started", mapOf(
+                    "testId" to testId, "direction" to "coordinator_to_responder"
+                )))
+                AcousticChannelSurveyCodec.FIRST_BINS.forEachIndexed { index, firstBin ->
+                    if (!channelSurveyActive) return@forEachIndexed
+                    transmitSurveyMessage(
+                        AcousticChannelSurveyCodec.Message(
+                            AcousticChannelSurveyCodec.Type.PROBE, localToken, remoteToken, index, firstBin
+                        ), firstBin
+                    )
+                    val ack = awaitSurveyMessage(testId, 4_000L) {
+                        it.type == AcousticChannelSurveyCodec.Type.PROBE_ACK && it.windowIndex == index
+                    } ?: throw IllegalStateException("Нет ответа на контрольный кадр окна $index")
+                    logChannelSurveyMeasurement(testId, "responder_to_coordinator", ack)
+                }
+                transmitSurveyMessage(
+                    AcousticChannelSurveyCodec.Message(
+                        AcousticChannelSurveyCodec.Type.SWITCH_DIRECTION, localToken, remoteToken
+                    ), DmtOfdmCodec.DEFAULT_FIRST_BIN
+                )
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_phase_started", mapOf(
+                    "testId" to testId, "direction" to "responder_to_coordinator"
+                )))
+                AcousticChannelSurveyCodec.FIRST_BINS.forEachIndexed { index, firstBin ->
+                    if (!channelSurveyActive) return@forEachIndexed
+                    val probe = awaitSurveyMessage(testId, 4_000L) {
+                        it.type == AcousticChannelSurveyCodec.Type.PROBE && it.windowIndex == index
+                    } ?: throw IllegalStateException("Не получен обратный контрольный кадр окна $index")
+                    logChannelSurveyMeasurement(testId, "responder_to_coordinator", probe)
+                    transmitSurveyMessage(
+                        AcousticChannelSurveyCodec.Message(
+                            AcousticChannelSurveyCodec.Type.PROBE_ACK, localToken, remoteToken, index, firstBin
+                        ), firstBin
+                    )
+                }
+                val done = awaitSurveyMessage(testId, 5_000L) {
+                    it.type == AcousticChannelSurveyCodec.Type.DONE
+                }
+                if (done == null) throw IllegalStateException("Не получен завершающий кадр")
+            } else {
+                val start = awaitSurveyMessage(testId, 20_000L) {
+                    it.type == AcousticChannelSurveyCodec.Type.START
+                } ?: throw IllegalStateException("Не получен START от второго телефона")
+                transmitSurveyMessage(
+                    AcousticChannelSurveyCodec.Message(
+                        AcousticChannelSurveyCodec.Type.START_ACK, localToken, remoteToken
+                    ), DmtOfdmCodec.DEFAULT_FIRST_BIN
+                )
+                AcousticChannelSurveyCodec.FIRST_BINS.forEachIndexed { index, firstBin ->
+                    if (!channelSurveyActive) return@forEachIndexed
+                    val probe = awaitSurveyMessage(testId, 4_000L) {
+                        it.type == AcousticChannelSurveyCodec.Type.PROBE && it.windowIndex == index
+                    } ?: throw IllegalStateException("Не получен прямой контрольный кадр окна $index")
+                    logChannelSurveyMeasurement(testId, "coordinator_to_responder", probe)
+                    transmitSurveyMessage(
+                        AcousticChannelSurveyCodec.Message(
+                            AcousticChannelSurveyCodec.Type.PROBE_ACK, localToken, remoteToken, index, firstBin
+                        ), firstBin
+                    )
+                }
+                awaitSurveyMessage(testId, 5_000L) {
+                    it.type == AcousticChannelSurveyCodec.Type.SWITCH_DIRECTION
+                } ?: throw IllegalStateException("Не получена команда смены направления")
+                AcousticChannelSurveyCodec.FIRST_BINS.forEachIndexed { index, firstBin ->
+                    if (!channelSurveyActive) return@forEachIndexed
+                    transmitSurveyMessage(
+                        AcousticChannelSurveyCodec.Message(
+                            AcousticChannelSurveyCodec.Type.PROBE, localToken, remoteToken, index, firstBin
+                        ), firstBin
+                    )
+                    val ack = awaitSurveyMessage(testId, 4_000L) {
+                        it.type == AcousticChannelSurveyCodec.Type.PROBE_ACK && it.windowIndex == index
+                    } ?: throw IllegalStateException("Нет ответа на обратный контрольный кадр окна $index")
+                    logChannelSurveyMeasurement(testId, "coordinator_to_responder", ack)
+                }
+                repeat(2) {
+                    transmitSurveyMessage(
+                        AcousticChannelSurveyCodec.Message(
+                            AcousticChannelSurveyCodec.Type.DONE, localToken, remoteToken
+                        ), DmtOfdmCodec.DEFAULT_FIRST_BIN
+                    )
+                    delay(350L)
+                }
+            }
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_completed", mapOf(
+                "testId" to testId,
+                "role" to if (coordinator) "coordinator" else "responder",
+                "windows" to AcousticChannelSurveyCodec.FIRST_BINS.size.toString()
+            )))
+        } catch (cancelled: CancellationException) {
+            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_cancelled", mapOf(
+                "testId" to testId, "reason" to (cancelled.message ?: "cancelled")
+            )))
+            throw cancelled
+        } catch (error: Exception) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_failed", mapOf(
+                "testId" to testId,
+                "reason" to error.javaClass.simpleName,
+                "message" to (error.message ?: "")
+            )))
+        } finally {
+            channelSurveyActive = false
+            channelSurveyJob = null
+        }
+    }
+
+    private suspend fun awaitSurveyMessage(
+        testId: String,
+        timeoutMs: Long,
+        predicate: (AcousticChannelSurveyCodec.Message) -> Boolean
+    ): ChannelSurveyInbound? = withTimeoutOrNull(timeoutMs) {
+        while (channelSurveyActive) {
+            val inbound = channelSurveyInbound.receive()
+            if (inbound.message.testId == testId && predicate(inbound.message)) return@withTimeoutOrNull inbound
+        }
+        null
+    }
+
+    private suspend fun logChannelSurveyMeasurement(
+        testId: String,
+        direction: String,
+        inbound: ChannelSurveyInbound
+    ) {
+        val message = inbound.message
+        val estimate = inbound.estimate
+        val firstHz = DmtOfdmCodec.frequencyHzForSubcarrier(0, message.firstBin)
+        val lastHz = DmtOfdmCodec.frequencyHzForSubcarrier(DmtOfdmCodec.SUBCARRIER_COUNT - 1, message.firstBin)
+        events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_measurement", mapOf(
+            "testId" to testId,
+            "direction" to direction,
+            "window" to message.windowIndex.toString(),
+            "firstBin" to message.firstBin.toString(),
+            "firstFrequencyHz" to "%.1f".format(java.util.Locale.US, firstHz),
+            "lastFrequencyHz" to "%.1f".format(java.util.Locale.US, lastHz),
+            "decodedFirstBin" to (inbound.decodedFirstBin?.toString() ?: "unknown"),
+            "activeSubcarriers" to (estimate?.activeSubcarriers?.toString() ?: "unknown"),
+            "totalSubcarriers" to (estimate?.totalSubcarriers?.toString() ?: DmtOfdmCodec.SUBCARRIER_COUNT.toString()),
+            "estimatedSnrDb" to (estimate?.estimatedSnrDb?.let { "%.2f".format(java.util.Locale.US, it) } ?: "unknown"),
+            "medianGain" to (estimate?.medianGain?.let { "%.6f".format(java.util.Locale.US, it) } ?: "unknown"),
+            "subcarrierGains" to (estimate?.gains?.joinToString(",") { "%.6f".format(java.util.Locale.US, it) } ?: "unknown"),
+            "frameRmsDbfs" to (inbound.frameRmsDbfs?.let { "%.2f".format(java.util.Locale.US, it) } ?: "unknown")
+        )))
+    }
+
+    private suspend fun transmitSurveyMessage(
+        message: AcousticChannelSurveyCodec.Message,
+        firstBin: Int
+    ) {
+        val sendJob = currentCoroutineContext()[Job]
+        tddTurnMutex.withLock {
+            transmitMutex.withLock {
+                activeSendJob = sendJob
+                activeFrameId = "CHANNEL-SURVEY-${message.type.name}-${message.windowIndex}"
+                val frameId = activeFrameId ?: "CHANNEL-SURVEY"
+                val resumeReceiver = pauseReceiverForTransmission()
+                try {
+                    val settings = currentSettings()
+                    val autoGain = if (settings.automaticTuning) autoGainController.transmitGain else 1.0
+                    val amplitude = (settings.transmitVolumePercent / 100.0 * autoGain).coerceIn(0.05, 1.0)
+                    val payload = AcousticChannelSurveyCodec.encode(message)
+                    val samples = DmtOfdmCodec.modulate(payload, amplitude, DmtOfdmCodec.DEFAULT_PROFILE, firstBin)
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_tx", mapOf(
+                        "testId" to message.testId,
+                        "type" to message.type.name,
+                        "window" to message.windowIndex.toString(),
+                        "firstBin" to firstBin.toString(),
+                        "firstFrequencyHz" to DmtOfdmCodec.frequencyHzForSubcarrier(0, firstBin).toString(),
+                        "lastFrequencyHz" to DmtOfdmCodec.frequencyHzForSubcarrier(31, firstBin).toString()
+                    )))
+                    withTimeout(8_000L) {
+                        playPcm(samples, payload.size, "CHANNEL_SURVEY_DMT")
+                    }
+                } finally {
+                    activeSendJob = null
+                    activeFrameId = null
+                    activeTrack = null
+                    if (resumeReceiver) {
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            resumeReceiverAfterTransmission(frameId)
+                        }
+                    }
+                }
+            }
+        }
+    }
     fun setSignalMonitoringEnabled(enabled: Boolean) {
         val changed = monitoringEnabled != enabled
         monitoringEnabled = enabled
@@ -803,10 +1101,11 @@ class DmtOfdmAudioAdapter(
                 ).distinct()
             },
             frequencyFirstBinsProvider = {
-                if (protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.DISCOVERY) {
-                    listOf(DmtOfdmCodec.BEACON_FIRST_BIN, DmtOfdmCodec.DEFAULT_FIRST_BIN)
-                } else {
-                    listOf(DmtOfdmCodec.DEFAULT_FIRST_BIN)
+                when {
+                    channelSurveyActive -> AcousticChannelSurveyCodec.FIRST_BINS
+                    protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.DISCOVERY ->
+                        listOf(DmtOfdmCodec.BEACON_FIRST_BIN, DmtOfdmCodec.DEFAULT_FIRST_BIN)
+                    else -> listOf(DmtOfdmCodec.DEFAULT_FIRST_BIN)
                 }
             }
         )
@@ -970,7 +1269,15 @@ class DmtOfdmAudioAdapter(
                     }
                 }
                 if (decoded != null) {
-                    if (helloTestMode && decoded.contentEquals("HELLO".toByteArray(Charsets.US_ASCII))) {
+                    val surveyMessage = if (channelSurveyActive) AcousticChannelSurveyCodec.decode(decoded) else null
+                    if (surveyMessage != null) {
+                        channelSurveyInbound.trySend(ChannelSurveyInbound(
+                            message = surveyMessage,
+                            decodedFirstBin = decoder.lastDecodedFirstBin,
+                            estimate = decoder.lastChannelEstimate,
+                            frameRmsDbfs = decoder.lastFrameRmsDbfs
+                        ))
+                    } else if (helloTestMode && decoded.contentEquals("HELLO".toByteArray(Charsets.US_ASCII))) {
                         events.emit(AdapterEvent.Diagnostic("audio_morse_hello_decoded", mapOf("text" to "HELLO", "modem" to "DMT_OFDM")))
                         events.emit(AdapterEvent.Diagnostic("audio_dmt_hello_decoded", mapOf("text" to "HELLO")))
                     } else {
