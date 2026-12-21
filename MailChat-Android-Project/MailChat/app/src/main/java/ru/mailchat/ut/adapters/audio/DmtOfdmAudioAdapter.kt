@@ -343,7 +343,7 @@ class DmtOfdmAudioAdapter(
             testId = listOf(localToken, remoteToken).sorted().joinToString("-")
             channelSurveyCurrentTestId = testId
             val coordinator = localToken < remoteToken
-            channelSurveyStatus = "measuring"
+            channelSurveyStatus = if (coordinator) "coordinator_measuring" else "responder_measuring"
             events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_peer_ready", mapOf(
                 "testId" to testId,
                 "role" to if (coordinator) "coordinator" else "responder",
