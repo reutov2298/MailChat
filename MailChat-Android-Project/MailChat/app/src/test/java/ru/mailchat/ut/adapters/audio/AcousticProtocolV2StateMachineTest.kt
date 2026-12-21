@@ -43,6 +43,22 @@ class AcousticProtocolV2StateMachineTest {
         assertEquals(AcousticProtocolV2StateMachine.State.CHANNEL_TRAINING, machine.snapshot().state)
     }
 
+    @Test fun firstCallsignDetectorCanBecomeInitiatorRegardlessOfNodeIdOrder() {
+        val machine = AcousticProtocolV2StateMachine()
+        machine.startDiscovery()
+        machine.onCallsignDetected(b)
+        machine.selectRoles(a, b, session, AcousticRendezvousPolicy.Role.INITIATOR)
+        assertEquals(AcousticRendezvousPolicy.Role.INITIATOR, machine.snapshot().role)
+    }
+
+    @Test fun requestReceiverCanBecomeResponderRegardlessOfNodeIdOrder() {
+        val machine = AcousticProtocolV2StateMachine()
+        machine.startDiscovery()
+        machine.onCallsignDetected(b)
+        machine.selectRoles(a, b, session, AcousticRendezvousPolicy.Role.RESPONDER)
+        assertEquals(AcousticRendezvousPolicy.Role.RESPONDER, machine.snapshot().role)
+    }
+
     @Test fun followsNewOrderWithTrainingBeforeIdentity() {
         var now = 100L
         val machine = AcousticProtocolV2StateMachine { now++ }

@@ -90,7 +90,12 @@ internal class AcousticProtocolV2StateMachine(
     }
 
     @Synchronized
-    fun selectRoles(localNodeId: String, peerNodeId: String, sessionId: String): Snapshot {
+    fun selectRoles(
+        localNodeId: String,
+        peerNodeId: String,
+        sessionId: String,
+        preferredRole: AcousticRendezvousPolicy.Role? = null
+    ): Snapshot {
         require(current.state == State.RENDEZVOUS)
         require(current.peerNodeId == peerNodeId) { "Rendezvous peer does not match discovered callsign" }
         require(sessionId.isNotBlank() && sessionId.length <= 128)
@@ -98,7 +103,7 @@ internal class AcousticProtocolV2StateMachine(
         return transition(
             State.RENDEZVOUS,
             peerNodeId = peerNodeId,
-            role = selection.localRole,
+            role = preferredRole ?: selection.localRole,
             sessionId = sessionId,
             localToPeerTraining = null,
             peerToLocalTraining = null,
