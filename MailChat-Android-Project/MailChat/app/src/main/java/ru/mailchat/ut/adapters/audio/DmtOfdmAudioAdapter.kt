@@ -626,6 +626,10 @@ class DmtOfdmAudioAdapter(
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_tx", mapOf(
                         "testId" to message.testId,
                         "type" to message.type.name,
+                        "direction" to when (message.type) {
+                            AcousticChannelSurveyCodec.Type.PROBE_ACK -> if (localNodeId < remoteNodeId) "responder_to_coordinator" else "coordinator_to_responder"
+                            else -> if (localNodeId < remoteNodeId) "coordinator_to_responder" else "responder_to_coordinator"
+                        },
                         "window" to message.windowIndex.toString(),
                         "firstBin" to firstBin.toString(),
                         "firstFrequencyHz" to DmtOfdmCodec.frequencyHzForSubcarrier(0, firstBin).toString(),
@@ -1328,12 +1332,19 @@ class DmtOfdmAudioAdapter(
                     observedCompletedFrames = decoder.completedFrames
                     val estimate = decoder.lastChannelEstimate
                     if (channelSurveyActive && decoded == null) {
+                        val failedFirstBin = decoder.lastDecodedFirstBin
+                        val failedWindow = AcousticChannelSurveyCodec.FIRST_BINS.indexOf(failedFirstBin)
                         events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_frame_not_decoded", mapOf(
                             "testId" to channelSurveyCurrentTestId,
-                            "firstBin" to (decoder.lastDecodedFirstBin?.toString() ?: "unknown"),
+                            "window" to failedWindow.toString(),
+                            "firstBin" to (failedFirstBin?.toString() ?: "unknown"),
+                            "firstFrequencyHz" to (failedFirstBin?.let { DmtOfdmCodec.frequencyHzForSubcarrier(0, it) }?.toString() ?: "unknown"),
+                            "lastFrequencyHz" to (failedFirstBin?.let { DmtOfdmCodec.frequencyHzForSubcarrier(31, it) }?.toString() ?: "unknown"),
                             "failureReason" to (decoder.lastDecodeFailureReason ?: "unknown"),
                             "estimatedSnrDb" to (estimate?.estimatedSnrDb?.let { "%.2f".format(java.util.Locale.US, it) } ?: "unknown"),
                             "medianGain" to (estimate?.medianGain?.let { "%.6f".format(java.util.Locale.US, it) } ?: "unknown"),
+                            "subcarrierGains" to (estimate?.gains?.joinToString(",") { "%.6f".format(java.util.Locale.US, it) } ?: "unknown"),
+                            "receiveGain" to "%.5f".format(java.util.Locale.US, decoder.lastFrameReceiveGain),
                             "frameRmsDbfs" to (decoder.lastFrameRmsDbfs?.let { "%.2f".format(java.util.Locale.US, it) } ?: "unknown")
                         )))
                     }
