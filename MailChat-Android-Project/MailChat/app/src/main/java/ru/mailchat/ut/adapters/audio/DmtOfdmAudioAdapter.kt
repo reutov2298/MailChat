@@ -851,6 +851,16 @@ class DmtOfdmAudioAdapter(
         )))
     }
 
+    private fun reportPeerProtocolState(state: AcousticProtocolV2StateMachine.State, source: String) {
+        val snapshot = protocolV2.snapshot()
+        events.tryEmit(AdapterEvent.Diagnostic("acoustic_peer_state_confirmed", mapOf(
+            "state" to state.name,
+            "source" to source,
+            "peerNodeId" to (snapshot.peerNodeId ?: ""),
+            "sessionId" to (snapshot.sessionId ?: "")
+        )))
+    }
+
     private fun restartDiscoveryAfterRecovery() {
         val state = protocolV2.snapshot().state
         if (state == AcousticProtocolV2StateMachine.State.RECOVERY ||
@@ -891,6 +901,10 @@ class DmtOfdmAudioAdapter(
                 if (current.state == AcousticProtocolV2StateMachine.State.DISCOVERY) {
                     stopDiscoveryBeacon("callsign_detected")
                     protocolV2.onCallsignDetected(callsign.nodeId)
+                    events.emit(AdapterEvent.Diagnostic("acoustic_state_changed", mapOf(
+                        "state" to AcousticProtocolV2StateMachine.State.RENDEZVOUS.name,
+                        "peerNodeId" to callsign.nodeId
+                    )))
                     events.emit(AdapterEvent.Diagnostic("acoustic_callsign_detected", mapOf(
                         "peerNodeId" to callsign.nodeId,
                         "localAction" to "initiate_rendezvous"
@@ -1171,6 +1185,7 @@ class DmtOfdmAudioAdapter(
                     )))
                     return
                 }
+                reportPeerProtocolState(AcousticProtocolV2StateMachine.State.RENDEZVOUS, "CONNECT_REQUEST")
                 events.emit(AdapterEvent.Diagnostic("acoustic_connect_request_received", mapOf(
                     "peerNodeId" to message.senderNodeId, "sessionId" to message.sessionId
                 )))
@@ -1227,6 +1242,7 @@ class DmtOfdmAudioAdapter(
                         AcousticProtocolV2StateMachine.State.CHANNEL_TRAINING
                     )
                 ) return
+                reportPeerProtocolState(AcousticProtocolV2StateMachine.State.RENDEZVOUS, "CONNECT_ACCEPT")
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_accept_received", mapOf(
                     "peerNodeId" to message.senderNodeId, "sessionId" to message.sessionId
                 )))
@@ -1292,6 +1308,7 @@ class DmtOfdmAudioAdapter(
                         AcousticProtocolV2StateMachine.State.CHANNEL_TRAINING
                     )
                 ) return
+                reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CHANNEL_TRAINING, "CONNECT_CONFIRM")
                 completeRendezvous(message.senderNodeId, message.sessionId)
             }
         }
@@ -1648,6 +1665,7 @@ class DmtOfdmAudioAdapter(
         val role = current.role ?: return
         val peerNodeId = message.senderNodeId
         val sessionId = message.sessionId
+        reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CHANNEL_TRAINING, "TRAINING_" + message.type.name)
 
         when (message.type) {
             AcousticTrainingCodec.Type.PROBE -> {
@@ -2104,6 +2122,12 @@ class DmtOfdmAudioAdapter(
         val sessionId = message.sessionId
         val peerNodeId = message.senderNodeId
         val context = identityContext
+        val peerStage = if (message.type.name.startsWith("CHANNEL_")) {
+            AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION
+        } else {
+            AcousticProtocolV2StateMachine.State.KEY_ESTABLISHMENT
+        }
+        reportPeerProtocolState(peerStage, message.type.name)
         when (message.type) {
             AcousticIdentityExchangeCodec.Type.KEY_OFFER -> {
                 if (current.role != AcousticRendezvousPolicy.Role.RESPONDER ||
@@ -2373,6 +2397,7 @@ class DmtOfdmAudioAdapter(
                     !verifyEncryptedChannelProof(active, "CHANNEL_FINAL_ACK", message.proof, "MC-UT-CHANNEL-FINAL-ACK-v2")
                 ) return
                 identityChannelFinalAckReceived = true
+                reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CONNECTED, "CHANNEL_FINAL_ACK")
                 markAcousticConnected(peerNodeId, sessionId, "INITIATOR")
             }
             AcousticIdentityExchangeCodec.Type.RETRAIN_REQUEST -> {
