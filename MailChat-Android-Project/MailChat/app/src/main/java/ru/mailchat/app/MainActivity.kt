@@ -2212,19 +2212,18 @@ class MainActivity : ComponentActivity() {
             }
 
             if (!signalActive && audioAdapter != null) {
-                    utSignalJob = launch {
-                        audioAdapter.signalSnapshots().collect { snapshot ->
-                            acousticMonitorSnapshotReceivedCount++
-                            if (acousticMonitorSnapshotReceivedCount % 30L == 0L) {
-                                logger.info("ACOUSTIC_MONITOR_SNAPSHOT_RECEIVED count=" + acousticMonitorSnapshotReceivedCount + " visible=" + acousticMonitorVisible + " levelDbfs=" + snapshot.levelDb)
+                utSignalJob = launch {
+                    audioAdapter.signalSnapshots().collect { snapshot ->
+                        acousticMonitorSnapshotReceivedCount++
+                        if (acousticMonitorSnapshotReceivedCount % 30L == 0L) {
+                            logger.info("ACOUSTIC_MONITOR_SNAPSHOT_RECEIVED count=" + acousticMonitorSnapshotReceivedCount + " visible=" + acousticMonitorVisible + " levelDbfs=" + snapshot.levelDb)
+                        }
+                        if (acousticMonitorVisible) {
+                            acousticSignalWaveform = snapshot.waveform.take(64)
+                            if (snapshot.spectrum.isNotEmpty()) {
+                                acousticSpectrumHistory = (acousticSpectrumHistory + listOf(snapshot.spectrum.take(32))).takeLast(48)
                             }
-                            if (acousticMonitorVisible) {
-                                acousticSignalWaveform = snapshot.waveform.take(64)
-                                if (snapshot.spectrum.isNotEmpty()) {
-                                    acousticSpectrumHistory = (acousticSpectrumHistory + listOf(snapshot.spectrum.take(32))).takeLast(48)
-                                }
-                                acousticSignalLevelDb = snapshot.levelDb
-                            }
+                            acousticSignalLevelDb = snapshot.levelDb
                         }
                     }
                 }
