@@ -34,6 +34,14 @@ class DmtOfdmStreamDecoder(
         private set
     @Volatile var completedFrames: Long = 0L
         private set
+    @Volatile var lastDecodeFailureReason: String? = null
+        private set
+    @Volatile var lastFrameSampleCount: Int = 0
+        private set
+    @Volatile var lastDecodeProfileCount: Int = 0
+        private set
+    @Volatile var lastDecodedPayloadBytes: Int? = null
+        private set
 
     val currentReceiveGain: Double get() = autoGain.receiveGain
 
@@ -89,14 +97,23 @@ class DmtOfdmStreamDecoder(
             autoGain.observeReceiveLevel(lastFrameRmsDbfs!!)
         }
         completedFrames++
+        lastFrameSampleCount = captured.size
         val profiles = profileCandidatesProvider().distinct().ifEmpty {
             listOf(DmtOfdmCodec.DEFAULT_PROFILE)
         }
+        lastDecodeProfileCount = profiles.size
         var decoded: ByteArray? = null
+        var lastFailure: DmtOfdmCodec.DemodulationResult? = null
         for (profile in profiles) {
-            decoded = DmtOfdmCodec.demodulate(captured, profile)
+            val result = DmtOfdmCodec.demodulateWithDiagnostics(captured, profile)
+            decoded = result.payload
             if (decoded != null) break
+            if (result.failureReason != "preamble_not_found" || lastFailure == null) {
+                lastFailure = result
+            }
         }
+        lastDecodeFailureReason = if (decoded == null) lastFailure?.failureReason else null
+        lastDecodedPayloadBytes = decoded?.size
         resetFrame()
         return decoded
     }
@@ -108,6 +125,10 @@ class DmtOfdmStreamDecoder(
         preRollCount = 0
         lastChannelEstimate = null
         lastFrameRmsDbfs = null
+        lastDecodeFailureReason = null
+        lastFrameSampleCount = 0
+        lastDecodeProfileCount = 0
+        lastDecodedPayloadBytes = null
     }
 
     private fun resetFrame() {
