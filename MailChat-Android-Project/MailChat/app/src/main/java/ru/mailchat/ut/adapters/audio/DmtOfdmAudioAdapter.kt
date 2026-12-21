@@ -3214,14 +3214,17 @@ class DmtOfdmAudioAdapter(
                         "MC-UT-CHANNEL-FINAL-ACK-v2".toByteArray(Charsets.US_ASCII)
                     )
                 )
+                // Set before TX: the peer may receive the ACK and return CHANNEL_READY
+                // while transmitPacket is still finishing its TDD turn.
+                identityFinalAckSent = true
                 scope?.launch {
                     runCatching { sendIdentityMessage(ack) }
-                        .onSuccess {
-                            identityFinalAckSent = true
-                            armIdentityStageWatchdog(peerNodeId, sessionId, "CHANNEL_READY")
-                        }
+                        .onSuccess { armIdentityStageWatchdog(peerNodeId, sessionId, "CHANNEL_READY") }
                         .onFailure { error ->
                             if (error is CancellationException) throw error
+                            if (protocolV2.snapshot().state != AcousticProtocolV2StateMachine.State.CONNECTED) {
+                                identityFinalAckSent = false
+                            }
                             events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_final_ack_failed", mapOf(
                                 "reason" to error.javaClass.simpleName
                             )))
