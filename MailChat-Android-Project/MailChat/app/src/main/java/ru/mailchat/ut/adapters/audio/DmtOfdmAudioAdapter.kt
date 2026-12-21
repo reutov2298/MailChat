@@ -1029,6 +1029,9 @@ class DmtOfdmAudioAdapter(
                     ) {
                         val payload = runCatching { discoveryBeaconProvider.invoke() }.getOrNull()
                         if (payload != null && payload.isNotEmpty() && payload.size <= MAX_CALLSIGN_BYTES) {
+                            events.emit(AdapterEvent.Diagnostic("audio_dmt_callsign_transmit_started", mapOf(
+                                "bytes" to payload.size.toString()
+                            )))
                             val result = runCatching {
                                 transmitPacket(
                                     AcousticTurnMarkerCodec.wrap(PACKET_CALLSIGN, payload),
