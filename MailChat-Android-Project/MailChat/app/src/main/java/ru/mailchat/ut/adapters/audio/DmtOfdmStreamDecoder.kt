@@ -15,6 +15,9 @@ class DmtOfdmStreamDecoder(
     private val autoGain: AcousticAutoGainController = AcousticAutoGainController(),
     private val profileCandidatesProvider: () -> List<DmtOfdmCodec.SubcarrierProfile> = {
         listOf(DmtOfdmCodec.DEFAULT_PROFILE)
+    },
+    private val frequencyFirstBinsProvider: () -> List<Int> = {
+        listOf(DmtOfdmCodec.DEFAULT_FIRST_BIN)
     }
 ) {
     private var samples = ShortArray(16_384)
@@ -118,7 +121,8 @@ class DmtOfdmStreamDecoder(
         if (quietSamples < sampleRate * trailingQuietMs / 1_000) return null
 
         val captured = samples.copyOf(size)
-        lastChannelEstimate = DmtOfdmCodec.analyzeChannel(captured)
+        lastChannelEstimate = DmtOfdmCodec.analyzeChannel(captured, DmtOfdmCodec.BEACON_FIRST_BIN)
+            ?: DmtOfdmCodec.analyzeChannel(captured, DmtOfdmCodec.DEFAULT_FIRST_BIN)
         val rawRms = if (frameInputSamples > 0L) {
             kotlin.math.sqrt(frameInputEnergy / frameInputSamples)
         } else 0.0
@@ -133,19 +137,24 @@ class DmtOfdmStreamDecoder(
         val profiles = profileCandidatesProvider().distinct().ifEmpty {
             listOf(DmtOfdmCodec.DEFAULT_PROFILE)
         }
-        lastDecodeProfileCount = profiles.size
+        val firstBins = frequencyFirstBinsProvider().distinct().ifEmpty {
+            listOf(DmtOfdmCodec.DEFAULT_FIRST_BIN)
+        }
+        lastDecodeProfileCount = profiles.size * firstBins.size
         var decoded: ByteArray? = null
         var lastFailure: DmtOfdmCodec.DemodulationResult? = null
         var selectedResult: DmtOfdmCodec.DemodulationResult? = null
-        for (profile in profiles) {
-            val result = DmtOfdmCodec.demodulateWithDiagnostics(captured, profile)
-            decoded = result.payload
-            if (decoded != null) {
-                selectedResult = result
-                break
-            }
-            if (result.failureReason != "preamble_not_found" || lastFailure == null) {
-                lastFailure = result
+        decodeCandidates@ for (firstBin in firstBins) {
+            for (profile in profiles) {
+                val result = DmtOfdmCodec.demodulateWithDiagnostics(captured, profile, firstBin)
+                decoded = result.payload
+                if (decoded != null) {
+                    selectedResult = result
+                    break@decodeCandidates
+                }
+                if (result.failureReason != "preamble_not_found" || lastFailure == null) {
+                    lastFailure = result
+                }
             }
         }
         selectedResult = selectedResult ?: lastFailure

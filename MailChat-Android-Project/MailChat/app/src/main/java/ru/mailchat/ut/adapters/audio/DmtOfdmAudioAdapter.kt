@@ -801,6 +801,13 @@ class DmtOfdmAudioAdapter(
                     candidateDmtProfile,
                     DmtOfdmCodec.DEFAULT_PROFILE
                 ).distinct()
+            },
+            frequencyFirstBinsProvider = {
+                if (protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.DISCOVERY) {
+                    listOf(DmtOfdmCodec.BEACON_FIRST_BIN, DmtOfdmCodec.DEFAULT_FIRST_BIN)
+                } else {
+                    listOf(DmtOfdmCodec.DEFAULT_FIRST_BIN)
+                }
             }
         )
         try {
@@ -3920,7 +3927,21 @@ class DmtOfdmAudioAdapter(
         val settings = currentSettings()
         val autoGain = if (settings.automaticTuning) autoGainController.transmitGain else 1.0
         val amplitude = (settings.transmitVolumePercent / 100.0 * autoGain).coerceIn(0.05, 1.0)
-        val modemSamples = DmtOfdmCodec.modulate(packet, amplitude, activeDmtProfile)
+        val packetType = AcousticTurnMarkerCodec.unwrap(packet)?.type
+        val firstBin = if (packetType == PACKET_CALLSIGN) {
+            DmtOfdmCodec.BEACON_FIRST_BIN
+        } else {
+            DmtOfdmCodec.DEFAULT_FIRST_BIN
+        }
+        val modemSamples = DmtOfdmCodec.modulate(packet, amplitude, activeDmtProfile, firstBin)
+        events.emit(AdapterEvent.Diagnostic("audio_dmt_frequency_profile_selected", mapOf(
+            "frameId" to (activeFrameId ?: "unknown"),
+            "packetType" to (packetType?.toString() ?: "unmarked"),
+            "firstFrequencyHz" to DmtOfdmCodec.frequencyHzForSubcarrier(0, firstBin).toString(),
+            "lastFrequencyHz" to DmtOfdmCodec.frequencyHzForSubcarrier(DmtOfdmCodec.SUBCARRIER_COUNT - 1, firstBin).toString(),
+            "firstBin" to firstBin.toString(),
+            "subcarriers" to DmtOfdmCodec.SUBCARRIER_COUNT.toString()
+        )))
         playPcm(modemSamples, packet.size, "DMT_OFDM_QPSK")
     }
 
