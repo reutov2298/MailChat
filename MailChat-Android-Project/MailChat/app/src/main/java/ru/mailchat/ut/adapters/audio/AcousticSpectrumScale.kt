@@ -15,11 +15,13 @@ internal object AcousticSpectrumScale {
     const val MONITOR_SAMPLE_RATE = 48_000
     const val MONITOR_FFT_SIZE = 512
 
-    fun frequencyHz(index: Int): Double {
+    fun frequencyBin(index: Int): Int {
         require(index in 0 until MONITOR_BIN_COUNT)
-        return (MONITOR_FIRST_BIN + index * MONITOR_BIN_STEP).toDouble() *
-            MONITOR_SAMPLE_RATE / MONITOR_FFT_SIZE
+        return MONITOR_FIRST_BIN + index * MONITOR_BIN_STEP
     }
+
+    fun frequencyHz(index: Int): Double =
+        frequencyBin(index).toDouble() * MONITOR_SAMPLE_RATE / MONITOR_FFT_SIZE
 
     fun frequencyAtPositionHz(position: Double): Double {
         require(position.isFinite() && position in 0.0..(MONITOR_BIN_COUNT - 1).toDouble())
