@@ -29,6 +29,8 @@ class DmtOfdmPhyDiagnosticsTest {
         assertNotNull(result.firstDataPhaseErrorRadians)
         assertNotNull(result.lastDataPhaseErrorRadians)
         assertNotNull(result.maxDataPhaseErrorRadians)
+        assertNotNull(result.requiredDataSymbols)
+        assertTrue(result.availableSymbols >= result.requiredDataSymbols!!)
     }
 
     @Test
