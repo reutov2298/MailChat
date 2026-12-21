@@ -1,5 +1,6 @@
 package ru.mailchat.ut.adapters.audio
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -29,6 +30,23 @@ class AcousticChannelSurveyCodecTest {
         assertNull(AcousticChannelSurveyCodec.decode(valid.copyOf(valid.size - 1)))
         valid[4] = 0x7F
         assertNull(AcousticChannelSurveyCodec.decode(valid))
+    }
+
+    @Test
+    fun surveyControlFramesRoundTripAcrossEveryDmtWindow() {
+        AcousticChannelSurveyCodec.FIRST_BINS.forEachIndexed { index, firstBin ->
+            val payload = AcousticChannelSurveyCodec.encode(
+                AcousticChannelSurveyCodec.Message(
+                    type = AcousticChannelSurveyCodec.Type.PROBE,
+                    senderToken = "012345abcdef",
+                    recipientToken = "fedcba987654",
+                    windowIndex = index,
+                    firstBin = firstBin
+                )
+            )
+            val samples = DmtOfdmCodec.modulate(payload, firstBin = firstBin)
+            assertArrayEquals(payload, DmtOfdmCodec.demodulate(samples, firstBin = firstBin))
+        }
     }
 
     @Test
