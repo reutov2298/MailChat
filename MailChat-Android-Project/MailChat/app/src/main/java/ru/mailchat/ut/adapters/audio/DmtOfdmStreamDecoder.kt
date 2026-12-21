@@ -138,7 +138,6 @@ class DmtOfdmStreamDecoder(
         } else -120.0
         lastFrameRmsDbfs = dbfs.coerceIn(-120.0, 0.0)
         lastFrameClippedSamples = frameClippedSamples
-        if (lastChannelEstimate != null) autoGain.observeReceiveLevel(lastFrameRmsDbfs!!)
         completedFrames++
         lastFrameSampleCount = captured.size
         val profiles = profileCandidatesProvider().distinct().ifEmpty {
@@ -181,6 +180,7 @@ class DmtOfdmStreamDecoder(
         lastChannelEstimate = measuredChannel?.second
             ?: DmtOfdmCodec.analyzeChannel(captured, DmtOfdmCodec.BEACON_FIRST_BIN)
             ?: DmtOfdmCodec.analyzeChannel(captured, DmtOfdmCodec.DEFAULT_FIRST_BIN)
+        if (lastChannelEstimate != null) autoGain.observeReceiveLevel(lastFrameRmsDbfs!!)
         selectedResult = selectedResult ?: lastFailure
         lastDecodeFailureReason = if (decoded == null) selectedResult?.failureReason else null
         lastDecodedPayloadBytes = decoded?.size
