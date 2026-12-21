@@ -46,6 +46,8 @@ class DmtOfdmStreamDecoder(
         private set
     @Volatile var lastDecodeAvailableSymbols: Int = 0
         private set
+    @Volatile var lastDecodeRequiredSymbols: Int? = null
+        private set
     @Volatile var lastPreambleOffsetSamples: Int? = null
         private set
     @Volatile var lastPreambleCorrelation: Double? = null
@@ -151,6 +153,7 @@ class DmtOfdmStreamDecoder(
         lastDecodedPayloadBytes = decoded?.size
         lastDecodePayloadLength = selectedResult?.payloadLength
         lastDecodeAvailableSymbols = selectedResult?.availableSymbols ?: 0
+        lastDecodeRequiredSymbols = selectedResult?.requiredDataSymbols
         lastPreambleOffsetSamples = selectedResult?.preambleOffsetSamples
         lastPreambleCorrelation = selectedResult?.preambleCorrelation
         lastEstimatedCfoHz = selectedResult?.estimatedCfoHz
@@ -177,6 +180,7 @@ class DmtOfdmStreamDecoder(
         lastDecodedPayloadBytes = null
         lastDecodePayloadLength = null
         lastDecodeAvailableSymbols = 0
+        lastDecodeRequiredSymbols = null
         lastPreambleOffsetSamples = null
         lastPreambleCorrelation = null
         lastEstimatedCfoHz = null
