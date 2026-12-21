@@ -46,6 +46,27 @@ class DmtOfdmStreamDecoder(
         private set
     @Volatile var lastDecodeAvailableSymbols: Int = 0
         private set
+    @Volatile var lastPreambleOffsetSamples: Int? = null
+        private set
+    @Volatile var lastPreambleCorrelation: Double? = null
+        private set
+    @Volatile var lastEstimatedCfoHz: Double? = null
+        private set
+    @Volatile var lastPilotPhaseDeltaRadians: Double? = null
+        private set
+    @Volatile var lastPilotPhaseSpreadRadians: Double? = null
+        private set
+    @Volatile var lastPilotGainDeltaDb: Double? = null
+        private set
+    @Volatile var lastFirstDataPhaseErrorRadians: Double? = null
+        private set
+    @Volatile var lastLastDataPhaseErrorRadians: Double? = null
+        private set
+    @Volatile var lastMaxDataPhaseErrorRadians: Double? = null
+        private set
+    @Volatile var lastFrameClippedSamples: Int = 0
+        private set
+    private var frameClippedSamples = 0
     @Volatile var bufferOverflowCount: Long = 0L
         private set
     @Volatile var lastBufferOverflowSamples: Int = 0
@@ -75,6 +96,7 @@ class DmtOfdmStreamDecoder(
             frameGain = autoGain.receiveGain
             frameInputEnergy = 0.0
             frameInputSamples = 0L
+            frameClippedSamples = 0
             appendPreRoll(frameGain)
             appendScaled(chunk, 0, length, frameGain)
             accumulateInputEnergy(chunk, length)
@@ -95,16 +117,15 @@ class DmtOfdmStreamDecoder(
 
         val captured = samples.copyOf(size)
         lastChannelEstimate = DmtOfdmCodec.analyzeChannel(captured)
-        if (lastChannelEstimate != null) {
-            val rawRms = if (frameInputSamples > 0L) {
-                kotlin.math.sqrt(frameInputEnergy / frameInputSamples)
-            } else 0.0
-            val dbfs = if (rawRms > 0.0) {
-                20.0 * kotlin.math.log10(rawRms / Short.MAX_VALUE)
-            } else -120.0
-            lastFrameRmsDbfs = dbfs.coerceIn(-120.0, 0.0)
-            autoGain.observeReceiveLevel(lastFrameRmsDbfs!!)
-        }
+        val rawRms = if (frameInputSamples > 0L) {
+            kotlin.math.sqrt(frameInputEnergy / frameInputSamples)
+        } else 0.0
+        val dbfs = if (rawRms > 0.0) {
+            20.0 * kotlin.math.log10(rawRms / Short.MAX_VALUE)
+        } else -120.0
+        lastFrameRmsDbfs = dbfs.coerceIn(-120.0, 0.0)
+        lastFrameClippedSamples = frameClippedSamples
+        if (lastChannelEstimate != null) autoGain.observeReceiveLevel(lastFrameRmsDbfs!!)
         completedFrames++
         lastFrameSampleCount = captured.size
         val profiles = profileCandidatesProvider().distinct().ifEmpty {
@@ -130,6 +151,15 @@ class DmtOfdmStreamDecoder(
         lastDecodedPayloadBytes = decoded?.size
         lastDecodePayloadLength = selectedResult?.payloadLength
         lastDecodeAvailableSymbols = selectedResult?.availableSymbols ?: 0
+        lastPreambleOffsetSamples = selectedResult?.preambleOffsetSamples
+        lastPreambleCorrelation = selectedResult?.preambleCorrelation
+        lastEstimatedCfoHz = selectedResult?.estimatedCfoHz
+        lastPilotPhaseDeltaRadians = selectedResult?.pilotPhaseDeltaRadians
+        lastPilotPhaseSpreadRadians = selectedResult?.pilotPhaseSpreadRadians
+        lastPilotGainDeltaDb = selectedResult?.pilotGainDeltaDb
+        lastFirstDataPhaseErrorRadians = selectedResult?.firstDataPhaseErrorRadians
+        lastLastDataPhaseErrorRadians = selectedResult?.lastDataPhaseErrorRadians
+        lastMaxDataPhaseErrorRadians = selectedResult?.maxDataPhaseErrorRadians
         resetFrame()
         return decoded
     }
@@ -147,6 +177,17 @@ class DmtOfdmStreamDecoder(
         lastDecodedPayloadBytes = null
         lastDecodePayloadLength = null
         lastDecodeAvailableSymbols = 0
+        lastPreambleOffsetSamples = null
+        lastPreambleCorrelation = null
+        lastEstimatedCfoHz = null
+        lastPilotPhaseDeltaRadians = null
+        lastPilotPhaseSpreadRadians = null
+        lastPilotGainDeltaDb = null
+        lastFirstDataPhaseErrorRadians = null
+        lastLastDataPhaseErrorRadians = null
+        lastMaxDataPhaseErrorRadians = null
+        lastFrameClippedSamples = 0
+        frameClippedSamples = 0
         lastBufferOverflowSamples = 0
     }
 
@@ -185,6 +226,7 @@ class DmtOfdmStreamDecoder(
     private fun accumulateInputEnergy(chunk: ShortArray, length: Int) {
         for (i in 0 until length) {
             val value = chunk[i].toDouble()
+            if (chunk[i] == Short.MIN_VALUE || chunk[i] == Short.MAX_VALUE) frameClippedSamples++
             frameInputEnergy += value * value
         }
         frameInputSamples += length
