@@ -2901,7 +2901,9 @@ class DmtOfdmAudioAdapter(
                         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_failed", mapOf(
                             "reason" to error.javaClass.simpleName
                         )))
-                        if (error.message?.contains("Roger Beep was not detected") == true) {
+                        if (error.message?.contains("Roger Beep was not detected") == true &&
+                            protocolV2.snapshot().state != AcousticProtocolV2StateMachine.State.RECOVERY
+                        ) {
                             markConnectionLost("roger_beep_not_detected")
                             return@launch
                         }
@@ -2936,6 +2938,7 @@ class DmtOfdmAudioAdapter(
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_turn_boundary_timeout", mapOf(
                         "reason" to "roger_beep_not_detected", "waitedMs" to ROGER_BEEP_WAIT_TIMEOUT_MS.toString()
                     )))
+                    markConnectionLost("roger_beep_not_detected")
                     throw IllegalStateException("Acoustic Roger Beep was not detected")
                 }
             } else {
