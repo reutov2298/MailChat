@@ -145,6 +145,7 @@ class DmtOfdmAudioAdapter(
     @Volatile private var activeSendJob: Job? = null
     @Volatile private var activeFrameId: String? = null
     @Volatile private var monitoringEnabled = false
+    @Volatile private var monitorSnapshotCount = 0L
     @Volatile private var receiverStopping = false
     @Volatile private var helloTestMode = false
     @Volatile private var negotiatedSettings: AudioAdapterSettings? = null
@@ -174,7 +175,14 @@ class DmtOfdmAudioAdapter(
     override fun acceptedRecipientNodeIds(): Set<String> = setOf(localNodeId)
 
     fun signalSnapshots(): Flow<AcousticSignalSnapshot> = snapshots
-    fun setSignalMonitoringEnabled(enabled: Boolean) { monitoringEnabled = enabled }
+    fun setSignalMonitoringEnabled(enabled: Boolean) {
+        val changed = monitoringEnabled != enabled
+        monitoringEnabled = enabled
+        if (changed) events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_signal_monitoring_changed", mapOf(
+            "enabled" to enabled.toString(),
+            "receiverRunning" to isReceiverRunning().toString()
+        )))
+    }
     fun isReceiverRunning(): Boolean = recording?.recordingState == AudioRecord.RECORDSTATE_RECORDING
     fun connectionSnapshot(): AcousticConnectionManager.Snapshot = connectionManager.snapshot()
     fun activeProtocolSessionId(): String? {
@@ -753,7 +761,21 @@ class DmtOfdmAudioAdapter(
                     monitorSamples = appendMonitorSamples(monitorSamples, block, count)
                     val now = System.nanoTime()
                     if (now - lastMonitorAt >= MONITOR_INTERVAL_NS) {
-                        snapshots.tryEmit(buildSnapshot(monitorSamples))
+                        val snapshot = buildSnapshot(monitorSamples)
+                        if (snapshots.tryEmit(snapshot)) {
+                            monitorSnapshotCount++
+                            if (monitorSnapshotCount % 30L == 0L) {
+                                events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_monitor_snapshots_emitted", mapOf(
+                                    "count" to monitorSnapshotCount.toString(),
+                                    "levelDbfs" to "%.1f".format(java.util.Locale.US, snapshot.levelDb),
+                                    "sampleRate" to snapshot.sampleRate.toString()
+                                )))
+                            }
+                        } else {
+                            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_monitor_snapshot_dropped", mapOf(
+                                "count" to monitorSnapshotCount.toString()
+                            )))
+                        }
                         monitorSamples = ShortArray(0)
                         lastMonitorAt = now
                     }
