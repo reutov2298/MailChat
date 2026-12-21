@@ -106,6 +106,7 @@ class DmtOfdmAudioAdapter(
     private var appContext: Context? = null
     private var scope: CoroutineScope? = null
     private var receiverJob: Job? = null
+    private var packetDispatcher: AcousticPacketDispatchQueue<ReceivedAudioPacket>? = null
     private var discoveryJob: Job? = null
     private val discoveredPeers = ConcurrentHashMap<String, Long>()
     private val connectionManager = AcousticConnectionManager()
@@ -151,6 +152,11 @@ class DmtOfdmAudioAdapter(
     @Volatile private var helloTestMode = false
     @Volatile private var negotiatedSettings: AudioAdapterSettings? = null
     @Volatile private var negotiatedSessionId: String? = null
+
+    private data class ReceivedAudioPacket(
+        val bytes: ByteArray,
+        val channelEstimate: DmtOfdmCodec.ChannelEstimate?
+    )
 
     private data class IdentityExchangeContext(
         val peerEmail: String,
@@ -357,7 +363,21 @@ class DmtOfdmAudioAdapter(
 
     override suspend fun initialize(context: AdapterContext) {
         appContext = context.applicationContext.applicationContext
-        if (scope == null) scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        if (scope == null) {
+            val adapterScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            scope = adapterScope
+            packetDispatcher = AcousticPacketDispatchQueue(
+                scope = adapterScope,
+                onFailure = { error ->
+                    events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_packet_rejected", mapOf(
+                        "reason" to error.javaClass.simpleName,
+                        "message" to (error.message ?: "").take(300)
+                    )))
+                },
+                handler = { packet -> handlePacket(packet.bytes, packet.channelEstimate) }
+            )
+            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_packet_dispatcher_started"))
+        }
     }
 
     override suspend fun getStatus(): AdapterStatus {
@@ -740,6 +760,8 @@ class DmtOfdmAudioAdapter(
             }
         }
         stopReceiving()
+        packetDispatcher?.shutdown()
+        packetDispatcher = null
         resetIdentityExchangeState()
         val disconnected = connectionManager.stop()
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf("state" to disconnected.state.name)))
@@ -890,12 +912,14 @@ class DmtOfdmAudioAdapter(
                         events.emit(AdapterEvent.Diagnostic("audio_morse_hello_decoded", mapOf("text" to "HELLO", "modem" to "DMT_OFDM")))
                         events.emit(AdapterEvent.Diagnostic("audio_dmt_hello_decoded", mapOf("text" to "HELLO")))
                     } else {
-                        try {
-                            handlePacket(decoded, decoder.lastChannelEstimate)
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (error: Exception) {
-                            events.emit(AdapterEvent.Diagnostic("audio_dmt_packet_rejected", mapOf("reason" to error.javaClass.simpleName)))
+                        val queued = packetDispatcher?.offer(
+                            ReceivedAudioPacket(decoded.copyOf(), decoder.lastChannelEstimate)
+                        ) == true
+                        if (!queued) {
+                            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_packet_dispatch_rejected", mapOf(
+                                "reason" to "dispatcher_unavailable_or_closed",
+                                "bytes" to decoded.size.toString()
+                            )))
                         }
                     }
                 }
