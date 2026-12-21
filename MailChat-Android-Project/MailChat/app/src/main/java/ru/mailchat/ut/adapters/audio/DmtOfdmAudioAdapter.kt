@@ -1690,7 +1690,6 @@ class DmtOfdmAudioAdapter(
     ) {
         try {
             var previousInbound: AcousticTrainingCodec.Message? = null
-            var previousResponse: AcousticTrainingCodec.Message? = null
 
             if (role == AcousticRendezvousPolicy.Role.RESPONDER) {
                 val first = awaitInitialTrainingProbe(peerNodeId, sessionId, inbound)
@@ -1749,8 +1748,7 @@ class DmtOfdmAudioAdapter(
                     peerNodeId = peerNodeId,
                     sessionId = sessionId,
                     inbound = inbound,
-                    previousInbound = previousInbound,
-                    previousResponse = previousResponse
+                    previousInbound = previousInbound
                 )
                 acceptTrainingInbound(response)
                 events.emit(AdapterEvent.Diagnostic("TRAINING_STEP_COMPLETED", mapOf(
@@ -1762,7 +1760,6 @@ class DmtOfdmAudioAdapter(
                     "responseSequence" to response.message.sequence.toString()
                 )))
                 previousInbound = response.message
-                previousResponse = outgoing
             }
             events.emit(AdapterEvent.Diagnostic("TRAINING_SESSION_COMPLETED", mapOf(
                 "peerNodeId" to peerNodeId,
@@ -1879,8 +1876,7 @@ class DmtOfdmAudioAdapter(
         peerNodeId: String,
         sessionId: String,
         inbound: Channel<TrainingInboundFrame>,
-        previousInbound: AcousticTrainingCodec.Message?,
-        previousResponse: AcousticTrainingCodec.Message?
+        previousInbound: AcousticTrainingCodec.Message?
     ): TrainingInboundFrame {
         var duplicateResends = 0
         repeat(AcousticTrainingStopAndWaitPolicy.MAX_ATTEMPTS) { attemptIndex ->
@@ -1957,7 +1953,7 @@ class DmtOfdmAudioAdapter(
                     return received
                 }
 
-                if (previousInbound != null && previousResponse != null &&
+                if (previousInbound != null &&
                     AcousticTrainingStopAndWaitPolicy.isDuplicate(received.message, previousInbound)
                 ) {
                     if (duplicateResends < AcousticTrainingStopAndWaitPolicy.MAX_ATTEMPTS) {
@@ -1968,11 +1964,11 @@ class DmtOfdmAudioAdapter(
                             "reason" to "duplicate_previous_frame",
                             "duplicateType" to received.message.type.name,
                             "duplicateSequence" to received.message.sequence.toString(),
-                            "resendType" to previousResponse.type.name,
-                            "resendSequence" to previousResponse.sequence.toString(),
+                            "resendType" to outgoing.type.name,
+                            "resendSequence" to outgoing.sequence.toString(),
                             "duplicateResend" to duplicateResends.toString()
                         )))
-                        sendTrainingMessage(previousResponse)
+                        sendTrainingMessage(outgoing)
                         deadline = System.nanoTime() +
                             AcousticTrainingStopAndWaitPolicy.RESPONSE_TIMEOUT_MS * 1_000_000L
                         continue
