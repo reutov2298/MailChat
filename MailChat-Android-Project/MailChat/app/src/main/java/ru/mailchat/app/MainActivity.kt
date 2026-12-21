@@ -2004,6 +2004,8 @@ class MainActivity : ComponentActivity() {
                                 appendAcousticMonitorEvent("♫ Roger Beep: звук физически воспроизведён")
                             "audio_dmt_roger_beep_audio_failed" ->
                                 appendAcousticMonitorEvent("! Roger Beep: ошибка воспроизведения ${diagnostic.attributes["reason"] ?: "unknown"}")
+                            "audio_dmt_roger_beep_marker_failed" ->
+                                appendAcousticMonitorEvent("! Roger Beep: не удалось отправить DMT-маркер ${diagnostic.attributes["reason"] ?: "unknown"}")
                             "audio_dmt_roger_beep_sent" ->
                                 appendAcousticMonitorEvent("♫ Roger Beep: звуковой сигнал и DMT-маркер отправлены")
                             "audio_dmt_roger_beep_received" ->
