@@ -285,6 +285,11 @@ class MainActivity : ComponentActivity() {
         val onStart: () -> Unit,
         val onStop: () -> Unit
     )
+
+    private data class AcousticMonitorGraphUiState(
+        val mode: String,
+        val onModeChange: (String) -> Unit
+    )
     private var acousticFirstContactCode by mutableStateOf("")
     private var acousticFirstContactSession by mutableStateOf("")
     private var acousticFirstContactPeer by mutableStateOf("")
@@ -3796,8 +3801,7 @@ class MainActivity : ComponentActivity() {
                         waveform = acousticSignalWaveform,
                         spectrumHistory = acousticSpectrumHistory,
                         signalLevelDb = acousticSignalLevelDb,
-                        graphMode = acousticGraphMode,
-                        onGraphModeChange = { acousticGraphMode = it },
+                        graph = AcousticMonitorGraphUiState(acousticGraphMode) { acousticGraphMode = it },
                         channelSurvey = AcousticChannelSurveyUiState(
                             stage = channelSurveyStage,
                             status = channelSurveyStatus,
@@ -5542,8 +5546,7 @@ class MainActivity : ComponentActivity() {
         waveform: List<Float>,
         spectrumHistory: List<List<Float>>,
         signalLevelDb: Float,
-        graphMode: String,
-        onGraphModeChange: (String) -> Unit,
+        graph: AcousticMonitorGraphUiState,
         channelSurvey: AcousticChannelSurveyUiState,
         localModemState: String,
         peerModemState: String,
@@ -5568,8 +5571,7 @@ class MainActivity : ComponentActivity() {
                     sessionId = sessionId, verificationCode = verificationCode, stage = stage,
                     status = status, peer = peer, profile = profile, startedAt = startedAt,
                     events = events, waveform = waveform, spectrumHistory = spectrumHistory,
-                    signalLevelDb = signalLevelDb, graphMode = graphMode,
-                    onGraphModeChange = onGraphModeChange,
+                    signalLevelDb = signalLevelDb, graph = graph,
                     channelSurvey = channelSurvey,
                     localModemState = localModemState, peerModemState = peerModemState,
                     audioEnabled = audioEnabled, onAudioEnabledChange = onAudioEnabledChange,
@@ -5682,7 +5684,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     Text(
-                        when (graphMode) {
+                        when (graph.mode) {
                             "waveform" -> "Осциллограмма · последние отсчёты"
                             "frequency" -> "Частотный спектр · 1,5–7,3 кГц"
                             else -> "Движущаяся спектрограмма · 1,5–7,3 кГц"
@@ -5692,14 +5694,14 @@ class MainActivity : ComponentActivity() {
                     Canvas(
                         Modifier.fillMaxWidth().height(if (fullscreen) 276.dp else 106.dp)
                             .clip(RoundedCornerShape(7.dp)).background(Color(0xFF071827))
-                            .clickable { onGraphModeChange(nextAcousticGraphMode(graphMode)) }.padding(5.dp)
+                            .clickable { graph.onModeChange(nextAcousticGraphMode(graph.mode)) }.padding(5.dp)
                     ) {
                         val grid = Color(0xFF294253)
                         for (line in 1..3) {
                             val y = size.height * line / 4f
                             drawLine(grid, androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(size.width, y), 1.dp.toPx())
                         }
-                        if (graphMode == "waveform") {
+                        if (graph.mode == "waveform") {
                             if (waveform.size > 1) {
                                 val mid = size.height / 2f
                                 val step = size.width / (waveform.size - 1).toFloat()
@@ -5710,7 +5712,7 @@ class MainActivity : ComponentActivity() {
                                         androidx.compose.ui.geometry.Offset((i + 1) * step, y2), 2.dp.toPx())
                                 }
                             }
-                        } else if (graphMode == "frequency" && spectrumHistory.isNotEmpty()) {
+                        } else if (graph.mode == "frequency" && spectrumHistory.isNotEmpty()) {
                             val bins = spectrumHistory.last()
                             if (bins.size > 1) {
                                 val stepX = size.width / (bins.size - 1).toFloat()
@@ -5756,7 +5758,7 @@ class MainActivity : ComponentActivity() {
                                 androidx.compose.ui.geometry.Offset(size.width, size.height / 2f), 1.dp.toPx())
                         }
                     }
-                    if (graphMode == "frequency") {
+                    if (graph.mode == "frequency") {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(acousticSpectrumFrequencyLabel(0.0), color = Color(0xFF91A9BA), fontSize = 8.sp)
                             Text(acousticSpectrumFrequencyLabel(15.5), color = Color(0xFF91A9BA), fontSize = 8.sp)
