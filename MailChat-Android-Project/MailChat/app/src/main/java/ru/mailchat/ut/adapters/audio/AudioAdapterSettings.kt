@@ -110,8 +110,8 @@ class AudioAdapterSettingsStore(
             KEY_END_OF_FRAME_GAP_UNITS,
             AudioAdapterSettings.DEFAULT_END_OF_FRAME_GAP_UNITS
         ),
-        beaconIntervalFromSeconds = preferences.getFloat(KEY_BEACON_INTERVAL_FROM_SECONDS, AudioAdapterSettings.DEFAULT_BEACON_INTERVAL_FROM_SECONDS.toFloat()).toDouble(),
-        beaconIntervalToSeconds = preferences.getFloat(KEY_BEACON_INTERVAL_TO_SECONDS, AudioAdapterSettings.DEFAULT_BEACON_INTERVAL_TO_SECONDS.toFloat()).toDouble(),
+        beaconIntervalFromSeconds = preferences.getString(KEY_BEACON_INTERVAL_FROM_SECONDS, AudioAdapterSettings.DEFAULT_BEACON_INTERVAL_FROM_SECONDS.toString())?.toDoubleOrNull() ?: AudioAdapterSettings.DEFAULT_BEACON_INTERVAL_FROM_SECONDS,
+        beaconIntervalToSeconds = preferences.getString(KEY_BEACON_INTERVAL_TO_SECONDS, AudioAdapterSettings.DEFAULT_BEACON_INTERVAL_TO_SECONDS.toString())?.toDoubleOrNull() ?: AudioAdapterSettings.DEFAULT_BEACON_INTERVAL_TO_SECONDS,
         rogerBeepEnabled = preferences.getBoolean(KEY_ROGER_BEEP_ENABLED, false)
     ).normalized()
 
@@ -129,8 +129,8 @@ class AudioAdapterSettingsStore(
             .putInt(KEY_INTER_PULSE_GAP_UNITS, value.interPulseGapUnits)
             .putInt(KEY_INTER_BYTE_GAP_UNITS, value.interByteGapUnits)
             .putInt(KEY_END_OF_FRAME_GAP_UNITS, value.endOfFrameGapUnits)
-            .putFloat(KEY_BEACON_INTERVAL_FROM_SECONDS, value.beaconIntervalFromSeconds.toFloat())
-            .putFloat(KEY_BEACON_INTERVAL_TO_SECONDS, value.beaconIntervalToSeconds.toFloat())
+            .putString(KEY_BEACON_INTERVAL_FROM_SECONDS, value.beaconIntervalFromSeconds.toString())
+            .putString(KEY_BEACON_INTERVAL_TO_SECONDS, value.beaconIntervalToSeconds.toString())
             .putBoolean(KEY_ROGER_BEEP_ENABLED, value.rogerBeepEnabled)
             .commit()
     }
