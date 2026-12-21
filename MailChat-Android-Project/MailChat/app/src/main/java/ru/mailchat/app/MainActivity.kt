@@ -2148,6 +2148,21 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             val summary = when (diagnostic.code) {
+                                "acoustic_discovery_started", "acoustic_beacon_started" -> "Слушаю эфир"
+                                "audio_dmt_callsign_transmit_started" -> "Отправляю маяк"
+                                "audio_dmt_callsign_transmitted" -> "Маяк отправлен · слушаю эфир"
+                                "acoustic_callsign_detected", "audio_dmt_callsign_received" -> "Найден абонент"
+                                "audio_dmt_rendezvous_request_sent", "audio_dmt_rendezvous_accept_sent",
+                                "audio_dmt_rendezvous_confirm_sent" -> "Отправляю приветствие"
+                                "acoustic_rendezvous_completed" -> "Приветствие подтверждено · начинаю обучение канала"
+                                "acoustic_channel_training_started" -> "Обучение канала"
+                                "acoustic_channel_training_completed" -> "Обучение завершено · идентификация абонента"
+                                "acoustic_key_exchange_started" -> "Авторизация"
+                                "acoustic_key_exchange_completed" -> "Авторизация завершена · проверка канала"
+                                "acoustic_channel_validation_started" -> "Проверка канала"
+                                "acoustic_connected" -> "Акустический канал установлен"
+                                "acoustic_connection_failed" -> "Ошибка связи: ${diagnostic.attributes["reason"] ?: "причина не указана"}"
+                                "audio_dmt_discovery_restarted" -> "Восстанавливаю связь · слушаю эфир"
                                 "audio_morse_receiver_started" -> "Приём: микрофон активен"
                                 "audio_morse_carrier_acquired" -> "Приём: обнаружен звуковой сигнал"
                                 "audio_morse_carrier_frequency_detected" -> "Автонастройка: частота ${diagnostic.attributes["frequencyHz"] ?: "?"} Гц"
