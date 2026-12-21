@@ -121,7 +121,8 @@ class DmtOfdmStreamDecoder(
         if (quietSamples < sampleRate * trailingQuietMs / 1_000) return null
 
         val captured = samples.copyOf(size)
-        lastChannelEstimate = DmtOfdmCodec.analyzeChannel(captured, frequencyFirstBinsProvider().firstOrNull() ?: DmtOfdmCodec.DEFAULT_FIRST_BIN)
+        lastChannelEstimate = DmtOfdmCodec.analyzeChannel(captured, DmtOfdmCodec.BEACON_FIRST_BIN)
+            ?: DmtOfdmCodec.analyzeChannel(captured, DmtOfdmCodec.DEFAULT_FIRST_BIN)
         val rawRms = if (frameInputSamples > 0L) {
             kotlin.math.sqrt(frameInputEnergy / frameInputSamples)
         } else 0.0
