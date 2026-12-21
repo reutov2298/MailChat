@@ -347,7 +347,7 @@ class DmtOfdmAudioAdapter(
                     timeoutMs = 45_000L
                 )
             } else {
-                val start = awaitSurveyMessage(testId, 20_000L) {
+                awaitSurveyMessage(testId, 20_000L) {
                     it.type == AcousticChannelSurveyCodec.Type.START
                 } ?: throw IllegalStateException("Не получен START от второго телефона")
                 transmitSurveyMessage(
@@ -444,6 +444,16 @@ class DmtOfdmAudioAdapter(
             val message = inbound.message
             if (message.testId != testId) continue
             when (message.type) {
+                AcousticChannelSurveyCodec.Type.START -> {
+                    if (terminalType == AcousticChannelSurveyCodec.Type.SWITCH_DIRECTION) {
+                        transmitSurveyMessage(
+                            AcousticChannelSurveyCodec.Message(
+                                AcousticChannelSurveyCodec.Type.START_ACK, localToken, remoteToken
+                            ),
+                            DmtOfdmCodec.DEFAULT_FIRST_BIN
+                        )
+                    }
+                }
                 AcousticChannelSurveyCodec.Type.PROBE -> {
                     val index = message.windowIndex
                     if (index in AcousticChannelSurveyCodec.FIRST_BINS.indices && receivedWindows.add(index)) {
