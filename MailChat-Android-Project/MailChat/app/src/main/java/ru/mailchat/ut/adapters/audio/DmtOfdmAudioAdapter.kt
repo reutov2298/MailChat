@@ -309,6 +309,7 @@ class DmtOfdmAudioAdapter(
         tddPeerNodeId = null
         lastReceivedTddPollSequence = 0L
         tddPollTracker.reset()
+        stopDiscoveryBeacon("connection_lost")
         while (tddGrant.tryReceive().isSuccess) { }
         while (tddResponseCompleted.tryReceive().isSuccess) { }
         activeDmtProfile = DmtOfdmCodec.DEFAULT_PROFILE
@@ -329,6 +330,17 @@ class DmtOfdmAudioAdapter(
             "peerNodeId" to (snapshot.peerNodeId ?: ""),
             "reason" to reason
         )))
+        events.tryEmit(AdapterEvent.Diagnostic("acoustic_connection_failed", mapOf(
+            "reason" to reason, "stage" to "active_session"
+        )))
+        events.tryEmit(AdapterEvent.Diagnostic("acoustic_state_changed", mapOf(
+            "state" to AcousticProtocolV2StateMachine.State.RECOVERY.name,
+            "reason" to reason
+        )))
+        scope?.launch {
+            delay(Random.nextLong(150L, 451L))
+            restartDiscoveryAfterRecovery()
+        }
     }
 
     fun applyNegotiatedProfile(sessionId: String, settings: AudioAdapterSettings): Boolean {
@@ -845,7 +857,7 @@ class DmtOfdmAudioAdapter(
             state == AcousticProtocolV2StateMachine.State.DISCONNECTED
         ) protocolV2.startDiscovery()
         connectionManager.startDiscovery()
-        scope?.let(::startDiscoveryLoop)
+        if (receiverJob?.isActive == true) scope?.let(::startDiscoveryLoop)
     }
 
     private suspend fun handlePacket(
@@ -1221,11 +1233,12 @@ class DmtOfdmAudioAdapter(
                 rendezvousAttemptJob?.cancel()
                 scope?.launch {
                     rendezvousControlMutex.withLock {
-                        repeat(RENDEZVOUS_MAX_ATTEMPTS) { attempt ->
+                        var confirmSent = false
+                        for (attempt in 0 until RENDEZVOUS_MAX_ATTEMPTS) {
                             val active = protocolV2.snapshot()
-                            if (active.peerNodeId != message.senderNodeId || active.sessionId != message.sessionId) {
-                                return@withLock
-                            }
+                            if (active.peerNodeId != message.senderNodeId || active.sessionId != message.sessionId ||
+                                active.state != AcousticProtocolV2StateMachine.State.RENDEZVOUS
+                            ) return@withLock
                             delay(RENDEZVOUS_RESPONSE_GUARD_MS)
                             val confirm = AcousticRendezvousCodec.Message(
                                 AcousticRendezvousCodec.Type.CONNECT_CONFIRM,
@@ -1234,8 +1247,9 @@ class DmtOfdmAudioAdapter(
                             try {
                                 transmitPacket(
                                     AcousticTurnMarkerCodec.wrap(PACKET_CONNECT_CONFIRM, AcousticRendezvousCodec.encode(confirm)),
-                                    "RENDEZVOUS-CONFIRM-" + message.sessionId + "-" + (attempt + 1)
+                                    "RENDEZVOUS-CONFIRM-" + message.sessionId
                                 )
+                                confirmSent = true
                                 events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_confirm_sent", mapOf(
                                     "peerNodeId" to message.senderNodeId, "sessionId" to message.sessionId,
                                     "attempt" to (attempt + 1).toString()
@@ -1244,6 +1258,7 @@ class DmtOfdmAudioAdapter(
                                     "peerNodeId" to message.senderNodeId, "sessionId" to message.sessionId,
                                     "attempt" to (attempt + 1).toString()
                                 )))
+                                break
                             } catch (error: Exception) {
                                 if (error is CancellationException) throw error
                                 events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_confirm_failed", mapOf(
@@ -1251,10 +1266,21 @@ class DmtOfdmAudioAdapter(
                                     "attempt" to (attempt + 1).toString(),
                                     "reason" to error.javaClass.simpleName
                                 )))
+                                if (attempt < RENDEZVOUS_MAX_ATTEMPTS - 1) delay(RENDEZVOUS_RETRY_DELAY_MS)
                             }
-                            if (attempt < RENDEZVOUS_MAX_ATTEMPTS - 1) delay(RENDEZVOUS_RETRY_DELAY_MS)
                         }
-                        completeRendezvous(message.senderNodeId, message.sessionId)
+                        if (confirmSent) {
+                            // One successful CONFIRM is enough; both peers enter training immediately.
+                            completeRendezvous(message.senderNodeId, message.sessionId)
+                        } else {
+                            events.emit(AdapterEvent.Diagnostic("acoustic_connection_failed", mapOf(
+                                "peerNodeId" to message.senderNodeId, "sessionId" to message.sessionId,
+                                "stage" to "rendezvous", "reason" to "confirm_transmit_failed"
+                            )))
+                            protocolV2.connectionLost()
+                            delay(Random.nextLong(150L, 451L))
+                            restartDiscoveryAfterRecovery()
+                        }
                     }
                 }
             }
