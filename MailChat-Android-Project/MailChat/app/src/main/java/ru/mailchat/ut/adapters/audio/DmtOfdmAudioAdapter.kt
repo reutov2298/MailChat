@@ -2795,8 +2795,7 @@ class DmtOfdmAudioAdapter(
                         withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(framedOutgoing) }
                         if (!isBeacon && tddPollPeerNodeId == null) {
                             if (requiresRogerBeep) {
-                                withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(encodeRogerBeepPacket()) }
-                                events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_sent", mapOf("frameId" to frameId)))
+                                withTimeout(MAX_TRANSMISSION_TIME_MS) { transmitRogerBeep(frameId) }
                             } else {
                                 delay(ROGER_BEEP_DISABLED_GUARD_MS)
                                 events.emit(AdapterEvent.Diagnostic("audio_dmt_turn_guard_elapsed", mapOf(
@@ -3145,6 +3144,50 @@ class DmtOfdmAudioAdapter(
     private fun encodeDataPacket(frame: UtFrame): ByteArray =
         AcousticTurnMarkerCodec.wrap(PACKET_DATA, AcousticUtFrameCodec.encode(frame))
 
+    private suspend fun transmitRogerBeep(frameId: String) {
+        val settings = currentSettings()
+        val autoGain = if (settings.automaticTuning) autoGainController.transmitGain else 1.0
+        val amplitude = (settings.transmitVolumePercent / 100.0 * autoGain).coerceIn(0.05, 1.0)
+        events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_audio_started", mapOf(
+            "frameId" to frameId,
+            "frequencyHz" to AcousticRogerBeepSignal.FREQUENCY_HZ.toString(),
+            "durationMs" to AcousticRogerBeepSignal.DURATION_MS.toString(),
+            "amplitude" to amplitude.toString()
+        )))
+        try {
+            // The audible cue must finish before the digital marker is emitted.
+            // The receiver opens its next-turn gate only after decoding that marker.
+            playPcm(
+                AcousticRogerBeepSignal.generate(SAMPLE_RATE, amplitude),
+                ROGER_BEEP_MAGIC.size,
+                "ROGER_BEEP_880HZ"
+            )
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_audio_completed", mapOf(
+                "frameId" to frameId,
+                "frequencyHz" to AcousticRogerBeepSignal.FREQUENCY_HZ.toString(),
+                "durationMs" to AcousticRogerBeepSignal.DURATION_MS.toString()
+            )))
+            transmit(encodeRogerBeepPacket())
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_sent", mapOf(
+                "frameId" to frameId,
+                "audioCueCompleted" to "true"
+            )))
+        } catch (cancelled: CancellationException) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_audio_failed", mapOf(
+                "frameId" to frameId, "reason" to "cancelled"
+            )))
+            throw cancelled
+        } catch (error: Exception) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_audio_failed", mapOf(
+                "frameId" to frameId, "reason" to error.javaClass.simpleName,
+                "message" to (error.message ?: "")
+            )))
+            throw error
+        }
+    }
+
+    private fun encodeRogerBeepPacket(): ByteArray =
+        AcousticTurnMarkerCodec.wrap(PACKET_ROGER_BEEP, ROGER_BEEP_MAGIC)
     private fun encodeRogerBeepPacket(): ByteArray =
         AcousticTurnMarkerCodec.wrap(PACKET_ROGER_BEEP, ROGER_BEEP_MAGIC)
 
