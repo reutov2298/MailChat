@@ -3191,7 +3191,7 @@ class DmtOfdmAudioAdapter(
             // The receiver opens its next-turn gate only after decoding that marker.
             playPcm(
                 AcousticRogerBeepSignal.generate(SAMPLE_RATE, amplitude),
-                ROGER_BEEP_MAGIC.size,
+                0,
                 "ROGER_BEEP_880HZ"
             )
         } catch (cancelled: CancellationException) {
