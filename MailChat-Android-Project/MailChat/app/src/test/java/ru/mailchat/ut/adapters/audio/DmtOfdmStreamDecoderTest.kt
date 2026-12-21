@@ -45,6 +45,28 @@ class DmtOfdmStreamDecoderTest {
         assertArrayEquals(marked, decoded)
         assertTrue(decoder.lastDecodeFailureReason == null)
         assertTrue(decoder.lastFrameSampleCount > 0)
+        assertTrue(decoder.lastDecodePayloadLength == marked.size)
+        assertTrue(decoder.lastDecodeAvailableSymbols > 0)
+    }
+
+    @Test fun reportsCaptureBufferOverflowInsteadOfSilentlyDroppingFrame() {
+        val payload = ByteArray(300) { (it % 251).toByte() }
+        val waveform = DmtOfdmCodec.modulate(
+            payload,
+            profile = DmtOfdmCodec.SubcarrierProfile((0 until 16).toList())
+        )
+        val decoder = DmtOfdmStreamDecoder(
+            maxBufferedMs = 1_000,
+            profileCandidatesProvider = { listOf(DmtOfdmCodec.SubcarrierProfile((0 until 16).toList())) }
+        )
+        var offset = 0
+        while (offset < waveform.size && decoder.bufferOverflowCount == 0L) {
+            val count = minOf(240, waveform.size - offset)
+            decoder.push(waveform.copyOfRange(offset, offset + count))
+            offset += count
+        }
+        assertTrue("oversized capture must be counted", decoder.bufferOverflowCount > 0L)
+        assertTrue("overflow must retain the captured sample count", decoder.lastBufferOverflowSamples >= 48_000)
     }
 
     @Test fun detailedDemodulatorReportsPreambleFailure() {
