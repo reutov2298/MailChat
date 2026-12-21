@@ -235,6 +235,9 @@ class DmtOfdmAudioAdapter(
         val discoveryToStop = discoveryJob
         discoveryJob = null
         discoveryToStop?.cancelAndJoin()
+        // Drain any ordinary half-duplex transmission that started before the
+        // survey flag became visible. New ordinary transmissions are rejected below.
+        tddTurnMutex.withLock { }
         events.emit(AdapterEvent.Diagnostic("acoustic_beacon_stopped", mapOf(
             "reason" to "channel_survey_started",
             "state" to protocolV2.snapshot().state.name
@@ -4212,6 +4215,13 @@ class DmtOfdmAudioAdapter(
         var ownedPollSequence: Long? = null
         tddTurnMutex.withLock {
             try {
+                if (channelSurveyActive && !frameId.startsWith("CHANNEL-SURVEY-")) {
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_tx_blocked_by_channel_survey", mapOf(
+                        "frameId" to frameId,
+                        "reason" to "exclusive_survey_ownership"
+                    )))
+                    throw IllegalStateException("Акустический канал занят тестом частот")
+                }
                 // Resolve the authenticated peer only after entering the serialized turn.
                 // A KEY_ACK may bind the peer while this transfer is queued; taking the
                 // snapshot before the mutex incorrectly leaves the first post-bootstrap
