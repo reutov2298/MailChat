@@ -56,6 +56,12 @@ class AcousticTrainingStopAndWaitPolicyTest {
         assertFalse(AcousticTrainingStopAndWaitPolicy.isDuplicate(previous.copy(sequence = 1), previous))
         assertFalse(AcousticTrainingStopAndWaitPolicy.isDuplicate(previous.copy(sessionId = "cd".repeat(16)), previous))
         assertFalse(AcousticTrainingStopAndWaitPolicy.isDuplicate(previous.copy(senderNodeId = a), previous))
+        val report = previous.copy(
+            type = AcousticTrainingCodec.Type.REPORT,
+            metrics = AcousticTrainingCodec.Metrics(32, 32, 20.0, 0.5, List(32) { 0.5 })
+        )
+        val changedReport = report.copy(metrics = report.metrics!!.copy(snrDb = 19.0))
+        assertFalse(AcousticTrainingStopAndWaitPolicy.isDuplicate(changedReport, report))
     }
 
     @Test fun retryAndResponseWindowAreBoundedAndNonZero() {
