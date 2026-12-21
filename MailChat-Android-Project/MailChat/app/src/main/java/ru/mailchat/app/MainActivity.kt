@@ -1900,6 +1900,58 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         when (diagnostic.code) {
+                            "acoustic_discovery_started" -> {
+                                acousticUiStage = "discovery"
+                                appendAcousticMonitorEvent("DISCOVERY: поиск собеседника")
+                            }
+                            "acoustic_beacon_started" ->
+                                appendAcousticMonitorEvent("Маяк: включён · короткие случайные передачи")
+                            "acoustic_beacon_stopped" ->
+                                appendAcousticMonitorEvent("Маяк: выключен · " + (diagnostic.attributes["reason"] ?: "соединение"))
+                            "acoustic_callsign_detected" -> {
+                                acousticUiStage = "rendezvous"
+                                appendAcousticMonitorEvent("Позывной принят · немедленный CONNECT_REQUEST")
+                            }
+                            "acoustic_connect_request_sent" ->
+                                appendAcousticMonitorEvent("RENDEZVOUS: CONNECT_REQUEST отправлен · попытка " + (diagnostic.attributes["attempt"] ?: "?"))
+                            "acoustic_connect_request_received" ->
+                                appendAcousticMonitorEvent("RENDEZVOUS: CONNECT_REQUEST принят · отвечаем")
+                            "acoustic_connect_accept_sent" ->
+                                appendAcousticMonitorEvent("RENDEZVOUS: CONNECT_ACCEPT отправлен")
+                            "acoustic_connect_confirm_sent" ->
+                                appendAcousticMonitorEvent("RENDEZVOUS: CONNECT_CONFIRM отправлен")
+                            "acoustic_rendezvous_completed" -> {
+                                acousticUiStage = "channel_training"
+                                appendAcousticMonitorEvent("RENDEZVOUS завершён · маяки остановлены")
+                            }
+                            "acoustic_channel_training_started" -> {
+                                acousticUiStage = "channel_training"
+                                appendAcousticMonitorEvent("CHANNEL_TRAINING: двустороннее обучение начато")
+                            }
+                            "acoustic_channel_training_completed" -> {
+                                acousticUiStage = "identification"
+                                appendAcousticMonitorEvent("CHANNEL_TRAINING: завершено · " + (diagnostic.attributes["selectedSubcarrierCount"] ?: "?") + " поднесущих")
+                            }
+                            "acoustic_key_exchange_started" -> {
+                                acousticUiStage = "key_establishment"
+                                appendAcousticMonitorEvent("IDENTIFICATION / KEY_ESTABLISHMENT: обмен ключами начат")
+                            }
+                            "acoustic_key_exchange_completed" -> {
+                                acousticUiStage = "channel_validation"
+                                appendAcousticMonitorEvent("KEY_ESTABLISHMENT: ключи подтверждены")
+                            }
+                            "acoustic_channel_validation_started" ->
+                                appendAcousticMonitorEvent("CHANNEL_VALIDATION: защищённая проверка канала")
+                            "acoustic_channel_validation_completed" ->
+                                appendAcousticMonitorEvent("CHANNEL_VALIDATION: двусторонняя проверка завершена")
+                            "acoustic_connected" -> {
+                                acousticUiStage = "connected"
+                                appendAcousticMonitorEvent("CONNECTED: акустическое соединение установлено")
+                            }
+                            "acoustic_connection_failed" -> {
+                                acousticUiStage = "reconnecting"
+                                appendAcousticMonitorEvent("Ошибка " + (diagnostic.attributes["stage"] ?: "соединения") + ": " + (diagnostic.attributes["reason"] ?: "unknown"))
+                            }
                             "audio_dmt_tdd_bootstrap_reply_permit" ->
                                 appendAcousticMonitorEvent("TDD: разрешён ответ на первичный KEY_OFFER")
                             "audio_dmt_tdd_bootstrap_wait_for_master" ->
@@ -1949,7 +2001,7 @@ class MainActivity : ComponentActivity() {
                                 "transferId=${diagnostic.transferId ?: "none"} detail=${diagnostic.detail ?: "none"} attributes={$attributes}"
                         )
                         if (diagnostic.adapterId == AcousticMorseAudioAdapter.ADAPTER_ID) {
-                            if (diagnostic.code in setOf("audio_dmt_connection_state", "audio_dmt_channel_trained")) {
+                            if (diagnostic.code in setOf("audio_dmt_connection_state", "audio_dmt_channel_trained", "acoustic_state_changed")) {
                                 val nextState = diagnostic.attributes["state"]
                                     ?: diagnostic.attributes["connectionState"].orEmpty()
                                 if (nextState.isNotBlank() && nextState != acousticLocalModemState) {

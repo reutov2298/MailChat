@@ -1078,7 +1078,7 @@ class DmtOfdmAudioAdapter(
                 "peerNodeId" to peerNodeId, "sessionId" to sessionId,
                 "attempts" to RENDEZVOUS_MAX_ATTEMPTS.toString()
             )))
-            delay(Random.nextLong(500L, 2_001L))
+            delay(Random.nextLong(150L, 451L))
             protocolV2.connectionLost()
             restartDiscoveryAfterRecovery()
         }
@@ -1101,6 +1101,14 @@ class DmtOfdmAudioAdapter(
             return
         }
         val current = protocolV2.snapshot()
+        if (message.type != AcousticRendezvousCodec.Type.CONNECT_REQUEST &&
+            (discoveredPeers[message.senderNodeId] ?: 0L) <= System.currentTimeMillis()
+        ) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_frame_rejected", mapOf(
+                "reason" to "callsign_candidate_expired", "peerNodeId" to message.senderNodeId
+            )))
+            return
+        }
 
         when (message.type) {
             AcousticRendezvousCodec.Type.CONNECT_REQUEST -> {
@@ -1123,7 +1131,7 @@ class DmtOfdmAudioAdapter(
                 ) {
                     // Both heard each other. The smaller Node ID keeps INITIATOR;
                     // the larger Node ID cancels its request and yields to RESPONDER.
-                    if (localNodeId < message.senderNodeId) {
+                    if (!AcousticRendezvousPolicy.shouldYieldToIncomingRequest(localNodeId, message.senderNodeId)) {
                         events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_frame_rejected", mapOf(
                             "reason" to "simultaneous_request_tie_break_local_initiator",
                             "peerNodeId" to message.senderNodeId
@@ -1358,6 +1366,14 @@ class DmtOfdmAudioAdapter(
             "peerNodeId" to peerNodeId, "sessionId" to sessionId,
             "role" to (role?.name ?: "unknown"),
             "method" to "bidirectional_dmt_probe_report_ack"
+        )))
+        events.tryEmit(AdapterEvent.Diagnostic("acoustic_state_changed", mapOf(
+            "state" to AcousticProtocolV2StateMachine.State.CHANNEL_TRAINING.name,
+            "peerNodeId" to peerNodeId, "sessionId" to sessionId
+        )))
+        events.tryEmit(AdapterEvent.Diagnostic("acoustic_channel_training_started", mapOf(
+            "peerNodeId" to peerNodeId, "sessionId" to sessionId,
+            "role" to (role?.name ?: "unknown")
         )))
         if (role == AcousticRendezvousPolicy.Role.INITIATOR) {
             trainingProbe1Job = scope?.launch { runInitiatorTrainingProbe1(peerNodeId, sessionId) }
@@ -1789,6 +1805,17 @@ class DmtOfdmAudioAdapter(
                     pending.state != AcousticProtocolV2StateMachine.State.CONNECTED
                 ) failIdentityExchange(peerNodeId, sessionId, "identity_or_validation_timeout")
             }
+            events.tryEmit(AdapterEvent.Diagnostic("acoustic_state_changed", mapOf(
+                "state" to AcousticProtocolV2StateMachine.State.IDENTIFICATION.name,
+                "peerNodeId" to peerNodeId, "sessionId" to sessionId
+            )))
+            events.tryEmit(AdapterEvent.Diagnostic("acoustic_channel_training_completed", mapOf(
+                "peerNodeId" to peerNodeId, "sessionId" to sessionId,
+                "selectedSubcarrierCount" to profile.indices.size.toString()
+            )))
+            events.tryEmit(AdapterEvent.Diagnostic("acoustic_key_exchange_started", mapOf(
+                "peerNodeId" to peerNodeId, "sessionId" to sessionId
+            )))
             if (role == AcousticRendezvousPolicy.Role.INITIATOR.name) {
                 identityExchangeJob?.cancel()
                 identityExchangeJob = scope?.launch { runInitiatorIdentityOffer(peerNodeId, sessionId) }
@@ -2139,6 +2166,16 @@ class DmtOfdmAudioAdapter(
                 if (identityContext == null) {
                     protocolV2.identityVerified(peerNodeId, sessionId)
                     protocolV2.keysEstablished(peerNodeId, sessionId)
+                    events.tryEmit(AdapterEvent.Diagnostic("acoustic_key_exchange_completed", mapOf(
+                        "peerNodeId" to peerNodeId, "sessionId" to sessionId
+                    )))
+                    events.tryEmit(AdapterEvent.Diagnostic("acoustic_state_changed", mapOf(
+                        "state" to AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION.name,
+                        "peerNodeId" to peerNodeId, "sessionId" to sessionId
+                    )))
+                    events.tryEmit(AdapterEvent.Diagnostic("acoustic_channel_validation_started", mapOf(
+                        "peerNodeId" to peerNodeId, "sessionId" to sessionId
+                    )))
                     identityContext = candidate
                 } else {
                     candidate.sessionKey.fill(0)
@@ -2167,6 +2204,16 @@ class DmtOfdmAudioAdapter(
                 }
                 if (protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.KEY_ESTABLISHMENT) {
                     protocolV2.keysEstablished(peerNodeId, sessionId)
+                    events.tryEmit(AdapterEvent.Diagnostic("acoustic_key_exchange_completed", mapOf(
+                        "peerNodeId" to peerNodeId, "sessionId" to sessionId
+                    )))
+                    events.tryEmit(AdapterEvent.Diagnostic("acoustic_state_changed", mapOf(
+                        "state" to AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION.name,
+                        "peerNodeId" to peerNodeId, "sessionId" to sessionId
+                    )))
+                    events.tryEmit(AdapterEvent.Diagnostic("acoustic_channel_validation_started", mapOf(
+                        "peerNodeId" to peerNodeId, "sessionId" to sessionId
+                    )))
                 }
                 if (!local.pinPeerKeysAfterConfirmation(
                         active.peerEmail, active.peerEd25519PublicKey, active.peerX25519PublicKey
@@ -2490,8 +2537,18 @@ class DmtOfdmAudioAdapter(
             identityTimeoutJob?.cancel()
             identityTimeoutJob = null
             protocolV2.channelValidated(peerNodeId, sessionId)
+            events.tryEmit(AdapterEvent.Diagnostic("acoustic_channel_validation_completed", mapOf(
+                "peerNodeId" to peerNodeId, "sessionId" to sessionId
+            )))
+            events.tryEmit(AdapterEvent.Diagnostic("acoustic_state_changed", mapOf(
+                "state" to AcousticProtocolV2StateMachine.State.CONNECTED.name,
+                "peerNodeId" to peerNodeId, "sessionId" to sessionId
+            )))
             AcousticV2SessionRegistry.markConnected(localNodeId, peerNodeId, sessionId)
             val legacy = connectionManager.enterShowtime(peerNodeId)
+            events.tryEmit(AdapterEvent.Diagnostic("acoustic_connected", mapOf(
+                "peerNodeId" to peerNodeId, "sessionId" to sessionId, "role" to role
+            )))
             events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_acoustic_connected", mapOf(
                 "peerNodeId" to peerNodeId, "sessionId" to sessionId, "role" to role,
                 "state" to protocolV2.snapshot().state.name,
@@ -2505,6 +2562,14 @@ class DmtOfdmAudioAdapter(
     private fun failIdentityExchange(peerNodeId: String, sessionId: String, reason: String) {
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_identity_exchange_failed", mapOf(
             "peerNodeId" to peerNodeId, "sessionId" to sessionId, "reason" to reason
+        )))
+        events.tryEmit(AdapterEvent.Diagnostic("acoustic_connection_failed", mapOf(
+            "peerNodeId" to peerNodeId, "sessionId" to sessionId, "reason" to reason,
+            "stage" to "identity_or_validation"
+        )))
+        events.tryEmit(AdapterEvent.Diagnostic("acoustic_state_changed", mapOf(
+            "state" to AcousticProtocolV2StateMachine.State.RECOVERY.name,
+            "peerNodeId" to peerNodeId, "sessionId" to sessionId
         )))
         markConnectionLost("identity_exchange_${reason}")
         scope?.launch {
@@ -2530,6 +2595,14 @@ class DmtOfdmAudioAdapter(
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_channel_training_failed", mapOf(
             "peerNodeId" to peerNodeId, "sessionId" to sessionId, "reason" to reason,
             "state" to state.state.name
+        )))
+        events.tryEmit(AdapterEvent.Diagnostic("acoustic_connection_failed", mapOf(
+            "peerNodeId" to peerNodeId, "sessionId" to sessionId, "reason" to reason,
+            "stage" to "channel_training"
+        )))
+        events.tryEmit(AdapterEvent.Diagnostic("acoustic_state_changed", mapOf(
+            "state" to AcousticProtocolV2StateMachine.State.RECOVERY.name,
+            "peerNodeId" to peerNodeId, "sessionId" to sessionId
         )))
         resetTrainingState()
         activeDmtProfile = DmtOfdmCodec.DEFAULT_PROFILE

@@ -33,6 +33,14 @@ class AcousticRendezvousPolicyTest {
         }
     }
 
+    @Test fun simultaneousRequestsKeepTheLowerNodeIdAsInitiator() {
+        val a = AcousticRendezvousPolicy.select(key(6), key(7))
+        val localA = a.localNodeId
+        val peerB = a.peerNodeId
+        assertEquals(false, AcousticRendezvousPolicy.shouldYieldToIncomingRequest(localA, peerB))
+        assertEquals(true, AcousticRendezvousPolicy.shouldYieldToIncomingRequest(peerB, localA))
+    }
+
     @Test fun equalIdentityIsRejectedRatherThanCreatingAmbiguousRoles() {
         val same = key(5)
         val rejected = runCatching { AcousticRendezvousPolicy.select(same, same) }.isFailure
