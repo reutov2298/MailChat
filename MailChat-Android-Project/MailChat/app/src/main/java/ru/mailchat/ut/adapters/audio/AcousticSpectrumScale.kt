@@ -12,8 +12,8 @@ internal object AcousticSpectrumScale {
     const val MONITOR_FIRST_BIN = 16
     const val MONITOR_BIN_STEP = 2
     const val MONITOR_BIN_COUNT = 32
-    const val MONITOR_SAMPLE_RATE = 48_000
-    const val MONITOR_FFT_SIZE = 512
+    const val MONITOR_SAMPLE_RATE = DmtOfdmCodec.SAMPLE_RATE
+    const val MONITOR_FFT_SIZE = DmtOfdmCodec.FFT_SIZE
 
     fun frequencyBin(index: Int): Int {
         require(index in 0 until MONITOR_BIN_COUNT)
