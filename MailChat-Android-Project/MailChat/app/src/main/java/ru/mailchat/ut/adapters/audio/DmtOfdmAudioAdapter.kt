@@ -1715,7 +1715,26 @@ class DmtOfdmAudioAdapter(
                 if (expectedType == null) {
                     // The final ACK is terminal: its successful local TX is not
                     // represented as proof that the peer received it.
-                    sendTrainingMessage(outgoing)
+                    var finalAckSent = false
+                    repeat(AcousticTrainingStopAndWaitPolicy.MAX_ATTEMPTS) { finalAttempt ->
+                        if (finalAckSent) return@repeat
+                        try {
+                            sendTrainingMessage(outgoing)
+                            finalAckSent = true
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            events.emit(AdapterEvent.Diagnostic("TRAINING_TX_FAILED", mapOf(
+                                "peerNodeId" to peerNodeId,
+                                "sessionId" to sessionId,
+                                "type" to outgoing.type.name,
+                                "sequence" to outgoing.sequence.toString(),
+                                "attempt" to (finalAttempt + 1).toString(),
+                                "reason" to error.javaClass.simpleName
+                            )))
+                        }
+                    }
+                    if (!finalAckSent) throw IllegalStateException("training_final_ack_tx_failed")
                     events.emit(AdapterEvent.Diagnostic("TRAINING_SESSION_COMPLETED", mapOf(
                         "peerNodeId" to peerNodeId,
                         "sessionId" to sessionId,
@@ -1818,6 +1837,7 @@ class DmtOfdmAudioAdapter(
         previousInbound: AcousticTrainingCodec.Message?,
         previousResponse: AcousticTrainingCodec.Message?
     ): TrainingInboundFrame {
+        var duplicateResends = 0
         repeat(AcousticTrainingStopAndWaitPolicy.MAX_ATTEMPTS) { attemptIndex ->
             val attempt = attemptIndex + 1
             val turnStartedNs = System.nanoTime()
@@ -1830,11 +1850,35 @@ class DmtOfdmAudioAdapter(
                 "expected" to AcousticTrainingStopAndWaitPolicy.expectedLabel(turn),
                 "attempt" to attempt.toString()
             )))
-            sendTrainingMessage(outgoing)
+            try {
+                sendTrainingMessage(outgoing)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                events.emit(AdapterEvent.Diagnostic("TRAINING_TX_FAILED", mapOf(
+                    "peerNodeId" to peerNodeId,
+                    "sessionId" to sessionId,
+                    "type" to outgoing.type.name,
+                    "sequence" to outgoing.sequence.toString(),
+                    "attempt" to attempt.toString(),
+                    "reason" to error.javaClass.simpleName,
+                    "message" to (error.message ?: "")
+                )))
+                if (attempt < AcousticTrainingStopAndWaitPolicy.MAX_ATTEMPTS) {
+                    events.emit(AdapterEvent.Diagnostic("TRAINING_RETRY", mapOf(
+                        "peerNodeId" to peerNodeId,
+                        "sessionId" to sessionId,
+                        "outboundType" to outgoing.type.name,
+                        "outboundSequence" to outgoing.sequence.toString(),
+                        "nextAttempt" to (attempt + 1).toString(),
+                        "reason" to "tx_failed"
+                    )))
+                }
+                return@repeat
+            }
 
             var deadline = System.nanoTime() +
                 AcousticTrainingStopAndWaitPolicy.RESPONSE_TIMEOUT_MS * 1_000_000L
-            var duplicateResends = 0
             events.emit(AdapterEvent.Diagnostic("TRAINING_RX_WINDOW_STARTED", mapOf(
                 "peerNodeId" to peerNodeId,
                 "sessionId" to sessionId,
