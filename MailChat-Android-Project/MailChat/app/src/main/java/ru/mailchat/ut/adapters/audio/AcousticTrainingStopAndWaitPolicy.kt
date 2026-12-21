@@ -6,8 +6,8 @@ package ru.mailchat.ut.adapters.audio
  */
 internal object AcousticTrainingStopAndWaitPolicy {
     const val MAX_ATTEMPTS = 3
-    // Matches the validated rendezvous response budget; a REPORT frame is
-    // longer than CONNECT_ACCEPT and includes full TX/beep/RX recovery time.
+    // Covers the bounded 159-byte REPORT turn, optional Roger Beep, RX restart
+    // and scheduling margin; the window starts only after the local TX turn ends.
     const val RESPONSE_TIMEOUT_MS = 5_000L
 
     data class Turn(
