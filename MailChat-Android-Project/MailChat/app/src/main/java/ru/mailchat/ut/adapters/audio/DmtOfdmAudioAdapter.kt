@@ -3194,19 +3194,10 @@ class DmtOfdmAudioAdapter(
                 ROGER_BEEP_MAGIC.size,
                 "ROGER_BEEP_880HZ"
             )
-            events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_audio_completed", mapOf(
-                "frameId" to frameId,
-                "frequencyHz" to AcousticRogerBeepSignal.FREQUENCY_HZ.toString(),
-                "durationMs" to AcousticRogerBeepSignal.DURATION_MS.toString()
-            )))
-            transmit(encodeRogerBeepPacket())
-            events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_sent", mapOf(
-                "frameId" to frameId,
-                "audioCueCompleted" to "true"
-            )))
         } catch (cancelled: CancellationException) {
             events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_audio_failed", mapOf(
-                "frameId" to frameId, "reason" to "cancelled"
+                "frameId" to frameId,
+                "reason" to if (cancelled is TimeoutCancellationException) "timeout" else "cancelled"
             )))
             throw cancelled
         } catch (error: Exception) {
@@ -3216,6 +3207,30 @@ class DmtOfdmAudioAdapter(
             )))
             throw error
         }
+        events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_audio_completed", mapOf(
+            "frameId" to frameId,
+            "frequencyHz" to AcousticRogerBeepSignal.FREQUENCY_HZ.toString(),
+            "durationMs" to AcousticRogerBeepSignal.DURATION_MS.toString()
+        )))
+        try {
+            transmit(encodeRogerBeepPacket())
+        } catch (cancelled: CancellationException) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_marker_failed", mapOf(
+                "frameId" to frameId,
+                "reason" to if (cancelled is TimeoutCancellationException) "timeout" else "cancelled"
+            )))
+            throw cancelled
+        } catch (error: Exception) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_marker_failed", mapOf(
+                "frameId" to frameId, "reason" to error.javaClass.simpleName,
+                "message" to (error.message ?: "")
+            )))
+            throw error
+        }
+        events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_sent", mapOf(
+            "frameId" to frameId,
+            "audioCueCompleted" to "true"
+        )))
     }
 
     private fun encodeRogerBeepPacket(): ByteArray =
