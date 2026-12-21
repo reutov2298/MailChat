@@ -55,7 +55,6 @@ import java.io.DataOutputStream
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
-import java.util.UUID
 import kotlin.math.max
 import kotlin.math.sqrt
 
@@ -216,7 +215,8 @@ class DmtOfdmAudioAdapter(
         if (!isReceiverRunning()) throw IllegalStateException("Микрофон не запущен")
         val activeScope = scope ?: throw IllegalStateException("Адаптер не инициализирован")
         while (channelSurveyInbound.tryReceive().isSuccess) { }
-        val token = UUID.randomUUID().toString().replace("-", "").take(AcousticChannelSurveyCodec.TOKEN_LENGTH)
+        val token = Random.nextBytes(ByteArray(AcousticChannelSurveyCodec.TOKEN_LENGTH / 2))
+            .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
         channelSurveyActive = true
         channelSurveyStatus = "waiting_peer"
         events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_started", mapOf(
