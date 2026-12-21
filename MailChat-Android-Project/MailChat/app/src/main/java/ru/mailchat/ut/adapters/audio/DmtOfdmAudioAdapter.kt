@@ -398,9 +398,22 @@ class DmtOfdmAudioAdapter(
             return
         }
         val activeScope = checkNotNull(scope) { "DmtOfdmAudioAdapter is not initialized" }
-        if (receiverJob?.isActive == true) {
-            startDiscoveryLoop(activeScope)
-            return
+        val existingJob = receiverJob
+        if (existingJob?.isActive == true) {
+            val recordingReady = withTimeoutOrNull(500L) {
+                while (recording?.recordingState != AudioRecord.RECORDSTATE_RECORDING) delay(20L)
+                true
+            } ?: false
+            if (recordingReady) {
+                startDiscoveryLoop(activeScope)
+                return
+            }
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_job_stale", mapOf(
+                "jobActive" to existingJob.isActive.toString(),
+                "recordingState" to (recording?.recordingState?.toString() ?: "none"),
+                "reason" to "recording_not_started_within_500ms"
+            )))
+            stopReceiverLoopLocked("stale_receiver_job")
         }
         events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_start_requested", mapOf(
             "reason" to "lifecycle_or_recovery",
