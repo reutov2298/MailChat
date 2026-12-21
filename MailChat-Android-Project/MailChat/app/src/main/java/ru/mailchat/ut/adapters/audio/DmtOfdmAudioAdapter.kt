@@ -851,14 +851,21 @@ class DmtOfdmAudioAdapter(
         )))
     }
 
-    private fun reportPeerProtocolState(state: AcousticProtocolV2StateMachine.State, source: String) {
+    private fun reportPeerProtocolState(
+        state: AcousticProtocolV2StateMachine.State,
+        source: String,
+        authenticated: Boolean = false
+    ) {
         val snapshot = protocolV2.snapshot()
-        events.tryEmit(AdapterEvent.Diagnostic("acoustic_peer_state_confirmed", mapOf(
-            "state" to state.name,
-            "source" to source,
-            "peerNodeId" to (snapshot.peerNodeId ?: ""),
-            "sessionId" to (snapshot.sessionId ?: "")
-        )))
+        events.tryEmit(AdapterEvent.Diagnostic(
+            if (authenticated) "acoustic_peer_state_confirmed" else "acoustic_peer_state_observed",
+            mapOf(
+                "state" to state.name,
+                "source" to source,
+                "peerNodeId" to (snapshot.peerNodeId ?: ""),
+                "sessionId" to (snapshot.sessionId ?: "")
+            )
+        ))
     }
 
     private fun restartDiscoveryAfterRecovery() {
@@ -2122,12 +2129,6 @@ class DmtOfdmAudioAdapter(
         val sessionId = message.sessionId
         val peerNodeId = message.senderNodeId
         val context = identityContext
-        val peerStage = if (message.type.name.startsWith("CHANNEL_")) {
-            AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION
-        } else {
-            AcousticProtocolV2StateMachine.State.KEY_ESTABLISHMENT
-        }
-        reportPeerProtocolState(peerStage, message.type.name)
         when (message.type) {
             AcousticIdentityExchangeCodec.Type.KEY_OFFER -> {
                 if (current.role != AcousticRendezvousPolicy.Role.RESPONDER ||
@@ -2142,6 +2143,7 @@ class DmtOfdmAudioAdapter(
                     failIdentityExchange(peerNodeId, sessionId, "key_offer_identity_or_signature_rejected")
                     return
                 }
+                reportPeerProtocolState(AcousticProtocolV2StateMachine.State.IDENTIFICATION, "KEY_OFFER")
                 val existing = identityContext
                 if (existing == null) {
                     if (message.peerNonce.isNotEmpty() || message.senderNonce.isBlank()) return
@@ -2213,6 +2215,7 @@ class DmtOfdmAudioAdapter(
                     failIdentityExchange(peerNodeId, sessionId, "key_ack_proof_rejected")
                     return
                 }
+                reportPeerProtocolState(AcousticProtocolV2StateMachine.State.KEY_ESTABLISHMENT, "KEY_ACK", authenticated = true)
                 if (identityContext == null) {
                     protocolV2.identityVerified(peerNodeId, sessionId)
                     protocolV2.keysEstablished(peerNodeId, sessionId)
@@ -2252,6 +2255,7 @@ class DmtOfdmAudioAdapter(
                     failIdentityExchange(peerNodeId, sessionId, "key_confirm_proof_rejected")
                     return
                 }
+                reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION, "KEY_CONFIRM", authenticated = true)
                 if (protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.KEY_ESTABLISHMENT) {
                     protocolV2.keysEstablished(peerNodeId, sessionId)
                     events.tryEmit(AdapterEvent.Diagnostic("acoustic_key_exchange_completed", mapOf(
@@ -2300,6 +2304,7 @@ class DmtOfdmAudioAdapter(
                     failIdentityExchange(peerNodeId, sessionId, "key_confirm_ack_rejected")
                     return
                 }
+                reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION, "KEY_CONFIRM_ACK", authenticated = true)
                 if (!local.pinPeerKeysAfterConfirmation(
                         active.peerEmail, active.peerEd25519PublicKey, active.peerX25519PublicKey
                     )
@@ -2325,6 +2330,7 @@ class DmtOfdmAudioAdapter(
                 if (!verifyIdentitySignature(local, message, active.peerEd25519PublicKey) ||
                     !verifyEncryptedChannelProof(active, "CHANNEL_PROBE", message.proof, "MC-UT-CHANNEL-PROBE-v2")
                 ) return
+                reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION, "CHANNEL_PROBE", authenticated = true)
                 // Receiving the initiator's first post-confirmation frame proves
                 // it received KEY_CONFIRM_ACK; only now may the responder join TDD.
                 bindTddPeer(peerNodeId, startPolling = true, source = "v2_identity_confirmed")
@@ -2352,6 +2358,7 @@ class DmtOfdmAudioAdapter(
                 if (!verifyIdentitySignature(local, message, active.peerEd25519PublicKey) ||
                     !verifyEncryptedChannelProof(active, "CHANNEL_ACK", message.proof, "MC-UT-CHANNEL-ACK-v2")
                 ) return
+                reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION, "CHANNEL_ACK", authenticated = true)
                 identityChannelAckReceived = true
                 identityExchangeJob?.cancel()
                 identityExchangeJob = scope?.launch { runInitiatorChannelFinal(peerNodeId, sessionId) }
@@ -2367,6 +2374,7 @@ class DmtOfdmAudioAdapter(
                 if (!verifyIdentitySignature(local, message, active.peerEd25519PublicKey) ||
                     !verifyEncryptedChannelProof(active, "CHANNEL_FINAL", message.proof, "MC-UT-CHANNEL-FINAL-v2")
                 ) return
+                reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION, "CHANNEL_FINAL", authenticated = true)
                 val ack = identityMessage(
                     local, AcousticIdentityExchangeCodec.Type.CHANNEL_FINAL_ACK, peerNodeId, sessionId,
                     proof = AcousticSessionKeyDerivation.encrypt(
@@ -2397,7 +2405,7 @@ class DmtOfdmAudioAdapter(
                     !verifyEncryptedChannelProof(active, "CHANNEL_FINAL_ACK", message.proof, "MC-UT-CHANNEL-FINAL-ACK-v2")
                 ) return
                 identityChannelFinalAckReceived = true
-                reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CONNECTED, "CHANNEL_FINAL_ACK")
+                reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CONNECTED, "CHANNEL_FINAL_ACK", authenticated = true)
                 markAcousticConnected(peerNodeId, sessionId, "INITIATOR")
             }
             AcousticIdentityExchangeCodec.Type.RETRAIN_REQUEST -> {
