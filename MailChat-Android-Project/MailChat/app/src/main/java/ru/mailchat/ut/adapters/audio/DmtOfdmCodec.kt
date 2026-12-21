@@ -50,8 +50,22 @@ object DmtOfdmCodec {
         val estimatedSnrDb: Double
     )
 
+    data class SubcarrierProfile(val indices: List<Int>) {
+        init {
+            require(indices.size in 16..SUBCARRIER_COUNT)
+            require(indices == indices.distinct().sorted())
+            require(indices.all { it in 0 until SUBCARRIER_COUNT })
+        }
+    }
+
+    val DEFAULT_PROFILE = SubcarrierProfile((0 until SUBCARRIER_COUNT).toList())
+
     /** Modulates an opaque byte payload into a framed DMT/OFDM PCM16 waveform. */
-    fun modulate(payload: ByteArray, amplitude: Double = DEFAULT_AMPLITUDE): ShortArray {
+    fun modulate(
+        payload: ByteArray,
+        amplitude: Double = DEFAULT_AMPLITUDE,
+        profile: SubcarrierProfile = DEFAULT_PROFILE
+    ): ShortArray {
         require(payload.size <= MAX_PAYLOAD_BYTES) { "DMT payload exceeds $MAX_PAYLOAD_BYTES bytes" }
         require(amplitude in 0.05..1.0) { "Amplitude must be in 0.05..1.0" }
 
@@ -65,7 +79,8 @@ object DmtOfdmCodec {
         for (i in 0 until 4) frame[4 + payload.size + i] = (crc ushr (24 - i * 8)).toByte()
 
         val encodedBits = repeatEachBit(bytesToBits(frame), 3)
-        val dataSymbolCount = ceil(encodedBits.size.toDouble() / (SUBCARRIER_COUNT * 2)).toInt()
+        val dataBitsPerSymbol = profile.indices.size * 2
+        val dataSymbolCount = ceil(encodedBits.size.toDouble() / dataBitsPerSymbol).toInt()
         val output = ShortArray(
             PREAMBLE_SILENCE_SAMPLES + SYMBOL_SAMPLES * (2 + dataSymbolCount) + TAIL_SILENCE_SAMPLES
         )
@@ -78,11 +93,11 @@ object DmtOfdmCodec {
 
         var bitOffset = 0
         repeat(dataSymbolCount) {
-            val symbolBits = BooleanArray(SUBCARRIER_COUNT * 2)
+            val symbolBits = BooleanArray(dataBitsPerSymbol)
             for (i in symbolBits.indices) {
                 symbolBits[i] = encodedBits.getOrElse(bitOffset++) { false }
             }
-            buildOfdmSymbol(symbolBits, amplitude).copyInto(output, offset)
+            buildOfdmSymbol(symbolBits, amplitude, profile).copyInto(output, offset)
             offset += SYMBOL_SAMPLES
         }
         return output
@@ -93,7 +108,10 @@ object DmtOfdmCodec {
      * gain, decodes the repeated-bit payload and verifies CRC32.
      * Returns null for incomplete, unsynchronized or damaged frames.
      */
-    fun demodulate(samples: ShortArray): ByteArray? {
+    fun demodulate(
+        samples: ShortArray,
+        profile: SubcarrierProfile = DEFAULT_PROFILE
+    ): ByteArray? {
         val start = findPreamble(samples) ?: return null
         val firstPilot = readSymbol(samples, start) ?: return null
         val secondPilot = readSymbol(samples, start + SYMBOL_SAMPLES) ?: return null
@@ -105,7 +123,7 @@ object DmtOfdmCodec {
         val encodedBits = ArrayList<Boolean>(availableSymbols * SUBCARRIER_COUNT * 2)
         repeat(availableSymbols) { symbolIndex ->
             val symbol = readSymbol(samples, dataStart + symbolIndex * SYMBOL_SAMPLES) ?: return null
-            encodedBits.addAll(demodulateSymbol(symbol, channel).asList())
+            encodedBits.addAll(demodulateSymbol(symbol, channel, profile).asList())
         }
 
         val headerBits = decodeRepeatedBits(encodedBits, 32) ?: return null
@@ -233,12 +251,17 @@ object DmtOfdmCodec {
         }
     }
 
-    private fun demodulateSymbol(samples: DoubleArray, channel: Array<Pair<Double, Double>>): BooleanArray {
+    private fun demodulateSymbol(
+        samples: DoubleArray,
+        channel: Array<Pair<Double, Double>>,
+        profile: SubcarrierProfile
+    ): BooleanArray {
         val spectrum = fftReal(samples.copyOfRange(CYCLIC_PREFIX_SAMPLES, SYMBOL_SAMPLES))
-        val bits = BooleanArray(SUBCARRIER_COUNT * 2)
-        for (i in 0 until SUBCARRIER_COUNT) {
-            val bin = bins[i]
-            val h = channel[i]
+        val bits = BooleanArray(profile.indices.size * 2)
+        for (i in profile.indices.indices) {
+            val carrierIndex = profile.indices[i]
+            val bin = bins[carrierIndex]
+            val h = channel[carrierIndex]
             val equalized = complexDivide(spectrum.first[bin], spectrum.second[bin], h.first, h.second)
             bits[i * 2] = equalized.first >= 0.0
             bits[i * 2 + 1] = equalized.second >= 0.0
@@ -246,15 +269,19 @@ object DmtOfdmCodec {
         return bits
     }
 
-    private fun buildOfdmSymbol(bits: BooleanArray, amplitude: Double): ShortArray {
+    private fun buildOfdmSymbol(
+        bits: BooleanArray,
+        amplitude: Double,
+        profile: SubcarrierProfile = DEFAULT_PROFILE
+    ): ShortArray {
         val real = DoubleArray(FFT_SIZE)
         val imaginary = DoubleArray(FFT_SIZE)
-        for (i in 0 until SUBCARRIER_COUNT) {
+        for (i in profile.indices.indices) {
             val inPhase = if (bits[i * 2]) 1.0 else -1.0
             val quadrature = if (bits[i * 2 + 1]) 1.0 else -1.0
             val re = inPhase * QPSK_SCALE
             val im = quadrature * QPSK_SCALE
-            val bin = bins[i]
+            val bin = bins[profile.indices[i]]
             real[bin] = re
             imaginary[bin] = im
             real[FFT_SIZE - bin] = re

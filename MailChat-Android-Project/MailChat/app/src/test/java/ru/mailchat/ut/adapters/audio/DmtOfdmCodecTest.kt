@@ -23,6 +23,44 @@ class DmtOfdmCodecTest {
     }
 
     @Test
+    fun negotiatedSubcarrierProfileRoundTripsPayload() {
+        val profile = DmtOfdmCodec.SubcarrierProfile((8..23).toList())
+        val payload = ByteArray(180).also { Random(991).nextBytes(it) }
+        val waveform = DmtOfdmCodec.modulate(payload, profile = profile)
+        assertArrayEquals(payload, DmtOfdmCodec.demodulate(waveform, profile)!!)
+    }
+
+    @Test
+    fun streamDecoderAcceptsDefaultAndCandidateProfileDuringActivation() {
+        val selected = DmtOfdmCodec.SubcarrierProfile((4..27).toList())
+        val candidates = { listOf(selected, DmtOfdmCodec.DEFAULT_PROFILE) }
+        val payloads = listOf("DEFAULT-PROFILE".toByteArray(), "SELECTED-PROFILE".toByteArray())
+        for ((index, payload) in payloads.withIndex()) {
+            val waveform = if (index == 0) DmtOfdmCodec.modulate(payload)
+                else DmtOfdmCodec.modulate(payload, profile = selected)
+            val decoder = DmtOfdmStreamDecoder(profileCandidatesProvider = candidates)
+            var decoded: ByteArray? = null
+            var offset = 0
+            while (offset < waveform.size && decoded == null) {
+                val count = minOf(240, waveform.size - offset)
+                decoded = decoder.push(waveform.copyOfRange(offset, offset + count))
+                offset += count
+            }
+            repeat(20) {
+                if (decoded == null) decoded = decoder.push(ShortArray(240))
+            }
+            assertArrayEquals(payload, decoded!!)
+        }
+    }
+
+    @Test
+    fun subcarrierProfileRejectsInvalidOrTooSmallCarrierSets() {
+        assertTrue(runCatching { DmtOfdmCodec.SubcarrierProfile((0..14).toList()) }.isFailure)
+        assertTrue(runCatching { DmtOfdmCodec.SubcarrierProfile((0..15).toList() + 15) }.isFailure)
+        assertTrue(runCatching { DmtOfdmCodec.SubcarrierProfile((0..15).toList().reversed()) }.isFailure)
+    }
+
+    @Test
     fun channelTrainingFindsAllSubcarriersOnCleanLoopback() {
         val encoded = DmtOfdmCodec.modulate("DMT TRAINING".toByteArray())
         val report = DmtOfdmCodec.analyzeChannel(encoded)
