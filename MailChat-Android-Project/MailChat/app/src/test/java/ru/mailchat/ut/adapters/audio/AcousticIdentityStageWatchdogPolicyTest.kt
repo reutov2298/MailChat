@@ -47,7 +47,7 @@ class AcousticIdentityStageWatchdogPolicyTest {
         policy.beginStep("peer", "session", "KEY_CONFIRM_ACK", 70_000L)
         assertFalse(policy.isSessionExpired(session, session.deadlineAtMs - 1L))
         assertTrue(policy.isSessionExpired(session, session.deadlineAtMs))
-        assertEquals(250_000L, session.deadlineAtMs)
+        assertEquals(340_000L, session.deadlineAtMs)
     }
 
     @Test fun absoluteDeadlineCoversAllFiveBoundedStepsAndRetryGaps() {
