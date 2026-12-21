@@ -2559,8 +2559,8 @@ class DmtOfdmAudioAdapter(
             current.state == AcousticProtocolV2StateMachine.State.CONNECTED
         ) return
         val currentStep = identityStageWatchdogPolicy.currentStep()
-        if (currentStep?.peerNodeId == peerNodeId && currentStep.sessionId == sessionId &&
-            currentStep.expectedType == expectedType
+        if (currentStep != null && currentStep.peerNodeId == peerNodeId &&
+            currentStep.sessionId == sessionId && currentStep.expectedType == expectedType
         ) return
         val now = monotonicElapsedMs()
         val token = identityStageWatchdogPolicy.beginStep(peerNodeId, sessionId, expectedType, now) ?: return
