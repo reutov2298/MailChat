@@ -167,7 +167,8 @@ class DmtOfdmAudioAdapter(
         val message: AcousticChannelSurveyCodec.Message,
         val decodedFirstBin: Int?,
         val estimate: DmtOfdmCodec.ChannelEstimate?,
-        val frameRmsDbfs: Double?
+        val frameRmsDbfs: Double?,
+        val receiveGain: Double
     )
 
     private val channelSurveyInbound = Channel<ChannelSurveyInbound>(Channel.BUFFERED)
@@ -525,7 +526,8 @@ class DmtOfdmAudioAdapter(
             "estimatedSnrDb" to (estimate?.estimatedSnrDb?.let { "%.2f".format(java.util.Locale.US, it) } ?: "unknown"),
             "medianGain" to (estimate?.medianGain?.let { "%.6f".format(java.util.Locale.US, it) } ?: "unknown"),
             "subcarrierGains" to (estimate?.gains?.joinToString(",") { "%.6f".format(java.util.Locale.US, it) } ?: "unknown"),
-            "frameRmsDbfs" to (inbound.frameRmsDbfs?.let { "%.2f".format(java.util.Locale.US, it) } ?: "unknown")
+            "frameRmsDbfs" to (inbound.frameRmsDbfs?.let { "%.2f".format(java.util.Locale.US, it) } ?: "unknown"),
+            "receiveGain" to "%.5f".format(java.util.Locale.US, inbound.receiveGain)
         )))
     }
 
@@ -552,7 +554,8 @@ class DmtOfdmAudioAdapter(
                         "window" to message.windowIndex.toString(),
                         "firstBin" to firstBin.toString(),
                         "firstFrequencyHz" to DmtOfdmCodec.frequencyHzForSubcarrier(0, firstBin).toString(),
-                        "lastFrequencyHz" to DmtOfdmCodec.frequencyHzForSubcarrier(31, firstBin).toString()
+                        "lastFrequencyHz" to DmtOfdmCodec.frequencyHzForSubcarrier(31, firstBin).toString(),
+                        "transmitAmplitude" to "%.5f".format(java.util.Locale.US, amplitude)
                     )))
                     withTimeout(8_000L) {
                         playPcm(samples, payload.size, "CHANNEL_SURVEY_DMT")
@@ -1196,7 +1199,8 @@ class DmtOfdmAudioAdapter(
                         listOf(DmtOfdmCodec.BEACON_FIRST_BIN, DmtOfdmCodec.DEFAULT_FIRST_BIN)
                     else -> listOf(DmtOfdmCodec.DEFAULT_FIRST_BIN)
                 }
-            }
+            },
+            energyThresholdProvider = { if (channelSurveyActive) 60.0 else 180.0 }
         )
         try {
             if (input.state != AudioRecord.STATE_INITIALIZED) {
@@ -1374,7 +1378,8 @@ class DmtOfdmAudioAdapter(
                                 message = surveyMessage,
                                 decodedFirstBin = decoder.lastDecodedFirstBin,
                                 estimate = decoder.lastChannelEstimate,
-                                frameRmsDbfs = decoder.lastFrameRmsDbfs
+                                frameRmsDbfs = decoder.lastFrameRmsDbfs,
+                                receiveGain = decoder.lastFrameReceiveGain
                             ))
                         } else {
                             events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_ignored_non_survey_frame", mapOf(
