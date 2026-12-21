@@ -2936,6 +2936,9 @@ class DmtOfdmAudioAdapter(
             val remaining = ROGER_BEEP_DISABLED_GUARD_MS - (System.currentTimeMillis() - packetAt)
             if (remaining > 0L) delay(remaining)
         }
+        // Before authenticated TDD binding, the peer has no POLL/grant gate.
+        // Give its AudioRecord time to restart after its speaker finishes.
+        if (tddPeerNodeId == null) delay(AcousticTddTiming.PEER_TURN_GUARD_MS)
     }
 
     private fun framePeerForTdd(): String? = tddPeerNodeId
