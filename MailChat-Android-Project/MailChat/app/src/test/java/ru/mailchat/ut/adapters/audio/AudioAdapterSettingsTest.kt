@@ -23,7 +23,7 @@ class AudioAdapterSettingsTest {
         assertEquals(AudioAdapterSettings.MAX_BEACON_INTERVAL_SECONDS, settings.beaconIntervalToSeconds, 0.0)
     }
 
-    @Test fun preservesSubsecondBeaconDefaults() {
+    @Test fun usesFifteenToTwentySecondBeaconDefaultsForNewSettings() {
         val settings = AudioAdapterSettings().normalized()
         assertEquals(15.0, settings.beaconIntervalFromSeconds, 0.0)
         assertEquals(20.0, settings.beaconIntervalToSeconds, 0.0)
