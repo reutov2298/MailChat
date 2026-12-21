@@ -6,6 +6,13 @@ import org.junit.Test
 
 class AcousticSpectrumScaleTest {
     @Test
+    fun frequencyBinsMatchDmtCarrierBand() {
+        assertEquals(1_500.0, AcousticSpectrumScale.frequencyHz(0), 0.001)
+        assertEquals(7_312.5, AcousticSpectrumScale.frequencyHz(31), 0.001)
+        assertEquals(4_406.25, AcousticSpectrumScale.frequencyAtPositionHz(15.5), 0.001)
+    }
+
+    @Test
     fun mapsNegativeDbfsIntoVisibleRange() {
         assertEquals(0f, AcousticSpectrumScale.intensity(-120f), 0.0001f)
         assertEquals(0f, AcousticSpectrumScale.intensity(-105f), 0.0001f)
