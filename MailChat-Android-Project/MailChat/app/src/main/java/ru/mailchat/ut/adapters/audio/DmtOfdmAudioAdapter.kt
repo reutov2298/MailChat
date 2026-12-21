@@ -207,8 +207,11 @@ class DmtOfdmAudioAdapter(
     suspend fun startChannelSurvey(): String {
         if (!settingsProvider().enabled) throw IllegalStateException("Акустический адаптер выключен")
         if (!hasRecordPermission()) throw IllegalStateException("Нет разрешения на микрофон")
-        if (protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.CONNECTED) {
-            throw IllegalStateException("Перед тестом остановите обычную акустическую сессию на обоих телефонах")
+        val protocolState = protocolV2.snapshot().state
+        if (protocolState != AcousticProtocolV2StateMachine.State.DISCOVERY &&
+            protocolState != AcousticProtocolV2StateMachine.State.DISCONNECTED
+        ) {
+            throw IllegalStateException("Перед тестом завершите обычное акустическое соединение/рукопожатие на обоих телефонах")
         }
         if (channelSurveyActive) return "already_running"
         if (!isReceiverRunning()) startReceiving()
