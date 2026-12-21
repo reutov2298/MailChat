@@ -3220,8 +3220,6 @@ class DmtOfdmAudioAdapter(
 
     private fun encodeRogerBeepPacket(): ByteArray =
         AcousticTurnMarkerCodec.wrap(PACKET_ROGER_BEEP, ROGER_BEEP_MAGIC)
-    private fun encodeRogerBeepPacket(): ByteArray =
-        AcousticTurnMarkerCodec.wrap(PACKET_ROGER_BEEP, ROGER_BEEP_MAGIC)
 
     private fun encodeReceiptPacket(
         frameId: String, senderNodeId: String, recipientNodeId: String, level: AdapterAcknowledgementLevel
