@@ -49,7 +49,7 @@ class AcousticIdentityStageWatchdogPolicyTest {
     }
 
     @Test fun absoluteDeadlineCoversAllFiveBoundedStepsAndRetryGaps() {
-        assertEquals(195_000L, AcousticIdentityStageWatchdogPolicy.REQUIRED_MAX_EXCHANGE_MS)
+        assertEquals(255_000L, AcousticIdentityStageWatchdogPolicy.REQUIRED_MAX_EXCHANGE_MS)
         assertTrue(
             AcousticIdentityStageWatchdogPolicy.SESSION_TIMEOUT_MS >
                 AcousticIdentityStageWatchdogPolicy.REQUIRED_MAX_EXCHANGE_MS
