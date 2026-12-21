@@ -808,30 +808,46 @@ class DmtOfdmAudioAdapter(
                 "intervalMaxMs" to (settingsProvider().beaconIntervalToSeconds * 1_000.0).toLong().toString()
             )))
             delay(DISCOVERY_INITIAL_DELAY_MS + Random.nextLong(DISCOVERY_INITIAL_JITTER_MS))
+            var activeSettings = settingsProvider().normalized()
+            var nextBeaconAtMs = System.currentTimeMillis() + randomBeaconIntervalMs()
             while (isActive && settingsProvider().enabled) {
-                val state = connectionManager.snapshot().state
-                if (protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.DISCOVERY &&
-                    (state == AcousticConnectionManager.State.SCANNING ||
-                        state == AcousticConnectionManager.State.DISCOVERED)
+                val latestSettings = settingsProvider().normalized()
+                if (latestSettings.beaconIntervalFromSeconds != activeSettings.beaconIntervalFromSeconds ||
+                    latestSettings.beaconIntervalToSeconds != activeSettings.beaconIntervalToSeconds
                 ) {
-                    val payload = runCatching { discoveryBeaconProvider.invoke() }.getOrNull()
-                    if (payload != null && payload.isNotEmpty() && payload.size <= MAX_CALLSIGN_BYTES) {
-                        val result = runCatching {
-                            transmitPacket(
-                                AcousticTurnMarkerCodec.wrap(PACKET_CALLSIGN, payload),
-                                "CALLSIGN-${System.currentTimeMillis()}"
-                            )
-                        }.exceptionOrNull()
-                        events.emit(AdapterEvent.Diagnostic(
-                            if (result == null) "audio_dmt_callsign_transmitted" else "audio_dmt_callsign_transmit_failed",
-                            mapOf(
-                                "bytes" to payload.size.toString(),
-                                "reason" to (result?.javaClass?.simpleName ?: "none")
-                            )
-                        ))
-                    }
+                    activeSettings = latestSettings
+                    nextBeaconAtMs = System.currentTimeMillis() + randomBeaconIntervalMs()
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_beacon_interval_applied", mapOf(
+                        "fromMs" to (activeSettings.beaconIntervalFromSeconds * 1_000.0).toLong().toString(),
+                        "toMs" to (activeSettings.beaconIntervalToSeconds * 1_000.0).toLong().toString()
+                    )))
                 }
-                delay(randomBeaconIntervalMs())
+                if (System.currentTimeMillis() >= nextBeaconAtMs) {
+                    val state = connectionManager.snapshot().state
+                    if (protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.DISCOVERY &&
+                        (state == AcousticConnectionManager.State.SCANNING ||
+                            state == AcousticConnectionManager.State.DISCOVERED)
+                    ) {
+                        val payload = runCatching { discoveryBeaconProvider.invoke() }.getOrNull()
+                        if (payload != null && payload.isNotEmpty() && payload.size <= MAX_CALLSIGN_BYTES) {
+                            val result = runCatching {
+                                transmitPacket(
+                                    AcousticTurnMarkerCodec.wrap(PACKET_CALLSIGN, payload),
+                                    "CALLSIGN-${System.currentTimeMillis()}"
+                                )
+                            }.exceptionOrNull()
+                            events.emit(AdapterEvent.Diagnostic(
+                                if (result == null) "audio_dmt_callsign_transmitted" else "audio_dmt_callsign_transmit_failed",
+                                mapOf(
+                                    "bytes" to payload.size.toString(),
+                                    "reason" to (result?.javaClass?.simpleName ?: "none")
+                                )
+                            ))
+                        }
+                    }
+                    nextBeaconAtMs = System.currentTimeMillis() + randomBeaconIntervalMs()
+                }
+                delay(50L)
             }
         }
     }
