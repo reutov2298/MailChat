@@ -1596,7 +1596,8 @@ class DmtOfdmAudioAdapter(
             failChannelTraining(peerNodeId, sessionId, "training_role_missing")
             return
         }
-        val inbound = Channel<TrainingInboundFrame>(Channel.UNLIMITED)
+        // Pre-authentication control traffic is strictly bounded in memory.
+        val inbound = Channel<TrainingInboundFrame>(capacity = 8)
         trainingInboundFrames = inbound
         trainingExchangeJob = scope?.launch {
             runTrainingExchange(peerNodeId, sessionId, activeRole, inbound)
@@ -2161,8 +2162,13 @@ class DmtOfdmAudioAdapter(
         )
         val sent = trainingInboundFrames?.trySend(TrainingInboundFrame(valid, channelEstimate))
         if (sent == null || sent.isFailure) {
+            val reason = when {
+                sent == null -> "coordinator_unavailable"
+                sent.isClosed -> "coordinator_channel_closed"
+                else -> "coordinator_queue_full"
+            }
             events.emit(AdapterEvent.Diagnostic("TRAINING_RX_FRAME_REJECTED", mapOf(
-                "reason" to "coordinator_channel_closed",
+                "reason" to reason,
                 "type" to valid.type.name,
                 "sequence" to valid.sequence.toString(),
                 "peerNodeId" to valid.senderNodeId,
