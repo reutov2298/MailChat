@@ -869,23 +869,18 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun acousticModemStateLabel(state: String): String = when (state) {
-        "DISCOVERY" -> "DISCOVERY · поиск позывного"
-        "RENDEZVOUS" -> "RENDEZVOUS · установление связи"
-        "CHANNEL_TRAINING" -> "CHANNEL_TRAINING · обучение канала"
-        "IDENTIFICATION" -> "IDENTIFICATION · проверка личности"
-        "KEY_ESTABLISHMENT" -> "KEY_ESTABLISHMENT · обмен ключами"
-        "CHANNEL_VALIDATION" -> "CHANNEL_VALIDATION · проверка канала"
-        "CONNECTED" -> "CONNECTED · канал готов"
-        "RECOVERY" -> "RECOVERY · восстановление"
-        "DISCONNECTED" -> "Отключён"
-        "SCANNING" -> "Поиск абонента"
-        "DISCOVERED" -> "Абонент обнаружен"
-        "HANDSHAKE" -> "Обмен приветствием / ключами"
-        "TRAINING" -> "Обучение канала"
-        "SHOWTIME" -> "Канал готов · SHOWTIME"
-        "KEEPALIVE" -> "Проверка активности канала"
-        "RETRAINING" -> "Повторное обучение"
-        "RECONNECTING" -> "Восстановление соединения"
+        "DISCOVERY", "SCANNING" -> "Слушаю эфир"
+        "RENDEZVOUS" -> "Найден абонент · устанавливаю связь"
+        "CHANNEL_TRAINING", "TRAINING" -> "Обучение канала"
+        "IDENTIFICATION" -> "Идентификация абонента"
+        "KEY_ESTABLISHMENT" -> "Авторизация"
+        "CHANNEL_VALIDATION" -> "Проверка канала"
+        "CONNECTED", "SHOWTIME", "KEEPALIVE" -> "Акустический канал установлен"
+        "RECOVERY", "RECONNECTING" -> "Восстановление акустического соединения"
+        "DISCONNECTED" -> "Соединение отсутствует"
+        "DISCOVERED" -> "Найден абонент"
+        "HANDSHAKE" -> "Отправляю приветствие"
+        "RETRAINING" -> "Повторное обучение канала"
         else -> state.ifBlank { "Состояние неизвестно" }
     }
 
