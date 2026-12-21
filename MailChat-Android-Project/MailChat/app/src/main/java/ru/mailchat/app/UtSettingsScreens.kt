@@ -106,6 +106,8 @@ internal fun AudioAdapterSettingsScreen(
     onRequestMicrophonePermission: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var beaconFromText by androidx.compose.runtime.remember(settings.beaconIntervalFromSeconds) { androidx.compose.runtime.mutableStateOf(settings.beaconIntervalFromSeconds.toString()) }
+    var beaconToText by androidx.compose.runtime.remember(settings.beaconIntervalToSeconds) { androidx.compose.runtime.mutableStateOf(settings.beaconIntervalToSeconds.toString()) }
     Column(
         modifier = modifier.padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -125,14 +127,20 @@ internal fun AudioAdapterSettingsScreen(
         Text("Случайная пауза между позывными. Значения указываются в секундах.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
-                value = settings.beaconIntervalFromSeconds.toString(),
-                onValueChange = { raw -> raw.filter(Char::isDigit).toIntOrNull()?.let { onSettingsChange(settings.copy(beaconIntervalFromSeconds = it)) } },
+                value = beaconFromText,
+                onValueChange = { raw ->
+                    beaconFromText = raw.filter(Char::isDigit).take(2)
+                    beaconFromText.toIntOrNull()?.let { onSettingsChange(settings.copy(beaconIntervalFromSeconds = it)) }
+                },
                 label = { Text("От, сек.") }, modifier = Modifier.weight(1f), singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
             )
             OutlinedTextField(
-                value = settings.beaconIntervalToSeconds.toString(),
-                onValueChange = { raw -> raw.filter(Char::isDigit).toIntOrNull()?.let { onSettingsChange(settings.copy(beaconIntervalToSeconds = it)) } },
+                value = beaconToText,
+                onValueChange = { raw ->
+                    beaconToText = raw.filter(Char::isDigit).take(2)
+                    beaconToText.toIntOrNull()?.let { onSettingsChange(settings.copy(beaconIntervalToSeconds = it)) }
+                },
                 label = { Text("До, сек.") }, modifier = Modifier.weight(1f), singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
             )
