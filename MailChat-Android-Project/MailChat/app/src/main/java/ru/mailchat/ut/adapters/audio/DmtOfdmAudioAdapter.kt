@@ -1156,6 +1156,10 @@ class DmtOfdmAudioAdapter(
                         localNodeId, message.senderNodeId, message.sessionId,
                         preferredRole = AcousticRendezvousPolicy.Role.RESPONDER
                     )
+                    events.emit(AdapterEvent.Diagnostic("acoustic_state_changed", mapOf(
+                        "state" to AcousticProtocolV2StateMachine.State.RENDEZVOUS.name,
+                        "peerNodeId" to message.senderNodeId, "sessionId" to message.sessionId
+                    )))
                     rendezvousAcceptResponses = 0
                     scheduleResponderRendezvousExpiry(message.senderNodeId, message.sessionId)
                 } else if (selected.peerNodeId == message.senderNodeId &&
