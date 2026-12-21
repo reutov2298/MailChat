@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.Mail
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -25,6 +26,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import ru.mailchat.ut.adapters.audio.AudioAdapterSettings
 
@@ -117,6 +120,31 @@ internal fun AudioAdapterSettingsScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall
         )
+        HorizontalDivider()
+        Text("Интервал маяка", fontWeight = FontWeight.Medium)
+        Text("Случайная пауза между позывными. Значения указываются в секундах.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = settings.beaconIntervalFromSeconds.toString(),
+                onValueChange = { raw -> raw.filter(Char::isDigit).toIntOrNull()?.let { onSettingsChange(settings.copy(beaconIntervalFromSeconds = it)) } },
+                label = { Text("От, сек.") }, modifier = Modifier.weight(1f), singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+            )
+            OutlinedTextField(
+                value = settings.beaconIntervalToSeconds.toString(),
+                onValueChange = { raw -> raw.filter(Char::isDigit).toIntOrNull()?.let { onSettingsChange(settings.copy(beaconIntervalToSeconds = it)) } },
+                label = { Text("До, сек.") }, modifier = Modifier.weight(1f), singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+            )
+        }
+        Text("Допустимый диапазон: 1–60 секунд; «До» не может быть меньше «От».", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = settings.rogerBeepEnabled, onCheckedChange = { onSettingsChange(settings.copy(rogerBeepEnabled = it)) })
+            Column(Modifier.weight(1f)) {
+                Text("Передавать Roger Beep", fontWeight = FontWeight.Medium)
+                Text("После каждого кадра, кроме маяка. При выключении используется пауза 300 мс.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
+        }
         HorizontalDivider()
         Text("Громкость передачи", fontWeight = FontWeight.Medium)
         Text("${settings.transmitVolumePercent}%", color = MaterialTheme.colorScheme.primary)
