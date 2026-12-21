@@ -3709,6 +3709,23 @@ class MainActivity : ComponentActivity() {
                         onGraphModeChange = { acousticGraphMode = it },
                         localModemState = acousticModemStateLabel(acousticLocalModemState),
                         peerModemState = acousticPeerModemState,
+                        audioEnabled = audioSettings.enabled,
+                        onAudioEnabledChange = { enabled ->
+                            if (!enabled) { acousticKeepaliveJob?.cancel(); acousticKeepaliveJob = null }
+                            lifecycleScope.launch {
+                                val changed = (application as? McApplication)?.setUtAdapterEnabled(
+                                    AcousticMorseAudioAdapter.ADAPTER_ID, enabled, profileContext
+                                ) == true
+                                if (changed) {
+                                    audioSettings = audioSettings.copy(enabled = enabled)
+                                    restartUtIntegrationCollectors()
+                                    status = if (enabled) "Акустический адаптер запущен." else "Акустический адаптер остановлен."
+                                } else {
+                                    audioSettings = audioSettingsStore.load()
+                                    status = "Не удалось изменить состояние акустического адаптера."
+                                }
+                            }
+                        },
                         onListen = {
                             if (acousticUiSessionId.isNotBlank() &&
                                 acousticUiStage !in setOf("idle", "failed", "cancelled")
@@ -5383,6 +5400,8 @@ class MainActivity : ComponentActivity() {
         onGraphModeChange: (String) -> Unit,
         localModemState: String,
         peerModemState: String,
+        audioEnabled: Boolean,
+        onAudioEnabledChange: (Boolean) -> Unit,
         fullscreen: Boolean = false,
         onExitFullscreen: () -> Unit = {},
         onListen: () -> Unit,
@@ -5406,6 +5425,7 @@ class MainActivity : ComponentActivity() {
                     signalLevelDb = signalLevelDb, graphMode = graphMode,
                     onGraphModeChange = onGraphModeChange,
                     localModemState = localModemState, peerModemState = peerModemState,
+                    audioEnabled = audioEnabled, onAudioEnabledChange = onAudioEnabledChange,
                     fullscreen = true, onExitFullscreen = { expanded = false },
                     onListen = onListen, onOutputTest = onOutputTest, onStart = onStart,
                     onCancel = onCancel, onConfirmFirstContact = onConfirmFirstContact,
@@ -5591,53 +5611,18 @@ class MainActivity : ComponentActivity() {
                                 Text(verificationCode, color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
                                 Text("Сравните код с собеседником. Подтверждайте только при полном совпадении.",
                                     color = Color(0xFFB9CDDE), fontSize = 10.sp, textAlign = TextAlign.Center)
-                                Button(onClick = onConfirmFirstContact, enabled = !active) {
-                                    Text(if (stage == "first_contact_verify") "Код совпадает — подтвердить" else "Подтвердить")
-                                }
                             }
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(
-                            onClick = onOutputTest, enabled = !active,
-                            modifier = Modifier.weight(1f).heightIn(min = 34.dp),
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                        ) { Text("Тон 1 кГц", fontSize = 9.sp) }
-                        OutlinedButton(
-                            onClick = onListen, enabled = !active && !complete,
-                            modifier = Modifier.weight(1f).heightIn(min = 34.dp),
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                        ) { Text("Приём", fontSize = 9.sp) }
-                        Button(
-                            onClick = onStart, enabled = !active && !complete,
-                            modifier = Modifier.weight(1f).heightIn(min = 34.dp),
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                        ) { Text("Подключить", fontSize = 9.sp) }
-                        OutlinedButton(
-                            onClick = onCancel, enabled = active || stage == "listening" || complete,
-                            modifier = Modifier.heightIn(min = 34.dp),
-                            contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp)
-                        ) { Text(if (complete) "Стоп" else "Прервать", fontSize = 9.sp) }
-                    }
-                    if (peer.contains("@")) {
-                        TextButton(onClick = onResetPeerTrust, modifier = Modifier.fillMaxWidth().heightIn(min = 26.dp)) {
-                            Text("Сбросить доверенный ключ собеседника…", color = Color(0xFFFFC078))
-                        }
-                    }
+                    Button(
+                        onClick = { onAudioEnabledChange(!audioEnabled) },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = if (audioEnabled) Color(0xFFB94747) else Color(0xFF23865D))
+                    ) { Text(if (audioEnabled) "Стоп" else "Старт", fontWeight = FontWeight.Bold) }
                     Text("Сеанс ${sessionId.take(8)} · только акустический адаптер; резервный транспорт не используется.",
                         color = Color(0xFF91A9BA), fontSize = 8.sp)
                     if (events.isNotEmpty()) {
-                        TextButton(
-                            onClick = { showEventLog = !showEventLog },
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                            modifier = Modifier.heightIn(min = 24.dp)
-                        ) {
-                            Text(
-                                if (showEventLog || fullscreen) "Скрыть журнал · ${events.size}" else "Журнал событий · ${events.size}",
-                                color = Color(0xFF91A9BA), fontSize = 9.sp
-                            )
-                        }
-                        if (showEventLog || fullscreen) {
+                        if (true) {
                             Column(
                                 Modifier.fillMaxWidth().background(Color(0xFF071827), RoundedCornerShape(7.dp)).padding(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
