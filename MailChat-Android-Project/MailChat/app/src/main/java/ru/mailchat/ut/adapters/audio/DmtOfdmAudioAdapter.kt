@@ -173,6 +173,7 @@ class DmtOfdmAudioAdapter(
 
     private val channelSurveyInbound = Channel<ChannelSurveyInbound>(Channel.BUFFERED)
     @Volatile private var channelSurveyActive = false
+    @Volatile private var channelSurveyStatus = "idle"
     @Volatile private var channelSurveyJob: Job? = null
 
     private data class IdentityExchangeContext(
@@ -214,6 +215,7 @@ class DmtOfdmAudioAdapter(
         while (channelSurveyInbound.tryReceive().isSuccess) { }
         val token = UUID.randomUUID().toString().replace("-", "").take(AcousticChannelSurveyCodec.TOKEN_LENGTH)
         channelSurveyActive = true
+        channelSurveyStatus = "waiting_peer"
         events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_started", mapOf(
             "localToken" to token,
             "sampleRate" to SAMPLE_RATE.toString(),
@@ -224,8 +226,12 @@ class DmtOfdmAudioAdapter(
         return token
     }
 
+    fun isChannelSurveyActive(): Boolean = channelSurveyActive
+    fun channelSurveyStatus(): String = channelSurveyStatus
+
     suspend fun stopChannelSurvey(reason: String = "user_cancelled") {
         channelSurveyActive = false
+        channelSurveyStatus = "cancelled"
         val job = channelSurveyJob
         channelSurveyJob = null
         job?.cancelAndJoin()
@@ -279,6 +285,7 @@ class DmtOfdmAudioAdapter(
             }
             testId = listOf(localToken, remoteToken).sorted().joinToString("-")
             val coordinator = localToken < remoteToken
+            channelSurveyStatus = "measuring"
             events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_peer_ready", mapOf(
                 "testId" to testId,
                 "role" to if (coordinator) "coordinator" else "responder",
@@ -384,6 +391,7 @@ class DmtOfdmAudioAdapter(
                     delay(350L)
                 }
             }
+            channelSurveyStatus = "completed"
             events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_completed", mapOf(
                 "testId" to testId,
                 "role" to if (coordinator) "coordinator" else "responder",
@@ -395,6 +403,7 @@ class DmtOfdmAudioAdapter(
             )))
             throw cancelled
         } catch (error: Exception) {
+            channelSurveyStatus = "failed: " + (error.message ?: error.javaClass.simpleName)
             events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_failed", mapOf(
                 "testId" to testId,
                 "reason" to error.javaClass.simpleName,
