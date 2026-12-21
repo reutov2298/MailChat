@@ -74,4 +74,18 @@ class AcousticIdentityStageWatchdogPolicyTest {
         assertFalse(late.accepted)
         assertTrue(policy.isCurrent(step))
     }
+
+    @Test fun protocolTypesMapToFiveMonotonicPhases() {
+        assertEquals(0, AcousticIdentityStageWatchdogPolicy.protocolPhaseForType("KEY_OFFER"))
+        assertEquals(0, AcousticIdentityStageWatchdogPolicy.protocolPhaseForType("KEY_ACK"))
+        assertEquals(1, AcousticIdentityStageWatchdogPolicy.protocolPhaseForType("KEY_CONFIRM"))
+        assertEquals(1, AcousticIdentityStageWatchdogPolicy.protocolPhaseForType("KEY_CONFIRM_ACK"))
+        assertEquals(2, AcousticIdentityStageWatchdogPolicy.protocolPhaseForType("CHANNEL_PROBE"))
+        assertEquals(2, AcousticIdentityStageWatchdogPolicy.protocolPhaseForType("CHANNEL_ACK"))
+        assertEquals(3, AcousticIdentityStageWatchdogPolicy.protocolPhaseForType("CHANNEL_FINAL"))
+        assertEquals(3, AcousticIdentityStageWatchdogPolicy.protocolPhaseForType("CHANNEL_FINAL_ACK"))
+        assertEquals(4, AcousticIdentityStageWatchdogPolicy.protocolPhaseForType("CHANNEL_READY"))
+        assertEquals(4, AcousticIdentityStageWatchdogPolicy.protocolPhaseForType("CHANNEL_READY_ACK"))
+        assertNull(AcousticIdentityStageWatchdogPolicy.protocolPhaseForType("UNRELATED"))
+    }
 }
