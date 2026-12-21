@@ -276,7 +276,8 @@ class DmtOfdmAudioAdapter(
                         }
                     }
                 }
-                if (peerToken != null && !peerAcknowledgedUs) delay(Random.nextLong(150L, 450L))
+                // Independent jitter breaks repeated collisions when both phones are started together.
+                delay(Random.nextLong(180L, 850L))
             }
             val remoteToken = peerToken
             if (!channelSurveyActive) return
