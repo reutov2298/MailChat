@@ -175,6 +175,8 @@ class DmtOfdmAudioAdapter(
     @Volatile private var channelSurveyActive = false
     @Volatile private var channelSurveyStatus = "idle"
     @Volatile private var channelSurveyCurrentTestId = ""
+    @Volatile private var channelSurveyLocalToken = ""
+    @Volatile private var channelSurveyPeerToken = ""
     @Volatile private var channelSurveyJob: Job? = null
 
     private data class IdentityExchangeContext(
@@ -222,6 +224,8 @@ class DmtOfdmAudioAdapter(
         while (channelSurveyInbound.tryReceive().isSuccess) { }
         val token = Random.nextBytes(ByteArray(AcousticChannelSurveyCodec.TOKEN_LENGTH / 2))
             .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        channelSurveyLocalToken = token
+        channelSurveyPeerToken = ""
         channelSurveyActive = true
         channelSurveyStatus = "waiting_peer"
         stopDiscoveryBeacon("channel_survey_started")
@@ -239,6 +243,20 @@ class DmtOfdmAudioAdapter(
     fun channelSurveyStatus(): String = channelSurveyStatus
 
     suspend fun stopChannelSurvey(reason: String = "user_cancelled") {
+        val localToken = channelSurveyLocalToken
+        val peerToken = channelSurveyPeerToken
+        if (channelSurveyActive && localToken.isNotBlank()) {
+            runCatching {
+                transmitSurveyMessage(
+                    AcousticChannelSurveyCodec.Message(
+                        AcousticChannelSurveyCodec.Type.CANCEL,
+                        localToken,
+                        peerToken.ifBlank { "000000000000" }
+                    ),
+                    DmtOfdmCodec.DEFAULT_FIRST_BIN
+                )
+            }
+        }
         channelSurveyActive = false
         channelSurveyStatus = "cancelled"
         val job = channelSurveyJob
@@ -268,6 +286,9 @@ class DmtOfdmAudioAdapter(
                 val inbound = withTimeoutOrNull(1_200L) { channelSurveyInbound.receive() }
                 if (inbound != null) {
                     val message = inbound.message
+                    if (message.type == AcousticChannelSurveyCodec.Type.CANCEL &&
+                        message.recipientToken == "000000000000"
+                    ) throw CancellationException("Тест отменён вторым телефоном")
                     when {
                         message.type == AcousticChannelSurveyCodec.Type.READY &&
                             message.senderToken != localToken -> {
@@ -305,6 +326,7 @@ class DmtOfdmAudioAdapter(
             if (remoteToken == null || !peerAcknowledgedUs) {
                 throw IllegalStateException("Второй телефон не подтвердил готовность за 45 секунд")
             }
+            channelSurveyPeerToken = remoteToken
             testId = listOf(localToken, remoteToken).sorted().joinToString("-")
             channelSurveyCurrentTestId = testId
             val coordinator = localToken < remoteToken
@@ -416,6 +438,7 @@ class DmtOfdmAudioAdapter(
                 "windows" to AcousticChannelSurveyCodec.FIRST_BINS.size.toString()
             )))
         } catch (cancelled: CancellationException) {
+            channelSurveyStatus = "cancelled"
             events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_cancelled", mapOf(
                 "testId" to testId, "reason" to (cancelled.message ?: "cancelled")
             )))
@@ -431,6 +454,8 @@ class DmtOfdmAudioAdapter(
             channelSurveyActive = false
             channelSurveyJob = null
             channelSurveyCurrentTestId = ""
+            channelSurveyLocalToken = ""
+            channelSurveyPeerToken = ""
             if (settingsProvider().enabled &&
                 protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.DISCOVERY
             ) {
@@ -535,6 +560,8 @@ class DmtOfdmAudioAdapter(
                     }
                 }
                 terminalType -> terminalReceived = true
+                AcousticChannelSurveyCodec.Type.CANCEL ->
+                    throw CancellationException("Тест отменён вторым телефоном")
                 else -> Unit
             }
         }
@@ -574,7 +601,11 @@ class DmtOfdmAudioAdapter(
     ): ChannelSurveyInbound? = withTimeoutOrNull(timeoutMs) {
         while (channelSurveyActive) {
             val inbound = channelSurveyInbound.receive()
-            if (inbound.message.testId == testId && predicate(inbound.message)) return@withTimeoutOrNull inbound
+            if (inbound.message.testId != testId) continue
+            if (inbound.message.type == AcousticChannelSurveyCodec.Type.CANCEL) {
+                throw CancellationException("Тест отменён вторым телефоном")
+            }
+            if (predicate(inbound.message)) return@withTimeoutOrNull inbound
         }
         null
     }
