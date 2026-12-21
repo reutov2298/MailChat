@@ -1930,8 +1930,10 @@ class MainActivity : ComponentActivity() {
                             }
                             "acoustic_connect_request_sent" ->
                                 appendAcousticMonitorEvent("RENDEZVOUS: CONNECT_REQUEST отправлен · попытка " + (diagnostic.attributes["attempt"] ?: "?"))
-                            "acoustic_connect_request_received" ->
+                            "acoustic_connect_request_received" -> {
+                                acousticUiStage = "rendezvous"
                                 appendAcousticMonitorEvent("RENDEZVOUS: CONNECT_REQUEST принят · отвечаем")
+                            }
                             "acoustic_connect_accept_sent" ->
                                 appendAcousticMonitorEvent("RENDEZVOUS: CONNECT_ACCEPT отправлен")
                             "acoustic_connect_confirm_sent" ->
