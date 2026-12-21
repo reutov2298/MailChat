@@ -1398,7 +1398,18 @@ class DmtOfdmAudioAdapter(
                         AcousticProtocolV2StateMachine.State.RENDEZVOUS,
                         AcousticProtocolV2StateMachine.State.CHANNEL_TRAINING
                     )
-                ) return
+                ) {
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_accept_rejected", mapOf(
+                        "reason" to "stale_or_unselected_session",
+                        "incomingPeerNodeId" to message.senderNodeId,
+                        "incomingSessionId" to message.sessionId,
+                        "activePeerNodeId" to (current.peerNodeId ?: "none"),
+                        "activeSessionId" to (current.sessionId ?: "none"),
+                        "activeRole" to (current.role?.name ?: "none"),
+                        "activeState" to current.state.name
+                    )))
+                    return
+                }
                 reportPeerProtocolState(AcousticProtocolV2StateMachine.State.RENDEZVOUS, "CONNECT_ACCEPT")
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_accept_received", mapOf(
                     "peerNodeId" to message.senderNodeId, "sessionId" to message.sessionId
@@ -1465,13 +1476,24 @@ class DmtOfdmAudioAdapter(
                 }
             }
             AcousticRendezvousCodec.Type.CONNECT_CONFIRM -> {
-                if (protocolV2.snapshot().role != AcousticRendezvousPolicy.Role.RESPONDER ||
+                if (current.role != AcousticRendezvousPolicy.Role.RESPONDER ||
                     current.peerNodeId != message.senderNodeId || current.sessionId != message.sessionId ||
                     current.state !in setOf(
                         AcousticProtocolV2StateMachine.State.RENDEZVOUS,
                         AcousticProtocolV2StateMachine.State.CHANNEL_TRAINING
                     )
-                ) return
+                ) {
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_confirm_rejected", mapOf(
+                        "reason" to "stale_or_unselected_session",
+                        "incomingPeerNodeId" to message.senderNodeId,
+                        "incomingSessionId" to message.sessionId,
+                        "activePeerNodeId" to (current.peerNodeId ?: "none"),
+                        "activeSessionId" to (current.sessionId ?: "none"),
+                        "activeRole" to (current.role?.name ?: "none"),
+                        "activeState" to current.state.name
+                    )))
+                    return
+                }
                 reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CHANNEL_TRAINING, "CONNECT_CONFIRM")
                 completeRendezvous(message.senderNodeId, message.sessionId)
             }
