@@ -5699,9 +5699,9 @@ class MainActivity : ComponentActivity() {
                     }
                     if (graphMode == "frequency") {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("1,5 кГц", color = Color(0xFF91A9BA), fontSize = 8.sp)
-                            Text("4,4 кГц", color = Color(0xFF91A9BA), fontSize = 8.sp)
-                            Text("7,3 кГц", color = Color(0xFF91A9BA), fontSize = 8.sp)
+                            Text(acousticSpectrumFrequencyLabel(0), color = Color(0xFF91A9BA), fontSize = 8.sp)
+                            Text(acousticSpectrumFrequencyLabel(15.5), color = Color(0xFF91A9BA), fontSize = 8.sp)
+                            Text(acousticSpectrumFrequencyLabel(31), color = Color(0xFF91A9BA), fontSize = 8.sp)
                         }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
