@@ -1988,6 +1988,8 @@ class MainActivity : ComponentActivity() {
                                 appendAcousticMonitorEvent("TDD: ответ не получен · повторный опрос")
                             "audio_dmt_tdd_poll_failed" ->
                                 appendAcousticMonitorEvent("TDD: ошибка опроса · ${diagnostic.attributes["reason"] ?: "unknown"}")
+                            "audio_dmt_rendezvous_arbitration_wait" ->
+                                appendAcousticMonitorEvent("RENDEZVOUS: арбитраж встречных запросов · ожидание ${diagnostic.attributes["delayMs"] ?: "?"} мс")
                             "audio_dmt_greeting_received" ->
                                 appendAcousticMonitorEvent("♪ Получено тональное приветствие · ${diagnostic.attributes["role"] ?: "unknown"}")
                             "audio_dmt_turn_started" ->
