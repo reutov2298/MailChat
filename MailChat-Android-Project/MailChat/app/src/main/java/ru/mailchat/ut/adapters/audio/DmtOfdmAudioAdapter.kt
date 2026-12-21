@@ -2921,24 +2921,36 @@ class DmtOfdmAudioAdapter(
     }
 
     private suspend fun awaitPeerTurnBoundary() {
-        val packetAt = lastPeerPacketReceivedAtMs
-        if (packetAt <= 0L) return
-        if (lastPeerPacketRequiresRogerBeep) {
-            val deadline = packetAt + ROGER_BEEP_WAIT_TIMEOUT_MS
-            while (lastPeerRogerBeepReceivedAtMs < packetAt && System.currentTimeMillis() < deadline) delay(20L)
-            if (lastPeerRogerBeepReceivedAtMs < packetAt) {
-                events.emit(AdapterEvent.Diagnostic("audio_dmt_turn_boundary_timeout", mapOf(
-                    "reason" to "roger_beep_not_detected", "waitedMs" to ROGER_BEEP_WAIT_TIMEOUT_MS.toString()
-                )))
-                throw IllegalStateException("Acoustic Roger Beep was not detected")
+        while (true) {
+            val packetAt = lastPeerPacketReceivedAtMs
+            if (packetAt <= 0L) return
+            val requiresRogerBeep = lastPeerPacketRequiresRogerBeep
+            if (requiresRogerBeep) {
+                val deadline = packetAt + ROGER_BEEP_WAIT_TIMEOUT_MS
+                while (lastPeerRogerBeepReceivedAtMs < packetAt &&
+                    lastPeerPacketReceivedAtMs == packetAt &&
+                    System.currentTimeMillis() < deadline
+                ) delay(20L)
+                if (lastPeerPacketReceivedAtMs != packetAt) continue
+                if (lastPeerRogerBeepReceivedAtMs < packetAt) {
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_turn_boundary_timeout", mapOf(
+                        "reason" to "roger_beep_not_detected", "waitedMs" to ROGER_BEEP_WAIT_TIMEOUT_MS.toString()
+                    )))
+                    throw IllegalStateException("Acoustic Roger Beep was not detected")
+                }
+            } else {
+                val remaining = ROGER_BEEP_DISABLED_GUARD_MS - (System.currentTimeMillis() - packetAt)
+                if (remaining > 0L) delay(remaining)
+                if (lastPeerPacketReceivedAtMs != packetAt) continue
             }
-        } else {
-            val remaining = ROGER_BEEP_DISABLED_GUARD_MS - (System.currentTimeMillis() - packetAt)
-            if (remaining > 0L) delay(remaining)
+            // Before authenticated TDD binding, the peer has no POLL/grant gate.
+            // Give its AudioRecord time to restart after its speaker finishes.
+            if (tddPeerNodeId == null) {
+                delay(AcousticTddTiming.PEER_TURN_GUARD_MS)
+                if (lastPeerPacketReceivedAtMs != packetAt) continue
+            }
+            return
         }
-        // Before authenticated TDD binding, the peer has no POLL/grant gate.
-        // Give its AudioRecord time to restart after its speaker finishes.
-        if (tddPeerNodeId == null) delay(AcousticTddTiming.PEER_TURN_GUARD_MS)
     }
 
     private fun framePeerForTdd(): String? = tddPeerNodeId
