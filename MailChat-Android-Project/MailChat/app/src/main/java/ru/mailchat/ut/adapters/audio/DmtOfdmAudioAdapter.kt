@@ -791,8 +791,8 @@ class DmtOfdmAudioAdapter(
 
     private fun randomBeaconIntervalMs(): Long {
         val settings = settingsProvider().normalized()
-        val fromMs = settings.beaconIntervalFromSeconds * 1_000L
-        val toMs = settings.beaconIntervalToSeconds * 1_000L
+        val fromMs = (settings.beaconIntervalFromSeconds * 1_000.0).toLong()
+        val toMs = (settings.beaconIntervalToSeconds * 1_000.0).toLong()
         return if (fromMs == toMs) fromMs else Random.nextLong(fromMs, toMs + 1L)
     }
 
@@ -804,8 +804,8 @@ class DmtOfdmAudioAdapter(
         discoveryJob = activeScope.launch {
             events.tryEmit(AdapterEvent.Diagnostic("acoustic_beacon_started", mapOf(
                 "mode" to "randomized_bursts",
-                "intervalMinMs" to (settingsProvider().beaconIntervalFromSeconds * 1_000L).toString(),
-                "intervalMaxMs" to (settingsProvider().beaconIntervalToSeconds * 1_000L).toString()
+                "intervalMinMs" to (settingsProvider().beaconIntervalFromSeconds * 1_000.0).toLong().toString(),
+                "intervalMaxMs" to (settingsProvider().beaconIntervalToSeconds * 1_000.0).toLong().toString()
             )))
             delay(DISCOVERY_INITIAL_DELAY_MS + Random.nextLong(DISCOVERY_INITIAL_JITTER_MS))
             while (isActive && settingsProvider().enabled) {
