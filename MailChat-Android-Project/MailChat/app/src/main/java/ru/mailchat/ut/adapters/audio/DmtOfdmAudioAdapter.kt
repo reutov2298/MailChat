@@ -626,10 +626,7 @@ class DmtOfdmAudioAdapter(
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_tx", mapOf(
                         "testId" to message.testId,
                         "type" to message.type.name,
-                        "direction" to when (message.type) {
-                            AcousticChannelSurveyCodec.Type.PROBE_ACK -> if (localNodeId < remoteNodeId) "responder_to_coordinator" else "coordinator_to_responder"
-                            else -> if (localNodeId < remoteNodeId) "coordinator_to_responder" else "responder_to_coordinator"
-                        },
+                        "direction" to if (message.senderToken < message.recipientToken) "coordinator_to_responder" else "responder_to_coordinator",
                         "window" to message.windowIndex.toString(),
                         "firstBin" to firstBin.toString(),
                         "firstFrequencyHz" to DmtOfdmCodec.frequencyHzForSubcarrier(0, firstBin).toString(),
