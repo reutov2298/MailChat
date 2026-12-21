@@ -276,6 +276,8 @@ class MainActivity : ComponentActivity() {
     private var acousticSignalLevelDb by mutableFloatStateOf(-90f)
     private var acousticMonitorSnapshotReceivedCount = 0L
     private var acousticGraphMode by mutableStateOf("waveform")
+    private var channelSurveyStage by mutableStateOf("idle")
+    private var channelSurveyStatus by mutableStateOf("Тест не запущен")
     private var acousticFirstContactCode by mutableStateOf("")
     private var acousticFirstContactSession by mutableStateOf("")
     private var acousticFirstContactPeer by mutableStateOf("")
@@ -3789,6 +3791,55 @@ class MainActivity : ComponentActivity() {
                         signalLevelDb = acousticSignalLevelDb,
                         graphMode = acousticGraphMode,
                         onGraphModeChange = { acousticGraphMode = it },
+                        channelSurveyStage = channelSurveyStage,
+                        channelSurveyStatus = channelSurveyStatus,
+                        onStartChannelSurvey = {
+                            lifecycleScope.launch {
+                                try {
+                                    val runtime = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
+                                        ?: throw IllegalStateException("UT Runtime недоступен")
+                                    val adapter = runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+                                        ?: throw IllegalStateException("DMT/OFDM адаптер не зарегистрирован")
+                                    if (!adapter.isReceiverRunning()) adapter.startReceiving()
+                                    adapter.setSignalMonitoringEnabled(true)
+                                    adapter.startChannelSurvey()
+                                    channelSurveyStage = "running"
+                                    channelSurveyStatus = "Ищем второй телефон. Нажмите «Тест канала» на обоих устройствах."
+                                    while (adapter.isChannelSurveyActive()) {
+                                        delay(400L)
+                                        channelSurveyStatus = when (adapter.channelSurveyStatus()) {
+                                            "waiting_peer" -> "Ожидание второго телефона…"
+                                            "measuring" -> "Последовательное измерение диапазона 1,5–19,875 кГц…"
+                                            else -> adapter.channelSurveyStatus()
+                                        }
+                                    }
+                                    val result = adapter.channelSurveyStatus()
+                                    channelSurveyStage = when {
+                                        result == "completed" -> "completed"
+                                        result == "cancelled" -> "cancelled"
+                                        result.startsWith("failed:") -> "failed"
+                                        else -> "failed"
+                                    }
+                                    channelSurveyStatus = when (channelSurveyStage) {
+                                        "completed" -> "Тест завершён. Результаты записаны в диагностические логи обоих телефонов."
+                                        "cancelled" -> "Тест остановлен."
+                                        else -> result.removePrefix("failed:").ifBlank { "Тест завершился с ошибкой." }
+                                    }
+                                } catch (error: Exception) {
+                                    channelSurveyStage = "failed"
+                                    channelSurveyStatus = error.message ?: "Не удалось запустить тест канала."
+                                }
+                            }
+                        },
+                        onStopChannelSurvey = {
+                            lifecycleScope.launch {
+                                val runtime = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
+                                val adapter = runtime?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+                                adapter?.stopChannelSurvey()
+                                channelSurveyStage = "cancelled"
+                                channelSurveyStatus = "Тест остановлен."
+                            }
+                        },
                         localModemState = acousticModemStateLabel(acousticLocalModemState),
                         peerModemState = acousticPeerModemState,
                         audioEnabled = audioSettings.enabled,
@@ -5484,6 +5535,10 @@ class MainActivity : ComponentActivity() {
         signalLevelDb: Float,
         graphMode: String,
         onGraphModeChange: (String) -> Unit,
+        channelSurveyStage: String,
+        channelSurveyStatus: String,
+        onStartChannelSurvey: () -> Unit,
+        onStopChannelSurvey: () -> Unit,
         localModemState: String,
         peerModemState: String,
         audioEnabled: Boolean,
@@ -5509,6 +5564,10 @@ class MainActivity : ComponentActivity() {
                     events = events, waveform = waveform, spectrumHistory = spectrumHistory,
                     signalLevelDb = signalLevelDb, graphMode = graphMode,
                     onGraphModeChange = onGraphModeChange,
+                    channelSurveyStage = channelSurveyStage,
+                    channelSurveyStatus = channelSurveyStatus,
+                    onStartChannelSurvey = onStartChannelSurvey,
+                    onStopChannelSurvey = onStopChannelSurvey,
                     localModemState = localModemState, peerModemState = peerModemState,
                     audioEnabled = audioEnabled, onAudioEnabledChange = onAudioEnabledChange,
                     fullscreen = true, onExitFullscreen = { expanded = false; collapsed = true },
@@ -5715,6 +5774,30 @@ class MainActivity : ComponentActivity() {
                         Text("Микрофон ${"%.1f".format(Locale.US, signalLevelDb)} дБFS",
                             color = Color(0xFFB9CDDE), fontSize = 9.sp)
                         Text(profile, color = Color(0xFF91A9BA), fontSize = 8.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Column(
+                        Modifier.fillMaxWidth().background(Color(0xFF203D50), RoundedCornerShape(8.dp)).padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text("ТЕСТ АКУСТИЧЕСКОГО КАНАЛА", color = Color(0xFFB9CDDE),
+                            fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        Text(channelSurveyStatus, color = Color.White, fontSize = 10.sp,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Button(
+                            onClick = if (channelSurveyStage == "running") onStopChannelSurvey else onStartChannelSurvey,
+                            enabled = audioEnabled && channelSurveyStage !in setOf("starting"),
+                            modifier = Modifier.fillMaxWidth().height(34.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (channelSurveyStage == "running") Color(0xFFB94747) else Color(0xFF23865D)
+                            )
+                        ) {
+                            Text(
+                                if (channelSurveyStage == "running") "ОСТАНОВИТЬ ТЕСТ"
+                                else if (channelSurveyStage == "completed") "ПОВТОРИТЬ ТЕСТ"
+                                else "ТЕСТ КАНАЛА",
+                                fontWeight = FontWeight.Bold, fontSize = 10.sp
+                            )
+                        }
                     }
                     if (stage == "first_contact_verify" && verificationCode.matches(Regex("[0-9]{6}"))) {
                         Surface(color = Color(0xFF263F58), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
