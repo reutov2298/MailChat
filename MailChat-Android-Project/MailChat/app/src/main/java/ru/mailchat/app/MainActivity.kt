@@ -868,6 +868,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun acousticModemStateLabel(state: String): String = when (state) {
+        "DISCOVERY" -> "DISCOVERY · поиск позывного"
+        "RENDEZVOUS" -> "RENDEZVOUS · установление связи"
+        "CHANNEL_TRAINING" -> "CHANNEL_TRAINING · обучение канала"
+        "IDENTIFICATION" -> "IDENTIFICATION · проверка личности"
+        "KEY_ESTABLISHMENT" -> "KEY_ESTABLISHMENT · обмен ключами"
+        "CHANNEL_VALIDATION" -> "CHANNEL_VALIDATION · проверка канала"
+        "CONNECTED" -> "CONNECTED · канал готов"
+        "RECOVERY" -> "RECOVERY · восстановление"
         "DISCONNECTED" -> "Отключён"
         "SCANNING" -> "Поиск абонента"
         "DISCOVERED" -> "Абонент обнаружен"
@@ -1900,6 +1908,10 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         when (diagnostic.code) {
+                            "acoustic_peer_state_confirmed" -> updateAcousticPeerModemState(
+                                acousticModemStateLabel(diagnostic.attributes["state"].orEmpty()),
+                                diagnostic.attributes["source"] ?: "Acoustic v2"
+                            )
                             "acoustic_discovery_started" -> {
                                 acousticUiStage = "discovery"
                                 appendAcousticMonitorEvent("DISCOVERY: поиск собеседника")
@@ -2004,9 +2016,10 @@ class MainActivity : ComponentActivity() {
                             if (diagnostic.code in setOf("audio_dmt_connection_state", "audio_dmt_channel_trained", "acoustic_state_changed")) {
                                 val nextState = diagnostic.attributes["state"]
                                     ?: diagnostic.attributes["connectionState"].orEmpty()
-                                if (nextState.isNotBlank() && nextState != acousticLocalModemState) {
-                                    acousticLocalModemState = nextState
-                                    val entry = "ЛОКАЛЬНО: $nextState"
+                                val displayState = acousticModemStateLabel(nextState)
+                                if (nextState.isNotBlank() && displayState != acousticLocalModemState) {
+                                    acousticLocalModemState = displayState
+                                    val entry = "ЛОКАЛЬНО: $displayState"
                                     if (acousticUiSessionId.isNotBlank()) appendAcousticMonitorEvent(entry)
                                     else acousticReceiverEvents = (acousticReceiverEvents + entry).takeLast(300)
                                     logger.info("ACOUSTIC_MONITOR_LOCAL_STATE state=$nextState peerNodeId=${diagnostic.attributes["peerNodeId"].orEmpty()}")
