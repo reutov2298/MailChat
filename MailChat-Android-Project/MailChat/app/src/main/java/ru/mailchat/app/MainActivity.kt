@@ -1614,7 +1614,7 @@ class MainActivity : ComponentActivity() {
                 if (enabled) startUtIntegration()
                 return@launch
             }
-            val shouldSample = acousticMonitorSamplingEnabled(acousticMonitorVisible, enabled && audioSettings.enabled)
+            val shouldSample = acousticMonitorSamplingEnabled(acousticMonitorVisible, enabled)
             adapter.setSignalMonitoringEnabled(shouldSample)
             if (shouldSample && utSignalJob?.isActive != true) startUtIntegration()
             logger.info("ACOUSTIC_MONITOR_SAMPLING source=" + source + " requested=" + enabled + " effective=" + shouldSample + " receiverRunning=" + adapter.isReceiverRunning() + " signalCollectorActive=" + (utSignalJob?.isActive == true))
@@ -5699,9 +5699,9 @@ class MainActivity : ComponentActivity() {
                     }
                     if (graphMode == "frequency") {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(acousticSpectrumFrequencyLabel(0), color = Color(0xFF91A9BA), fontSize = 8.sp)
+                            Text(acousticSpectrumFrequencyLabel(0.0), color = Color(0xFF91A9BA), fontSize = 8.sp)
                             Text(acousticSpectrumFrequencyLabel(15.5), color = Color(0xFF91A9BA), fontSize = 8.sp)
-                            Text(acousticSpectrumFrequencyLabel(31), color = Color(0xFF91A9BA), fontSize = 8.sp)
+                            Text(acousticSpectrumFrequencyLabel(31.0), color = Color(0xFF91A9BA), fontSize = 8.sp)
                         }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
