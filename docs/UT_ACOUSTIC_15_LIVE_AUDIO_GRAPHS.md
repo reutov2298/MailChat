@@ -1,6 +1,6 @@
 # UT-ACOUSTIC-15 — восстановление live-графиков акустического монитора
 
-**Статус:** реализация в работе; CI и физическая приёмка ожидаются.  
+**Статус:** реализация выполнена; полный CI пройден 2026-12-21, Test Release MC 1.2.41 build174 опубликован. Физическая приёмка на двух телефонах ожидается.\n**PR:** [#92](https://github.com/reutov2298/MailChat/pull/92)\n**Test Release:** [mc-v1.2.41-build174-test](https://github.com/reutov2298/MailChat/releases/tag/mc-v1.2.41-build174-test)  
 **Дата:** 2026-12-21  
 **Базовая ветка:** `fix/ut-acoustic-14-stage-watchdogs-monitor-20261221`  
 **Рабочая ветка:** `fix/ut-acoustic-15-live-audio-graphs-20261221`  
