@@ -81,17 +81,16 @@ class DmtOfdmStreamDecoder(
             return null
         }
 
-        appendScaled(chunk, 0, length, frameGain)
-        accumulateInputEnergy(chunk, length)
-        if (level >= energyThreshold) quietSamples = 0 else quietSamples += length
-
         val maxSamples = sampleRate * maxBufferedMs / 1_000
-        if (size >= maxSamples) {
+        if (size + length >= maxSamples) {
             bufferOverflowCount++
-            lastBufferOverflowSamples = size
+            lastBufferOverflowSamples = size + length
             resetFrame()
             return null
         }
+        appendScaled(chunk, 0, length, frameGain)
+        accumulateInputEnergy(chunk, length)
+        if (level >= energyThreshold) quietSamples = 0 else quietSamples += length
         if (quietSamples < sampleRate * trailingQuietMs / 1_000) return null
 
         val captured = samples.copyOf(size)
