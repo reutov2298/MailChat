@@ -60,6 +60,13 @@ object DmtOfdmCodec {
 
     val DEFAULT_PROFILE = SubcarrierProfile((0 until SUBCARRIER_COUNT).toList())
 
+    data class DemodulationResult(
+        val payload: ByteArray?,
+        val failureReason: String?,
+        val payloadLength: Int? = null,
+        val availableSymbols: Int = 0
+    )
+
     /** Modulates an opaque byte payload into a framed DMT/OFDM PCM16 waveform. */
     fun modulate(
         payload: ByteArray,
@@ -111,31 +118,57 @@ object DmtOfdmCodec {
     fun demodulate(
         samples: ShortArray,
         profile: SubcarrierProfile = DEFAULT_PROFILE
-    ): ByteArray? {
-        val start = findPreamble(samples) ?: return null
-        val firstPilot = readSymbol(samples, start) ?: return null
-        val secondPilot = readSymbol(samples, start + SYMBOL_SAMPLES) ?: return null
+    ): ByteArray? = demodulateWithDiagnostics(samples, profile).payload
+
+    /**
+     * Same decoder as [demodulate], but preserves the exact rejection stage.
+     * This is used to distinguish acoustic capture/synchronization failures
+     * from frame-header, FEC and PHY-CRC failures.
+     */
+    fun demodulateWithDiagnostics(
+        samples: ShortArray,
+        profile: SubcarrierProfile = DEFAULT_PROFILE
+    ): DemodulationResult {
+        val start = findPreamble(samples)
+            ?: return DemodulationResult(null, "preamble_not_found")
+        val firstPilot = readSymbol(samples, start)
+            ?: return DemodulationResult(null, "first_pilot_incomplete")
+        val secondPilot = readSymbol(samples, start + SYMBOL_SAMPLES)
+            ?: return DemodulationResult(null, "second_pilot_incomplete")
         val channel = estimateComplexChannel(firstPilot, secondPilot)
 
         val dataStart = start + SYMBOL_SAMPLES * 2
         val availableSymbols = (samples.size - dataStart) / SYMBOL_SAMPLES
-        if (availableSymbols <= 0) return null
+        if (availableSymbols <= 0) {
+            return DemodulationResult(null, "data_symbols_missing", availableSymbols = availableSymbols)
+        }
         val encodedBits = ArrayList<Boolean>(availableSymbols * SUBCARRIER_COUNT * 2)
         repeat(availableSymbols) { symbolIndex ->
-            val symbol = readSymbol(samples, dataStart + symbolIndex * SYMBOL_SAMPLES) ?: return null
+            val symbol = readSymbol(samples, dataStart + symbolIndex * SYMBOL_SAMPLES)
+                ?: return DemodulationResult(null, "data_symbol_incomplete", availableSymbols = availableSymbols)
             encodedBits.addAll(demodulateSymbol(symbol, channel, profile).asList())
         }
 
-        val headerBits = decodeRepeatedBits(encodedBits, 32) ?: return null
+        val headerBits = decodeRepeatedBits(encodedBits, 32)
+            ?: return DemodulationResult(null, "header_fec_incomplete", availableSymbols = availableSymbols)
         val header = bitsToBytes(headerBits)
         if ((header[0].toInt() and 0xFF) != FRAME_MAGIC_0 ||
             (header[1].toInt() and 0xFF) != FRAME_MAGIC_1
-        ) return null
+        ) {
+            return DemodulationResult(null, "header_magic_mismatch", availableSymbols = availableSymbols)
+        }
         val payloadLength = ((header[2].toInt() and 0xFF) shl 8) or (header[3].toInt() and 0xFF)
-        if (payloadLength !in 0..MAX_PAYLOAD_BYTES) return null
+        if (payloadLength !in 0..MAX_PAYLOAD_BYTES) {
+            return DemodulationResult(
+                null, "payload_length_invalid", payloadLength, availableSymbols
+            )
+        }
 
         val frameByteCount = 4 + payloadLength + 4
-        val decodedBits = decodeRepeatedBits(encodedBits, frameByteCount * 8) ?: return null
+        val decodedBits = decodeRepeatedBits(encodedBits, frameByteCount * 8)
+            ?: return DemodulationResult(
+                null, "payload_fec_incomplete", payloadLength, availableSymbols
+            )
         val frame = bitsToBytes(decodedBits)
         val payload = frame.copyOfRange(4, 4 + payloadLength)
         val expectedCrc = ((frame[4 + payloadLength].toLong() and 0xFF) shl 24) or
@@ -143,7 +176,12 @@ object DmtOfdmCodec {
             ((frame[6 + payloadLength].toLong() and 0xFF) shl 8) or
             (frame[7 + payloadLength].toLong() and 0xFF)
         val actualCrc = CRC32().apply { update(payload) }.value
-        return payload.takeIf { expectedCrc == actualCrc }
+        if (expectedCrc != actualCrc) {
+            return DemodulationResult(
+                null, "phy_crc_mismatch", payloadLength, availableSymbols
+            )
+        }
+        return DemodulationResult(payload, null, payloadLength, availableSymbols)
     }
 
     /** Measures the channel from a captured DMT preamble for monitor/diagnostics. */
