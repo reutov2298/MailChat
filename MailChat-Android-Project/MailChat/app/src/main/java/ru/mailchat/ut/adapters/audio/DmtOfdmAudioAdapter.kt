@@ -2585,7 +2585,7 @@ class DmtOfdmAudioAdapter(
                         "timeoutMs" to AcousticIdentityStageWatchdogPolicy.STEP_TIMEOUT_MS.toString(),
                         "elapsedMs" to (monotonicElapsedMs() - token.startedAtMs).toString()
                     )))
-                    failIdentityExchange(peerNodeId, sessionId, "\${expectedType.lowercase()}_timeout")
+                    failIdentityExchange(peerNodeId, sessionId, expectedType.lowercase() + "_timeout")
                 }
             }
         }
@@ -3196,6 +3196,7 @@ class DmtOfdmAudioAdapter(
                         AcousticProtocolV2StateMachine.State.CONNECTED
                     )
                 ) return
+                if (current.state == AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION && !identityFinalAckSent) return
                 val active = context ?: return
                 if (!verifyIdentitySignature(local, message, active.peerEd25519PublicKey) ||
                     !verifyEncryptedChannelProof(active, "CHANNEL_READY", message.proof, "MC-UT-CHANNEL-READY-v2")
@@ -3237,6 +3238,7 @@ class DmtOfdmAudioAdapter(
                         AcousticProtocolV2StateMachine.State.CONNECTED
                     )
                 ) return
+                if (!identityChannelFinalAckReceived) return
                 val active = context ?: return
                 if (!verifyIdentitySignature(local, message, active.peerEd25519PublicKey) ||
                     !verifyEncryptedChannelProof(active, "CHANNEL_READY_ACK", message.proof, "MC-UT-CHANNEL-READY-ACK-v2")
