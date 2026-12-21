@@ -2525,7 +2525,7 @@ class DmtOfdmAudioAdapter(
 
     private fun startIdentitySessionDeadline(peerNodeId: String, sessionId: String) {
         val existing = identityStageWatchdogPolicy.sessionDeadline()
-        if (existing?.peerNodeId == peerNodeId && existing.sessionId == sessionId) return
+        if (existing != null && existing.peerNodeId == peerNodeId && existing.sessionId == sessionId) return
         identitySessionDeadlineJob?.cancel()
         val token = identityStageWatchdogPolicy.beginSession(peerNodeId, sessionId, monotonicElapsedMs())
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_protocol_session_deadline", mapOf(
