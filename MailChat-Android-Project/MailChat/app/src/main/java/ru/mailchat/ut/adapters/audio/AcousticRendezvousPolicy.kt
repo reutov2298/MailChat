@@ -52,4 +52,12 @@ internal object AcousticRendezvousPolicy {
         value.matches(Regex("ed25519:[0-9a-f]{64}"))
 
     const val SIMULTANEOUS_REQUEST_ARBITRATION_DELAY_MS = 650L
+
+    // Acoustic frames are multi-second half-duplex transmissions. Each REQUEST
+    // must be followed by a receive window long enough for ACCEPT + Roger Beep.
+    const val MAX_ATTEMPTS = 3
+    const val RETRY_DELAY_MS = 350L
+    const val ACCEPT_RESPONSE_TIMEOUT_MS = 8_000L
+    // Includes a complete ACCEPT turn, the subsequent CONFIRM turn and guards.
+    const val RESPONDER_TIMEOUT_MS = 15_000L
 }
