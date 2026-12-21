@@ -1181,6 +1181,10 @@ class DmtOfdmAudioAdapter(
                         localNodeId, message.senderNodeId, message.sessionId,
                         preferredRole = AcousticRendezvousPolicy.Role.RESPONDER
                     )
+                    val legacy = connectionManager.peerDiscovered(message.senderNodeId)
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_request_peer_discovered", mapOf(
+                        "peerNodeId" to message.senderNodeId, "legacyState" to legacy.state.name
+                    )))
                     rendezvousAcceptResponses = 0
                     scheduleResponderRendezvousExpiry(message.senderNodeId, message.sessionId)
                 } else if (selected.peerNodeId != message.senderNodeId ||
