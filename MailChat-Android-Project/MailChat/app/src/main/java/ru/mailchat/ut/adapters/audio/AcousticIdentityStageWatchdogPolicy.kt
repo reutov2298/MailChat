@@ -120,7 +120,7 @@ internal class AcousticIdentityStageWatchdogPolicy {
         const val STEP_TIMEOUT_MS = 30_000L
         // Five stop-and-wait steps: (two retry gaps + a full final response window) each.
         const val REQUIRED_MAX_EXCHANGE_MS =
-            5L * ((MAX_ATTEMPTS.toLong() - 1L) * RETRY_DELAY_MS + STEP_TIMEOUT_MS)
+            5L * (2L * RETRY_DELAY_MS + STEP_TIMEOUT_MS)
         const val SESSION_TIMEOUT_MS = 240_000L
     }
 }
