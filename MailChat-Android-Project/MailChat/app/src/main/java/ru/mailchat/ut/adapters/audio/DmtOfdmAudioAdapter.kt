@@ -2439,10 +2439,6 @@ class DmtOfdmAudioAdapter(
             events.tryEmit(AdapterEvent.Diagnostic("acoustic_key_exchange_started", mapOf(
                 "peerNodeId" to peerNodeId, "sessionId" to sessionId
             )))
-            if (role == AcousticRendezvousPolicy.Role.INITIATOR.name) {
-                identityExchangeJob?.cancel()
-                identityExchangeJob = scope?.launch { runInitiatorIdentityOffer(peerNodeId, sessionId) }
-            }
             events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_channel_training_completed", mapOf(
                 "peerNodeId" to peerNodeId, "sessionId" to sessionId,
                 "role" to role,
@@ -2452,10 +2448,15 @@ class DmtOfdmAudioAdapter(
                 "selectedSubcarriers" to profile.indices.joinToString(","),
                 "profileAgreement" to "deterministic_from_both_directional_reports"
             )))
-            // Start the responder's first-stage watchdog only after RX is actually ready.
+            // The local receiver must be armed before the initiator starts KEY_OFFER.
             scope?.launch {
                 ensureReceiverForIdentity(peerNodeId, sessionId)
-                if (role != AcousticRendezvousPolicy.Role.INITIATOR.name) {
+                if (role == AcousticRendezvousPolicy.Role.INITIATOR.name) {
+                    identityExchangeJob?.cancel()
+                    identityExchangeJob = launch { runInitiatorIdentityOffer(peerNodeId, sessionId) }
+                } else if (protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.IDENTIFICATION &&
+                    identityContext == null
+                ) {
                     armIdentityStageWatchdog(peerNodeId, sessionId, "KEY_OFFER")
                 }
             }
