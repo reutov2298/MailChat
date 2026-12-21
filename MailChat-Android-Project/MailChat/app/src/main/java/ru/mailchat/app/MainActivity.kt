@@ -5697,6 +5697,13 @@ class MainActivity : ComponentActivity() {
                                 androidx.compose.ui.geometry.Offset(size.width, size.height / 2f), 1.dp.toPx())
                         }
                     }
+                    if (graphMode == "frequency") {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("1,5 кГц", color = Color(0xFF91A9BA), fontSize = 8.sp)
+                            Text("4,4 кГц", color = Color(0xFF91A9BA), fontSize = 8.sp)
+                            Text("7,3 кГц", color = Color(0xFF91A9BA), fontSize = 8.sp)
+                        }
+                    }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         Button(
                             onClick = { onAudioEnabledChange(!audioEnabled) },
