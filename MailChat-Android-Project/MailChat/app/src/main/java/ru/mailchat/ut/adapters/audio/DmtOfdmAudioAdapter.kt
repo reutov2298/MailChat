@@ -3491,7 +3491,7 @@ class DmtOfdmAudioAdapter(
         private val IDENTITY_SIGNATURE_PLACEHOLDER = java.util.Base64.getEncoder().encodeToString(ByteArray(64))
         private const val RETRAIN_REQUEST_MAX_ATTEMPTS = 3
         private const val RETRAIN_REQUEST_RETRY_MS = 1_800L
-        // 5 response windows × 3 attempts × 5 s plus full TX/Roger-Beep time.
+        // Hard ceiling for the six sequential response windows, retries and complete TX turns.
         private const val TRAINING_TIMEOUT_MS = 90_000L
         private const val RENDEZVOUS_MAX_ATTEMPTS = AcousticRendezvousPolicy.MAX_ATTEMPTS
         private const val RENDEZVOUS_RETRY_DELAY_MS = AcousticRendezvousPolicy.RETRY_DELAY_MS
