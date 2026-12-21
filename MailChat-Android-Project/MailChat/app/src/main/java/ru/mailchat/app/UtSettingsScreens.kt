@@ -157,7 +157,7 @@ internal fun AudioAdapterSettingsScreen(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
             )
         }
-        Text("Допустимый диапазон: 0,1–60 секунд; поддерживаются доли секунды. «До» не может быть меньше «От».", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Text("По умолчанию: от 15 до 20 секунд. Допустимый диапазон: 0,1–60 секунд; поддерживаются доли секунды. «До» не может быть меньше «От».", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = settings.rogerBeepEnabled, onCheckedChange = { onSettingsChange(settings.copy(rogerBeepEnabled = it)) })
             Column(Modifier.weight(1f)) {
