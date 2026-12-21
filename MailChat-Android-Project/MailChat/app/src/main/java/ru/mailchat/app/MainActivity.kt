@@ -1908,9 +1908,13 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         when (diagnostic.code) {
+                            "acoustic_peer_state_observed" -> updateAcousticPeerModemState(
+                                "Наблюдается: " + acousticModemStateLabel(diagnostic.attributes["state"].orEmpty()),
+                                "неаутентифицированный кадр " + (diagnostic.attributes["source"] ?: "Acoustic v2")
+                            )
                             "acoustic_peer_state_confirmed" -> updateAcousticPeerModemState(
                                 acousticModemStateLabel(diagnostic.attributes["state"].orEmpty()),
-                                diagnostic.attributes["source"] ?: "Acoustic v2"
+                                "подписанный кадр " + (diagnostic.attributes["source"] ?: "Acoustic v2")
                             )
                             "acoustic_discovery_started" -> {
                                 acousticUiStage = "discovery"
