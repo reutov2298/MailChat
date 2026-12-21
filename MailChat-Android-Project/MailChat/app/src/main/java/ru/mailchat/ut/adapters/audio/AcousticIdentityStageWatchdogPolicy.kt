@@ -127,9 +127,9 @@ internal class AcousticIdentityStageWatchdogPolicy {
         const val MAX_ATTEMPTS = 3
         const val RETRY_DELAY_MS = 4_500L
         const val STEP_TIMEOUT_MS = 30_000L
-        // Worst case includes three 4-second TDD turn waits, two retry gaps and the final window per step.
+        // Worst case uses the 6-second TDD grant budget for each of three sends, plus retry gaps and final window.
         const val REQUIRED_MAX_EXCHANGE_MS =
-            5L * (3L * AcousticTddTiming.RESPONSE_TIMEOUT_MS + 2L * RETRY_DELAY_MS + STEP_TIMEOUT_MS)
-        const val SESSION_TIMEOUT_MS = 300_000L
+            5L * (3L * AcousticTddTiming.GRANT_TIMEOUT_MS + 2L * RETRY_DELAY_MS + STEP_TIMEOUT_MS)
+        const val SESSION_TIMEOUT_MS = 330_000L
     }
 }
