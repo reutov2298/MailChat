@@ -804,8 +804,8 @@ class DmtOfdmAudioAdapter(
         discoveryJob = activeScope.launch {
             events.tryEmit(AdapterEvent.Diagnostic("acoustic_beacon_started", mapOf(
                 "mode" to "randomized_bursts",
-                "intervalMinMs" to (DISCOVERY_INTERVAL_MS - DISCOVERY_INTERVAL_JITTER_MS).toString(),
-                "intervalMaxMs" to (DISCOVERY_INTERVAL_MS + DISCOVERY_INTERVAL_JITTER_MS).toString()
+                "intervalMinMs" to (settingsProvider().beaconIntervalFromSeconds * 1_000L).toString(),
+                "intervalMaxMs" to (settingsProvider().beaconIntervalToSeconds * 1_000L).toString()
             )))
             delay(DISCOVERY_INITIAL_DELAY_MS + Random.nextLong(DISCOVERY_INITIAL_JITTER_MS))
             while (isActive && settingsProvider().enabled) {
@@ -2882,6 +2882,10 @@ class DmtOfdmAudioAdapter(
                         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_failed", mapOf(
                             "reason" to error.javaClass.simpleName
                         )))
+                        if (error.message?.contains("Roger Beep was not detected") == true) {
+                            markConnectionLost("roger_beep_not_detected")
+                            return@launch
+                        }
                     }
             }
         }
