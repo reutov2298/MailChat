@@ -177,6 +177,7 @@ class DmtOfdmAudioAdapter(
     @Volatile private var channelSurveyCurrentTestId = ""
     @Volatile private var channelSurveyLocalToken = ""
     @Volatile private var channelSurveyPeerToken = ""
+    @Volatile private var channelSurveyPeerDoneWindows = -1
     @Volatile private var channelSurveyJob: Job? = null
 
     private data class IdentityExchangeContext(
@@ -226,6 +227,7 @@ class DmtOfdmAudioAdapter(
             .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
         channelSurveyLocalToken = token
         channelSurveyPeerToken = ""
+        channelSurveyPeerDoneWindows = -1
         channelSurveyActive = true
         channelSurveyStatus = "waiting_peer"
         stopDiscoveryBeacon("channel_survey_started")
@@ -373,7 +375,8 @@ class DmtOfdmAudioAdapter(
                     timeoutMs = 45_000L
                 )
                 val complete = forwardAcked.size == AcousticChannelSurveyCodec.FIRST_BINS.size &&
-                    reverseReceived.size == AcousticChannelSurveyCodec.FIRST_BINS.size
+                    reverseReceived.size == AcousticChannelSurveyCodec.FIRST_BINS.size &&
+                    channelSurveyPeerDoneWindows == AcousticChannelSurveyCodec.FIRST_BINS.size
                 if (complete) {
                     transmitSurveyMessage(
                         AcousticChannelSurveyCodec.Message(
@@ -413,7 +416,7 @@ class DmtOfdmAudioAdapter(
                     if (finalStatus != null || !channelSurveyActive) return@repeat
                     transmitSurveyMessage(
                         AcousticChannelSurveyCodec.Message(
-                            AcousticChannelSurveyCodec.Type.DONE, localToken, remoteToken
+                            AcousticChannelSurveyCodec.Type.DONE, localToken, remoteToken, reverseAcked.size
                         ), DmtOfdmCodec.DEFAULT_FIRST_BIN
                     )
                     finalStatus = awaitSurveyMessage(testId, 3_000L) {
@@ -456,6 +459,7 @@ class DmtOfdmAudioAdapter(
             channelSurveyCurrentTestId = ""
             channelSurveyLocalToken = ""
             channelSurveyPeerToken = ""
+            channelSurveyPeerDoneWindows = -1
             if (settingsProvider().enabled &&
                 protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.DISCOVERY
             ) {
@@ -559,7 +563,12 @@ class DmtOfdmAudioAdapter(
                         )
                     }
                 }
-                terminalType -> terminalReceived = true
+                terminalType -> {
+                    if (terminalType == AcousticChannelSurveyCodec.Type.DONE) {
+                        channelSurveyPeerDoneWindows = message.windowIndex
+                    }
+                    terminalReceived = true
+                }
                 AcousticChannelSurveyCodec.Type.CANCEL ->
                     throw CancellationException("Тест отменён вторым телефоном")
                 else -> Unit
