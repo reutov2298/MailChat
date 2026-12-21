@@ -174,6 +174,7 @@ class DmtOfdmAudioAdapter(
     private val channelSurveyInbound = Channel<ChannelSurveyInbound>(Channel.BUFFERED)
     @Volatile private var channelSurveyActive = false
     @Volatile private var channelSurveyStatus = "idle"
+    @Volatile private var channelSurveyCurrentTestId = ""
     @Volatile private var channelSurveyJob: Job? = null
 
     private data class IdentityExchangeContext(
@@ -303,6 +304,7 @@ class DmtOfdmAudioAdapter(
                 throw IllegalStateException("Второй телефон не подтвердил готовность за 45 секунд")
             }
             testId = listOf(localToken, remoteToken).sorted().joinToString("-")
+            channelSurveyCurrentTestId = testId
             val coordinator = localToken < remoteToken
             channelSurveyStatus = "measuring"
             events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_peer_ready", mapOf(
@@ -394,6 +396,7 @@ class DmtOfdmAudioAdapter(
         } finally {
             channelSurveyActive = false
             channelSurveyJob = null
+            channelSurveyCurrentTestId = ""
             if (settingsProvider().enabled &&
                 protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.DISCOVERY
             ) {
@@ -1264,6 +1267,7 @@ class DmtOfdmAudioAdapter(
                     val estimate = decoder.lastChannelEstimate
                     if (channelSurveyActive && decoded == null) {
                         events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_frame_not_decoded", mapOf(
+                            "testId" to channelSurveyCurrentTestId,
                             "firstBin" to (decoder.lastDecodedFirstBin?.toString() ?: "unknown"),
                             "failureReason" to (decoder.lastDecodeFailureReason ?: "unknown"),
                             "estimatedSnrDb" to (estimate?.estimatedSnrDb?.let { "%.2f".format(java.util.Locale.US, it) } ?: "unknown"),
