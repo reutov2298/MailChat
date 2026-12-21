@@ -2001,7 +2001,7 @@ class MainActivity : ComponentActivity() {
                             "audio_dmt_roger_beep_audio_started" ->
                                 appendAcousticMonitorEvent("♫ Roger Beep: начало звукового сигнала ${diagnostic.attributes["frequencyHz"] ?: "?"} Гц")
                             "audio_dmt_roger_beep_audio_completed" ->
-                                appendAcousticMonitorEvent("♫ Roger Beep: звук физически воспроизведён")
+                                appendAcousticMonitorEvent("♫ Roger Beep: AudioTrack завершил вывод PCM-сигнала")
                             "audio_dmt_roger_beep_audio_failed" ->
                                 appendAcousticMonitorEvent("! Roger Beep: ошибка воспроизведения ${diagnostic.attributes["reason"] ?: "unknown"}")
                             "audio_dmt_roger_beep_marker_failed" ->
