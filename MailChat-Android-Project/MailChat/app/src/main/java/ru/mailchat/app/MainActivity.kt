@@ -273,6 +273,7 @@ class MainActivity : ComponentActivity() {
     private var acousticSignalWaveform by mutableStateOf<List<Float>>(emptyList())
     private var acousticSpectrumHistory by mutableStateOf<List<List<Float>>>(emptyList())
     private var acousticSignalLevelDb by mutableFloatStateOf(-90f)
+    private var acousticMonitorSnapshotReceivedCount = 0L
     private var acousticGraphMode by mutableStateOf("waveform")
     private var acousticFirstContactCode by mutableStateOf("")
     private var acousticFirstContactSession by mutableStateOf("")
@@ -1601,6 +1602,29 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun setAcousticMonitorSampling(enabled: Boolean, source: String) {
+        acousticMonitorVisible = enabled
+        lifecycleScope.launch {
+            val runtime = try {
+                (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                logger.error("ACOUSTIC_MONITOR_SAMPLING_SETUP_FAILED source=" + source + " type=" + error.javaClass.simpleName)
+                null
+            }
+            val adapter = runtime?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+            if (adapter == null) {
+                logger.warn("ACOUSTIC_MONITOR_SAMPLING_UNAVAILABLE source=" + source + " enabled=" + enabled)
+                if (enabled) startUtIntegration()
+                return@launch
+            }
+            adapter.setSignalMonitoringEnabled(enabled)
+            if (enabled && utSignalJob?.isActive != true) startUtIntegration()
+            logger.info("ACOUSTIC_MONITOR_SAMPLING source=" + source + " enabled=" + enabled + " receiverRunning=" + adapter.isReceiverRunning() + " signalCollectorActive=" + (utSignalJob?.isActive == true))
+        }
+    }
+
     private fun startAcousticListener(peerEmail: String) {
         acousticPeerModemState = "Нет данных от собеседника"
         acousticReceiverEvents = emptyList()
@@ -1738,12 +1762,12 @@ class MainActivity : ComponentActivity() {
         utInboxJob = null
         utEventsJob = null
         utDiagnosticsJob = null
+        utSignalJob = null
         if (McUtFeatureFlags.isRuntimeEnabled(applicationContext)) startUtIntegration()
     }
 
     private fun startUtIntegration() {
         if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) return
-        if (utInboxJob?.isActive == true && utEventsJob?.isActive == true) return
         val app = application as? McApplication ?: return
         lifecycleScope.launch {
             val runtime = try {
@@ -1755,9 +1779,17 @@ class MainActivity : ComponentActivity() {
                 null
             } ?: return@launch
 
-            recoverUtDeliveryStates(runtime)
+            val audioAdapter = runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+            val inboxActive = utInboxJob?.isActive == true
+            val eventsActive = utEventsJob?.isActive == true
+            val diagnosticsActive = utDiagnosticsJob?.isActive == true
+            val signalActive = utSignalJob?.isActive == true
+            if (!shouldStartUtIntegrationCollectors(
+                    inboxActive, eventsActive, diagnosticsActive, signalActive, audioAdapter != null
+                )) return@launch
+            if (!inboxActive || !eventsActive || !diagnosticsActive) recoverUtDeliveryStates(runtime)
 
-            if (utInboxJob?.isActive != true) {
+            if (!inboxActive) {
                 utInboxJob = launch {
                     runtime.incomingTransfers().collect { transfer ->
                         try {
@@ -1878,7 +1910,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            if (utDiagnosticsJob?.isActive != true) {
+            if (!diagnosticsActive) {
                 utDiagnosticsJob = launch {
                     runtime.diagnostics().collect { diagnostic ->
                         if (diagnostic.adapterId == AcousticMorseAudioAdapter.ADAPTER_ID &&
@@ -2179,18 +2211,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            if (utSignalJob?.isActive != true) {
-                val audioAdapter = runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
-                if (audioAdapter != null) {
-                    utSignalJob = launch {
-                        audioAdapter.signalSnapshots().collect { snapshot ->
-                            if (acousticMonitorVisible) {
-                                acousticSignalWaveform = snapshot.waveform.take(64)
-                                if (snapshot.spectrum.isNotEmpty()) {
-                                    acousticSpectrumHistory = (acousticSpectrumHistory + listOf(snapshot.spectrum.take(32))).takeLast(48)
-                                }
-                                acousticSignalLevelDb = snapshot.levelDb
+            if (!signalActive && audioAdapter != null) {
+                utSignalJob = launch {
+                    audioAdapter.signalSnapshots().collect { snapshot ->
+                        acousticMonitorSnapshotReceivedCount++
+                        if (acousticMonitorSnapshotReceivedCount % 30L == 0L) {
+                            logger.info("ACOUSTIC_MONITOR_SNAPSHOT_RECEIVED count=" + acousticMonitorSnapshotReceivedCount + " visible=" + acousticMonitorVisible + " levelDbfs=" + snapshot.levelDb)
+                        }
+                        if (acousticMonitorVisible) {
+                            acousticSignalWaveform = snapshot.waveform.take(64)
+                            if (snapshot.spectrum.isNotEmpty()) {
+                                acousticSpectrumHistory = (acousticSpectrumHistory + listOf(snapshot.spectrum.take(32))).takeLast(48)
                             }
+                            acousticSignalLevelDb = snapshot.levelDb
                         }
                     }
                 }
@@ -3758,12 +3791,7 @@ class MainActivity : ComponentActivity() {
                             if (acousticUiSessionId.isNotBlank() &&
                                 acousticUiStage !in setOf("idle", "failed", "cancelled")
                             ) {
-                                acousticMonitorVisible = true
-                                lifecycleScope.launch {
-                                    (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
-                                        ?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID)
-                                        ?.let { (it as? AcousticMorseAudioAdapter)?.setSignalMonitoringEnabled(true) }
-                                }
+                                setAcousticMonitorSampling(true, "reopen_existing_session")
                             } else startAcousticListener(selectedChat.email)
                         },
                         onOutputTest = { testAcousticAudioOutput() },
@@ -3772,12 +3800,7 @@ class MainActivity : ComponentActivity() {
                         onConfirmFirstContact = { confirmAcousticFirstContact() },
                         onResetPeerTrust = { pendingAcousticTrustResetPeer = selectedChat.email },
                         onDismiss = {
-                            acousticMonitorVisible = false
-                            lifecycleScope.launch {
-                                (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
-                                    ?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID)
-                                    ?.let { (it as? AcousticMorseAudioAdapter)?.setSignalMonitoringEnabled(false) }
-                            }
+                            setAcousticMonitorSampling(false, "dismiss")
                             logger.info("ACOUSTIC_MONITOR_CLOSE source=user")
                             if (hasHandshakeSession) dismissAcousticMonitor()
                         },
@@ -5444,7 +5467,7 @@ class MainActivity : ComponentActivity() {
         var collapsed by remember(sessionId) { mutableStateOf(false) }
         var expanded by remember(sessionId) { mutableStateOf(false) }
         if (expanded && !fullscreen) {
-            Dialog(onDismissRequest = { expanded = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Dialog(onDismissRequest = { expanded = false; collapsed = true }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
                 AcousticMonitorCard(
                     sessionId = sessionId, verificationCode = verificationCode, stage = stage,
                     status = status, peer = peer, profile = profile, startedAt = startedAt,
@@ -5453,7 +5476,7 @@ class MainActivity : ComponentActivity() {
                     onGraphModeChange = onGraphModeChange,
                     localModemState = localModemState, peerModemState = peerModemState,
                     audioEnabled = audioEnabled, onAudioEnabledChange = onAudioEnabledChange,
-                    fullscreen = true, onExitFullscreen = { expanded = false },
+                    fullscreen = true, onExitFullscreen = { expanded = false; collapsed = true },
                     onListen = onListen, onOutputTest = onOutputTest, onStart = onStart,
                     onCancel = onCancel, onConfirmFirstContact = onConfirmFirstContact,
                     onResetPeerTrust = onResetPeerTrust,
@@ -5493,7 +5516,10 @@ class MainActivity : ComponentActivity() {
         }
         if (collapsed) {
             Surface(
-                modifier = modifier.fillMaxWidth(),
+                modifier = modifier.fillMaxWidth().clickable {
+                    onListen()
+                    expanded = true
+                },
                 color = Color(0xFF285F78),
                 shape = RoundedCornerShape(7.dp)
             ) {
@@ -5522,6 +5548,7 @@ class MainActivity : ComponentActivity() {
                 ) {
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF1D3148))
+                            .clickable { if (fullscreen) onExitFullscreen() else collapsed = true }
                             .padding(horizontal = 10.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
