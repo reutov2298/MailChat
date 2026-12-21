@@ -24,4 +24,24 @@ class AcousticMonitorPresentationTest {
         assertFalse(shouldStartUtIntegrationCollectors(true, true, true, false, false))
         assertTrue(shouldStartUtIntegrationCollectors(false, true, true, false, false))
     }
+
+    @Test fun visibleLogWindowAndScrollIndicesUseTheSameLastThreeHundredItems() {
+        val events = (0 until 450).map { "event-$it" }
+        val visible = acousticVisibleLogEvents(events)
+        assertEquals(300, visible.size)
+        assertEquals("event-150", visible.first())
+        assertEquals("event-449", visible.last())
+        assertFalse(acousticLogIsAtEnd(298, visible.size))
+        assertTrue(acousticLogIsAtEnd(299, visible.size))
+    }
+
+    @Test fun manualLogDragPausesFollowAndReachingBottomResumesIt() {
+        assertFalse(acousticLogFollowAfterInteraction(true, isUserDragging = true, atEnd = false))
+        assertFalse(acousticLogFollowAfterInteraction(false, isUserDragging = false, atEnd = false))
+        assertTrue(acousticLogFollowAfterInteraction(false, isUserDragging = false, atEnd = true))
+    }
+
+    @Test fun programmaticScrollDoesNotDisableFollowMode() {
+        assertTrue(acousticLogFollowAfterInteraction(true, isUserDragging = false, atEnd = false))
+    }
 }

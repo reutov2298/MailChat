@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.clip
 import coil.compose.AsyncImage
@@ -1997,6 +1998,16 @@ class MainActivity : ComponentActivity() {
                                 acousticUiStage = "reconnecting"
                                 appendAcousticMonitorEvent("Ошибка " + (diagnostic.attributes["stage"] ?: "соединения") + ": " + (diagnostic.attributes["reason"] ?: "unknown"))
                             }
+                            "audio_dmt_protocol_step_wait_started" ->
+                                appendAcousticMonitorEvent("PROTOCOL: ожидание " + (diagnostic.attributes["expectedType"] ?: "?") + " · окно " + (diagnostic.attributes["timeoutMs"] ?: "?") + " мс")
+                            "audio_dmt_protocol_step_retry" ->
+                                appendAcousticMonitorEvent("PROTOCOL: повтор " + (diagnostic.attributes["expectedType"] ?: "?") + " · попытка " + (diagnostic.attributes["attempt"] ?: "?"))
+                            "audio_dmt_protocol_step_progress", "audio_dmt_protocol_step_completed" ->
+                                appendAcousticMonitorEvent("PROTOCOL: подтверждён шаг " + (diagnostic.attributes["receivedType"] ?: diagnostic.attributes["expectedType"] ?: "?"))
+                            "audio_dmt_protocol_step_timeout" ->
+                                appendAcousticMonitorEvent("PROTOCOL: timeout шага " + (diagnostic.attributes["expectedType"] ?: "?"))
+                            "audio_dmt_protocol_session_deadline" ->
+                                appendAcousticMonitorEvent("PROTOCOL: абсолютный deadline " + (diagnostic.attributes["action"] ?: ""))
                             "audio_dmt_tdd_bootstrap_reply_permit" ->
                                 appendAcousticMonitorEvent("TDD: разрешён ответ на первичный KEY_OFFER")
                             "audio_dmt_tdd_bootstrap_wait_for_master" ->
@@ -3768,7 +3779,7 @@ class MainActivity : ComponentActivity() {
                         sessionId = acousticUiSessionId.ifBlank { "listening" },
                         verificationCode = acousticFirstContactCode,
                         stage = acousticUiStage.takeIf { hasHandshakeSession } ?: "listening",
-                        status = if (hasHandshakeSession) acousticUiStatus else acousticReceiverStatus,
+                        status = if (!audioSettings.enabled) "Акустический адаптер отключён. Открытие монитора не запускает микрофон." else if (hasHandshakeSession) acousticUiStatus else acousticReceiverStatus,
                         peer = if (hasHandshakeSession) acousticUiPeerEmail.ifBlank { acousticUiPeerNodeId } else "Ожидание входящего собеседника",
                         profile = acousticUiProfile.ifBlank { "Профиль адаптера · " + AudioAdapterSettingsStore(applicationContext, profileContext).load().frequencyHz + " Гц" },
                         startedAt = if (hasHandshakeSession) acousticUiStartedAt else acousticReceiverStartedAt,
@@ -3789,6 +3800,11 @@ class MainActivity : ComponentActivity() {
                                 ) == true
                                 if (changed) {
                                     audioSettings = audioSettings.copy(enabled = enabled)
+                                    acousticLocalModemState = if (enabled) "DISCOVERY" else "DISCONNECTED"
+                                    acousticPeerModemState = "Нет данных от собеседника"
+                                    acousticUiStage = if (enabled) "discovery" else "cancelled"
+                                    acousticUiStatus = if (enabled) "Акустический адаптер запущен. Поиск позывного." else "Акустический адаптер остановлен."
+                                    acousticReceiverStatus = if (enabled) "Акустический адаптер запущен. Поиск позывного." else "Акустический адаптер остановлен."
                                     restartUtIntegrationCollectors()
                                     status = if (enabled) "Акустический адаптер запущен." else "Акустический адаптер остановлен."
                                 } else {
@@ -4559,7 +4575,7 @@ class MainActivity : ComponentActivity() {
                             p2pSendBytesPerSecond = p2pUiSendBytesPerSecond,
                             p2pReceiveBytesPerSecond = p2pUiReceiveBytesPerSecond,
                             onStartP2P = { startP2PTest(it) },
-                            onStartAcoustic = { startAcousticHandshake(email) },
+                            onOpenAcousticMonitor = { acousticMonitorVisible = true },
                             audioAdapterEnabled = audioSettings.enabled,
                             onSend = { body, editing ->
                                 val outgoing = if (editing == null) {
@@ -5653,10 +5669,15 @@ class MainActivity : ComponentActivity() {
                                 bins.forEachIndexed { y, value ->
                                     val intensity = AcousticSpectrumScale.intensity(value)
                                     val color = when {
-                                        intensity > 0.65f -> Color(0xFFFFD54F)
-                                        intensity > 0.30f -> Color(0xFF25D6A2)
-                                        intensity > 0.10f -> Color(0xFF1687E8)
-                                        else -> Color(0xFF0B2945)
+                                        intensity < 0.33f -> androidx.compose.ui.graphics.lerp(
+                                            Color(0xFF071827), Color(0xFF1687E8), intensity / 0.33f
+                                        )
+                                        intensity < 0.66f -> androidx.compose.ui.graphics.lerp(
+                                            Color(0xFF1687E8), Color(0xFF25D6A2), (intensity - 0.33f) / 0.33f
+                                        )
+                                        else -> androidx.compose.ui.graphics.lerp(
+                                            Color(0xFF25D6A2), Color(0xFFFFD54F), (intensity - 0.66f) / 0.34f
+                                        )
                                     }
                                     val cellHeight = size.height / bins.size.coerceAtLeast(1)
                                     drawRect(color.copy(alpha = 0.25f + intensity * 0.75f),
@@ -5696,16 +5717,26 @@ class MainActivity : ComponentActivity() {
                     }
                     Text("Сеанс ${sessionId.take(8)} · только акустический адаптер; резервный транспорт не используется.",
                         color = Color(0xFF91A9BA), fontSize = 8.sp)
-                    if (events.isNotEmpty()) {
+                    val visibleEvents = remember(events) { acousticVisibleLogEvents(events) }
+                    if (visibleEvents.isNotEmpty()) {
                         val logState = rememberLazyListState()
-                        val atEnd by remember {
+                        val isUserDragging by logState.interactionSource.collectIsDraggedAsState()
+                        var followTail by remember(sessionId) { mutableStateOf(true) }
+                        val atEnd by remember(logState, visibleEvents.size) {
                             derivedStateOf {
-                                logState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
-                                    ?.let { it >= events.lastIndex - 1 } ?: true
+                                acousticLogIsAtEnd(
+                                    logState.layoutInfo.visibleItemsInfo.lastOrNull()?.index,
+                                    visibleEvents.size
+                                )
                             }
                         }
-                        LaunchedEffect(events.size) {
-                            if (atEnd && !logState.isScrollInProgress) logState.animateScrollToItem(events.lastIndex)
+                        LaunchedEffect(isUserDragging, atEnd) {
+                            followTail = acousticLogFollowAfterInteraction(followTail, isUserDragging, atEnd)
+                        }
+                        LaunchedEffect(visibleEvents.lastOrNull(), visibleEvents.size, followTail) {
+                            if (followTail && visibleEvents.isNotEmpty()) {
+                                logState.animateScrollToItem(visibleEvents.lastIndex)
+                            }
                         }
                         LazyColumn(
                             state = logState,
@@ -5714,7 +5745,7 @@ class MainActivity : ComponentActivity() {
                                 .background(Color(0xFF071827), RoundedCornerShape(7.dp)).padding(6.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            items(events.takeLast(300)) { line ->
+                            items(visibleEvents) { line ->
                                 Text(line, color = Color(0xFFD4E0E9), fontSize = if (fullscreen) 11.sp else 8.sp,
                                     lineHeight = if (fullscreen) 15.sp else 10.sp)
                             }
@@ -5881,7 +5912,7 @@ class MainActivity : ComponentActivity() {
         p2pSendBytesPerSecond: Long,
         p2pReceiveBytesPerSecond: Long,
         onStartP2P: (String) -> Unit,
-        onStartAcoustic: () -> Unit,
+        onOpenAcousticMonitor: () -> Unit,
         audioAdapterEnabled: Boolean,
         onSend: (String, McMessage?) -> Unit,
         onDeleteMessage: (McMessage) -> Unit
@@ -6148,13 +6179,12 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     IconButton(
-                        onClick = onStartAcoustic,
-                        enabled = audioAdapterEnabled
+                        onClick = onOpenAcousticMonitor
                     ) {
                         Icon(
                             Icons.Default.AudioFile,
-                            contentDescription = "Запустить акустический тест",
-                            tint = if (audioAdapterEnabled) Color(0xFF65C8E8) else Color(0xFF617181)
+                            contentDescription = "Открыть акустический монитор",
+                            tint = if (audioAdapterEnabled) Color(0xFF65C8E8) else Color(0xFF91A9BA)
                         )
                     }
                     BasicTextField(

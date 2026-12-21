@@ -29,3 +29,21 @@ internal fun acousticMonitorStatusLabel(stage: String, status: String): String =
     "cancelled" -> "Остановлено"
     else -> status.take(42).ifBlank { "Ожидание сигнала" }
 }
+
+internal const val ACOUSTIC_MONITOR_LOG_LIMIT = 300
+
+internal fun acousticVisibleLogEvents(events: List<String>): List<String> =
+    events.takeLast(ACOUSTIC_MONITOR_LOG_LIMIT)
+
+internal fun acousticLogIsAtEnd(lastVisibleIndex: Int?, visibleCount: Int): Boolean =
+    visibleCount == 0 || lastVisibleIndex == null || lastVisibleIndex >= visibleCount - 1
+
+internal fun acousticLogFollowAfterInteraction(
+    currentFollow: Boolean,
+    isUserDragging: Boolean,
+    atEnd: Boolean
+): Boolean = when {
+    isUserDragging -> false
+    atEnd -> true
+    else -> currentFollow
+}

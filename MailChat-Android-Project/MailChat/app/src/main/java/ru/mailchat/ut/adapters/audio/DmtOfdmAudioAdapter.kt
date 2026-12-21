@@ -119,13 +119,18 @@ class DmtOfdmAudioAdapter(
     @Volatile private var rendezvousAcceptSignal: CompletableDeferred<Unit>? = null
     private val identityControlMutex = Mutex()
     @Volatile private var identityExchangeJob: Job? = null
-    @Volatile private var identityTimeoutJob: Job? = null
+    @Volatile private var identityStageTimeoutJob: Job? = null
+    @Volatile private var identitySessionDeadlineJob: Job? = null
+    private val identityStageWatchdogPolicy = AcousticIdentityStageWatchdogPolicy()
     @Volatile private var identityContext: IdentityExchangeContext? = null
     @Volatile private var identityInitiatorNonce: String? = null
     @Volatile private var identityKeyAckReceived = false
     @Volatile private var identityConfirmAckReceived = false
     @Volatile private var identityChannelAckReceived = false
     @Volatile private var identityChannelFinalAckReceived = false
+    @Volatile private var identityReadyAckReceived = false
+    @Volatile private var identityFinalAckSent = false
+    @Volatile private var identityProgressRank = 0
     @Volatile private var activeDmtProfile = DmtOfdmCodec.DEFAULT_PROFILE
     @Volatile private var candidateDmtProfile: DmtOfdmCodec.SubcarrierProfile? = null
     @Volatile private var trainingExchangeJob: Job? = null
@@ -2423,14 +2428,7 @@ class DmtOfdmAudioAdapter(
             pendingPeerRetrainingRequestProof = null
             activeRetrainingRequestProof = null
             trainingTimeoutJob?.cancel()
-            identityTimeoutJob?.cancel()
-            identityTimeoutJob = scope?.launch {
-                delay(IDENTITY_TIMEOUT_MS)
-                val pending = protocolV2.snapshot()
-                if (pending.peerNodeId == peerNodeId && pending.sessionId == sessionId &&
-                    pending.state != AcousticProtocolV2StateMachine.State.CONNECTED
-                ) failIdentityExchange(peerNodeId, sessionId, "identity_or_validation_timeout")
-            }
+            startIdentitySessionDeadline(peerNodeId, sessionId)
             events.tryEmit(AdapterEvent.Diagnostic("acoustic_state_changed", mapOf(
                 "state" to AcousticProtocolV2StateMachine.State.IDENTIFICATION.name,
                 "peerNodeId" to peerNodeId, "sessionId" to sessionId
@@ -2442,10 +2440,6 @@ class DmtOfdmAudioAdapter(
             events.tryEmit(AdapterEvent.Diagnostic("acoustic_key_exchange_started", mapOf(
                 "peerNodeId" to peerNodeId, "sessionId" to sessionId
             )))
-            if (role == AcousticRendezvousPolicy.Role.INITIATOR.name) {
-                identityExchangeJob?.cancel()
-                identityExchangeJob = scope?.launch { runInitiatorIdentityOffer(peerNodeId, sessionId) }
-            }
             events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_channel_training_completed", mapOf(
                 "peerNodeId" to peerNodeId, "sessionId" to sessionId,
                 "role" to role,
@@ -2455,8 +2449,18 @@ class DmtOfdmAudioAdapter(
                 "selectedSubcarriers" to profile.indices.joinToString(","),
                 "profileAgreement" to "deterministic_from_both_directional_reports"
             )))
-            // Arm the responder's microphone before the initiator sends KEY_OFFER.
-            scope?.launch { ensureReceiverForIdentity(peerNodeId, sessionId) }
+            // The local receiver must be armed before the initiator starts KEY_OFFER.
+            scope?.launch {
+                ensureReceiverForIdentity(peerNodeId, sessionId)
+                if (role == AcousticRendezvousPolicy.Role.INITIATOR.name) {
+                    identityExchangeJob?.cancel()
+                    identityExchangeJob = launch { runInitiatorIdentityOffer(peerNodeId, sessionId) }
+                } else if (protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.IDENTIFICATION &&
+                    identityContext == null
+                ) {
+                    armIdentityStageWatchdog(peerNodeId, sessionId, "KEY_OFFER")
+                }
+            }
         } else if (state.state == AcousticProtocolV2StateMachine.State.CONNECTED &&
             state.identityVerified && state.keysEstablished
         ) {
@@ -2479,7 +2483,7 @@ class DmtOfdmAudioAdapter(
             trainingTimeoutJob = null
             retrainingRequestJob?.cancel()
             retrainingRequestJob = null
-            identityTimeoutJob?.cancel()
+            identityStageTimeoutJob?.cancel()
             val legacy = connectionManager.enterShowtime(peerNodeId)
             AcousticV2SessionRegistry.markConnected(localNodeId, peerNodeId, sessionId)
             events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_channel_retrained", mapOf(
@@ -2497,6 +2501,7 @@ class DmtOfdmAudioAdapter(
     }
 
 
+    @Synchronized
     private fun resetIdentityExchangeState() {
         identityExchangeJob?.cancel()
         identityExchangeJob = null
@@ -2506,8 +2511,7 @@ class DmtOfdmAudioAdapter(
         activeRetrainingRequestProof = null
         pendingPeerRetrainingRequestProof = null
         lastCompletedPeerRetrainingRequestProof = null
-        identityTimeoutJob?.cancel()
-        identityTimeoutJob = null
+        cancelIdentityWatchdogs()
         identityContext?.sessionKey?.fill(0)
         identityContext = null
         identityInitiatorNonce = null
@@ -2515,6 +2519,201 @@ class DmtOfdmAudioAdapter(
         identityConfirmAckReceived = false
         identityChannelAckReceived = false
         identityChannelFinalAckReceived = false
+        identityReadyAckReceived = false
+        identityFinalAckSent = false
+        identityProgressRank = 0
+    }
+
+    private fun monotonicElapsedMs(): Long = System.nanoTime() / 1_000_000L
+
+    @Synchronized
+    private fun startIdentitySessionDeadline(peerNodeId: String, sessionId: String) {
+        val existing = identityStageWatchdogPolicy.sessionDeadline()
+        if (existing != null && existing.peerNodeId == peerNodeId && existing.sessionId == sessionId) return
+        identitySessionDeadlineJob?.cancel()
+        identityStageTimeoutJob?.cancel()
+        identityStageTimeoutJob = null
+        identityProgressRank = 0
+        val token = identityStageWatchdogPolicy.beginSession(peerNodeId, sessionId, monotonicElapsedMs())
+        events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_protocol_session_deadline", mapOf(
+            "peerNodeId" to peerNodeId,
+            "sessionId" to sessionId,
+            "timeoutMs" to AcousticIdentityStageWatchdogPolicy.SESSION_TIMEOUT_MS.toString(),
+            "deadlineAtElapsedMs" to token.deadlineAtMs.toString(),
+            "action" to "armed"
+        )))
+        identitySessionDeadlineJob = scope?.launch {
+            delay(AcousticIdentityStageWatchdogPolicy.SESSION_TIMEOUT_MS)
+            if (identityStageWatchdogPolicy.isSessionExpired(token, monotonicElapsedMs())) {
+                val current = protocolV2.snapshot()
+                if (current.peerNodeId == peerNodeId && current.sessionId == sessionId &&
+                    current.state != AcousticProtocolV2StateMachine.State.CONNECTED
+                ) {
+                    events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_protocol_session_deadline", mapOf(
+                        "peerNodeId" to peerNodeId,
+                        "sessionId" to sessionId,
+                        "timeoutMs" to AcousticIdentityStageWatchdogPolicy.SESSION_TIMEOUT_MS.toString(),
+                        "elapsedMs" to (monotonicElapsedMs() - token.startedAtMs).toString(),
+                        "action" to "expired"
+                    )))
+                    failIdentityExchange(peerNodeId, sessionId, "identity_session_deadline")
+                }
+            }
+        }
+    }
+
+    @Synchronized
+    private fun armIdentityStageWatchdog(peerNodeId: String, sessionId: String, expectedType: String) {
+        val current = protocolV2.snapshot()
+        if (current.peerNodeId != peerNodeId || current.sessionId != sessionId ||
+            current.state == AcousticProtocolV2StateMachine.State.CONNECTED
+        ) return
+        val expectedPhase = AcousticIdentityStageWatchdogPolicy.protocolPhaseForType(expectedType) ?: return
+        if (identityProgressRank != expectedPhase) {
+            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_protocol_step_wait_skipped", mapOf(
+                "peerNodeId" to peerNodeId,
+                "sessionId" to sessionId,
+                "expectedType" to expectedType,
+                "expectedPhase" to expectedPhase.toString(),
+                "currentPhase" to identityProgressRank.toString(),
+                "reason" to "protocol_already_advanced_or_not_ready"
+            )))
+            return
+        }
+        val currentStep = identityStageWatchdogPolicy.currentStep()
+        if (currentStep != null && currentStep.peerNodeId == peerNodeId &&
+            currentStep.sessionId == sessionId && currentStep.expectedType == expectedType
+        ) return
+        val now = monotonicElapsedMs()
+        val token = identityStageWatchdogPolicy.beginStep(peerNodeId, sessionId, expectedType, now) ?: return
+        identityStageTimeoutJob?.cancel()
+        events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_protocol_step_wait_started", mapOf(
+            "peerNodeId" to peerNodeId,
+            "sessionId" to sessionId,
+            "expectedType" to expectedType,
+            "stage" to expectedType,
+            "attempt" to AcousticIdentityStageWatchdogPolicy.MAX_ATTEMPTS.toString(),
+            "maxAttempts" to AcousticIdentityStageWatchdogPolicy.MAX_ATTEMPTS.toString(),
+            "timeoutMs" to AcousticIdentityStageWatchdogPolicy.STEP_TIMEOUT_MS.toString(),
+            "deadlineAtElapsedMs" to token.deadlineAtMs.toString()
+        )))
+        identityStageTimeoutJob = scope?.launch {
+            delay(AcousticIdentityStageWatchdogPolicy.STEP_TIMEOUT_MS)
+            if (identityStageWatchdogPolicy.isExpired(token, monotonicElapsedMs())) {
+                val pending = protocolV2.snapshot()
+                if (pending.peerNodeId == peerNodeId && pending.sessionId == sessionId &&
+                    pending.state != AcousticProtocolV2StateMachine.State.CONNECTED
+                ) {
+                    events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_protocol_step_timeout", mapOf(
+                        "peerNodeId" to peerNodeId,
+                        "sessionId" to sessionId,
+                        "expectedType" to expectedType,
+                        "stage" to expectedType,
+                        "timeoutMs" to AcousticIdentityStageWatchdogPolicy.STEP_TIMEOUT_MS.toString(),
+                        "elapsedMs" to (monotonicElapsedMs() - token.startedAtMs).toString()
+                    )))
+                    failIdentityExchange(peerNodeId, sessionId, expectedType.lowercase() + "_timeout")
+                }
+            }
+        }
+    }
+
+    @Synchronized
+    private fun completeIdentityStage(peerNodeId: String, sessionId: String, receivedType: String): Boolean {
+        val framePhase = AcousticIdentityStageWatchdogPolicy.protocolPhaseForType(receivedType) ?: return false
+        val now = monotonicElapsedMs()
+        val state = protocolV2.snapshot()
+        val alreadyConnected = state.peerNodeId == peerNodeId && state.sessionId == sessionId &&
+            state.state == AcousticProtocolV2StateMachine.State.CONNECTED
+        if (framePhase > identityProgressRank) {
+            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_protocol_step_progress_rejected", mapOf(
+                "peerNodeId" to peerNodeId,
+                "sessionId" to sessionId,
+                "receivedType" to receivedType,
+                "reason" to "out_of_order_protocol_phase",
+                "expectedPhase" to identityProgressRank.toString(),
+                "receivedPhase" to framePhase.toString()
+            )))
+            return false
+        }
+        val duplicate = framePhase < identityProgressRank
+        val progress = identityStageWatchdogPolicy.acceptProgress(peerNodeId, sessionId, receivedType, now)
+        if (!progress.accepted && !(alreadyConnected && duplicate)) {
+            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_protocol_step_progress_rejected", mapOf(
+                "peerNodeId" to peerNodeId,
+                "sessionId" to sessionId,
+                "receivedType" to receivedType,
+                "reason" to "wrong_peer_session_or_expired_deadline"
+            )))
+            return false
+        }
+        if (!duplicate) identityProgressRank = framePhase + 1
+        val token = progress.completedStep
+        if (token != null) {
+            identityStageTimeoutJob?.cancel()
+            identityStageTimeoutJob = null
+        }
+        events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_protocol_step_progress", mapOf(
+            "peerNodeId" to peerNodeId,
+            "sessionId" to sessionId,
+            "receivedType" to receivedType,
+            "expectedType" to receivedType,
+            "matchedExpected" to progress.matchedExpected.toString(),
+            "duplicate" to duplicate.toString(),
+            "phase" to framePhase.toString(),
+            "elapsedMs" to (token?.let { now - it.startedAtMs }?.toString() ?: "0")
+        )))
+        if (token != null) {
+            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_protocol_step_completed", mapOf(
+                "peerNodeId" to peerNodeId,
+                "sessionId" to sessionId,
+                "expectedType" to receivedType,
+                "elapsedMs" to (now - token.startedAtMs).toString()
+            )))
+        }
+        return true
+    }
+
+    private suspend fun awaitIdentityStageResponse(
+        peerNodeId: String,
+        sessionId: String,
+        expectedType: String,
+        isReceived: () -> Boolean
+    ) {
+        if (isReceived()) return
+        armIdentityStageWatchdog(peerNodeId, sessionId, expectedType)
+        while (!isReceived()) {
+            val current = protocolV2.snapshot()
+            if (current.peerNodeId != peerNodeId || current.sessionId != sessionId ||
+                current.state in setOf(
+                    AcousticProtocolV2StateMachine.State.RECOVERY,
+                    AcousticProtocolV2StateMachine.State.DISCONNECTED,
+                    AcousticProtocolV2StateMachine.State.CONNECTED
+                )
+            ) return
+            delay(50L)
+        }
+        completeIdentityStage(peerNodeId, sessionId, expectedType)
+    }
+
+    private fun emitIdentityStepRetry(peerNodeId: String, sessionId: String, expectedType: String, attempt: Int) {
+        events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_protocol_step_retry", mapOf(
+            "peerNodeId" to peerNodeId,
+            "sessionId" to sessionId,
+            "expectedType" to expectedType,
+            "attempt" to attempt.toString(),
+            "maxAttempts" to AcousticIdentityStageWatchdogPolicy.MAX_ATTEMPTS.toString(),
+            "retryDelayMs" to AcousticIdentityStageWatchdogPolicy.RETRY_DELAY_MS.toString()
+        )))
+    }
+
+    @Synchronized
+    private fun cancelIdentityWatchdogs() {
+        identityStageTimeoutJob?.cancel()
+        identityStageTimeoutJob = null
+        identitySessionDeadlineJob?.cancel()
+        identitySessionDeadlineJob = null
+        identityStageWatchdogPolicy.clear()
     }
 
     private fun localAcousticIdentity(): AcousticLocalIdentity? =
@@ -2677,9 +2876,17 @@ class DmtOfdmAudioAdapter(
                     "attempt" to (attempt + 1).toString(), "reason" to error.javaClass.simpleName
                 )))
             }
-            if (attempt < IDENTITY_MAX_ATTEMPTS - 1) delay(IDENTITY_RETRY_DELAY_MS)
+            if (attempt < IDENTITY_MAX_ATTEMPTS - 1 && !identityKeyAckReceived) {
+                emitIdentityStepRetry(peerNodeId, sessionId, "KEY_ACK", attempt + 2)
+                delay(IDENTITY_RETRY_DELAY_MS)
+            }
         }
-        if (!identityKeyAckReceived) failIdentityExchange(peerNodeId, sessionId, "key_offer_timeout")
+        if (!identityKeyAckReceived) {
+            awaitIdentityStageResponse(peerNodeId, sessionId, "KEY_ACK") { identityKeyAckReceived }
+        }
+        if (!identityKeyAckReceived && protocolV2.snapshot().sessionId == sessionId) {
+            failIdentityExchange(peerNodeId, sessionId, "key_offer_timeout")
+        }
     }
 
     private suspend fun handleIdentityControl(payload: ByteArray) {
@@ -2762,6 +2969,7 @@ class DmtOfdmAudioAdapter(
                     return
                 }
                 reportPeerProtocolState(AcousticProtocolV2StateMachine.State.IDENTIFICATION, "KEY_OFFER")
+                if (!completeIdentityStage(peerNodeId, sessionId, "KEY_OFFER")) return
                 val existing = identityContext
                 if (existing == null) {
                     if (message.peerNonce.isNotEmpty() || message.senderNonce.isBlank()) return
@@ -2794,12 +3002,14 @@ class DmtOfdmAudioAdapter(
                     proof = AcousticSessionKeyDerivation.proof(active.sessionKey, "KEY_ACK", active.transcript),
                     includeIdentity = true
                 )
-                runCatching { sendIdentityMessage(ack) }.onFailure { error ->
-                    if (error is CancellationException) throw error
-                    events.emit(AdapterEvent.Diagnostic("audio_dmt_identity_ack_failed", mapOf(
-                        "reason" to error.javaClass.simpleName
-                    )))
-                }
+                runCatching { sendIdentityMessage(ack) }
+                    .onSuccess { armIdentityStageWatchdog(peerNodeId, sessionId, "KEY_CONFIRM") }
+                    .onFailure { error ->
+                        if (error is CancellationException) throw error
+                        events.emit(AdapterEvent.Diagnostic("audio_dmt_identity_ack_failed", mapOf(
+                            "reason" to error.javaClass.simpleName
+                        )))
+                    }
             }
             AcousticIdentityExchangeCodec.Type.KEY_ACK -> {
                 if (current.role != AcousticRendezvousPolicy.Role.INITIATOR ||
@@ -2851,6 +3061,7 @@ class DmtOfdmAudioAdapter(
                 } else {
                     candidate.sessionKey.fill(0)
                 }
+                if (!completeIdentityStage(peerNodeId, sessionId, "KEY_ACK")) return
                 identityKeyAckReceived = true
                 identityExchangeJob?.cancel()
                 identityExchangeJob = scope?.launch { runInitiatorConfirmAndValidate(peerNodeId, sessionId) }
@@ -2874,6 +3085,7 @@ class DmtOfdmAudioAdapter(
                     return
                 }
                 reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION, "KEY_CONFIRM", authenticated = true)
+                if (!completeIdentityStage(peerNodeId, sessionId, "KEY_CONFIRM")) return
                 if (protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.KEY_ESTABLISHMENT) {
                     protocolV2.keysEstablished(peerNodeId, sessionId)
                     events.tryEmit(AdapterEvent.Diagnostic("acoustic_key_exchange_completed", mapOf(
@@ -2899,6 +3111,7 @@ class DmtOfdmAudioAdapter(
                     proof = AcousticSessionKeyDerivation.proof(active.sessionKey, "KEY_CONFIRM_ACK", active.transcript)
                 )
                 runCatching { sendIdentityMessage(ack) }
+                    .onSuccess { armIdentityStageWatchdog(peerNodeId, sessionId, "CHANNEL_PROBE") }
                     .onFailure { error ->
                         if (error is CancellationException) throw error
                         events.emit(AdapterEvent.Diagnostic("audio_dmt_identity_confirm_ack_failed", mapOf(
@@ -2933,6 +3146,7 @@ class DmtOfdmAudioAdapter(
                 // The initiator binds only after it has verified the responder's
                 // signed KEY_CONFIRM_ACK and matching session-key proof.
                 bindTddPeer(peerNodeId, startPolling = true, source = "v2_identity_confirmed")
+                if (!completeIdentityStage(peerNodeId, sessionId, "KEY_CONFIRM_ACK")) return
                 identityConfirmAckReceived = true
                 identityExchangeJob?.cancel()
                 identityExchangeJob = scope?.launch { runInitiatorChannelProbe(peerNodeId, sessionId) }
@@ -2949,6 +3163,7 @@ class DmtOfdmAudioAdapter(
                     !verifyEncryptedChannelProof(active, "CHANNEL_PROBE", message.proof, "MC-UT-CHANNEL-PROBE-v2")
                 ) return
                 reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION, "CHANNEL_PROBE", authenticated = true)
+                if (!completeIdentityStage(peerNodeId, sessionId, "CHANNEL_PROBE")) return
                 // Receiving the initiator's first post-confirmation frame proves
                 // it received KEY_CONFIRM_ACK; only now may the responder join TDD.
                 bindTddPeer(peerNodeId, startPolling = true, source = "v2_identity_confirmed")
@@ -2960,9 +3175,11 @@ class DmtOfdmAudioAdapter(
                     )
                 )
                 scope?.launch {
-                    runCatching { sendIdentityMessage(ack) }.onFailure { error ->
-                        if (error is CancellationException) throw error
-                    }
+                    runCatching { sendIdentityMessage(ack) }
+                        .onSuccess { armIdentityStageWatchdog(peerNodeId, sessionId, "CHANNEL_FINAL") }
+                        .onFailure { error ->
+                            if (error is CancellationException) throw error
+                        }
                 }
             }
             AcousticIdentityExchangeCodec.Type.CHANNEL_ACK -> {
@@ -2977,6 +3194,7 @@ class DmtOfdmAudioAdapter(
                     !verifyEncryptedChannelProof(active, "CHANNEL_ACK", message.proof, "MC-UT-CHANNEL-ACK-v2")
                 ) return
                 reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION, "CHANNEL_ACK", authenticated = true)
+                if (!completeIdentityStage(peerNodeId, sessionId, "CHANNEL_ACK")) return
                 identityChannelAckReceived = true
                 identityExchangeJob?.cancel()
                 identityExchangeJob = scope?.launch { runInitiatorChannelFinal(peerNodeId, sessionId) }
@@ -2993,6 +3211,7 @@ class DmtOfdmAudioAdapter(
                     !verifyEncryptedChannelProof(active, "CHANNEL_FINAL", message.proof, "MC-UT-CHANNEL-FINAL-v2")
                 ) return
                 reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION, "CHANNEL_FINAL", authenticated = true)
+                if (!completeIdentityStage(peerNodeId, sessionId, "CHANNEL_FINAL")) return
                 val ack = identityMessage(
                     local, AcousticIdentityExchangeCodec.Type.CHANNEL_FINAL_ACK, peerNodeId, sessionId,
                     proof = AcousticSessionKeyDerivation.encrypt(
@@ -3000,11 +3219,17 @@ class DmtOfdmAudioAdapter(
                         "MC-UT-CHANNEL-FINAL-ACK-v2".toByteArray(Charsets.US_ASCII)
                     )
                 )
+                // Set before TX: the peer may receive the ACK and return CHANNEL_READY
+                // while transmitPacket is still finishing its TDD turn.
+                identityFinalAckSent = true
                 scope?.launch {
                     runCatching { sendIdentityMessage(ack) }
-                        .onSuccess { markAcousticConnected(peerNodeId, sessionId, "RESPONDER") }
+                        .onSuccess { armIdentityStageWatchdog(peerNodeId, sessionId, "CHANNEL_READY") }
                         .onFailure { error ->
                             if (error is CancellationException) throw error
+                            if (protocolV2.snapshot().state != AcousticProtocolV2StateMachine.State.CONNECTED) {
+                                identityFinalAckSent = false
+                            }
                             events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_final_ack_failed", mapOf(
                                 "reason" to error.javaClass.simpleName
                             )))
@@ -3022,8 +3247,76 @@ class DmtOfdmAudioAdapter(
                 if (!verifyIdentitySignature(local, message, active.peerEd25519PublicKey) ||
                     !verifyEncryptedChannelProof(active, "CHANNEL_FINAL_ACK", message.proof, "MC-UT-CHANNEL-FINAL-ACK-v2")
                 ) return
+                if (!completeIdentityStage(peerNodeId, sessionId, "CHANNEL_FINAL_ACK")) return
                 identityChannelFinalAckReceived = true
-                reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CONNECTED, "CHANNEL_FINAL_ACK", authenticated = true)
+                reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION, "CHANNEL_FINAL_ACK", authenticated = true)
+                identityExchangeJob?.cancel()
+                identityExchangeJob = scope?.launch { runInitiatorChannelReady(peerNodeId, sessionId) }
+            }
+            AcousticIdentityExchangeCodec.Type.CHANNEL_READY -> {
+                if (current.role != AcousticRendezvousPolicy.Role.RESPONDER ||
+                    current.state !in setOf(
+                        AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION,
+                        AcousticProtocolV2StateMachine.State.CONNECTED
+                    )
+                ) return
+                if (current.state == AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION && !identityFinalAckSent) return
+                val active = context ?: return
+                if (!verifyIdentitySignature(local, message, active.peerEd25519PublicKey) ||
+                    !verifyEncryptedChannelProof(active, "CHANNEL_READY", message.proof, "MC-UT-CHANNEL-READY-v2")
+                ) {
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_identity_frame_rejected", mapOf(
+                        "reason" to "channel_ready_signature_or_proof_rejected",
+                        "peerNodeId" to peerNodeId,
+                        "sessionId" to sessionId
+                    )))
+                    return
+                }
+                if (!completeIdentityStage(peerNodeId, sessionId, "CHANNEL_READY")) return
+                reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CONNECTED, "CHANNEL_READY", authenticated = true)
+                if (protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION) {
+                    markAcousticConnected(peerNodeId, sessionId, "RESPONDER")
+                }
+                if (protocolV2.snapshot().state != AcousticProtocolV2StateMachine.State.CONNECTED) return
+                val readyAck = identityMessage(
+                    local, AcousticIdentityExchangeCodec.Type.CHANNEL_READY_ACK, peerNodeId, sessionId,
+                    proof = AcousticSessionKeyDerivation.encrypt(
+                        active.sessionKey, "CHANNEL_READY_ACK", active.transcript,
+                        "MC-UT-CHANNEL-READY-ACK-v2".toByteArray(Charsets.US_ASCII)
+                    )
+                )
+                scope?.launch {
+                    runCatching { sendIdentityMessage(readyAck) }
+                        .onFailure { error ->
+                            if (error is CancellationException) throw error
+                            events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_ready_ack_failed", mapOf(
+                                "reason" to error.javaClass.simpleName
+                            )))
+                        }
+                }
+            }
+            AcousticIdentityExchangeCodec.Type.CHANNEL_READY_ACK -> {
+                if (current.role != AcousticRendezvousPolicy.Role.INITIATOR ||
+                    current.state !in setOf(
+                        AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION,
+                        AcousticProtocolV2StateMachine.State.CONNECTED
+                    )
+                ) return
+                if (!identityChannelFinalAckReceived) return
+                val active = context ?: return
+                if (!verifyIdentitySignature(local, message, active.peerEd25519PublicKey) ||
+                    !verifyEncryptedChannelProof(active, "CHANNEL_READY_ACK", message.proof, "MC-UT-CHANNEL-READY-ACK-v2")
+                ) {
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_identity_frame_rejected", mapOf(
+                        "reason" to "channel_ready_ack_signature_or_proof_rejected",
+                        "peerNodeId" to peerNodeId,
+                        "sessionId" to sessionId
+                    )))
+                    return
+                }
+                if (!completeIdentityStage(peerNodeId, sessionId, "CHANNEL_READY_ACK")) return
+                identityReadyAckReceived = true
+                reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CONNECTED, "CHANNEL_READY_ACK", authenticated = true)
                 markAcousticConnected(peerNodeId, sessionId, "INITIATOR")
             }
             AcousticIdentityExchangeCodec.Type.RETRAIN_REQUEST -> {
@@ -3130,15 +3423,20 @@ class DmtOfdmAudioAdapter(
         )
         repeat(IDENTITY_MAX_ATTEMPTS) { attempt ->
             if (identityConfirmAckReceived) return
+            if (protocolV2.snapshot().sessionId != sessionId) return
             runCatching { sendIdentityMessage(confirm) }.onFailure { error ->
                 if (error is CancellationException) throw error
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_identity_confirm_failed", mapOf(
                     "attempt" to (attempt + 1).toString(), "reason" to error.javaClass.simpleName
                 )))
             }
-            if (attempt < IDENTITY_MAX_ATTEMPTS - 1) delay(IDENTITY_RETRY_DELAY_MS)
+            if (attempt < IDENTITY_MAX_ATTEMPTS - 1 && !identityConfirmAckReceived) {
+                emitIdentityStepRetry(peerNodeId, sessionId, "KEY_CONFIRM_ACK", attempt + 2)
+                delay(IDENTITY_RETRY_DELAY_MS)
+            }
         }
-        if (!identityConfirmAckReceived) failIdentityExchange(peerNodeId, sessionId, "key_confirm_timeout")
+        if (!identityConfirmAckReceived) awaitIdentityStageResponse(peerNodeId, sessionId, "KEY_CONFIRM_ACK") { identityConfirmAckReceived }
+        if (!identityConfirmAckReceived && protocolV2.snapshot().sessionId == sessionId) failIdentityExchange(peerNodeId, sessionId, "key_confirm_timeout")
     }
 
     private suspend fun runInitiatorChannelProbe(peerNodeId: String, sessionId: String) {
@@ -3154,15 +3452,20 @@ class DmtOfdmAudioAdapter(
         )
         repeat(IDENTITY_MAX_ATTEMPTS) { attempt ->
             if (identityChannelAckReceived) return
+            if (protocolV2.snapshot().sessionId != sessionId) return
             runCatching { sendIdentityMessage(probe) }.onFailure { error ->
                 if (error is CancellationException) throw error
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_probe_failed", mapOf(
                     "attempt" to (attempt + 1).toString(), "reason" to error.javaClass.simpleName
                 )))
             }
-            if (attempt < IDENTITY_MAX_ATTEMPTS - 1) delay(IDENTITY_RETRY_DELAY_MS)
+            if (attempt < IDENTITY_MAX_ATTEMPTS - 1 && !identityChannelAckReceived) {
+                emitIdentityStepRetry(peerNodeId, sessionId, "CHANNEL_ACK", attempt + 2)
+                delay(IDENTITY_RETRY_DELAY_MS)
+            }
         }
-        if (!identityChannelAckReceived) failIdentityExchange(peerNodeId, sessionId, "channel_probe_timeout")
+        if (!identityChannelAckReceived) awaitIdentityStageResponse(peerNodeId, sessionId, "CHANNEL_ACK") { identityChannelAckReceived }
+        if (!identityChannelAckReceived && protocolV2.snapshot().sessionId == sessionId) failIdentityExchange(peerNodeId, sessionId, "channel_probe_timeout")
     }
 
     private suspend fun runInitiatorChannelFinal(peerNodeId: String, sessionId: String) {
@@ -3178,15 +3481,49 @@ class DmtOfdmAudioAdapter(
         )
         repeat(IDENTITY_MAX_ATTEMPTS) { attempt ->
             if (identityChannelFinalAckReceived) return
+            if (protocolV2.snapshot().sessionId != sessionId) return
             runCatching { sendIdentityMessage(final) }.onFailure { error ->
                 if (error is CancellationException) throw error
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_final_failed", mapOf(
                     "attempt" to (attempt + 1).toString(), "reason" to error.javaClass.simpleName
                 )))
             }
-            if (attempt < IDENTITY_MAX_ATTEMPTS - 1) delay(IDENTITY_RETRY_DELAY_MS)
+            if (attempt < IDENTITY_MAX_ATTEMPTS - 1 && !identityChannelFinalAckReceived) {
+                emitIdentityStepRetry(peerNodeId, sessionId, "CHANNEL_FINAL_ACK", attempt + 2)
+                delay(IDENTITY_RETRY_DELAY_MS)
+            }
         }
-        if (!identityChannelFinalAckReceived) failIdentityExchange(peerNodeId, sessionId, "channel_final_timeout")
+        if (!identityChannelFinalAckReceived) awaitIdentityStageResponse(peerNodeId, sessionId, "CHANNEL_FINAL_ACK") { identityChannelFinalAckReceived }
+        if (!identityChannelFinalAckReceived && protocolV2.snapshot().sessionId == sessionId) failIdentityExchange(peerNodeId, sessionId, "channel_final_timeout")
+    }
+
+    private suspend fun runInitiatorChannelReady(peerNodeId: String, sessionId: String) {
+        val local = localAcousticIdentity()
+        if (local == null) return failIdentityExchange(peerNodeId, sessionId, "local_identity_unavailable")
+        val active = identityContext ?: return
+        val ready = identityMessage(
+            local, AcousticIdentityExchangeCodec.Type.CHANNEL_READY, peerNodeId, sessionId,
+            proof = AcousticSessionKeyDerivation.encrypt(
+                active.sessionKey, "CHANNEL_READY", active.transcript,
+                "MC-UT-CHANNEL-READY-v2".toByteArray(Charsets.US_ASCII)
+            )
+        )
+        repeat(IDENTITY_MAX_ATTEMPTS) { attempt ->
+            if (identityReadyAckReceived) return
+            if (protocolV2.snapshot().sessionId != sessionId) return
+            runCatching { sendIdentityMessage(ready) }.onFailure { error ->
+                if (error is CancellationException) throw error
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_ready_failed", mapOf(
+                    "attempt" to (attempt + 1).toString(), "reason" to error.javaClass.simpleName
+                )))
+            }
+            if (attempt < IDENTITY_MAX_ATTEMPTS - 1 && !identityReadyAckReceived) {
+                emitIdentityStepRetry(peerNodeId, sessionId, "CHANNEL_READY_ACK", attempt + 2)
+                delay(IDENTITY_RETRY_DELAY_MS)
+            }
+        }
+        if (!identityReadyAckReceived) awaitIdentityStageResponse(peerNodeId, sessionId, "CHANNEL_READY_ACK") { identityReadyAckReceived }
+        if (!identityReadyAckReceived && protocolV2.snapshot().sessionId == sessionId) failIdentityExchange(peerNodeId, sessionId, "channel_ready_timeout")
     }
 
     private fun verifyEncryptedChannelProof(
@@ -3205,14 +3542,15 @@ class DmtOfdmAudioAdapter(
         val state = protocolV2.snapshot()
         if (state.peerNodeId != peerNodeId || state.sessionId != sessionId) return
         if (state.state == AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION) {
+            cancelIdentityWatchdogs()
             val active = identityContext ?: return
             val local = localAcousticIdentity()
             if (local == null || !local.ensurePeerChat(active.peerEmail)) {
                 failIdentityExchange(peerNodeId, sessionId, "authenticated_chat_commit_failed")
                 return
             }
-            identityTimeoutJob?.cancel()
-            identityTimeoutJob = null
+            identityStageTimeoutJob?.cancel()
+            identityStageTimeoutJob = null
             protocolV2.channelValidated(peerNodeId, sessionId)
             events.tryEmit(AdapterEvent.Diagnostic("acoustic_channel_validation_completed", mapOf(
                 "peerNodeId" to peerNodeId, "sessionId" to sessionId
@@ -3237,6 +3575,7 @@ class DmtOfdmAudioAdapter(
     }
 
     private fun failIdentityExchange(peerNodeId: String, sessionId: String, reason: String) {
+        cancelIdentityWatchdogs()
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_identity_exchange_failed", mapOf(
             "peerNodeId" to peerNodeId, "sessionId" to sessionId, "reason" to reason
         )))
@@ -3850,9 +4189,8 @@ class DmtOfdmAudioAdapter(
         private const val PACKET_TRAINING_REPORT = 11
         private const val PACKET_TRAINING_ACK = 12
         private const val PACKET_IDENTITY_EXCHANGE = 13
-        private const val IDENTITY_MAX_ATTEMPTS = 3
-        private const val IDENTITY_RETRY_DELAY_MS = 4_500L
-        private const val IDENTITY_TIMEOUT_MS = 30_000L
+        private const val IDENTITY_MAX_ATTEMPTS = AcousticIdentityStageWatchdogPolicy.MAX_ATTEMPTS
+        private const val IDENTITY_RETRY_DELAY_MS = AcousticIdentityStageWatchdogPolicy.RETRY_DELAY_MS
         private val IDENTITY_SIGNATURE_PLACEHOLDER = java.util.Base64.getEncoder().encodeToString(ByteArray(64))
         private const val RETRAIN_REQUEST_MAX_ATTEMPTS = 3
         private const val RETRAIN_REQUEST_RETRY_MS = 1_800L
