@@ -1,10 +1,10 @@
 package ru.mailchat.ut.adapters.audio
 
 /**
- * Deterministic two-peer rendezvous for UT Acoustic v2.
+ * Deterministic tie-break policy for crossed UT Acoustic v2 rendezvous requests.
  *
- * Roles are derived only from the stable Ed25519 Node IDs. Email addresses,
- * discovery arrival order, and wall-clock timing never affect role selection.
+ * The first phone to hear a callsign initiates; a CONNECT_REQUEST receiver responds.
+ * Stable Ed25519 Node IDs are used only when both sides initiated simultaneously.
  */
 internal object AcousticRendezvousPolicy {
     enum class Role { INITIATOR, RESPONDER }
