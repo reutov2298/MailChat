@@ -161,10 +161,19 @@ class DmtOfdmStreamDecoder(
                 }
             }
         }
-        lastDecodedFirstBin = decodedFirstBin
-        lastChannelEstimate = decodedFirstBin?.let { DmtOfdmCodec.analyzeChannel(captured, it) }
-            ?: DmtOfdmCodec.analyzeChannel(captured, DmtOfdmCodec.BEACON_FIRST_BIN)
-            ?: DmtOfdmCodec.analyzeChannel(captured, DmtOfdmCodec.DEFAULT_FIRST_BIN)
+        val measuredChannel = if (decodedFirstBin != null) {
+            DmtOfdmCodec.analyzeChannel(captured, decodedFirstBin)
+        } else {
+            firstBins.mapNotNull { firstBin ->
+                DmtOfdmCodec.analyzeChannel(captured, firstBin)?.let { firstBin to it }
+            }.maxByOrNull { it.second.estimatedSnrDb }?.second
+                ?: DmtOfdmCodec.analyzeChannel(captured, DmtOfdmCodec.BEACON_FIRST_BIN)
+                ?: DmtOfdmCodec.analyzeChannel(captured, DmtOfdmCodec.DEFAULT_FIRST_BIN)
+        }
+        lastDecodedFirstBin = decodedFirstBin ?: firstBins.firstOrNull { firstBin ->
+            DmtOfdmCodec.analyzeChannel(captured, firstBin) != null
+        }
+        lastChannelEstimate = measuredChannel
         selectedResult = selectedResult ?: lastFailure
         lastDecodeFailureReason = if (decoded == null) selectedResult?.failureReason else null
         lastDecodedPayloadBytes = decoded?.size
