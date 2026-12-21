@@ -38,6 +38,12 @@ internal object AcousticRendezvousPolicy {
         return localNodeId > peerNodeId
     }
 
+    /** In a crossed-request race, the lower Node ID keeps the initiator role. */
+    fun shouldYieldToIncomingRequest(localNodeId: String, peerNodeId: String): Boolean {
+        selectNodeIds(localNodeId, peerNodeId)
+        return localNodeId > peerNodeId
+    }
+
     private fun isValidNodeId(value: String): Boolean =
         value.matches(Regex("ed25519:[0-9a-f]{64}"))
 }
