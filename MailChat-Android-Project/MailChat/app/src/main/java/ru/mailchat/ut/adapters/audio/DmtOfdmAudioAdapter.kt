@@ -2633,20 +2633,61 @@ class DmtOfdmAudioAdapter(
         val message = AcousticIdentityExchangeCodec.decode(payload)
         val current = protocolV2.snapshot()
         val local = localAcousticIdentity()
-        if (message == null || local == null ||
-            message.sessionId != current.sessionId ||
-            message.senderNodeId != current.peerNodeId ||
-            message.recipientNodeId != localNodeId ||
-            current.state !in setOf(
-                AcousticProtocolV2StateMachine.State.IDENTIFICATION,
-                AcousticProtocolV2StateMachine.State.KEY_ESTABLISHMENT,
-                AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION,
-                AcousticProtocolV2StateMachine.State.CONNECTED,
-                AcousticProtocolV2StateMachine.State.RETRAINING
-            )
-        ) {
+        if (message == null) {
             events.emit(AdapterEvent.Diagnostic("audio_dmt_identity_frame_rejected", mapOf(
-                "reason" to "invalid_session_address_or_state"
+                "reason" to "identity_message_decode_failed",
+                "protocolState" to current.state.name,
+                "activeSessionId" to (current.sessionId ?: "null"),
+                "activePeerNodeId" to (current.peerNodeId ?: "null"),
+                "localNodeId" to localNodeId
+            )))
+            return
+        }
+        if (local == null) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_identity_frame_rejected", mapOf(
+                "reason" to "local_identity_unavailable",
+                "messageType" to message.type.name,
+                "messageSessionId" to message.sessionId,
+                "messageSenderNodeId" to message.senderNodeId,
+                "messageRecipientNodeId" to message.recipientNodeId,
+                "protocolState" to current.state.name
+            )))
+            return
+        }
+        val allowedIdentityStates = setOf(
+            AcousticProtocolV2StateMachine.State.IDENTIFICATION,
+            AcousticProtocolV2StateMachine.State.KEY_ESTABLISHMENT,
+            AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION,
+            AcousticProtocolV2StateMachine.State.CONNECTED,
+            AcousticProtocolV2StateMachine.State.RETRAINING
+        )
+        val guard = AcousticIdentityFrameGuard.evaluate(
+            receivedSessionId = message.sessionId,
+            expectedSessionId = current.sessionId,
+            receivedSenderNodeId = message.senderNodeId,
+            expectedPeerNodeId = current.peerNodeId,
+            receivedRecipientNodeId = message.recipientNodeId,
+            expectedLocalNodeId = localNodeId,
+            currentState = current.state.name,
+            allowedStates = allowedIdentityStates.map { it.name }.toSet()
+        )
+        if (!guard.accepted) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_identity_frame_rejected", mapOf(
+                "reason" to "invalid_session_address_or_state",
+                "messageType" to message.type.name,
+                "failedChecks" to guard.failedChecks.joinToString(","),
+                "sessionMatches" to guard.sessionMatches.toString(),
+                "senderMatchesExpectedPeer" to guard.senderMatchesExpectedPeer.toString(),
+                "recipientMatchesLocal" to guard.recipientMatchesLocal.toString(),
+                "stateAllowed" to guard.stateAllowed.toString(),
+                "receivedSessionId" to message.sessionId,
+                "expectedSessionId" to (current.sessionId ?: "null"),
+                "receivedSenderNodeId" to message.senderNodeId,
+                "expectedPeerNodeId" to (current.peerNodeId ?: "null"),
+                "receivedRecipientNodeId" to message.recipientNodeId,
+                "expectedLocalNodeId" to localNodeId,
+                "protocolState" to current.state.name,
+                "allowedStates" to allowedIdentityStates.joinToString(",") { it.name }
             )))
             return
         }
