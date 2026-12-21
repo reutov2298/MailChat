@@ -584,8 +584,14 @@ class DmtOfdmAudioAdapter(
                 )))
                 applyNegotiatedProfile(message.sessionId, currentSettings())
             }
-            AcousticHandshakeMessage.Type.KEEPALIVE -> connectionManager.keepaliveReceived()
-            AcousticHandshakeMessage.Type.KEEPALIVE_ACK -> connectionManager.keepaliveAcknowledged()
+            AcousticHandshakeMessage.Type.KEEPALIVE -> {
+                connectionManager.keepaliveReceived()
+                reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CONNECTED, "KEEPALIVE", authenticated = true)
+            }
+            AcousticHandshakeMessage.Type.KEEPALIVE_ACK -> {
+                connectionManager.keepaliveAcknowledged()
+                reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CONNECTED, "KEEPALIVE_ACK", authenticated = true)
+            }
         }
     }
 
