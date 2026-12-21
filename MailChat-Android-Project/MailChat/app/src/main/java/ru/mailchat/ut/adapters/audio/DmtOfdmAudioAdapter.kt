@@ -1844,13 +1844,29 @@ class DmtOfdmAudioAdapter(
         sessionId: String,
         inbound: Channel<TrainingInboundFrame>
     ): TrainingInboundFrame {
-        val deadline = System.nanoTime() +
-            AcousticTrainingStopAndWaitPolicy.RESPONSE_TIMEOUT_MS *
-            AcousticTrainingStopAndWaitPolicy.MAX_ATTEMPTS * 1_000_000L
+        val initialWindowMs = AcousticTrainingStopAndWaitPolicy.RESPONSE_TIMEOUT_MS *
+            AcousticTrainingStopAndWaitPolicy.MAX_ATTEMPTS
+        val deadline = System.nanoTime() + initialWindowMs * 1_000_000L
+        events.emit(AdapterEvent.Diagnostic("TRAINING_RX_WINDOW_STARTED", mapOf(
+            "peerNodeId" to peerNodeId,
+            "sessionId" to sessionId,
+            "expected" to "PROBE_1",
+            "timeoutMs" to initialWindowMs.toString(),
+            "stage" to "initial_probe"
+        )))
         while (true) {
             val remainingMs = ((deadline - System.nanoTime()) / 1_000_000L).coerceAtLeast(1L)
             val frame = withTimeoutOrNull(remainingMs) { inbound.receive() }
-                ?: throw IllegalStateException("training_initial_probe_timeout")
+                ?: run {
+                    events.emit(AdapterEvent.Diagnostic("TRAINING_RX_TIMEOUT", mapOf(
+                        "peerNodeId" to peerNodeId,
+                        "sessionId" to sessionId,
+                        "expected" to "PROBE_1",
+                        "timeoutMs" to initialWindowMs.toString(),
+                        "stage" to "initial_probe"
+                    )))
+                    throw IllegalStateException("training_initial_probe_timeout")
+                }
             val expected = frame.message.type == AcousticTrainingCodec.Type.PROBE &&
                 frame.message.sequence == 1 &&
                 frame.message.senderNodeId == peerNodeId &&
@@ -1863,6 +1879,13 @@ class DmtOfdmAudioAdapter(
                     "type" to frame.message.type.name,
                     "sequence" to frame.message.sequence.toString(),
                     "stage" to "initial_probe"
+                )))
+                events.emit(AdapterEvent.Diagnostic("TRAINING_RX_WINDOW_COMPLETED", mapOf(
+                    "peerNodeId" to peerNodeId,
+                    "sessionId" to sessionId,
+                    "expected" to "PROBE_1",
+                    "stage" to "initial_probe",
+                    "elapsedMs" to ((initialWindowMs * 1_000_000L - (deadline - System.nanoTime())) / 1_000_000L).toString()
                 )))
                 return frame
             }
@@ -1918,7 +1941,8 @@ class DmtOfdmAudioAdapter(
                 return@repeat
             }
 
-            var deadline = System.nanoTime() +
+            var windowStartedNs = System.nanoTime()
+            var deadline = windowStartedNs +
                 AcousticTrainingStopAndWaitPolicy.RESPONSE_TIMEOUT_MS * 1_000_000L
             events.emit(AdapterEvent.Diagnostic("TRAINING_RX_WINDOW_STARTED", mapOf(
                 "peerNodeId" to peerNodeId,
@@ -1948,7 +1972,7 @@ class DmtOfdmAudioAdapter(
                         "sessionId" to sessionId,
                         "expected" to AcousticTrainingStopAndWaitPolicy.expectedLabel(turn),
                         "attempt" to attempt.toString(),
-                        "elapsedMs" to ((System.nanoTime() - turnStartedNs) / 1_000_000L).toString()
+                        "elapsedMs" to ((System.nanoTime() - windowStartedNs) / 1_000_000L).toString()
                     )))
                     return received
                 }
@@ -1969,8 +1993,17 @@ class DmtOfdmAudioAdapter(
                             "duplicateResend" to duplicateResends.toString()
                         )))
                         sendTrainingMessage(outgoing)
-                        deadline = System.nanoTime() +
+                        windowStartedNs = System.nanoTime()
+                        deadline = windowStartedNs +
                             AcousticTrainingStopAndWaitPolicy.RESPONSE_TIMEOUT_MS * 1_000_000L
+                        events.emit(AdapterEvent.Diagnostic("TRAINING_RX_WINDOW_STARTED", mapOf(
+                            "peerNodeId" to peerNodeId,
+                            "sessionId" to sessionId,
+                            "expected" to AcousticTrainingStopAndWaitPolicy.expectedLabel(turn),
+                            "attempt" to attempt.toString(),
+                            "timeoutMs" to AcousticTrainingStopAndWaitPolicy.RESPONSE_TIMEOUT_MS.toString(),
+                            "reason" to "duplicate_previous_frame_resend"
+                        )))
                         continue
                     }
                     emitTrainingFrameRejected(received.message, peerNodeId, sessionId, "duplicate_resend_limit")
