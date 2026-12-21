@@ -726,6 +726,25 @@ class DmtOfdmAudioAdapter(
                 if (decoder.completedFrames != observedCompletedFrames) {
                     observedCompletedFrames = decoder.completedFrames
                     val estimate = decoder.lastChannelEstimate
+                    if (decoded == null && estimate != null) {
+                        val protocol = protocolV2.snapshot()
+                        events.emit(AdapterEvent.Diagnostic("audio_dmt_frame_decode_failed", mapOf(
+                            "reason" to (decoder.lastDecodeFailureReason ?: "unknown"),
+                            "captureSamples" to decoder.lastFrameSampleCount.toString(),
+                            "captureDurationMs" to (decoder.lastFrameSampleCount * 1_000L / SAMPLE_RATE).toString(),
+                            "profileCandidates" to decoder.lastDecodeProfileCount.toString(),
+                            "selectedSubcarriers" to activeDmtProfile.indices.size.toString(),
+                            "decodedPayloadBytes" to (decoder.lastDecodedPayloadBytes?.toString() ?: "none"),
+                            "frameRmsDbfs" to (decoder.lastFrameRmsDbfs?.let {
+                                "%.1f".format(java.util.Locale.US, it)
+                            } ?: "unknown"),
+                            "activeSubcarriers" to estimate.activeSubcarriers.toString(),
+                            "estimatedSnrDb" to "%.1f".format(java.util.Locale.US, estimate.estimatedSnrDb),
+                            "peerNodeId" to (protocol.peerNodeId ?: "none"),
+                            "sessionId" to (protocol.sessionId ?: "none"),
+                            "protocolState" to protocol.state.name
+                        )))
+                    }
                     if (estimate != null) {
                         decoder.lastFrameRmsDbfs?.let { level ->
                             lastReceiveLevelDbfs = level
