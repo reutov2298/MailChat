@@ -861,6 +861,7 @@ class DmtOfdmAudioAdapter(
                         "decodedPayloadBytes" to (decoder.lastDecodedPayloadBytes?.toString() ?: "none"),
                         "payloadLength" to (decoder.lastDecodePayloadLength?.toString() ?: "unknown"),
                         "availableSymbols" to decoder.lastDecodeAvailableSymbols.toString(),
+                        "requiredSymbols" to (decoder.lastDecodeRequiredSymbols?.toString() ?: "unknown"),
                         "preambleOffsetSamples" to (decoder.lastPreambleOffsetSamples?.toString() ?: "unknown"),
                         "preambleCorrelation" to metric(decoder.lastPreambleCorrelation),
                         "estimatedCfoHz" to metric(decoder.lastEstimatedCfoHz),
