@@ -360,7 +360,7 @@ class DmtOfdmAudioAdapter(
                     val message = inbound.message
                     if (message.type == AcousticChannelSurveyCodec.Type.CANCEL &&
                         message.recipientToken == "000000000000"
-                    ) throw CancellationException("Тест отменён вторым телефоном")
+                    ) throw IllegalStateException("Тест отменён вторым телефоном")
                     when {
                         message.type == AcousticChannelSurveyCodec.Type.READY &&
                             message.senderToken != localToken -> {
@@ -628,7 +628,7 @@ class DmtOfdmAudioAdapter(
                     terminalReceived = true
                 }
                 AcousticChannelSurveyCodec.Type.CANCEL ->
-                    throw CancellationException("Тест отменён вторым телефоном")
+                    throw IllegalStateException("Тест отменён вторым телефоном")
                 else -> Unit
             }
         }
@@ -670,7 +670,7 @@ class DmtOfdmAudioAdapter(
             val inbound = channelSurveyInbound.receive()
             if (inbound.message.testId != testId) continue
             if (inbound.message.type == AcousticChannelSurveyCodec.Type.CANCEL) {
-                throw CancellationException("Тест отменён вторым телефоном")
+                throw IllegalStateException("Тест отменён вторым телефоном")
             }
             if (predicate(inbound.message)) return@withTimeoutOrNull inbound
         }
