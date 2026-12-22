@@ -2368,6 +2368,12 @@ class DmtOfdmAudioAdapter(
             rendezvousExpiryJob = null
             rendezvousAttemptJob?.cancel()
             val next = protocolV2.rendezvousCompleted(peerNodeId, sessionId)
+            events.tryEmit(AdapterEvent.Diagnostic("acoustic_state_changed", mapOf(
+                "state" to next.state.name,
+                "peerNodeId" to peerNodeId,
+                "sessionId" to sessionId,
+                "reason" to "rendezvous_completed"
+            )))
             events.tryEmit(AdapterEvent.Diagnostic("acoustic_rendezvous_completed", mapOf(
                 "peerNodeId" to peerNodeId, "sessionId" to sessionId,
                 "role" to (next.role?.name ?: "unknown")
