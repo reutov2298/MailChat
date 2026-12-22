@@ -341,7 +341,12 @@ class DmtOfdmAudioAdapter(
         var peerToken: String? = null
         var testId = ""
         try {
-            events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_waiting_peer", mapOf("localToken" to localToken)))
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_waiting_peer", mapOf(
+                "localToken" to localToken,
+                "peerNodeId" to peerNodeId,
+                "sessionId" to sessionId,
+                "rendezvousRole" to role.name
+            )))
             var peerAcknowledgedUs = false
             // Randomized initial backoff prevents simultaneous READY bursts from colliding.
             delay(Random.nextLong(250L, 1_800L))
@@ -401,11 +406,16 @@ class DmtOfdmAudioAdapter(
             channelSurveyPeerToken = remoteToken
             testId = listOf(localToken, remoteToken).sorted().joinToString("-")
             channelSurveyCurrentTestId = testId
-            val coordinator = localToken < remoteToken
+            // Reuse the role already agreed by the real rendezvous; do not elect
+            // a second, unrelated coordinator for the survey.
+            val coordinator = role == AcousticRendezvousPolicy.Role.INITIATOR
             channelSurveyStatus = if (coordinator) "coordinator_measuring" else "responder_measuring"
             events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_peer_ready", mapOf(
                 "testId" to testId,
                 "role" to if (coordinator) "coordinator" else "responder",
+                "rendezvousRole" to role.name,
+                "peerNodeId" to peerNodeId,
+                "sessionId" to sessionId,
                 "peerToken" to remoteToken
             )))
             if (coordinator) {
