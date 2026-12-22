@@ -13,6 +13,7 @@ internal class AcousticProtocolV2StateMachine(
         DISCONNECTED,
         DISCOVERY,
         RENDEZVOUS,
+        CHANNEL_SURVEY,
         CHANNEL_TRAINING,
         IDENTIFICATION,
         KEY_ESTABLISHMENT,
@@ -112,10 +113,19 @@ internal class AcousticProtocolV2StateMachine(
         )
     }
 
-    /** Move to early channel training only after the full REQUEST/ACCEPT/CONFIRM exchange. */
+    /** Rendezvous opens the mandatory pre-training channel survey stage. */
     @Synchronized
     fun rendezvousCompleted(peerNodeId: String, sessionId: String): Snapshot {
         require(current.state == State.RENDEZVOUS)
+        require(current.peerNodeId == peerNodeId && current.sessionId == sessionId)
+        require(current.role != null)
+        return transition(State.CHANNEL_SURVEY)
+    }
+
+    /** Training is allowed only after both peers have completed the survey for this session. */
+    @Synchronized
+    fun channelSurveyCompleted(peerNodeId: String, sessionId: String): Snapshot {
+        require(current.state == State.CHANNEL_SURVEY)
         require(current.peerNodeId == peerNodeId && current.sessionId == sessionId)
         require(current.role != null)
         return transition(State.CHANNEL_TRAINING)
