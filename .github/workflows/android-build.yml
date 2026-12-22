@@ -1,4 +1,5 @@
 name: MailChat Android APK
+# UT19 is enabled for branch push builds and Test Release publishing.
 
 permissions:
   contents: write
