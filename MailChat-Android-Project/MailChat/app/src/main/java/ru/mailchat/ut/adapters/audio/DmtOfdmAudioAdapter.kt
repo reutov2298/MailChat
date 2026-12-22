@@ -205,51 +205,105 @@ class DmtOfdmAudioAdapter(
 
     fun signalSnapshots(): Flow<AcousticSignalSnapshot> = snapshots
 
-    /**
-     * Starts a standalone, unauthenticated two-phone channel survey. The normal
-     * UT protocol and its cryptographic state are not used or modified.
-     */
-    suspend fun startChannelSurvey(): String {
-        if (!settingsProvider().enabled) throw IllegalStateException("Акустический адаптер выключен")
-        if (!hasRecordPermission()) throw IllegalStateException("Нет разрешения на микрофон")
-        val protocolState = protocolV2.snapshot().state
-        if (protocolState != AcousticProtocolV2StateMachine.State.DISCOVERY &&
-            protocolState != AcousticProtocolV2StateMachine.State.DISCONNECTED
-        ) {
-            throw IllegalStateException("Перед тестом завершите обычное акустическое соединение/рукопожатие на обоих телефонах")
+    /** Starts the mandatory pre-training survey for the already-rendezvoused peer/session. */
+    private suspend fun startChannelSurvey(
+        peerNodeId: String,
+        sessionId: String,
+        role: AcousticRendezvousPolicy.Role?
+    ) {
+        val current = protocolV2.snapshot()
+        if (current.state != AcousticProtocolV2StateMachine.State.CHANNEL_SURVEY ||
+            current.peerNodeId != peerNodeId || current.sessionId != sessionId
+        ) return
+        if (!settingsProvider().enabled || !hasRecordPermission() || !isReceiverRunning()) {
+            failChannelSurvey(peerNodeId, sessionId, "receiver_unavailable")
+            return
         }
-        if (channelSurveyActive) return "already_running"
-        if (!isReceiverRunning()) startReceiving()
-        if (!isReceiverRunning()) throw IllegalStateException("Микрофон не запущен")
-        val activeScope = scope ?: throw IllegalStateException("Адаптер не инициализирован")
+        if (channelSurveyActive) return
+        val activeScope = scope ?: run {
+            failChannelSurvey(peerNodeId, sessionId, "adapter_scope_unavailable")
+            return
+        }
+        val activeRole = role ?: run {
+            failChannelSurvey(peerNodeId, sessionId, "rendezvous_role_missing")
+            return
+        }
         while (channelSurveyInbound.tryReceive().isSuccess) { }
         val token = Random.nextBytes(ByteArray(AcousticChannelSurveyCodec.TOKEN_LENGTH / 2))
             .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
         channelSurveyLocalToken = token
         channelSurveyPeerToken = ""
         channelSurveyPeerDoneWindows = -1
+        channelSurveyCurrentTestId = ""
         channelSurveyActive = true
         channelSurveyStatus = "waiting_peer"
-        // Acquire exclusive survey ownership before cancelling discovery. A discovery
-        // job that was already inside its beacon path must finish before survey TX.
-        val discoveryToStop = discoveryJob
-        discoveryJob = null
-        discoveryToStop?.cancelAndJoin()
-        // Drain any ordinary half-duplex transmission that started before the
-        // survey flag became visible. New ordinary transmissions are rejected below.
-        tddTurnMutex.withLock { }
-        events.emit(AdapterEvent.Diagnostic("acoustic_beacon_stopped", mapOf(
-            "reason" to "channel_survey_started",
-            "state" to protocolV2.snapshot().state.name
-        )))
-        events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_started", mapOf(
-            "localToken" to token,
-            "sampleRate" to SAMPLE_RATE.toString(),
-            "firstBins" to AcousticChannelSurveyCodec.FIRST_BINS.joinToString(","),
-            "cryptography" to "none"
-        )))
-        channelSurveyJob = activeScope.launch { runChannelSurvey(token) }
-        return token
+        channelSurveyJob = activeScope.launch {
+            try {
+                // Preserve UT19 exclusive ownership: drain any beacon/ordinary TX
+                // before the first survey frame is allowed onto the half-duplex channel.
+                val discoveryToStop = discoveryJob
+                discoveryJob = null
+                discoveryToStop?.cancelAndJoin()
+                tddTurnMutex.withLock { }
+                events.emit(AdapterEvent.Diagnostic("acoustic_beacon_stopped", mapOf(
+                    "reason" to "automatic_channel_survey_started",
+                    "state" to protocolV2.snapshot().state.name,
+                    "peerNodeId" to peerNodeId,
+                    "sessionId" to sessionId
+                )))
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_started", mapOf(
+                    "localToken" to token,
+                    "peerNodeId" to peerNodeId,
+                    "sessionId" to sessionId,
+                    "role" to activeRole.name,
+                    "sampleRate" to SAMPLE_RATE.toString(),
+                    "firstBins" to AcousticChannelSurveyCodec.FIRST_BINS.joinToString(","),
+                    "cryptography" to "none",
+                    "trigger" to "rendezvous_completed"
+                )))
+                runChannelSurvey(token, peerNodeId, sessionId, activeRole)
+            } catch (cancelled: CancellationException) {
+                channelSurveyStatus = "cancelled"
+                throw cancelled
+            } catch (error: Exception) {
+                channelSurveyStatus = "failed: " + (error.message ?: error.javaClass.simpleName)
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_failed", mapOf(
+                    "peerNodeId" to peerNodeId,
+                    "sessionId" to sessionId,
+                    "reason" to error.javaClass.simpleName,
+                    "message" to (error.message ?: "")
+                )))
+            } finally {
+                val finalStatus = channelSurveyStatus
+                channelSurveyActive = false
+                channelSurveyJob = null
+                channelSurveyCurrentTestId = ""
+                channelSurveyLocalToken = ""
+                channelSurveyPeerToken = ""
+                channelSurveyPeerDoneWindows = -1
+                val state = protocolV2.snapshot()
+                if (finalStatus == "completed" &&
+                    state.state == AcousticProtocolV2StateMachine.State.CHANNEL_SURVEY &&
+                    state.peerNodeId == peerNodeId && state.sessionId == sessionId
+                ) {
+                    val next = protocolV2.channelSurveyCompleted(peerNodeId, sessionId)
+                    events.emit(AdapterEvent.Diagnostic("acoustic_state_changed", mapOf(
+                        "state" to next.state.name,
+                        "peerNodeId" to peerNodeId,
+                        "sessionId" to sessionId,
+                        "reason" to "channel_survey_completed"
+                    )))
+                    connectionManager.beginTraining(peerNodeId)
+                    startChannelTraining(peerNodeId, sessionId, next.role)
+                } else if (finalStatus.startsWith("failed:")) {
+                    failChannelSurvey(peerNodeId, sessionId, finalStatus.removePrefix("failed:").trim())
+                } else if (settingsProvider().enabled &&
+                    protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.DISCOVERY
+                ) {
+                    scope?.let(::startDiscoveryLoop)
+                }
+            }
+        }
     }
 
     fun isChannelSurveyActive(): Boolean = channelSurveyActive
@@ -278,7 +332,12 @@ class DmtOfdmAudioAdapter(
         events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_stopped", mapOf("reason" to reason)))
     }
 
-    private suspend fun runChannelSurvey(localToken: String) {
+    private suspend fun runChannelSurvey(
+        localToken: String,
+        peerNodeId: String,
+        sessionId: String,
+        role: AcousticRendezvousPolicy.Role
+    ) {
         var peerToken: String? = null
         var testId = ""
         try {
@@ -464,18 +523,6 @@ class DmtOfdmAudioAdapter(
                 "reason" to error.javaClass.simpleName,
                 "message" to (error.message ?: "")
             )))
-        } finally {
-            channelSurveyActive = false
-            channelSurveyJob = null
-            channelSurveyCurrentTestId = ""
-            channelSurveyLocalToken = ""
-            channelSurveyPeerToken = ""
-            channelSurveyPeerDoneWindows = -1
-            if (settingsProvider().enabled &&
-                protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.DISCOVERY
-            ) {
-                scope?.let(::startDiscoveryLoop)
-            }
         }
     }
 
@@ -2271,7 +2318,7 @@ class DmtOfdmAudioAdapter(
                     )))
                     return
                 }
-                reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CHANNEL_TRAINING, "CONNECT_CONFIRM")
+                reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CHANNEL_SURVEY, "CONNECT_CONFIRM")
                 completeRendezvous(message.senderNodeId, message.sessionId)
             }
         }
@@ -2315,14 +2362,38 @@ class DmtOfdmAudioAdapter(
                 "peerNodeId" to peerNodeId, "sessionId" to sessionId,
                 "role" to (next.role?.name ?: "unknown")
             )))
-            connectionManager.beginTraining(peerNodeId)
             events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_completed", mapOf(
                 "peerNodeId" to peerNodeId, "sessionId" to sessionId,
                 "role" to (next.role?.name ?: "unknown"),
                 "nextState" to next.state.name,
-                "identityAuthenticated" to "false"
+                "identityAuthenticated" to "false",
+                "nextStage" to "CHANNEL_SURVEY"
             )))
-            startChannelTraining(peerNodeId, sessionId, next.role)
+            scope?.launch { startChannelSurvey(peerNodeId, sessionId, next.role) }
+        }
+    }
+
+    private fun failChannelSurvey(peerNodeId: String, sessionId: String, reason: String) {
+        val state = protocolV2.snapshot()
+        if (state.peerNodeId != peerNodeId || state.sessionId != sessionId ||
+            state.state != AcousticProtocolV2StateMachine.State.CHANNEL_SURVEY
+        ) return
+        events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_failed", mapOf(
+            "peerNodeId" to peerNodeId, "sessionId" to sessionId,
+            "reason" to reason, "state" to state.state.name
+        )))
+        events.tryEmit(AdapterEvent.Diagnostic("acoustic_connection_failed", mapOf(
+            "peerNodeId" to peerNodeId, "sessionId" to sessionId,
+            "reason" to reason, "stage" to "channel_survey"
+        )))
+        protocolV2.connectionLost()
+        events.tryEmit(AdapterEvent.Diagnostic("acoustic_state_changed", mapOf(
+            "state" to AcousticProtocolV2StateMachine.State.RECOVERY.name,
+            "peerNodeId" to peerNodeId, "sessionId" to sessionId
+        )))
+        scope?.launch {
+            delay(Random.nextLong(150L, 451L))
+            restartDiscoveryAfterRecovery()
         }
     }
 
