@@ -876,6 +876,7 @@ class MainActivity : ComponentActivity() {
     private fun acousticModemStateLabel(state: String): String = when (state) {
         "DISCOVERY", "SCANNING" -> "Слушаю эфир"
         "RENDEZVOUS" -> "Найден абонент · устанавливаю связь"
+        "CHANNEL_SURVEY" -> "Тестирую акустический канал"
         "CHANNEL_TRAINING", "TRAINING" -> "Обучение канала"
         "IDENTIFICATION" -> "Идентификация абонента"
         "KEY_ESTABLISHMENT" -> "Авторизация"
