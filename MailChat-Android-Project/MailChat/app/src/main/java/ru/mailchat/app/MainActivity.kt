@@ -276,16 +276,6 @@ class MainActivity : ComponentActivity() {
     private var acousticSignalLevelDb by mutableFloatStateOf(-90f)
     private var acousticMonitorSnapshotReceivedCount = 0L
     private var acousticGraphMode by mutableStateOf("waveform")
-    private var channelSurveyStage by mutableStateOf("idle")
-    private var channelSurveyStatus by mutableStateOf("Тест не запущен")
-
-    private data class AcousticChannelSurveyUiState(
-        val stage: String,
-        val status: String,
-        val onStart: () -> Unit,
-        val onStop: () -> Unit
-    )
-
     private data class AcousticMonitorGraphUiState(
         val mode: String,
         val onModeChange: (String) -> Unit
@@ -886,6 +876,7 @@ class MainActivity : ComponentActivity() {
     private fun acousticModemStateLabel(state: String): String = when (state) {
         "DISCOVERY", "SCANNING" -> "Слушаю эфир"
         "RENDEZVOUS" -> "Найден абонент · устанавливаю связь"
+        "CHANNEL_SURVEY" -> "Тестирую акустический канал"
         "CHANNEL_TRAINING", "TRAINING" -> "Обучение канала"
         "IDENTIFICATION" -> "Идентификация абонента"
         "KEY_ESTABLISHMENT" -> "Авторизация"
@@ -3802,58 +3793,6 @@ class MainActivity : ComponentActivity() {
                         spectrumHistory = acousticSpectrumHistory,
                         signalLevelDb = acousticSignalLevelDb,
                         graph = AcousticMonitorGraphUiState(acousticGraphMode) { acousticGraphMode = it },
-                        channelSurvey = AcousticChannelSurveyUiState(
-                            stage = channelSurveyStage,
-                            status = channelSurveyStatus,
-                            onStart = {
-                            lifecycleScope.launch {
-                                try {
-                                    val runtime = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
-                                        ?: throw IllegalStateException("UT Runtime недоступен")
-                                    val adapter = runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
-                                        ?: throw IllegalStateException("DMT/OFDM адаптер не зарегистрирован")
-                                    if (!adapter.isReceiverRunning()) adapter.startReceiving()
-                                    adapter.setSignalMonitoringEnabled(true)
-                                    adapter.startChannelSurvey()
-                                    channelSurveyStage = "running"
-                                    channelSurveyStatus = "Теперь нажмите «ТЕСТ КАНАЛА» на втором телефоне. Время ожидания — 45 секунд."
-                                    while (adapter.isChannelSurveyActive()) {
-                                        delay(400L)
-                                        channelSurveyStatus = when (adapter.channelSurveyStatus()) {
-                                            "waiting_peer" -> "Поиск второго телефона. Запустите тест на втором устройстве; после обнаружения роли выберутся автоматически."
-                                            "coordinator_measuring" -> "Роль: КООРДИНАТОР. Сначала измеряется направление от этого телефона ко второму, затем обратное."
-                                            "responder_measuring" -> "Роль: ОТВЕТЧИК. Принимаю первый проход и после команды выполняю обратный."
-                                            else -> adapter.channelSurveyStatus()
-                                        }
-                                    }
-                                    val result = adapter.channelSurveyStatus()
-                                    channelSurveyStage = when {
-                                        result == "completed" -> "completed"
-                                        result == "cancelled" -> "cancelled"
-                                        result.startsWith("failed:") -> "failed"
-                                        else -> "failed"
-                                    }
-                                    channelSurveyStatus = when (channelSurveyStage) {
-                                        "completed" -> "Тест завершён. Результаты записаны в диагностические логи обоих телефонов."
-                                        "cancelled" -> "Тест остановлен."
-                                        else -> result.removePrefix("failed:").ifBlank { "Тест завершился с ошибкой." }
-                                    }
-                                } catch (error: Exception) {
-                                    channelSurveyStage = "failed"
-                                    channelSurveyStatus = error.message ?: "Не удалось запустить тест канала."
-                                }
-                            }
-                        },
-                            onStop = {
-                                lifecycleScope.launch {
-                                    val runtime = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
-                                    val adapter = runtime?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
-                                    adapter?.stopChannelSurvey()
-                                    channelSurveyStage = "cancelled"
-                                    channelSurveyStatus = "Тест остановлен."
-                                }
-                            }
-                        ),
                         localModemState = acousticModemStateLabel(acousticLocalModemState),
                         peerModemState = acousticPeerModemState,
                         audioEnabled = audioSettings.enabled,
@@ -5548,7 +5487,6 @@ class MainActivity : ComponentActivity() {
         spectrumHistory: List<List<Float>>,
         signalLevelDb: Float,
         graph: AcousticMonitorGraphUiState,
-        channelSurvey: AcousticChannelSurveyUiState,
         localModemState: String,
         peerModemState: String,
         audioEnabled: Boolean,
@@ -5573,7 +5511,6 @@ class MainActivity : ComponentActivity() {
                     status = status, peer = peer, profile = profile, startedAt = startedAt,
                     events = events, waveform = waveform, spectrumHistory = spectrumHistory,
                     signalLevelDb = signalLevelDb, graph = graph,
-                    channelSurvey = channelSurvey,
                     localModemState = localModemState, peerModemState = peerModemState,
                     audioEnabled = audioEnabled, onAudioEnabledChange = onAudioEnabledChange,
                     fullscreen = true, onExitFullscreen = { expanded = false; collapsed = true },
@@ -5780,30 +5717,6 @@ class MainActivity : ComponentActivity() {
                         Text("Микрофон ${"%.1f".format(Locale.US, signalLevelDb)} дБFS",
                             color = Color(0xFFB9CDDE), fontSize = 9.sp)
                         Text(profile, color = Color(0xFF91A9BA), fontSize = 8.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    Column(
-                        Modifier.fillMaxWidth().background(Color(0xFF203D50), RoundedCornerShape(8.dp)).padding(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Text("ТЕСТ АКУСТИЧЕСКОГО КАНАЛА", color = Color(0xFFB9CDDE),
-                            fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                        Text(channelSurvey.status, color = Color.White, fontSize = 10.sp,
-                            maxLines = 3, overflow = TextOverflow.Ellipsis)
-                        Button(
-                            onClick = if (channelSurvey.stage == "running") channelSurvey.onStop else channelSurvey.onStart,
-                            enabled = audioEnabled && channelSurvey.stage != "starting",
-                            modifier = Modifier.fillMaxWidth().height(34.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (channelSurvey.stage == "running") Color(0xFFB94747) else Color(0xFF23865D)
-                            )
-                        ) {
-                            Text(
-                                if (channelSurvey.stage == "running") "ОСТАНОВИТЬ ТЕСТ"
-                                else if (channelSurvey.stage == "completed") "ПОВТОРИТЬ ТЕСТ"
-                                else "ТЕСТ КАНАЛА",
-                                fontWeight = FontWeight.Bold, fontSize = 10.sp
-                            )
-                        }
                     }
                     if (stage == "first_contact_verify" && verificationCode.matches(Regex("[0-9]{6}"))) {
                         Surface(color = Color(0xFF263F58), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {

@@ -27,6 +27,7 @@ class AcousticProtocolV2StateMachineTest {
         machine.onCallsignDetected(b)
         machine.selectRoles(a, b, session)
         machine.rendezvousCompleted(b, session)
+        machine.channelSurveyCompleted(b, session)
     }
 
     @Test fun rolesAreSelectedButTrainingWaitsForRendezvousConfirmation() {
@@ -40,6 +41,11 @@ class AcousticProtocolV2StateMachineTest {
         }.isFailure)
         assertEquals(AcousticRendezvousPolicy.Role.INITIATOR, machine.snapshot().role)
         machine.rendezvousCompleted(b, session)
+        assertEquals(AcousticProtocolV2StateMachine.State.CHANNEL_SURVEY, machine.snapshot().state)
+        assertTrue(runCatching {
+            machine.recordTraining(AcousticProtocolV2StateMachine.Direction.LOCAL_TO_PEER, good)
+        }.isFailure)
+        machine.channelSurveyCompleted(b, session)
         assertEquals(AcousticProtocolV2StateMachine.State.CHANNEL_TRAINING, machine.snapshot().state)
     }
 
