@@ -851,7 +851,7 @@ class DmtOfdmAudioAdapter(
             false
         } ?: false
         events.emit(AdapterEvent.Diagnostic(
-            if (ready) "audio_dmt_channel_survey_receiver_ready" else "audio_dmt_channel_survey_receiver_wait_failed",
+            if (ready) "audio_dmt_channel_survey_receiver_wait_completed" else "audio_dmt_channel_survey_receiver_wait_failed",
             mapOf(
                 "peerNodeId" to peerNodeId,
                 "sessionId" to sessionId,
