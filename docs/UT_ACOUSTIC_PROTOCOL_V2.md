@@ -92,7 +92,7 @@ MC остаётся прикладным уровнем. Весь акустич
 
 - Survey остаётся отдельным pre-authentication control stage и не создаёт UT Inbox/MC сообщений.
 - Используется существующий DMT PHY и пять окон AcousticChannelSurveyCodec: firstBin 16, 50, 84, 118, 150; sample rate 48 kHz; 32 поднесущие; QPSK.
-- Координация survey использует bounded READY/READY_ACK, START/START_ACK, последовательные PROBE/PROBE_ACK, SWITCH_DIRECTION и DONE/DONE_ACK. Измерения выполняются в обоих направлениях; роли теста выбираются детерминированно по диагностическим токенам.
+- Координация survey использует bounded READY/READY_ACK, START/START_ACK, последовательные PROBE/PROBE_ACK, SWITCH_DIRECTION и DONE/DONE_ACK. Измерения выполняются в обоих направлениях; координатором survey остаётся INITIATOR из rendezvous, ответчиком — RESPONDER. Диагностические токены связывают кадры одной процедуры, но не переизбирают роли.
 - Во время survey CALLSIGN discovery и обычные передачи заблокированы; уже начавшаяся передача должна завершиться до первого survey кадра. Используются существующие TDD-turn и physical TX mutex; второй AudioRecord не создаётся.
 - Survey должен завершиться всеми пятью окнами в обоих направлениях и финальным DONE/DONE_ACK. При ошибке соединение сбрасывается в RECOVERY/DISCOVERY; обучение не запускается.
 - Текущий survey сохраняет результаты для диагностики и сам по себе не меняет рабочую частотную полосу. Выбор пригодных поднесущих рабочего профиля остаётся задачей существующего CHANNEL_TRAINING/AcousticChannelProfileSelector.
