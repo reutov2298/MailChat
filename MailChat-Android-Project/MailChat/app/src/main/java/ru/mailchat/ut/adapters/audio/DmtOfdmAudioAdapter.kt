@@ -215,9 +215,19 @@ class DmtOfdmAudioAdapter(
         if (current.state != AcousticProtocolV2StateMachine.State.CHANNEL_SURVEY ||
             current.peerNodeId != peerNodeId || current.sessionId != sessionId
         ) return
-        if (!settingsProvider().enabled || !hasRecordPermission() || !isReceiverRunning()) {
-            failChannelSurvey(peerNodeId, sessionId, "receiver_unavailable")
-            return
+        when {
+            !settingsProvider().enabled -> {
+                failChannelSurvey(peerNodeId, sessionId, "adapter_disabled")
+                return
+            }
+            !hasRecordPermission() -> {
+                failChannelSurvey(peerNodeId, sessionId, "record_permission_missing")
+                return
+            }
+            !receiverRequested -> {
+                failChannelSurvey(peerNodeId, sessionId, "receiver_not_requested")
+                return
+            }
         }
         if (channelSurveyActive) return
         val activeScope = scope ?: run {
@@ -245,6 +255,19 @@ class DmtOfdmAudioAdapter(
                 discoveryJob = null
                 discoveryToStop?.cancelAndJoin()
                 tddTurnMutex.withLock { }
+                // RENDEZVOUS CONFIRM TX resumes AudioRecord asynchronously. Wait only
+                // after discovery/TX ownership has drained, so the short TX→RX handoff
+                // is not misclassified as a permanently unavailable microphone.
+                if (!awaitReceiverReadyForChannelSurvey(peerNodeId, sessionId)) {
+                    throw IllegalStateException("receiver_not_ready_after_tx_drain")
+                }
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_receiver_ready", mapOf(
+                    "peerNodeId" to peerNodeId,
+                    "sessionId" to sessionId,
+                    "stage" to "after_tx_drain",
+                    "recordingState" to (recording?.recordingState?.toString() ?: "none"),
+                    "receiverJobActive" to (receiverJob?.isActive == true).toString()
+                )))
                 events.emit(AdapterEvent.Diagnostic("acoustic_beacon_stopped", mapOf(
                     "reason" to "automatic_channel_survey_started",
                     "state" to protocolV2.snapshot().state.name,
@@ -766,6 +789,82 @@ class DmtOfdmAudioAdapter(
         )))
     }
     fun isReceiverRunning(): Boolean = recording?.recordingState == AudioRecord.RECORDSTATE_RECORDING
+
+    /**
+     * Wait for the actual AudioRecord RX state after the final rendezvous/beacon TX
+     * has drained. Restart is serialized by lifecycleMutex; readiness is observed
+     * outside the mutex so receiveLoop can publish its AudioRecord instance.
+     */
+    private suspend fun awaitReceiverReadyForChannelSurvey(
+        peerNodeId: String,
+        sessionId: String
+    ): Boolean {
+        events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_receiver_wait_started", mapOf(
+            "peerNodeId" to peerNodeId,
+            "sessionId" to sessionId,
+            "receiverRequested" to receiverRequested.toString(),
+            "receiverJobActive" to (receiverJob?.isActive == true).toString(),
+            "recordingState" to (recording?.recordingState?.toString() ?: "none"),
+            "timeoutMs" to "5000"
+        )))
+        if (!settingsProvider().enabled || !hasRecordPermission() || !receiverRequested) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_receiver_wait_failed", mapOf(
+                "peerNodeId" to peerNodeId,
+                "sessionId" to sessionId,
+                "reason" to when {
+                    !settingsProvider().enabled -> "adapter_disabled"
+                    !hasRecordPermission() -> "record_permission_missing"
+                    else -> "receiver_not_requested"
+                }
+            )))
+            return false
+        }
+        lifecycleMutex.withLock {
+            if (AcousticReceiverReadinessPolicy.shouldRestart(
+                    receiverRequested,
+                    receiverJob?.isActive == true,
+                    isReceiverRunning()
+                )
+            ) {
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_receiver_restart_requested", mapOf(
+                    "peerNodeId" to peerNodeId,
+                    "sessionId" to sessionId,
+                    "previousJobActive" to (receiverJob?.isActive == true).toString(),
+                    "previousRecordingState" to (recording?.recordingState?.toString() ?: "none")
+                )))
+                startReceiverLoopLocked()
+            }
+        }
+        val ready = withTimeoutOrNull(5_000L) {
+            while (true) {
+                if (!settingsProvider().enabled || !hasRecordPermission() || !receiverRequested) {
+                    return@withTimeoutOrNull false
+                }
+                if (AcousticReceiverReadinessPolicy.isReady(
+                        receiverRequested,
+                        receiverJob?.isActive == true,
+                        isReceiverRunning()
+                    )
+                ) return@withTimeoutOrNull true
+                delay(25L)
+            }
+            false
+        } ?: false
+        events.emit(AdapterEvent.Diagnostic(
+            if (ready) "audio_dmt_channel_survey_receiver_wait_completed" else "audio_dmt_channel_survey_receiver_wait_failed",
+            mapOf(
+                "peerNodeId" to peerNodeId,
+                "sessionId" to sessionId,
+                "ready" to ready.toString(),
+                "receiverRequested" to receiverRequested.toString(),
+                "receiverJobActive" to (receiverJob?.isActive == true).toString(),
+                "recordingState" to (recording?.recordingState?.toString() ?: "none"),
+                "reason" to if (ready) "none" else "audio_record_start_timeout"
+            )
+        ))
+        return ready
+    }
+
     fun connectionSnapshot(): AcousticConnectionManager.Snapshot = connectionManager.snapshot()
     fun activeProtocolSessionId(): String? {
         val snapshot = protocolV2.snapshot()
