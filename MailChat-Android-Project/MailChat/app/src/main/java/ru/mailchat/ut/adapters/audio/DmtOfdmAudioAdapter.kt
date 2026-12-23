@@ -912,7 +912,10 @@ class DmtOfdmAudioAdapter(
         )
         activeRetrainingRequestProof = proof
         retrainingRequestAccepted = false
-        val activeScope = scope ?: return
+        val activeScope = scope ?: run {
+            restartDiscoveryAfterConnectionLoss("retraining_scope_missing")
+            return
+        }
         retrainingRequestJob = activeScope.launch {
             repeat(RETRAIN_REQUEST_MAX_ATTEMPTS) { attempt ->
                 if (retrainingRequestAccepted) return@launch
@@ -4129,6 +4132,14 @@ class DmtOfdmAudioAdapter(
                 pendingPeerRetrainingRequestProof = message.proof
                 if (current.state == AcousticProtocolV2StateMachine.State.CONNECTED) {
                     AcousticV2SessionRegistry.clear(localNodeId)
+                } else if (current.state == AcousticProtocolV2StateMachine.State.RETRAINING &&
+                    channelTrainingFinalized
+                ) {
+                    // Simultaneous local/peer retraining requests converge on the
+                    // authenticated peer request; do not keep sending our own request.
+                    retrainingRequestAccepted = true
+                    retrainingRequestJob?.cancel()
+                    retrainingRequestJob = null
                 }
                 val acceptProof = AcousticSessionKeyDerivation.encrypt(
                     active.sessionKey, "RETRAIN_ACCEPT", active.transcript,
