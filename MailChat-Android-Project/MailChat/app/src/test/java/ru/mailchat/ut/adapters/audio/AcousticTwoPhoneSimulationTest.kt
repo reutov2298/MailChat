@@ -787,9 +787,8 @@ class AcousticTwoPhoneSimulationTest {
             }, 20_000L)
 
             // Start B only after A has completed its first physical beacon and
-            // returned to RX. A fixed delay was unsafe: the configured beacon
-            // interval is 15–16 seconds, so both phones could otherwise beacon
-            // at almost the same time and collide on the half-duplex medium.
+            // returned to RX. A's 1.0–1.2 s interval is longer than the 474 ms
+            // callsign burst, so the next A beacon remains separated from B startup.
             stage = "start receiver B after A beacon"
             adapterB.startReceiving()
 
