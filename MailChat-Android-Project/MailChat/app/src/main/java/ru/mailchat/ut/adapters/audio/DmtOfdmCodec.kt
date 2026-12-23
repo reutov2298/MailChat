@@ -364,9 +364,35 @@ object DmtOfdmCodec {
                 bestOffset = candidate
             }
         }
-        // Preserve the best rejected candidate too: a low correlation score
-        // is valuable evidence when diagnosing preamble_not_found on real devices.
-        return PreambleDetection(bestOffset, bestScore, bestScore >= SYNC_THRESHOLD)
+        // A genuine pilot occupies many of the known DMT carriers. This rejects
+        // narrowband tones that happen to correlate with a few pilot components.
+        val broadbandPilot = hasPreambleCarrierOccupancy(samples, bestOffset + SYMBOL_SAMPLES, carrierBins)
+        // Preserve the best rejected candidate too: its score remains useful
+        // evidence when diagnosing preamble_not_found on real devices.
+        return PreambleDetection(
+            bestOffset, bestScore, bestScore >= SYNC_THRESHOLD && broadbandPilot
+        )
+    }
+
+    private fun hasPreambleCarrierOccupancy(
+        samples: ShortArray,
+        offset: Int,
+        carrierBins: IntArray
+    ): Boolean {
+        val symbol = readSymbol(samples, offset) ?: return false
+        val spectrum = fftReal(symbol.copyOfRange(CYCLIC_PREFIX_SAMPLES, SYMBOL_SAMPLES))
+        val activeBins = carrierBins.toSet()
+        val noisePowers = (1 until FFT_SIZE / 2)
+            .filter { it !in activeBins }
+            .map { bin -> spectrum.first[bin] * spectrum.first[bin] + spectrum.second[bin] * spectrum.second[bin] }
+            .sorted()
+        val noiseFloor = noisePowers.getOrElse(noisePowers.size / 2) { 0.0 }
+        val carrierPowers = carrierBins.map { bin ->
+            spectrum.first[bin] * spectrum.first[bin] + spectrum.second[bin] * spectrum.second[bin]
+        }
+        val peakPower = carrierPowers.maxOrNull() ?: return false
+        val minimumPower = max(noiseFloor * 8.0, peakPower * 0.005)
+        return carrierPowers.count { it > minimumPower } >= SUBCARRIER_COUNT / 2
     }
 
     private fun estimatePilotMetrics(first: DoubleArray, second: DoubleArray, carrierBins: IntArray = bins): PilotMetrics {
