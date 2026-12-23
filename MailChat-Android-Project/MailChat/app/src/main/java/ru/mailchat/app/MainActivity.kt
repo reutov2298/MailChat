@@ -1138,7 +1138,6 @@ class MainActivity : ComponentActivity() {
         when (message.type) {
             AcousticHandshakeMessage.Type.KEEPALIVE -> {
                 updateAcousticPeerModemState("Контроль канала · отправил KEEPALIVE", "KEEPALIVE")
-                val settings = AudioAdapterSettingsStore(applicationContext, profileContext).load()
                 val peerKey = identity.trustedPeerPublicKey(peerEmail)
                 if (!peerKey.isNullOrBlank()) {
                     sendAcousticHandshakeTransfer(runtime, AcousticHandshakeMessage(
@@ -1147,13 +1146,6 @@ class MainActivity : ComponentActivity() {
                         senderNodeId = localNodeId,
                         recipientNodeId = McUtNodeIdentity.fromPublicKey(peerKey),
                         sequence = message.sequence,
-                        automaticTuning = settings.automaticTuning,
-                        text = "Акустический канал активен",
-                        frequencyHz = settings.frequencyHz,
-                        dotDurationMs = settings.dotDurationMs,
-                        interPulseGapUnits = settings.interPulseGapUnits,
-                        interByteGapUnits = settings.interByteGapUnits,
-                        endOfFrameGapUnits = settings.endOfFrameGapUnits
                     ))
                     logger.info("ACOUSTIC_KEEPALIVE_ACK_SENT peer=$peerEmail session=${message.sessionId} seq=${message.sequence}")
                 }
