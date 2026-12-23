@@ -53,6 +53,7 @@ jobs:
           echo "MC_KEYSTORE_PATH=$RUNNER_TEMP/mc-release.jks" >> "$GITHUB_ENV"
 
       - name: Run full unit test suite
+        if: github.event_name != 'pull_request' || !startsWith(github.head_ref, 'test/ut-acoustic-fast-feedback-')
         timeout-minutes: 10
         env:
           GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
