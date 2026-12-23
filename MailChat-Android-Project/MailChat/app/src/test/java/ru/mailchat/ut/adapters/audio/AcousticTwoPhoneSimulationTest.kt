@@ -283,23 +283,32 @@ class AcousticTwoPhoneSimulationTest {
         val context = SimulationContext()
         val identityA = identity("phone-a@simulation.invalid")
         val identityB = identity("phone-b@simulation.invalid")
-        val settings = AudioAdapterSettings(
+        // Deliberately stagger the two discovery schedules. Equal fixed beacon
+        // periods would create a deterministic collision in a simultaneous-start test.
+        val settingsA = AudioAdapterSettings(
             enabled = true,
             automaticTuning = true,
-            beaconIntervalFromSeconds = 0.1,
-            beaconIntervalToSeconds = 0.1,
+            beaconIntervalFromSeconds = 0.15,
+            beaconIntervalToSeconds = 0.25,
+            rogerBeepEnabled = true
+        )
+        val settingsB = AudioAdapterSettings(
+            enabled = true,
+            automaticTuning = true,
+            beaconIntervalFromSeconds = 0.35,
+            beaconIntervalToSeconds = 0.45,
             rogerBeepEnabled = true
         )
         val adapterA = DmtOfdmAudioAdapter(
             localNodeId = identityA.nodeId,
-            settingsProvider = { settings },
+            settingsProvider = { settingsA },
             discoveryBeaconProvider = { AcousticCallsignCodec.encode(identityA.ed25519PublicKey) },
             localIdentityProvider = { identityA },
             audioIo = VirtualAudioIo(identityA.nodeId, identityB.nodeId, bus)
         )
         val adapterB = DmtOfdmAudioAdapter(
             localNodeId = identityB.nodeId,
-            settingsProvider = { settings },
+            settingsProvider = { settingsB },
             discoveryBeaconProvider = { AcousticCallsignCodec.encode(identityB.ed25519PublicKey) },
             localIdentityProvider = { identityB },
             audioIo = VirtualAudioIo(identityB.nodeId, identityA.nodeId, bus)
