@@ -1510,6 +1510,10 @@ class DmtOfdmAudioAdapter(
             events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_started", mapOf("sampleRate" to SAMPLE_RATE.toString())))
             val block = ShortArray(READ_BLOCK_SAMPLES)
             var monitorSamples = ShortArray(0)
+            val controlWindow = ShortArray(SAMPLE_RATE * AcousticControlToneCodec.DURATION_MS / 1_000)
+            var controlWindowFilled = 0
+            var lastDetectedControlTone: AcousticControlTone? = null
+            var lastControlToneAtMs = 0L
             var lastMonitorAt = System.nanoTime()
             var observedCompletedFrames = 0L
             var observedBufferOverflows = 0L
@@ -1518,6 +1522,36 @@ class DmtOfdmAudioAdapter(
                 if (count < 0) throw IllegalStateException("AudioRecord read failed: $count")
                 if (count == 0) continue
                 autoGainController.setEnabled(settingsProvider().automaticTuning)
+                // Maintain a short rolling PCM window independently of the OFDM decoder.
+                // Tones are advisory turn markers; they never grant TX permission by themselves.
+                val samplesToKeep = minOf(count, controlWindow.size)
+                if (samplesToKeep < controlWindow.size) {
+                    System.arraycopy(controlWindow, samplesToKeep, controlWindow, 0, controlWindow.size - samplesToKeep)
+                    System.arraycopy(block, 0, controlWindow, controlWindow.size - samplesToKeep, samplesToKeep)
+                    controlWindowFilled = (controlWindowFilled + samplesToKeep).coerceAtMost(controlWindow.size)
+                } else {
+                    System.arraycopy(block, count - controlWindow.size, controlWindow, 0, controlWindow.size)
+                    controlWindowFilled = controlWindow.size
+                }
+                if (controlWindowFilled == controlWindow.size) {
+                    val detectedTone = AcousticControlToneCodec.detect(controlWindow, SAMPLE_RATE)
+                    val nowMs = System.currentTimeMillis()
+                    if (detectedTone != null && (detectedTone != lastDetectedControlTone ||
+                            nowMs - lastControlToneAtMs >= 1_000L)) {
+                        lastDetectedControlTone = detectedTone
+                        lastControlToneAtMs = nowMs
+                        events.emit(AdapterEvent.Diagnostic("audio_dmt_control_tone_rx_detected", mapOf(
+                            "command" to detectedTone.name,
+                            "frequencyHz" to detectedTone.frequencyHz.toString(),
+                            "durationMs" to AcousticControlToneCodec.DURATION_MS.toString(),
+                            "peerNodeId" to (protocolV2.snapshot().peerNodeId ?: "unbound"),
+                            "sessionId" to (protocolV2.snapshot().sessionId ?: "none"),
+                            "txGrantChanged" to "false"
+                        )))
+                    } else if (detectedTone == null) {
+                        lastDetectedControlTone = null
+                    }
+                }
                 val decoded = decoder.push(block, count)
                 if (decoder.bufferOverflowCount != observedBufferOverflows) {
                     observedBufferOverflows = decoder.bufferOverflowCount
@@ -4467,6 +4501,10 @@ class DmtOfdmAudioAdapter(
                         } else packetToTransmit
                         withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(framedOutgoing) }
                         if (!isBeacon && tddPollPeerNodeId == null) {
+                            // Physical END cue: announce that payload TX has drained and this
+                            // endpoint is about to return to RX. Authenticated TDD POLL/ACK
+                            // remains the only authority for granting the peer's next TX turn.
+                            withTimeout(3_000L) { transmitControlTone(AcousticControlTone.END, frameId) }
                             if (requiresRogerBeep) {
                                 withTimeout(MAX_TRANSMISSION_TIME_MS) { transmitRogerBeep(frameId) }
                             } else {
@@ -4828,6 +4866,29 @@ class DmtOfdmAudioAdapter(
 
     private fun encodeDataPacket(frame: UtFrame): ByteArray =
         AcousticTurnMarkerCodec.wrap(PACKET_DATA, AcousticUtFrameCodec.encode(frame))
+
+    private suspend fun transmitControlTone(tone: AcousticControlTone, frameId: String) {
+        val settings = currentSettings()
+        val autoGain = if (settings.automaticTuning) autoGainController.transmitGain else 1.0
+        val amplitude = (settings.transmitVolumePercent / 100.0 * autoGain).coerceIn(0.05, 1.0)
+        events.emit(AdapterEvent.Diagnostic("audio_dmt_control_tone_tx_started", mapOf(
+            "frameId" to frameId,
+            "command" to tone.name,
+            "frequencyHz" to tone.frequencyHz.toString(),
+            "durationMs" to AcousticControlToneCodec.DURATION_MS.toString(),
+            "amplitude" to amplitude.toString()
+        )))
+        playPcm(
+            AcousticControlToneCodec.generate(tone, SAMPLE_RATE, amplitude),
+            0,
+            "CONTROL_TONE_${tone.name}"
+        )
+        events.emit(AdapterEvent.Diagnostic("audio_dmt_control_tone_tx_completed", mapOf(
+            "frameId" to frameId,
+            "command" to tone.name,
+            "frequencyHz" to tone.frequencyHz.toString()
+        )))
+    }
 
     private suspend fun transmitRogerBeep(frameId: String) {
         val settings = currentSettings()
