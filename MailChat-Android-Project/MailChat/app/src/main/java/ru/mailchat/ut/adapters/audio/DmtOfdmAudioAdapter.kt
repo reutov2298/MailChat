@@ -1089,6 +1089,7 @@ class DmtOfdmAudioAdapter(
         receiverRequested = true
         startReceiverLoopLocked()
         scope?.let(::startKeepaliveSupervisor)
+        Unit
     }
 
     /**
