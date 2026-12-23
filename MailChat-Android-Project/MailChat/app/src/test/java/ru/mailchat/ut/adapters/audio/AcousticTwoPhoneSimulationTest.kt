@@ -442,7 +442,7 @@ class AcousticTwoPhoneSimulationTest {
             report += "PHONE B recent diagnostics: " + observedB.filterIsInstance<AdapterEvent.Diagnostic>()
                 .takeLast(20).joinToString(" | ") { it.code + it.attributes.entries.joinToString(prefix = "[", postfix = "]") { e -> e.key + "=" + e.value } }
             println("ACOUSTIC_TWO_PHONE_SIMULATION_REPORT\n" + report.joinToString("\n"))
-            throw AssertionError("Two-phone simulation failed at stage '$stage' after ${System.currentTimeMillis() - startedAtMs} ms", error)
+            throw AssertionError("Two-phone simulation failed; machine-readable diagnostic follows:\n" + report.joinToString("\n"), error)
         } finally {
             runCatching { adapterA.shutdown() }
             runCatching { adapterB.shutdown() }
