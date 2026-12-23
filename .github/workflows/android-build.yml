@@ -52,7 +52,7 @@ jobs:
           chmod 600 "$RUNNER_TEMP/mc-release.jks"
           echo "MC_KEYSTORE_PATH=$RUNNER_TEMP/mc-release.jks" >> "$GITHUB_ENV"
 
-      - name: Run mandatory two-phone acoustic simulation before APK validation
+      - name: Run mandatory two-phone simulation for acoustic stages 1-4 before APK validation
         if: (github.event_name == 'workflow_dispatch') || (github.event_name == 'push') || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'test/ut-acoustic-fast-feedback-')) || (github.event_name == 'pull_request' && github.head_ref == 'test/ut-acoustic-fast-feedback-20261223')
         timeout-minutes: 8
         env:
