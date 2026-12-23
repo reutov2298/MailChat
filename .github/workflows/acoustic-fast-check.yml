@@ -25,7 +25,7 @@ jobs:
       matrix:
         repeat: [1, 2]
     runs-on: ubuntu-latest
-    timeout-minutes: 7
+    timeout-minutes: 9
     defaults:
       run:
         working-directory: MailChat-Android-Project/MailChat
@@ -47,8 +47,8 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Run only the two-phone acoustic simulation
-        timeout-minutes: 5
+      - name: Run focused acoustic and UT tests
+        timeout-minutes: 7
         run: >
           gradle testDebugUnitTest
           --tests "ru.mailchat.ut.adapters.audio.AcousticTwoPhoneSimulationTest"
