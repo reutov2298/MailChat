@@ -1276,14 +1276,6 @@ class DmtOfdmAudioAdapter(
     }
 
     override suspend fun onIncomingPersisted(endpoint: AdapterEndpoint, frame: UtFrame) {
-        if (AcousticFirstContactMessageCodec.decode(frame.payload) != null) {
-            events.emit(AdapterEvent.Diagnostic("audio_dmt_legacy_first_contact_rejected", mapOf(
-                "senderNodeId" to frame.senderNodeId,
-                "recipientNodeId" to frame.recipientNodeId,
-                "reason" to "v2_callsign_and_identity_exchange_required"
-            )))
-            return
-        }
         bindTddPeer(frame.senderNodeId, source = "authenticated_inbound_frame")
         val message = AcousticHandshakeMessageCodec.decode(frame.payload, frame.senderNodeId, frame.recipientNodeId)
             ?: return
@@ -3566,7 +3558,7 @@ class DmtOfdmAudioAdapter(
         runCatching { localIdentityProvider?.invoke() }.getOrNull()?.takeIf {
             it.nodeId == localNodeId &&
                 runCatching { AcousticCallsignCodec.nodeId(it.ed25519PublicKey) == localNodeId }.getOrDefault(false) &&
-                it.email == runCatching { AcousticFirstContactProtocol.normalizeEmail(it.email) }.getOrNull()
+                it.email == runCatching { AcousticIdentityTranscript.normalizeEmail(it.email) }.getOrNull()
         }
 
     private fun identityTranscript(
@@ -3577,17 +3569,17 @@ class DmtOfdmAudioAdapter(
         initiatorNonce: String,
         responderNonce: String
     ): ByteArray {
-        val localIdentity = AcousticFirstContactProtocol.Identity(
+        val localIdentity = AcousticIdentityTranscript.Identity(
             local.email, local.ed25519PublicKey, local.x25519PublicKey
         )
-        val peerIdentity = AcousticFirstContactProtocol.Identity(
+        val peerIdentity = AcousticIdentityTranscript.Identity(
             peerEmail, peerEd25519, peerX25519
         )
         val role = protocolV2.snapshot().role
         val initiator = if (role == AcousticRendezvousPolicy.Role.INITIATOR) localIdentity else peerIdentity
         val responder = if (role == AcousticRendezvousPolicy.Role.RESPONDER) localIdentity else peerIdentity
-        return AcousticFirstContactProtocol.canonicalTranscriptBytes(
-            AcousticFirstContactProtocol.Transcript(
+        return AcousticIdentityTranscript.canonicalTranscriptBytes(
+            AcousticIdentityTranscript.Transcript(
                 sessionId = protocolV2.snapshot().sessionId ?: error("Missing acoustic session"),
                 initiator = initiator,
                 responder = responder,
