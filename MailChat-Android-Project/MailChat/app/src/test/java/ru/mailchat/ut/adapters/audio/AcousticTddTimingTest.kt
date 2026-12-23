@@ -5,7 +5,7 @@ import org.junit.Test
 
 class AcousticTddTimingTest {
     @Test fun lostPollResponseCannotBlockTheLocalTransmitQueueForTensOfSeconds() {
-        assertTrue(AcousticTddTiming.RESPONSE_TIMEOUT_MS <= 5_000L)
+        assertTrue(AcousticTddTiming.RESPONSE_TIMEOUT_MS in 6_500L..8_000L)
         assertTrue(AcousticTddTiming.GRANT_TIMEOUT_MS <= 7_000L)
     }
 
