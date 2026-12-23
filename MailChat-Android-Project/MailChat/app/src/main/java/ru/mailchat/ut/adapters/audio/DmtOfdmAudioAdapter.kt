@@ -4504,10 +4504,19 @@ class DmtOfdmAudioAdapter(
                             AcousticTurnMarkerCodec.wrap(markedOutgoing.type, markedOutgoing.payload, requiresRogerBeep)
                         } else packetToTransmit
                         withTimeout(MAX_TRANSMISSION_TIME_MS) { transmit(framedOutgoing) }
+                        if (tddPollPeerNodeId != null) {
+                            // READY accompanies an authenticated POLL. The POLL, not this tone,
+                            // is the only permission for the peer to begin its response.
+                            withTimeout(3_000L) { transmitControlTone(AcousticControlTone.READY, frameId) }
+                        }
                         if (!isBeacon && tddPollPeerNodeId == null) {
-                            // Physical END cue: announce that payload TX has drained and this
-                            // endpoint is about to return to RX. Authenticated TDD POLL/ACK
-                            // remains the only authority for granting the peer's next TX turn.
+                            // Acoustic ACK mirrors an already authenticated DMT/TDD ACK frame;
+                            // it is a physical cue, not a standalone grant.
+                            if (markedOutgoing?.type == PACKET_TDD_ACK) {
+                                withTimeout(3_000L) { transmitControlTone(AcousticControlTone.ACK, frameId) }
+                            }
+                            // END announces that payload TX has drained and this endpoint is
+                            // about to return to RX. TDD POLL/ACK remains authoritative.
                             withTimeout(3_000L) { transmitControlTone(AcousticControlTone.END, frameId) }
                             if (requiresRogerBeep) {
                                 withTimeout(MAX_TRANSMISSION_TIME_MS) { transmitRogerBeep(frameId) }
