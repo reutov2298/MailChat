@@ -57,32 +57,7 @@ jobs:
           GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
         run: gradle testDebugUnitTest
 
-      - name: Run DMT modem unit tests
-        env:
-          GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
-        run: gradle testDebugUnitTest --tests "ru.mailchat.ut.adapters.audio.DmtOfdmCodecTest"
-
-      - name: Run Acoustic v2 protocol and UT integration tests
-        env:
-          GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
-        run: |
-          gradle testDebugUnitTest \
-                                    --tests "ru.mailchat.ut.adapters.audio.AcousticUtFrameCodecTest" \
-            --tests "ru.mailchat.ut.adapters.audio.AcousticTurnMarkerCodecTest" \
-            --tests "ru.mailchat.ut.adapters.audio.AcousticTddPollCodecTest" \
-            --tests "ru.mailchat.ut.adapters.audio.AcousticTddPollTrackerTest" \
-            --tests "ru.mailchat.ut.adapters.audio.AcousticTddPollValidatorTest" \
-            --tests "ru.mailchat.ut.adapters.audio.AcousticPeerTrustPolicyTest" \
-            --tests "ru.mailchat.ut.adapters.audio.AcousticSpectrumScaleTest" \
-            --tests "ru.mailchat.ut.adapters.audio.AcousticTddTimingTest" \
-            --tests "ru.mailchat.ut.adapters.audio.AcousticAutoGainControllerTest" \
-            --tests "ru.mailchat.ut.adapters.audio.AcousticKeepaliveCodecTest" \
-            --tests "ru.mailchat.ut.adapters.audio.AcousticProtocolV2StateMachineTest" \
-            --tests "ru.mailchat.ut.adapters.audio.AcousticChannelHealthPolicyTest" \
-            --tests "ru.mailchat.ut.adapters.audio.AcousticIdentityTranscriptTest" \
-            --tests "ru.mailchat.ut.UtInboundPipelineTest" \
-            --tests "ru.mailchat.ut.UtRuntimeTest" \
-            --tests "ru.mailchat.app.McTrustedPeerIdentityResolverTest"
+      # DMT, acoustic protocol and UT tests are already included in the full unit suite.
 
       - name: Build signed MC test APK
         env:
