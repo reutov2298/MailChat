@@ -882,7 +882,7 @@ class MainActivity : ComponentActivity() {
     ): TransferId {
         require(message.type == AcousticHandshakeMessage.Type.KEEPALIVE ||
             message.type == AcousticHandshakeMessage.Type.KEEPALIVE_ACK
-        ) { "Legacy HELLO handshake is disabled in Acoustic v2" }
+        ) { "Only authenticated Acoustic v2 keepalive frames are supported" }
         val transferId = TransferId(
             UUID.nameUUIDFromBytes(
                 "mc-audio-handshake:${message.sessionId}:${message.type.name}:${message.sequence}".toByteArray(Charsets.UTF_8)
@@ -1108,19 +1108,7 @@ class MainActivity : ComponentActivity() {
             logger.warn("AUDIO_HANDSHAKE_REJECTED reason=legacy_hello_disabled_v2")
             return true
         }
-        val expectedSequence = when (message.type) {
-            AcousticHandshakeMessage.Type.HELLO -> "0"
-            AcousticHandshakeMessage.Type.HELLO_ACK -> "1"
-            AcousticHandshakeMessage.Type.KEEPALIVE,
-            AcousticHandshakeMessage.Type.KEEPALIVE_ACK -> "2..255"
-        }
-        val sequenceValid = when (message.type) {
-            AcousticHandshakeMessage.Type.HELLO -> message.sequence == 0
-            AcousticHandshakeMessage.Type.HELLO_ACK -> message.sequence == 1
-            AcousticHandshakeMessage.Type.KEEPALIVE,
-            AcousticHandshakeMessage.Type.KEEPALIVE_ACK -> message.sequence in 2..255
-        }
-        if (!sequenceValid) {
+        if (message.sequence !in 2..255) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
             logger.warn("AUDIO_HANDSHAKE_REJECTED reason=sequence_mismatch session=${message.sessionId} expected=$expectedSequence actual=${message.sequence}")
             return true
@@ -1159,17 +1147,10 @@ class MainActivity : ComponentActivity() {
             remoteInterByteGapUnits = message.interByteGapUnits,
             remoteEndOfFrameGapUnits = message.endOfFrameGapUnits
         )
-        val isNewSession = message.type == AcousticHandshakeMessage.Type.HELLO
-        if (!isNewSession && acousticUiSessionId != message.sessionId) {
+        if (acousticUiSessionId != message.sessionId) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
             logger.info("AUDIO_HANDSHAKE_IGNORED reason=session_mismatch session=${message.sessionId}")
             return true
-        }
-        if (isNewSession || acousticUiSessionId.isBlank()) {
-            acousticMonitorVisible = true
-            acousticUiSessionId = message.sessionId
-            acousticUiStartedAt = System.currentTimeMillis()
-            acousticUiEvents = emptyList()
         }
         acousticUiPeerEmail = peerEmail
         acousticUiPeerNodeId = message.senderNodeId
@@ -1182,62 +1163,6 @@ class MainActivity : ComponentActivity() {
                 "transferId=${transfer.transferId} senderNodeId=${message.senderNodeId}"
         )
         when (message.type) {
-            AcousticHandshakeMessage.Type.HELLO -> {
-                updateAcousticPeerModemState("Рукопожатие · отправил HELLO", "HELLO")
-                acousticUiStage = "responding"
-                acousticUiStatus = "Получено «Привет!». Согласуем профиль и отправляем ответ."
-                val response = AcousticHandshakeMessage(
-                    type = AcousticHandshakeMessage.Type.HELLO_ACK,
-                    sessionId = message.sessionId,
-                    senderNodeId = localNodeId,
-                    recipientNodeId = message.senderNodeId,
-                    sequence = 1,
-                    automaticTuning = negotiated.automaticTuning,
-                    text = "Привет, принято!",
-                    frequencyHz = negotiated.frequencyHz,
-                    dotDurationMs = negotiated.dotDurationMs,
-                    interPulseGapUnits = negotiated.interPulseGapUnits,
-                    interByteGapUnits = negotiated.interByteGapUnits,
-                    endOfFrameGapUnits = negotiated.endOfFrameGapUnits
-                )
-                sendAcousticHandshakeTransfer(runtime, response)
-                startAcousticKeepalive(peerEmail, message.sessionId)
-                val modemState = (runtime.adapter(DmtOfdmAudioAdapter.ADAPTER_ID)
-                    as? DmtOfdmAudioAdapter)?.connectionSnapshot()?.state?.name
-                if (modemState == "SHOWTIME") {
-                    acousticUiStage = "completed"
-                    acousticUiStatus = "SHOWTIME: акустический канал обучен и поддерживается контрольными кадрами."
-                } else {
-                    acousticUiStage = "training"
-                    acousticUiStatus = "Рукопожатие завершено. Модем продолжает обучение канала перед SHOWTIME."
-                }
-                lifecycleScope.launch {
-                    delay(30 * 60_000L)
-                    if (acousticUiSessionId == message.sessionId && acousticUiStage == "waiting_peer_ack") {
-                        acousticUiStage = "failed"
-                        acousticUiStatus = "Тайм-аут ожидания подтверждения ответного приветствия."
-                        appendAcousticMonitorEvent("× Тайм-аут ожидания UT ACK")
-                        (runtime.adapter(DmtOfdmAudioAdapter.ADAPTER_ID) as? DmtOfdmAudioAdapter)
-                            ?.clearNegotiatedProfile(message.sessionId)
-                    }
-                }
-            }
-            AcousticHandshakeMessage.Type.HELLO_ACK -> {
-                updateAcousticPeerModemState("Обучение · отправил HELLO_ACK", "HELLO_ACK")
-                if (acousticUiSessionId != message.sessionId) return true
-                val modemState = (runtime.adapter(DmtOfdmAudioAdapter.ADAPTER_ID)
-                    as? DmtOfdmAudioAdapter)?.connectionSnapshot()?.state?.name
-                acousticUiStage = if (modemState == "SHOWTIME") "completed" else "training"
-                acousticUiStatus = if (modemState == "SHOWTIME") {
-                    "SHOWTIME: двустороннее рукопожатие и обучение завершены."
-                } else {
-                    "Рукопожатие принято. Ожидаем успешного обучения акустического канала."
-                }
-                appendAcousticMonitorEvent("✓ Получено «Привет, принято!»; проверяем готовность физического канала")
-                // Keep the negotiated DMT profile active for ordinary MC chat traffic.
-                logger.info("AUDIO_CHAT_SESSION_READY peer=$peerEmail session=${message.sessionId}")
-                startAcousticKeepalive(peerEmail, message.sessionId)
-            }
             AcousticHandshakeMessage.Type.KEEPALIVE -> {
                 updateAcousticPeerModemState("Контроль канала · отправил KEEPALIVE", "KEEPALIVE")
                 val settings = AudioAdapterSettingsStore(applicationContext, profileContext).load()
@@ -5040,11 +4965,6 @@ class MainActivity : ComponentActivity() {
         val label = when (stage) {
             "starting_listener" -> "Запускаем акустический приёмник"
             "listening" -> "Акустический приёмник активен · ожидаем сигнал"
-            "sending_key_offer", "waiting_key_ack" -> "Обмениваемся ключами по акустическому каналу"
-            "sending_hello" -> "Устанавливаем акустический чат"
-            "waiting_hello_ack" -> "Ожидаем ответ"
-            "responding" -> "Согласуем параметры"
-            "waiting_peer_ack" -> "Ожидаем подтверждение соединения"
             "completed" -> "Акустический P2P-чат подключён"
             "cancelled" -> "Тест остановлен"
             "failed" -> "Ошибка акустического обмена"
