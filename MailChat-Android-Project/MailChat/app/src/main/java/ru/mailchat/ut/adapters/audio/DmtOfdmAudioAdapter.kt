@@ -1189,6 +1189,13 @@ class DmtOfdmAudioAdapter(
             )))
             throw IllegalStateException("AudioRecord did not reach RECORDSTATE_RECORDING after bounded retries")
         }
+        if (!AcousticReceiverReadinessPolicy.isReady(
+                receiverRequested, receiverJob?.isActive == true, isReceiverRunning()
+            )
+        ) {
+            scheduleReceiverRecovery()
+            throw IllegalStateException("AudioRecord stopped before discovery could start")
+        }
         // This is the only initial path that starts discovery; RX is confirmed ready.
         startDiscoveryLoop(activeScope)
     }
@@ -1508,12 +1515,14 @@ class DmtOfdmAudioAdapter(
                             continue
                         }
                         synchronized(keepaliveStateLock) {
-                            resetKeepaliveSessionStateLocked()
-                            keepaliveSessionId = activeSessionId
+                            if (keepaliveSessionId != activeSessionId) {
+                                resetKeepaliveSessionStateLocked()
+                                keepaliveSessionId = activeSessionId
+                                keepaliveLastAckAtMs = System.currentTimeMillis()
+                            }
                             keepalivePeerNodeId = activePeerNodeId
                             keepalivePeerEmail = peer.first
                             keepalivePeerPublicKey = peer.second
-                            keepaliveLastAckAtMs = System.currentTimeMillis()
                         }
                         observedSession = activeSessionId
                         nextSendAtMs = System.currentTimeMillis() +
