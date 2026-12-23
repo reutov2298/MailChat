@@ -431,6 +431,14 @@ class AcousticTwoPhoneSimulationTest {
         event is AdapterEvent.Diagnostic &&
             event.code == "audio_dmt_channel_survey_peer_turn_boundary_completed"
 
+    private fun surveyStartedEvent(event: AdapterEvent): Boolean =
+        event is AdapterEvent.Diagnostic &&
+            event.code == "audio_dmt_channel_survey_started"
+
+    private fun surveyTestGateStoppedEvent(event: AdapterEvent): Boolean =
+        event is AdapterEvent.Diagnostic &&
+            event.code == "audio_dmt_channel_survey_test_gate_stopped"
+
     private fun assertFirstFourStages(
         phoneName: String,
         events: List<AdapterEvent>,
@@ -493,6 +501,23 @@ class AcousticTwoPhoneSimulationTest {
             "phone $phoneName completed the survey boundary an unexpected number of times",
             1,
             diagnostics.count { it.code == "audio_dmt_channel_survey_peer_turn_boundary_completed" }
+        )
+        assertEquals(
+            "phone $phoneName did not enter CHANNEL_SURVEY exactly once",
+            1,
+            diagnostics.count { it.code == "audio_dmt_channel_survey_started" }
+        )
+        assertEquals(
+            "phone $phoneName did not stop at the test handoff gate exactly once",
+            1,
+            diagnostics.count { it.code == "audio_dmt_channel_survey_test_gate_stopped" }
+        )
+        assertEquals(
+            "phone $phoneName started a stage-5 survey exchange",
+            0,
+            diagnostics.count { it.code == "audio_dmt_channel_survey_tx" } +
+                diagnostics.count { it.code == "audio_dmt_channel_survey_waiting_peer" } +
+                diagnostics.count { it.code == "audio_dmt_channel_survey_phase_started" }
         )
     }
 
@@ -679,14 +704,16 @@ class AcousticTwoPhoneSimulationTest {
             settingsProvider = { settingsA },
             discoveryBeaconProvider = { AcousticCallsignCodec.encode(identityA.ed25519PublicKey) },
             localIdentityProvider = { identityA },
-            audioIo = VirtualAudioIo(identityA.nodeId, identityB.nodeId, bus)
+            audioIo = VirtualAudioIo(identityA.nodeId, identityB.nodeId, bus),
+            stopAfterSurveyHandoffForTest = true
         )
         val adapterB = DmtOfdmAudioAdapter(
             localNodeId = identityB.nodeId,
             settingsProvider = { settingsB },
             discoveryBeaconProvider = { AcousticCallsignCodec.encode(identityB.ed25519PublicKey) },
             localIdentityProvider = { identityB },
-            audioIo = VirtualAudioIo(identityB.nodeId, identityA.nodeId, bus)
+            audioIo = VirtualAudioIo(identityB.nodeId, identityA.nodeId, bus),
+            stopAfterSurveyHandoffForTest = true
         )
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val observedA = CopyOnWriteArrayList<AdapterEvent>()
@@ -813,8 +840,12 @@ class AcousticTwoPhoneSimulationTest {
 
             stage = "wait phone A completes first four stages"
             nextMatching(channelA, ::surveyBoundaryCompleted, 45_000L)
+            nextMatching(channelA, ::surveyStartedEvent, 5_000L)
+            nextMatching(channelA, ::surveyTestGateStoppedEvent, 5_000L)
             stage = "wait phone B completes first four stages"
             nextMatching(channelB, ::surveyBoundaryCompleted, 45_000L)
+            nextMatching(channelB, ::surveyStartedEvent, 5_000L)
+            nextMatching(channelB, ::surveyTestGateStoppedEvent, 5_000L)
             stage = "assert first four stages on A and B"
             assertFirstFourStages("A", observedA, expectRogerBeep = true)
             assertFirstFourStages("B", observedB, expectRogerBeep = false)
