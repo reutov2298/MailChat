@@ -884,7 +884,7 @@ class MainActivity : ComponentActivity() {
         ) { "Only authenticated Acoustic v2 keepalive frames are supported" }
         val transferId = TransferId(
             UUID.nameUUIDFromBytes(
-                "mc-audio-handshake:${message.sessionId}:${message.type.name}:${message.sequence}".toByteArray(Charsets.UTF_8)
+                "mc-audio-keepalive:${message.sessionId}:${message.type.name}:${message.sequence}".toByteArray(Charsets.UTF_8)
             ).toString()
         )
         val measuredReceiveLevel = (runtime.adapter(DmtOfdmAudioAdapter.ADAPTER_ID)
@@ -907,9 +907,9 @@ class MainActivity : ComponentActivity() {
             preferredAdapterId = DmtOfdmAudioAdapter.ADAPTER_ID
         )
         runtime.submit(transfer)
-        appendAcousticMonitorEvent("↑ ${message.type.name}: ${message.text.ifBlank { "служебный кадр" }}")
+        appendAcousticMonitorEvent("↑ ${message.type.name}: служебный кадр")
         logger.info(
-            "AUDIO_HANDSHAKE_TX session=${message.sessionId} type=${message.type.name} " +
+            "AUDIO_KEEPALIVE_TX session=${message.sessionId} type=${message.type.name} " +
                 "transferId=${transferId.value} recipientNodeId=${message.recipientNodeId}"
         )
         return transferId
@@ -1090,17 +1090,17 @@ class MainActivity : ComponentActivity() {
         val message = AcousticKeepaliveCodec.decode(transfer.payload, transfer.senderNodeId, localNodeId)
         if (message == null) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
-            logger.warn("AUDIO_HANDSHAKE_REJECTED reason=malformed transferId=${transfer.transferId}")
+            logger.warn("AUDIO_KEEPALIVE_REJECTED reason=malformed transferId=${transfer.transferId}")
             return true
         }
         if (message.recipientNodeId != localNodeId || message.senderNodeId != transfer.senderNodeId) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
-            logger.warn("AUDIO_HANDSHAKE_REJECTED reason=identity_mismatch session=${message.sessionId}")
+            logger.warn("AUDIO_KEEPALIVE_REJECTED reason=identity_mismatch session=${message.sessionId}")
             return true
         }
         if (message.sequence !in 2..255) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
-            logger.warn("AUDIO_HANDSHAKE_REJECTED reason=sequence_mismatch session=${message.sessionId} expected=2..255 actual=${message.sequence}")
+            logger.warn("AUDIO_KEEPALIVE_REJECTED reason=sequence_mismatch session=${message.sessionId} expected=2..255 actual=${message.sequence}")
             return true
         }
         val trustedIdentity = identity.trustedPeerIdentityForNodeId(message.senderNodeId)
@@ -1108,7 +1108,7 @@ class MainActivity : ComponentActivity() {
         val peerEmail = trustedIdentity?.email.orEmpty()
         if (peerPublicKey.isNullOrBlank() || message.senderPublicKey != peerPublicKey) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
-            logger.warn("AUDIO_HANDSHAKE_REJECTED reason=sender_key_mismatch session=${message.sessionId}")
+            logger.warn("AUDIO_KEEPALIVE_REJECTED reason=sender_key_mismatch session=${message.sessionId}")
             return true
         }
         val signatureValid = runCatching {
@@ -1119,7 +1119,7 @@ class MainActivity : ComponentActivity() {
         }.getOrDefault(false)
         if (!signatureValid) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
-            logger.warn("AUDIO_HANDSHAKE_REJECTED reason=signature_invalid session=${message.sessionId}")
+            logger.warn("AUDIO_KEEPALIVE_REJECTED reason=signature_invalid session=${message.sessionId}")
             return true
         }
         if (peerEmail.isNotBlank() && repo.ensureChat(peerEmail)) {
@@ -1129,7 +1129,7 @@ class MainActivity : ComponentActivity() {
         adapter?.setSignalMonitoringEnabled(true)
         if (acousticUiSessionId != message.sessionId) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
-            logger.info("AUDIO_HANDSHAKE_IGNORED reason=session_mismatch session=${message.sessionId}")
+            logger.info("AUDIO_KEEPALIVE_IGNORED reason=session_mismatch session=${message.sessionId}")
             return true
         }
         acousticUiPeerEmail = peerEmail
@@ -1138,7 +1138,7 @@ class MainActivity : ComponentActivity() {
         runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
         appendAcousticMonitorEvent("↓ ${message.type.name}")
         logger.info(
-            "AUDIO_HANDSHAKE_RX session=${message.sessionId} type=${message.type.name} " +
+            "AUDIO_KEEPALIVE_RX session=${message.sessionId} type=${message.type.name} " +
                 "transferId=${transfer.transferId} senderNodeId=${message.senderNodeId}"
         )
         when (message.type) {
