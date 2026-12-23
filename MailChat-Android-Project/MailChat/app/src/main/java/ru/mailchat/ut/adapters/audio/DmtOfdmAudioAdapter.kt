@@ -1833,7 +1833,7 @@ class DmtOfdmAudioAdapter(
     private suspend fun receiveLoop() = withContext(Dispatchers.IO) {
         runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
         val context = appContext ?: return@withContext
-        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        if (!audioIo.hasRecordPermission(context)) {
             events.emit(AdapterEvent.AvailabilityChanged(getStatus()))
             return@withContext
         }
@@ -1870,7 +1870,7 @@ class DmtOfdmAudioAdapter(
         )
         try {
             if (!input.initialized) {
-                events.emit(AdapterEvent.Diagnostic("audio_dmt_input_unavailable", mapOf("state" to input.state.toString())))
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_input_unavailable", mapOf("initialized" to input.initialized.toString())))
                 return@withContext
             }
             if (input.sampleRate != SAMPLE_RATE) {
