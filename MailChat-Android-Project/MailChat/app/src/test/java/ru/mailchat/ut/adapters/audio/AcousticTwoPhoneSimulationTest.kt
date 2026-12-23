@@ -452,6 +452,18 @@ class AcousticTwoPhoneSimulationTest {
         )
     }
 
+    private suspend fun awaitObserved(
+        phone: Phone,
+        timeoutMs: Long,
+        predicate: (AdapterEvent) -> Boolean
+    ): AdapterEvent = withTimeout(timeoutMs) {
+        while (true) {
+            phone.observed.firstOrNull(predicate)?.let { return@withTimeout it }
+            delay(10L)
+        }
+        throw IllegalStateException("unreachable")
+    }
+
     private suspend fun sendAndVerify(
         sender: Phone,
         receiver: Phone,
@@ -498,9 +510,12 @@ class AcousticTwoPhoneSimulationTest {
         )
 
         setStage("$senderName->$receiverName #$sequence: wait incoming frame")
-        val incoming = nextMatching(receiver.events, {
+        // Poll the shared event history instead of consuming the Channel. During
+        // simultaneous A/B sends, multiple test coroutines can otherwise steal
+        // each other's IncomingFrame or ReceiptObserved events from one Channel.
+        val incoming = awaitObserved(receiver, 45_000L) {
             it is AdapterEvent.IncomingFrame && it.frame.frameId == frameId
-        }, 45_000L) as AdapterEvent.IncomingFrame
+        } as AdapterEvent.IncomingFrame
         // UT processing is asynchronous so the adapter event collector remains free
         // to route both peers' receipts while the test checks durable persistence.
         withTimeout(45_000L) {
@@ -543,10 +558,10 @@ class AcousticTwoPhoneSimulationTest {
         )
 
         setStage("$senderName->$receiverName #$sequence: wait peer delivery receipt")
-        nextMatching(sender.events, {
+        awaitObserved(sender, 45_000L) {
             it is AdapterEvent.ReceiptObserved && it.frameId == frameId &&
                 it.level == AdapterAcknowledgementLevel.PEER_UT_RECEIVED
-        }, 45_000L)
+        }
         assertTrue(
             "$senderName did not return to RX after $frameId",
             sender.observed.filterIsInstance<AdapterEvent.Diagnostic>().any {
