@@ -4769,6 +4769,17 @@ class DmtOfdmAudioAdapter(
                 if (!verifyIdentitySignature(local, message, active.peerEd25519PublicKey) ||
                     !verifyEncryptedChannelProof(active, "CHANNEL_FINAL_ACK", message.proof, "MC-UT-CHANNEL-FINAL-ACK-v2")
                 ) return
+                // CHANNEL_FINAL_ACK is the authenticated response to the MASTER's
+                // outstanding TDD-POLL. Count it as the peer's response only after
+                // its complete END/Roger/marker boundary has drained; otherwise the
+                // MASTER times out, emits NACK, and can truncate CHANNEL_READY.
+                if (localNodeId < peerNodeId) {
+                    tddPollTracker.awaitingSequence()?.let { sequence ->
+                        scheduleTddResponseCompletion(
+                            peerNodeId, sequence, "IDENTITY_CHANNEL_FINAL_ACK"
+                        )
+                    }
+                }
                 if (!completeIdentityStage(peerNodeId, sessionId, "CHANNEL_FINAL_ACK")) return
                 identityChannelFinalAckReceived = true
                 reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION, "CHANNEL_FINAL_ACK", authenticated = true)
