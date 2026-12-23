@@ -3102,7 +3102,7 @@ class DmtOfdmAudioAdapter(
         }
     }
 
-    private fun completeRendezvous(peerNodeId: String, sessionId: String) {
+    private suspend fun completeRendezvous(peerNodeId: String, sessionId: String) {
         val current = protocolV2.snapshot()
         if (current.peerNodeId != peerNodeId || current.sessionId != sessionId) return
         if (current.state == AcousticProtocolV2StateMachine.State.RENDEZVOUS) {
@@ -3110,17 +3110,19 @@ class DmtOfdmAudioAdapter(
             rendezvousExpiryJob = null
             rendezvousAttemptJob?.cancel()
             val next = protocolV2.rendezvousCompleted(peerNodeId, sessionId)
-            events.tryEmit(AdapterEvent.Diagnostic("acoustic_state_changed", mapOf(
+            // Lifecycle transitions are contract-critical diagnostics. Use suspending
+            // emit so a busy diagnostic stream cannot silently drop RENDEZVOUS.
+            events.emit(AdapterEvent.Diagnostic("acoustic_state_changed", mapOf(
                 "state" to next.state.name,
                 "peerNodeId" to peerNodeId,
                 "sessionId" to sessionId,
                 "reason" to "rendezvous_completed"
             )))
-            events.tryEmit(AdapterEvent.Diagnostic("acoustic_rendezvous_completed", mapOf(
+            events.emit(AdapterEvent.Diagnostic("acoustic_rendezvous_completed", mapOf(
                 "peerNodeId" to peerNodeId, "sessionId" to sessionId,
                 "role" to (next.role?.name ?: "unknown")
             )))
-            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_completed", mapOf(
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_completed", mapOf(
                 "peerNodeId" to peerNodeId, "sessionId" to sessionId,
                 "role" to (next.role?.name ?: "unknown"),
                 "nextState" to next.state.name,
