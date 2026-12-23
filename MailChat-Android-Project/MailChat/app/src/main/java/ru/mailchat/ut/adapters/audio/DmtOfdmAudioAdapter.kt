@@ -193,6 +193,7 @@ class DmtOfdmAudioAdapter(
 
     private val channelSurveyInbound = Channel<ChannelSurveyInbound>(Channel.BUFFERED)
     @Volatile private var channelSurveyActive = false
+    private val channelSurveyStartLock = Any()
     @Volatile private var channelSurveyStatus = "idle"
     @Volatile private var channelSurveyCurrentTestId = ""
     @Volatile private var channelSurveyLocalToken = ""
@@ -249,13 +250,25 @@ class DmtOfdmAudioAdapter(
                 return
             }
         }
-        if (channelSurveyActive) return
         val activeScope = scope ?: run {
             failChannelSurvey(peerNodeId, sessionId, "adapter_scope_unavailable")
             return
         }
         val activeRole = role ?: run {
             failChannelSurvey(peerNodeId, sessionId, "rendezvous_role_missing")
+            return
+        }
+        val startAcquired = synchronized(channelSurveyStartLock) {
+            if (channelSurveyActive) false else {
+                channelSurveyActive = true
+                true
+            }
+        }
+        if (!startAcquired) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_duplicate_start_ignored", mapOf(
+                "peerNodeId" to peerNodeId,
+                "sessionId" to sessionId
+            )))
             return
         }
         while (channelSurveyInbound.tryReceive().isSuccess) { }
@@ -265,7 +278,6 @@ class DmtOfdmAudioAdapter(
         channelSurveyPeerToken = ""
         channelSurveyPeerDoneWindows = -1
         channelSurveyCurrentTestId = ""
-        channelSurveyActive = true
         channelSurveyStatus = "waiting_peer"
         channelSurveyJob = activeScope.launch {
             try {
@@ -340,7 +352,7 @@ class DmtOfdmAudioAdapter(
                     // a Roger marker that belongs to a frame before the survey.
                     resetPeerTurnBoundaryAfterChannelSurvey(peerNodeId, sessionId)
                 }
-                channelSurveyActive = false
+                synchronized(channelSurveyStartLock) { channelSurveyActive = false }
                 channelSurveyJob = null
                 channelSurveyCurrentTestId = ""
                 channelSurveyLocalToken = ""
@@ -388,7 +400,7 @@ class DmtOfdmAudioAdapter(
                 )
             }
         }
-        channelSurveyActive = false
+        synchronized(channelSurveyStartLock) { channelSurveyActive = false }
         channelSurveyStatus = "cancelled"
         val job = channelSurveyJob
         channelSurveyJob = null
@@ -1985,7 +1997,6 @@ class DmtOfdmAudioAdapter(
             var lastControlToneAtMs = 0L
             val rogerWindow = ShortArray(SAMPLE_RATE * AcousticRogerBeepSignal.DETECTION_WINDOW_MS / 1_000)
             var rogerWindowFilled = 0
-            var lastDetectedRogerComponent: AcousticRogerBeepSignal.Component? = null
             var lastRogerComponentAtMs = 0L
             var lastMonitorAt = System.nanoTime()
             var observedCompletedFrames = 0L
@@ -2045,11 +2056,11 @@ class DmtOfdmAudioAdapter(
                     val detectedComponent = AcousticRogerBeepSignal.detectComponent(rogerWindow, SAMPLE_RATE)
                     val rogerNowMs = System.currentTimeMillis()
                     if (detectedComponent != null) {
+                        // Refresh the boundary timestamp on every valid window, but
+                        // emit at most one diagnostic per 500 ms. The rolling window
+                        // can alternate between both tones during their transition.
                         lastPeerRogerAudioDetectedAtMs = rogerNowMs
-                        if (detectedComponent != lastDetectedRogerComponent ||
-                            rogerNowMs - lastRogerComponentAtMs >= 500L
-                        ) {
-                            lastDetectedRogerComponent = detectedComponent
+                        if (rogerNowMs - lastRogerComponentAtMs >= 500L) {
                             lastRogerComponentAtMs = rogerNowMs
                             events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_audio_detected", mapOf(
                                 "component" to detectedComponent.name,
@@ -2059,8 +2070,6 @@ class DmtOfdmAudioAdapter(
                                 "sessionId" to (protocolV2.snapshot().sessionId ?: "none")
                             )))
                         }
-                    } else {
-                        lastDetectedRogerComponent = null
                     }
                 }
                 val decoded = decoder.push(block, count)
