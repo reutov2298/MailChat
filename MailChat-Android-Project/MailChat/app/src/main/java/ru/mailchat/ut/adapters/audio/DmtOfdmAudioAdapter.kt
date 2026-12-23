@@ -2403,7 +2403,7 @@ class DmtOfdmAudioAdapter(
                         rendezvousConfirmAckSignal = confirmAck
                         var confirmAcknowledged = false
                         try {
-                            for (attempt in 0 until RENDEZVOUS_MAX_ATTEMPTS) {
+                            for (attempt in 0 until AcousticRendezvousConfirmPolicy.MAX_ATTEMPTS) {
                                 val active = protocolV2.snapshot()
                                 if (active.peerNodeId != message.senderNodeId || active.sessionId != message.sessionId ||
                                     active.state != AcousticProtocolV2StateMachine.State.RENDEZVOUS
@@ -2430,7 +2430,7 @@ class DmtOfdmAudioAdapter(
                                         "peerNodeId" to message.senderNodeId, "sessionId" to message.sessionId,
                                         "attempt" to (attempt + 1).toString()
                                     )))
-                                    confirmAcknowledged = withTimeoutOrNull(RENDEZVOUS_CONFIRM_ACK_TIMEOUT_MS) {
+                                    confirmAcknowledged = withTimeoutOrNull(AcousticRendezvousConfirmPolicy.ACK_TIMEOUT_MS) {
                                         confirmAck.await()
                                         true
                                     } == true
@@ -2438,7 +2438,7 @@ class DmtOfdmAudioAdapter(
                                     events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_confirm_ack_timeout", mapOf(
                                         "peerNodeId" to message.senderNodeId, "sessionId" to message.sessionId,
                                         "attempt" to (attempt + 1).toString(),
-                                        "timeoutMs" to RENDEZVOUS_CONFIRM_ACK_TIMEOUT_MS.toString()
+                                        "timeoutMs" to AcousticRendezvousConfirmPolicy.ACK_TIMEOUT_MS.toString()
                                     )))
                                 } catch (error: Exception) {
                                     if (error is CancellationException) throw error
@@ -2448,7 +2448,7 @@ class DmtOfdmAudioAdapter(
                                         "reason" to error.javaClass.simpleName
                                     )))
                                 }
-                                if (!confirmAcknowledged && attempt < RENDEZVOUS_MAX_ATTEMPTS - 1) {
+                                if (AcousticRendezvousConfirmPolicy.shouldRetry(attempt, confirmAcknowledged)) {
                                     delay(RENDEZVOUS_RETRY_DELAY_MS)
                                 }
                             }
@@ -2476,11 +2476,14 @@ class DmtOfdmAudioAdapter(
                 }
             }
             AcousticRendezvousCodec.Type.CONNECT_CONFIRM -> {
-                if (current.role != AcousticRendezvousPolicy.Role.RESPONDER ||
-                    current.peerNodeId != message.senderNodeId || current.sessionId != message.sessionId ||
-                    current.state !in setOf(
-                        AcousticProtocolV2StateMachine.State.RENDEZVOUS,
-                        AcousticProtocolV2StateMachine.State.CHANNEL_SURVEY
+                if (!AcousticRendezvousConfirmPolicy.acceptsConfirm(
+                        localNodeId = localNodeId,
+                        peerNodeId = message.senderNodeId,
+                        sessionId = message.sessionId,
+                        activePeerNodeId = current.peerNodeId,
+                        activeSessionId = current.sessionId,
+                        activeRole = current.role,
+                        activeState = current.state
                     )
                 ) {
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_confirm_rejected", mapOf(
@@ -2536,9 +2539,15 @@ class DmtOfdmAudioAdapter(
                 }
             }
             AcousticRendezvousCodec.Type.CONNECT_CONFIRM_ACK -> {
-                if (current.role != AcousticRendezvousPolicy.Role.INITIATOR ||
-                    current.peerNodeId != message.senderNodeId || current.sessionId != message.sessionId ||
-                    current.state != AcousticProtocolV2StateMachine.State.RENDEZVOUS
+                if (!AcousticRendezvousConfirmPolicy.acceptsAck(
+                        localNodeId = localNodeId,
+                        peerNodeId = message.senderNodeId,
+                        sessionId = message.sessionId,
+                        activePeerNodeId = current.peerNodeId,
+                        activeSessionId = current.sessionId,
+                        activeRole = current.role,
+                        activeState = current.state
+                    )
                 ) {
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_confirm_ack_rejected", mapOf(
                         "reason" to "stale_or_unselected_session",
