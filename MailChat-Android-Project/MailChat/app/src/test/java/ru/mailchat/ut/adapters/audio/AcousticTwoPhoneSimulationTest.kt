@@ -465,6 +465,23 @@ class AcousticTwoPhoneSimulationTest {
             assertFullLifecycle("A", observedA)
             stage = "assert full lifecycle B"
             assertFullLifecycle("B", observedB)
+            stage = "assert survey boundary reset before training A and B"
+            fun assertSurveyBoundaryReset(phone: String, observed: List<AdapterEvent>) {
+                val diagnostics = observed.filterIsInstance<AdapterEvent.Diagnostic>()
+                val resetIndex = diagnostics.indexOfFirst {
+                    it.code == "audio_dmt_peer_turn_boundary_reset" &&
+                        it.attributes["reason"] == "channel_survey_completed"
+                }
+                val firstTrainingIndex = diagnostics.indexOfFirst {
+                    it.code == "TRAINING_TURN_STARTED" || it.code == "TRAINING_RX_WINDOW_STARTED"
+                }
+                assertTrue(
+                    "phone $phone must reset the pre-survey turn boundary before channel training; reset=$resetIndex training=$firstTrainingIndex",
+                    resetIndex >= 0 && firstTrainingIndex > resetIndex
+                )
+            }
+            assertSurveyBoundaryReset("A", observedA)
+            assertSurveyBoundaryReset("B", observedB)
             stage = "connection established"
             report += "CONNECTION: both virtual phones reached CONNECTED; full lifecycle verified on A and B"
             report += "PHONE A phases: " + observedA.filterIsInstance<AdapterEvent.Diagnostic>()
