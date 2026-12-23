@@ -5634,7 +5634,7 @@ class DmtOfdmAudioAdapter(
                     val nowNs = System.nanoTime()
                     val elapsedMs = (nowNs - playbackStartedNs) / 1_000_000L
                     playbackComplete = AcousticAudioPlaybackPolicy.isPlaybackComplete(
-                        playbackHead, expectedFrames, elapsedMs, expectedDurationMs
+                        playbackHead, expectedFrames, elapsedMs, expectedDurationMs, track.isPlaying
                     )
                     if (playbackComplete && playbackHead < expectedFrames) {
                         events.emit(AdapterEvent.Diagnostic("audio_dmt_playback_head_fallback", mapOf(
