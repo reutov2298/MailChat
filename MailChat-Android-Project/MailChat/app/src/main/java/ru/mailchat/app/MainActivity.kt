@@ -924,9 +924,10 @@ class MainActivity : ComponentActivity() {
                 ?: return@launch
             val adapter = runtime.adapter(DmtOfdmAudioAdapter.ADAPTER_ID) as? DmtOfdmAudioAdapter
                 ?: return@launch
+            val settingsStore = AudioAdapterSettingsStore(applicationContext, profileContext)
             delay(if (localNodeId < peerNodeId) 8_000L else 18_000L)
             while (isActive && adapter.activeProtocolSessionId() == sessionId) {
-                if (!settings.enabled) break
+                if (!settingsStore.load().enabled) break
                 if (System.currentTimeMillis() - acousticLastKeepaliveAckMs > 65_000L) {
                     acousticUiStage = "reconnecting"
                     acousticUiStatus = "KEEPALIVE не подтверждён. Перезапускаем Acoustic v2 discovery."
@@ -4873,8 +4874,7 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
-        val active = stage in setOf(
-        )
+        val active = stage !in setOf("idle", "failed", "cancelled", "completed")
         val complete = stage == "completed"
         val failed = stage in setOf("failed", "cancelled")
         val accent = if (complete) Color(0xFF35C98A) else if (failed) Color(0xFFFF7272) else Color(0xFF65A9F5)
