@@ -838,6 +838,7 @@ class AcousticTwoPhoneSimulationTest {
             stage = "start receiver B after A beacon"
             adapterB.startReceiving()
 
+            // The test gate stops after the CHANNEL_SURVEY handoff, before any stage-5 READY frame.
             stage = "wait phone A completes first four stages"
             nextMatching(channelA, ::surveyBoundaryCompleted, 45_000L)
             nextMatching(channelA, ::surveyStartedEvent, 5_000L)
