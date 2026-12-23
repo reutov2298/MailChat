@@ -11,6 +11,15 @@ class AcousticTrainingCodecTest {
         29, 32, 18.4, 0.629883, List(32) { if (it < 29) 0.5 + it * 0.01 else 0.05 }
     )
 
+    @Test fun boundsInfiniteAndOutOfRangeSnrForWireEncoding() {
+        assertEquals(300.0, AcousticTrainingCodec.boundedSnrDb(Double.POSITIVE_INFINITY), 0.0)
+        assertEquals(-300.0, AcousticTrainingCodec.boundedSnrDb(Double.NEGATIVE_INFINITY), 0.0)
+        assertEquals(0.0, AcousticTrainingCodec.boundedSnrDb(Double.NaN), 0.0)
+        assertEquals(300.0, AcousticTrainingCodec.boundedSnrDb(420.0), 0.0)
+        assertEquals(-300.0, AcousticTrainingCodec.boundedSnrDb(-420.0), 0.0)
+        assertEquals(18.4, AcousticTrainingCodec.boundedSnrDb(18.4), 0.0)
+    }
+
     @Test fun probeReportAndAckRoundTripWithSessionAndAddresses() {
         for (type in AcousticTrainingCodec.Type.entries) {
             val message = AcousticTrainingCodec.Message(
