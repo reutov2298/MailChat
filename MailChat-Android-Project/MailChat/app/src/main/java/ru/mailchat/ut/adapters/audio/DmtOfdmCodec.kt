@@ -101,6 +101,7 @@ object DmtOfdmCodec {
     )
     private data class SymbolDemodulation(
         val bits: BooleanArray,
+        val reliabilities: DoubleArray,
         val commonPhaseErrorRadians: Double
     )
 
@@ -204,17 +205,19 @@ object DmtOfdmCodec {
         if (availableSymbols <= 0) return failure("data_symbols_missing")
 
         val encodedBits = ArrayList<Boolean>(availableSymbols * SUBCARRIER_COUNT * 2)
+        val encodedReliabilities = ArrayList<Double>(availableSymbols * SUBCARRIER_COUNT * 2)
         repeat(availableSymbols) { symbolIndex ->
             val symbol = readSymbol(samples, dataStart + symbolIndex * SYMBOL_SAMPLES)
                 ?: return failure("data_symbol_incomplete")
             val demodulated = demodulateSymbol(symbol, channel, profile, carrierBins)
             encodedBits.addAll(demodulated.bits.asList())
+            encodedReliabilities.addAll(demodulated.reliabilities.asList())
             if (firstDataPhaseError == null) firstDataPhaseError = demodulated.commonPhaseErrorRadians
             lastDataPhaseError = demodulated.commonPhaseErrorRadians
             maxDataPhaseError = max(maxDataPhaseError, abs(demodulated.commonPhaseErrorRadians))
         }
 
-        val headerBits = decodeRepeatedBits(encodedBits, 32)
+        val headerBits = decodeRepeatedSoftBits(encodedBits, encodedReliabilities, 32)
             ?: return failure("header_fec_incomplete")
         val header = bitsToBytes(headerBits)
         if ((header[0].toInt() and 0xFF) != FRAME_MAGIC_0 ||
@@ -225,7 +228,7 @@ object DmtOfdmCodec {
 
         val frameByteCount = 4 + payloadLength + 4
         requiredDataSymbols = ceil((frameByteCount * 8 * 3).toDouble() / (profile.indices.size * 2)).toInt()
-        val decodedBits = decodeRepeatedBits(encodedBits, frameByteCount * 8)
+        val decodedBits = decodeRepeatedSoftBits(encodedBits, encodedReliabilities, frameByteCount * 8)
             ?: return failure("payload_fec_incomplete", payloadLength)
         val frame = bitsToBytes(decodedBits)
         val payload = frame.copyOfRange(4, 4 + payloadLength)
@@ -272,6 +275,37 @@ object DmtOfdmCodec {
             val b = bits[index * 3 + 1]
             val c = bits[index * 3 + 2]
             (if (a) 1 else 0) + (if (b) 1 else 0) + (if (c) 1 else 0) >= 2
+        }
+    }
+
+    /** 
+     * Combines each rate-1/3 repetition triplet using its post-equalization
+     * distance from the QPSK decision boundary. A single high-confidence
+     * observation can outweigh two weak observations; ties fall back to
+     * ordinary majority voting for deterministic behavior.
+     */
+    internal fun decodeRepeatedSoftBits(
+        bits: List<Boolean>,
+        reliabilities: List<Double>,
+        outputBitCount: Int
+    ): List<Boolean>? {
+        val required = outputBitCount * 3
+        if (bits.size < required || reliabilities.size < required) return null
+        return List(outputBitCount) { index ->
+            val start = index * 3
+            var weightedVote = 0.0
+            var trueVotes = 0
+            for (offset in 0 until 3) {
+                val bit = bits[start + offset]
+                val weight = reliabilities[start + offset].takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
+                weightedVote += if (bit) weight else -weight
+                if (bit) trueVotes++
+            }
+            when {
+                weightedVote > 1e-9 -> true
+                weightedVote < -1e-9 -> false
+                else -> trueVotes >= 2
+            }
         }
     }
 
@@ -395,6 +429,7 @@ object DmtOfdmCodec {
     ): SymbolDemodulation {
         val spectrum = fftReal(samples.copyOfRange(CYCLIC_PREFIX_SAMPLES, SYMBOL_SAMPLES))
         val bits = BooleanArray(profile.indices.size * 2)
+        val reliabilities = DoubleArray(profile.indices.size * 2)
         var phaseCos = 0.0
         var phaseSin = 0.0
         for (i in profile.indices.indices) {
@@ -406,13 +441,17 @@ object DmtOfdmCodec {
             val quadrature = equalized.second >= 0.0
             bits[i * 2] = inPhase
             bits[i * 2 + 1] = quadrature
+            // Preserve each equalized QPSK axis distance from its decision
+            // boundary so repetition FEC can weight reliable observations.
+            reliabilities[i * 2] = abs(equalized.first)
+            reliabilities[i * 2 + 1] = abs(equalized.second)
             val actualPhase = atan2(equalized.second, equalized.first)
             val idealPhase = atan2(if (quadrature) 1.0 else -1.0, if (inPhase) 1.0 else -1.0)
             val error = wrapPhase(actualPhase - idealPhase)
             phaseCos += kotlin.math.cos(error)
             phaseSin += kotlin.math.sin(error)
         }
-        return SymbolDemodulation(bits, atan2(phaseSin, phaseCos))
+        return SymbolDemodulation(bits, reliabilities, atan2(phaseSin, phaseCos))
     }
 
     private fun buildOfdmSymbol(
