@@ -24,9 +24,10 @@ class AcousticAudioPlaybackPolicyTest {
 
     @Test
     fun playbackHeadIsPreferredButStalledCounterHasBoundedElapsedFallback() {
-        assertFalse(AcousticAudioPlaybackPolicy.isPlaybackComplete(0, 7_200, 649, 150))
-        assertTrue(AcousticAudioPlaybackPolicy.isPlaybackComplete(0, 7_200, 650, 150))
-        assertTrue(AcousticAudioPlaybackPolicy.isPlaybackComplete(7_200, 7_200, 20, 150))
+        assertFalse(AcousticAudioPlaybackPolicy.isPlaybackComplete(0, 7_200, 649, 150, true))
+        assertTrue(AcousticAudioPlaybackPolicy.isPlaybackComplete(0, 7_200, 650, 150, true))
+        assertFalse(AcousticAudioPlaybackPolicy.isPlaybackComplete(0, 7_200, 2_000, 150, false))
+        assertTrue(AcousticAudioPlaybackPolicy.isPlaybackComplete(7_200, 7_200, 20, 150, false))
     }
 
     @Test
