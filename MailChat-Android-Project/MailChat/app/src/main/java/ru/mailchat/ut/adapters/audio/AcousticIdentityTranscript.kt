@@ -13,7 +13,7 @@ import java.util.Base64
  * identity is pinned, while a changed pinned key is rejected. The six-digit
  * transcript code is diagnostic only and is not a mandatory user-confirmation step.
  */
-internal object AcousticFirstContactProtocol {
+internal object AcousticIdentityTranscript {
     private const val DOMAIN = "MC-UT-ACOUSTIC-FIRST-CONTACT-v1"
 
     data class Identity(

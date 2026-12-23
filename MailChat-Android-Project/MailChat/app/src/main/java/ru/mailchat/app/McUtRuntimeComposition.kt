@@ -7,7 +7,7 @@ import ru.mailchat.ut.adapters.gmail.GmailTransportUtGateway
 import ru.mailchat.ut.adapters.gmail.GmailUtEnvelopeSigner
 import ru.mailchat.ut.adapters.gmail.McAuthGmailAccessTokenProvider
 import ru.mailchat.ut.adapters.p2p.IpP2pAdapter
-import ru.mailchat.ut.adapters.audio.AcousticMorseAudioAdapter
+import ru.mailchat.ut.adapters.audio.DmtOfdmAudioAdapter
 import ru.mailchat.ut.adapters.audio.AcousticCallsignCodec
 import ru.mailchat.ut.adapters.audio.AcousticLocalIdentity
 import ru.mailchat.ut.adapters.audio.AudioAdapterSettingsStore
@@ -130,7 +130,7 @@ object McUtRuntimeComposition {
                 val beaconProvider: (() -> ByteArray)? = {
                     AcousticCallsignCodec.encode(identity.publicKey())
                 }
-                AcousticMorseAudioAdapter(
+                DmtOfdmAudioAdapter(
                     localNodeId = localNodeId,
                     settingsProvider = { audioSettingsStore.load() },
                     discoveryBeaconProvider = beaconProvider,

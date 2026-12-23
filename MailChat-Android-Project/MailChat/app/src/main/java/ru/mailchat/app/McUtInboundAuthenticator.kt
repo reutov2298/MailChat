@@ -6,11 +6,10 @@ import ru.mailchat.ut.api.UtFrame
 import ru.mailchat.ut.api.IncomingTransfer
 import ru.mailchat.ut.core.UtInboundAuthenticator
 import ru.mailchat.ut.adapters.gmail.GmailPeerIdentityResolver
-import ru.mailchat.ut.adapters.audio.AcousticMorseAudioAdapter
-import ru.mailchat.ut.adapters.audio.AcousticHandshakeMessageCodec
-import ru.mailchat.ut.adapters.audio.AcousticHandshakeMessage
+import ru.mailchat.ut.adapters.audio.DmtOfdmAudioAdapter
+import ru.mailchat.ut.adapters.audio.AcousticKeepaliveCodec
+import ru.mailchat.ut.adapters.audio.AcousticKeepaliveMessage
 import ru.mailchat.ut.adapters.audio.AcousticV2SessionRegistry
-import ru.mailchat.ut.adapters.audio.AcousticFirstContactMessageCodec
 import java.security.KeyFactory
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
@@ -87,38 +86,39 @@ class McUtInboundAuthenticator(
         if (transfer.senderNodeId != frame.senderNodeId || transfer.transferId != frame.transferId ||
             transfer.payload.isEmpty()
         ) return reject("transfer_metadata_mismatch")
-        if (adapterId == AcousticMorseAudioAdapter.ADAPTER_ID) {
+        if (adapterId == DmtOfdmAudioAdapter.ADAPTER_ID) {
             if (endpoint.endpointId != frame.senderNodeId ||
                 endpoint.opaqueAddress != frame.senderNodeId
             ) return reject("acoustic_endpoint_identity_mismatch")
-            if (AcousticFirstContactMessageCodec.isMessage(transfer.payload)) {
-                return reject("acoustic_legacy_first_contact_disabled_v2")
-            }
-            if (AcousticHandshakeMessageCodec.isMessage(transfer.payload)) {
+            if (AcousticKeepaliveCodec.isMessage(transfer.payload)) {
                 val knownPublicKey = publicKeyForNodeId(frame.senderNodeId)
-                    ?: return reject("handshake_peer_key_not_pinned_node_${frame.senderNodeId.takeLast(16)}")
-                val handshake = AcousticHandshakeMessageCodec.decode(
+                    ?: return reject("keepalive_peer_key_not_pinned_node_${frame.senderNodeId.takeLast(16)}")
+                val keepalive = AcousticKeepaliveCodec.decode(
                     transfer.payload, frame.senderNodeId, frame.recipientNodeId
-                ) ?: return reject("handshake_malformed_or_address_invalid")
-                if (handshake.senderNodeId != frame.senderNodeId ||
-                    handshake.recipientNodeId != localNodeId ||
-                    handshake.senderPublicKey != knownPublicKey
-                ) return reject("handshake_identity_or_pinned_key_mismatch")
-                if (handshake.type != AcousticHandshakeMessage.Type.KEEPALIVE &&
-                    handshake.type != AcousticHandshakeMessage.Type.KEEPALIVE_ACK
-                ) return reject("acoustic_legacy_hello_disabled_v2")
+                ) ?: return reject("keepalive_malformed_or_address_invalid")
+                if (keepalive.senderNodeId != frame.senderNodeId ||
+                    keepalive.recipientNodeId != localNodeId ||
+                    keepalive.senderPublicKey != knownPublicKey
+                ) return reject("keepalive_identity_or_pinned_key_mismatch")
+                if (keepalive.sequence !in 2..255) {
+                    return reject("keepalive_sequence_invalid")
+                }
                 val activeSession = AcousticV2SessionRegistry.activeSession(localNodeId, frame.senderNodeId)
                     ?: return reject("acoustic_v2_session_not_connected")
-                if (handshake.sessionId != activeSession.sessionId) {
+                if (keepalive.sessionId != activeSession.sessionId) {
                     return reject("acoustic_keepalive_session_mismatch")
                 }
                 val signatureValid = runCatching {
                     val publicKey = KeyFactory.getInstance("Ed25519", McCrypto.provider).generatePublic(
                         X509EncodedKeySpec(Base64.getDecoder().decode(knownPublicKey))
                     )
-                    McCrypto.verify(publicKey, AcousticHandshakeMessageCodec.canonicalBytes(handshake), handshake.signature)
+                    McCrypto.verify(
+                        publicKey,
+                        AcousticKeepaliveCodec.canonicalBytes(keepalive),
+                        keepalive.signature
+                    )
                 }.getOrDefault(false)
-                return if (signatureValid) true else reject("handshake_signature_invalid")
+                return if (signatureValid) true else reject("keepalive_signature_invalid")
             }
             return authenticateAcousticApplicationPayload(transfer.payload, frame)
         }
