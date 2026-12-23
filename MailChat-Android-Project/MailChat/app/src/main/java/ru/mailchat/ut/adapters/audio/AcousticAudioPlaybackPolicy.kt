@@ -21,12 +21,13 @@ internal object AcousticAudioPlaybackPolicy {
         playbackHeadFrames: Int,
         expectedFrames: Int,
         elapsedMs: Long,
-        expectedDurationMs: Long
+        expectedDurationMs: Long,
+        playbackIsActive: Boolean
     ): Boolean {
         require(expectedFrames > 0)
         require(expectedDurationMs >= 0)
         return playbackHeadFrames >= expectedFrames ||
-            elapsedMs >= expectedDurationMs + PLAYBACK_HEAD_STALL_GRACE_MS
+            (playbackIsActive && elapsedMs >= expectedDurationMs + PLAYBACK_HEAD_STALL_GRACE_MS)
     }
 
     fun controlToneTimeoutMs(durationMs: Int, trailingQuietGuardMs: Long): Long {
