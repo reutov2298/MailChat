@@ -72,6 +72,9 @@ class AcousticTwoPhoneSimulationTest {
         }
 
         @Synchronized
+        fun isTransmitting(nodeId: String): Boolean = nodeId in transmitting
+
+        @Synchronized
         fun endTransmission(nodeId: String) {
             transmitting.remove(nodeId)
         }
@@ -91,7 +94,7 @@ class AcousticTwoPhoneSimulationTest {
             context: Context,
             sampleRate: Int,
             bufferBytes: Int
-        ): AcousticAudioInput = VirtualInput(bus.queue(localNodeId), sampleRate)
+        ): AcousticAudioInput = VirtualInput(bus.queue(localNodeId), peerNodeId, sampleRate, bus)
 
         override fun createOutput(
             context: Context,
@@ -101,7 +104,9 @@ class AcousticTwoPhoneSimulationTest {
 
         private class VirtualInput(
             private val queue: LinkedBlockingQueue<ShortArray>,
-            override val sampleRate: Int
+            private val peerNodeId: String,
+            override val sampleRate: Int,
+            private val bus: VirtualPcmBus
         ) : AcousticAudioInput {
             @Volatile private var recording = false
             private var pending: ShortArray? = null
@@ -124,10 +129,15 @@ class AcousticTwoPhoneSimulationTest {
                         }
                         pendingOffset = 0
                         if (pending == null || pending!!.isEmpty()) {
-                            // A real microphone keeps producing PCM while the
-                            // channel is idle. Return sample-rate-paced silence
-                            // so DmtOfdmStreamDecoder can observe its 70 ms quiet
-                            // frame boundary instead of waiting forever for data.
+                            if (bus.isTransmitting(peerNodeId)) {
+                                // The peer is still playing this waveform; its
+                                // next paced PCM block is due shortly. Do not
+                                // invent a silence gap between adjacent blocks.
+                                continue
+                            }
+                            // The peer is idle, so the real microphone would
+                            // deliver room silence. Return zeros at the current
+                            // AudioRecord block cadence to close the DMT frame.
                             buffer.fill(0, offset + copied, offset + size)
                             return size
                         }
