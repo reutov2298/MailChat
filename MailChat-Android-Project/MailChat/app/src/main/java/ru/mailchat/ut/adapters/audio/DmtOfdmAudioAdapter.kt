@@ -173,6 +173,7 @@ class DmtOfdmAudioAdapter(
     private var keepalivePeerPublicKey: String? = null
     private var keepaliveSequence = 0L
     private val keepaliveOutstandingTransfers = mutableMapOf<Long, String>()
+    private val keepaliveAckedRequestTransferIds = mutableSetOf<String>()
     private var keepaliveLastAckAtMs = 0L
     private var keepaliveLastInboundSequence = 0L
 
@@ -1208,6 +1209,12 @@ class DmtOfdmAudioAdapter(
         resetKeepaliveSessionState()
         stopDiscoveryBeacon("receiver_stopped")
         stopReceiverLoopLocked("explicit_stop")
+        AcousticV2SessionRegistry.clear(localNodeId)
+        val disconnected = protocolV2.disconnect()
+        events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf(
+            "state" to disconnected.state.name,
+            "reason" to "receiver_stopped"
+        )))
     }
 
     private suspend fun stopReceiverLoopLocked(reason: String) {
@@ -1438,6 +1445,9 @@ class DmtOfdmAudioAdapter(
                     sequence = message.sequence,
                     acknowledgedTransferId = message.transferId
                 )
+                synchronized(keepaliveStateLock) {
+                    keepaliveAckedRequestTransferIds += message.transferId
+                }
                 events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_keepalive_ack_sent", mapOf(
                     "sessionId" to message.sessionId,
                     "peerNodeId" to frame.senderNodeId,
@@ -1499,6 +1509,7 @@ class DmtOfdmAudioAdapter(
         keepalivePeerPublicKey = null
         keepaliveSequence = 0L
         keepaliveOutstandingTransfers.clear()
+        keepaliveAckedRequestTransferIds.clear()
         keepaliveLastAckAtMs = 0L
         keepaliveLastInboundSequence = 0L
     }
@@ -1689,7 +1700,14 @@ class DmtOfdmAudioAdapter(
             ?: return false
         // KEEPALIVE is covered by the signed KEEPALIVE_ACK. A received KEEPALIVE_ACK
         // has no ACK-of-ACK, so its own Outbox still needs a durable peer receipt.
-        return AcousticKeepaliveReceiptPolicy.shouldSendGenericReceipt(message.type)
+        val signedAckSubmitted = if (message.type == AcousticKeepaliveMessage.Type.KEEPALIVE) {
+            synchronized(keepaliveStateLock) {
+                keepaliveAckedRequestTransferIds.remove(message.transferId)
+            }
+        } else {
+            false
+        }
+        return AcousticKeepaliveReceiptPolicy.shouldSendGenericReceipt(message.type, signedAckSubmitted)
     }
 
     override suspend fun sendReceipt(
