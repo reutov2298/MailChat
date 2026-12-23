@@ -1188,6 +1188,10 @@ class DmtOfdmAudioAdapter(
                     activeDmtProfile = DmtOfdmCodec.DEFAULT_PROFILE
                     candidateDmtProfile = null
                     state = protocolV2.startDiscovery()
+                    events.emit(AdapterEvent.Diagnostic("acoustic_state_changed", mapOf(
+                        "state" to state.state.name,
+                        "reason" to "receiver_started"
+                    )))
                 }
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf("state" to state.state.name)))
                 launchReceiverLoop(activeScope)
@@ -4373,7 +4377,13 @@ class DmtOfdmAudioAdapter(
                 val existing = identityContext
                 if (existing == null) {
                     if (message.peerNonce.isNotEmpty() || message.senderNonce.isBlank()) return
-                    protocolV2.identityVerified(peerNodeId, sessionId)
+                    val keyState = protocolV2.identityVerified(peerNodeId, sessionId)
+                    events.emit(AdapterEvent.Diagnostic("acoustic_state_changed", mapOf(
+                        "state" to keyState.state.name,
+                        "peerNodeId" to peerNodeId,
+                        "sessionId" to sessionId,
+                        "reason" to "peer_identity_verified"
+                    )))
                     val responderNonce = AcousticRendezvousCodec.newSessionId()
                     identityContext = runCatching {
                         createIdentityContext(
@@ -4445,7 +4455,13 @@ class DmtOfdmAudioAdapter(
                 }
                 reportPeerProtocolState(AcousticProtocolV2StateMachine.State.KEY_ESTABLISHMENT, "KEY_ACK", authenticated = true)
                 if (identityContext == null) {
-                    protocolV2.identityVerified(peerNodeId, sessionId)
+                    val keyState = protocolV2.identityVerified(peerNodeId, sessionId)
+                    events.tryEmit(AdapterEvent.Diagnostic("acoustic_state_changed", mapOf(
+                        "state" to keyState.state.name,
+                        "peerNodeId" to peerNodeId,
+                        "sessionId" to sessionId,
+                        "reason" to "peer_key_ack_verified"
+                    )))
                     protocolV2.keysEstablished(peerNodeId, sessionId)
                     events.tryEmit(AdapterEvent.Diagnostic("acoustic_key_exchange_completed", mapOf(
                         "peerNodeId" to peerNodeId, "sessionId" to sessionId
