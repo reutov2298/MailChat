@@ -863,7 +863,7 @@ class DmtOfdmAudioAdapter(
         return ready
     }
 
-    fun protocolSnapshot(): AcousticProtocolV2StateMachine.Snapshot = protocolV2.snapshot()
+    internal fun protocolSnapshot(): AcousticProtocolV2StateMachine.Snapshot = protocolV2.snapshot()
     fun activeProtocolSessionId(): String? {
         val snapshot = protocolV2.snapshot()
         return snapshot.sessionId.takeIf { snapshot.state == AcousticProtocolV2StateMachine.State.CONNECTED }
