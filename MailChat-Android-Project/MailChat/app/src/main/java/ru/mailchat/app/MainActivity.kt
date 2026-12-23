@@ -125,7 +125,6 @@ import ru.mailchat.ut.adapters.audio.AudioAdapterSettingsStore
 import ru.mailchat.ut.adapters.audio.AcousticHandshakeMessage
 import ru.mailchat.ut.adapters.audio.AcousticHandshakeMessageCodec
 import ru.mailchat.ut.adapters.audio.AcousticHandshakeProfileNegotiator
-import ru.mailchat.ut.adapters.audio.AcousticFirstContactProtocol
 import ru.mailchat.ut.adapters.audio.AcousticRendezvousPolicy
 import ru.mailchat.ut.adapters.audio.AcousticPeerTrustPolicy
 import ru.mailchat.ut.adapters.audio.AcousticSpectrumScale
@@ -5011,7 +5010,7 @@ class MainActivity : ComponentActivity() {
         if (expanded && !fullscreen) {
             Dialog(onDismissRequest = { expanded = false; collapsed = true }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
                 AcousticMonitorCard(
-                    sessionId = sessionId, verificationCode = verificationCode, stage = stage,
+                    sessionId = sessionId, stage = stage,
                     status = status, peer = peer, profile = profile, startedAt = startedAt,
                     events = events, waveform = waveform, spectrumHistory = spectrumHistory,
                     signalLevelDb = signalLevelDb, graph = graph,
