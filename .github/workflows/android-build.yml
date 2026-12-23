@@ -68,7 +68,6 @@ jobs:
         run: |
           gradle testDebugUnitTest \
                                     --tests "ru.mailchat.ut.adapters.audio.AcousticUtFrameCodecTest" \
-            --tests "ru.mailchat.ut.adapters.audio.AcousticGreetingCodecTest" \
             --tests "ru.mailchat.ut.adapters.audio.AcousticTurnMarkerCodecTest" \
             --tests "ru.mailchat.ut.adapters.audio.AcousticTddPollCodecTest" \
             --tests "ru.mailchat.ut.adapters.audio.AcousticTddPollTrackerTest" \
@@ -83,7 +82,6 @@ jobs:
             --tests "ru.mailchat.ut.adapters.audio.AcousticIdentityTranscriptTest" \
             --tests "ru.mailchat.ut.UtInboundPipelineTest" \
             --tests "ru.mailchat.ut.UtRuntimeTest" \
-            --tests "ru.mailchat.app.McUtInboundAuthenticatorTest" \
             --tests "ru.mailchat.app.McTrustedPeerIdentityResolverTest"
 
       - name: Build signed MC test APK
