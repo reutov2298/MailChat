@@ -55,6 +55,30 @@ jobs:
         run: |
           REPORT="app/build/test-results/testDebugUnitTest"
           if [ -d "$REPORT" ]; then
-            grep -hE '<testsuite ' "$REPORT"/*.xml | sed -E 's/.*name="([^"]+)".*tests="([^"]+)".*failures="([^"]+)".*/suite=\1 tests=\2 failures=\3/' >> "$GITHUB_STEP_SUMMARY" || true
+            python3 - "$REPORT"/*.xml <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import sys
+          import xml.etree.ElementTree as ET
+
+          for path in sys.argv[1:]:
+              try:
+                  root = ET.parse(path).getroot()
+              except (ET.ParseError, OSError):
+                  continue
+              suites = list(root.iter("testsuite")) if root.tag == "testsuites" else [root]
+              for suite in suites:
+                  print(
+                      "SUITE: {name} tests={tests} failures={failures} errors={errors} skipped={skipped}".format(
+                          name=suite.get("name", "unknown"),
+                          tests=suite.get("tests", "0"),
+                          failures=suite.get("failures", "0"),
+                          errors=suite.get("errors", "0"),
+                          skipped=suite.get("skipped", "0"),
+                      )
+                  )
+                  for node in list(suite.iter("system-out")) + list(suite.iter("failure")) + list(suite.iter("error")):
+                      value = (node.text or "").strip()
+                      if value:
+                          print(value)
+          PY
           fi
-          echo "This job runs the two-phone simulation only. The full unit suite and signed APK gate remain in android-build.yml." >> "$GITHUB_STEP_SUMMARY"
+          echo "This job runs the focused acoustic/UT tests only. The full unit suite and signed APK gate remain in android-build.yml." | tee -a "$GITHUB_STEP_SUMMARY"
