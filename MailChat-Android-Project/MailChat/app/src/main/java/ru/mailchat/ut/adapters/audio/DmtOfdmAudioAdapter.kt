@@ -157,7 +157,6 @@ class DmtOfdmAudioAdapter(
     @Volatile private var monitorSnapshotCount = 0L
     @Volatile private var receiverStopping = false
     @Volatile private var receiverRequested = false
-    @Volatile private var helloTestMode = false
     @Volatile private var negotiatedSettings: AudioAdapterSettings? = null
     @Volatile private var negotiatedSessionId: String? = null
 
@@ -1088,7 +1087,7 @@ class DmtOfdmAudioAdapter(
     private suspend fun startReceiverLoopLocked() {
         receiverStopping = false
         if (!settingsProvider().enabled || !hasRecordPermission()) {
-            events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_start_skipped", mapOf(
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_start_skipped", mapOf(
                 "reason" to if (!settingsProvider().enabled) "disabled" else "record_permission_missing",
                 "receiverRequested" to receiverRequested.toString()
             )))
@@ -1262,48 +1261,6 @@ class DmtOfdmAudioAdapter(
                 "stack" to error.stackTraceToString().take(2500)
             )))
             AdapterSendResult.Rejected(TransportError(TransportErrorCode.TEMPORARY, "DMT audio transmission failed"))
-        }
-    }
-
-    suspend fun startHelloTestReceiver() {
-        helloTestMode = true
-        events.emit(AdapterEvent.Diagnostic("audio_dmt_hello_receiver_armed", mapOf("expected" to "HELLO")))
-        startReceiving()
-    }
-
-    suspend fun stopHelloTestMode() {
-        helloTestMode = false
-        events.emit(AdapterEvent.Diagnostic("audio_dmt_hello_test_disarmed"))
-    }
-
-    suspend fun sendHelloTest() {
-        if (!settingsProvider().enabled) throw IllegalStateException("DMT audio adapter is disabled")
-        transmitPacket("HELLO".toByteArray(Charsets.US_ASCII), "HELLO-TEST")
-    }
-
-    /** Plays a plain 1 kHz tone to verify Android's real speaker output independently of the modem. */
-    suspend fun playAudioOutputTest() {
-        val sendJob = currentCoroutineContext()[Job]
-        tddTurnMutex.withLock {
-            transmitMutex.withLock {
-                activeSendJob = sendJob
-                activeFrameId = "AUDIO-OUTPUT-TEST"
-            val resumeReceiver = pauseReceiverForTransmission()
-            try {
-                withTimeout(6_000L) {
-                    playPcm(createOutputTestTone(), payloadBytes = 0, modulation = "TEST_TONE_1000HZ")
-                }
-            } finally {
-                activeSendJob = null
-                activeFrameId = null
-                activeTrack = null
-                if (resumeReceiver) {
-                    withContext(NonCancellable + Dispatchers.IO) {
-                        resumeReceiverAfterTransmission("AUDIO-OUTPUT-TEST")
-                    }
-                }
-                }
-            }
         }
     }
 
@@ -1504,7 +1461,7 @@ class DmtOfdmAudioAdapter(
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_start_failed"))
                 return@withContext
             }
-            events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_started", mapOf(
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_started", mapOf(
                 "sampleRate" to SAMPLE_RATE.toString(), "blockSamples" to READ_BLOCK_SAMPLES.toString(),
                 "bufferBytes" to bufferBytes.toString(), "modem" to "DMT_OFDM",
                 "fftSize" to DmtOfdmCodec.FFT_SIZE.toString(),
@@ -1718,9 +1675,6 @@ class DmtOfdmAudioAdapter(
                                 "firstBin" to (decoder.lastDecodedFirstBin?.toString() ?: "unknown")
                             )))
                         }
-                    } else if (helloTestMode && decoded.contentEquals("HELLO".toByteArray(Charsets.US_ASCII))) {
-                        events.emit(AdapterEvent.Diagnostic("audio_morse_hello_decoded", mapOf("text" to "HELLO", "modem" to "DMT_OFDM")))
-                        events.emit(AdapterEvent.Diagnostic("audio_dmt_hello_decoded", mapOf("text" to "HELLO")))
                     } else {
                         val queued = packetDispatcher?.offer(
                             ReceivedAudioPacket(decoded.copyOf(), decoder.lastChannelEstimate)
@@ -1738,13 +1692,13 @@ class DmtOfdmAudioAdapter(
             throw cancelled
         } catch (error: Exception) {
             events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_failed", mapOf("reason" to error.javaClass.simpleName)))
-            events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_failed", mapOf("reason" to error.javaClass.simpleName)))
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_failed", mapOf("reason" to error.javaClass.simpleName)))
         } finally {
             runCatching { input.stop() }
             runCatching { input.release() }
             if (recording === input) recording = null
             events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_stopped"))
-            events.emit(AdapterEvent.Diagnostic("audio_morse_receiver_stopped"))
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_stopped"))
         }
     }
 
@@ -4978,18 +4932,6 @@ class DmtOfdmAudioAdapter(
                 track.release()
             }
         }
-
-    private fun createOutputTestTone(): ShortArray {
-        val durationSamples = SAMPLE_RATE * 600 / 1_000
-        val fadeSamples = SAMPLE_RATE / 100
-        return ShortArray(durationSamples) { index ->
-            val fadeIn = (index.toDouble() / fadeSamples).coerceIn(0.0, 1.0)
-            val fadeOut = ((durationSamples - 1 - index).toDouble() / fadeSamples).coerceIn(0.0, 1.0)
-            val envelope = minOf(fadeIn, fadeOut)
-            (kotlin.math.sin(2.0 * Math.PI * 1_000.0 * index / SAMPLE_RATE) *
-                0.65 * envelope * Short.MAX_VALUE).toInt().toShort()
-        }
-    }
 
     private fun stopTrack() {
         runCatching { activeTrack?.pause() }
