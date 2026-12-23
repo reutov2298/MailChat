@@ -4571,6 +4571,11 @@ class DmtOfdmAudioAdapter(
                         mapOf("peerNodeId" to (peer ?: tddPollPeerNodeId ?: "none"), "frameId" to frameId,
                             "sequence" to (ownedPollSequence?.toString() ?: "none"))
                     ))
+                    if (response == null && coordinated && !slave) {
+                        // Only the authenticated TDD master may send a timeout NACK here:
+                        // it owns the outstanding poll turn and the peer is expected to be RX.
+                        transmitStandaloneControlTone(AcousticControlTone.NACK, frameId)
+                    }
                 }
             } finally {
                 ownedPollSequence?.let { sequence ->
@@ -4892,6 +4897,21 @@ class DmtOfdmAudioAdapter(
 
     private fun encodeDataPacket(frame: UtFrame): ByteArray =
         AcousticTurnMarkerCodec.wrap(PACKET_DATA, AcousticUtFrameCodec.encode(frame))
+
+    private suspend fun transmitStandaloneControlTone(tone: AcousticControlTone, frameId: String) {
+        transmitMutex.withLock {
+            val resumeReceiver = pauseReceiverForTransmission()
+            try {
+                transmitControlTone(tone, frameId)
+            } finally {
+                if (resumeReceiver) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        resumeReceiverAfterTransmission("$frameId-${tone.name}")
+                    }
+                }
+            }
+        }
+    }
 
     private suspend fun transmitControlTone(tone: AcousticControlTone, frameId: String) {
         val settings = currentSettings()
