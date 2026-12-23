@@ -859,19 +859,17 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun acousticModemStateLabel(state: String): String = when (state) {
-        "DISCOVERY", "SCANNING" -> "Слушаю эфир"
-        "RENDEZVOUS" -> "Найден абонент · устанавливаю связь"
-        "CHANNEL_SURVEY" -> "Тестирую акустический канал"
-        "CHANNEL_TRAINING", "TRAINING" -> "Обучение канала"
-        "IDENTIFICATION" -> "Идентификация абонента"
-        "KEY_ESTABLISHMENT" -> "Авторизация"
-        "CHANNEL_VALIDATION" -> "Проверка канала"
-        "CONNECTED", "SHOWTIME", "KEEPALIVE" -> "Акустический канал установлен"
-        "RECOVERY", "RECONNECTING" -> "Восстановление акустического соединения"
-        "DISCONNECTED" -> "Соединение отсутствует"
-        "DISCOVERED" -> "Найден абонент"
-        "HANDSHAKE" -> "Отправляю приветствие"
+        "DISCOVERY" -> "Слушаю эфир · поиск callsign"
+        "RENDEZVOUS" -> "Согласование ролей и сеанса"
+        "CHANNEL_SURVEY" -> "Проверка доступности канала"
+        "CHANNEL_TRAINING" -> "Двустороннее обучение DMT/OFDM"
+        "IDENTIFICATION" -> "Проверка идентичности"
+        "KEY_ESTABLISHMENT" -> "Согласование ключей"
+        "CHANNEL_VALIDATION" -> "Проверка защищённого канала"
+        "CONNECTED", "KEEPALIVE", "KEEPALIVE_ACK" -> "Акустический канал установлен"
         "RETRAINING" -> "Повторное обучение канала"
+        "RECOVERY" -> "Восстановление акустического соединения"
+        "DISCONNECTED" -> "Соединение отсутствует"
         else -> state.ifBlank { "Состояние неизвестно" }
     }
 
