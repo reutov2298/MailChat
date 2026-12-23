@@ -2,12 +2,12 @@ package ru.mailchat.ut.adapters.audio
 
 import android.content.Context
 import android.content.ContextWrapper
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -297,8 +297,8 @@ class AcousticTwoPhoneSimulationTest {
         val observedB = java.util.Collections.synchronizedList(mutableListOf<AdapterEvent>())
         val channelA = Channel<AdapterEvent>(Channel.UNLIMITED)
         val channelB = Channel<AdapterEvent>(Channel.UNLIMITED)
-        var phoneA: Phone? = null
-        var phoneB: Phone? = null
+        lateinit var phoneA: Phone
+        lateinit var phoneB: Phone
         val report = mutableListOf<String>()
         try {
             adapterA.initialize(AdapterContext(context))
@@ -346,7 +346,7 @@ class AcousticTwoPhoneSimulationTest {
         } finally {
             runCatching { adapterA.shutdown() }
             runCatching { adapterB.shutdown() }
-            scope.coroutineContext[SupervisorJob]?.cancel()
+            scope.cancel()
             channelA.close()
             channelB.close()
         }
