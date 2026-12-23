@@ -287,6 +287,20 @@ class DmtOfdmAudioAdapter(
                     "recordingState" to (recording?.isRecording?.toString() ?: "none"),
                     "receiverJobActive" to (receiverJob?.isActive == true).toString()
                 )))
+                // CONNECT_CONFIRM_ACK is decoded before its sender has necessarily
+                // finished END + Roger Beep + digital boundary marker. The receiver
+                // must not start the first survey READY during that remaining TX turn.
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_peer_turn_boundary_wait_started", mapOf(
+                    "peerNodeId" to peerNodeId,
+                    "sessionId" to sessionId,
+                    "state" to protocolV2.snapshot().state.name
+                )))
+                awaitPeerTurnBoundary()
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_peer_turn_boundary_completed", mapOf(
+                    "peerNodeId" to peerNodeId,
+                    "sessionId" to sessionId,
+                    "state" to protocolV2.snapshot().state.name
+                )))
                 events.emit(AdapterEvent.Diagnostic("acoustic_beacon_stopped", mapOf(
                     "reason" to "automatic_channel_survey_started",
                     "state" to protocolV2.snapshot().state.name,
