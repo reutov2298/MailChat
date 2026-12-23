@@ -92,7 +92,9 @@ class DmtOfdmAudioAdapter(
     private val tddTurnMutex = Mutex()
     private val tddGrant = Channel<Long>(Channel.CONFLATED)
     private val tddResponseCompleted = Channel<Unit>(Channel.CONFLATED)
-    private val pendingTddSends = AtomicInteger(0)
+    // Admission is reserved before taking tddTurnMutex so a mandatory POLL response
+    // cannot be overtaken by a new user send.
+    private val tddAdmissionGate = AcousticTddAdmissionGate()
     @Volatile private var tddPeerNodeId: String? = null
     @Volatile private var lastReceivedTddPollSequence = 0L
     @Volatile private var lastPeerPacketReceivedAtMs = 0L
@@ -2499,34 +2501,49 @@ class DmtOfdmAudioAdapter(
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_received", mapOf(
                     "peerNodeId" to acceptedPoll.senderNodeId,
                     "sequence" to acceptedPoll.sequence.toString(),
-                    "pendingSends" to pendingTddSends.get().toString()
+                    "pendingSends" to tddAdmissionGate.pendingSendCount.toString()
                 )))
                 lastReceivedTddPollSequence = acceptedPoll.sequence
-                if (pendingTddSends.get() > 0) {
-                    scope?.launch {
-                        // The MASTER needs time to restart AudioRecord after its POLL TX.
-                        // Granting immediately can make the SLAVE start TX while MASTER RX is still down.
-                        delay(AcousticTddTiming.PEER_TURN_GUARD_MS)
-                        if (lastReceivedTddPollSequence == acceptedPoll.sequence && tddPeerNodeId == acceptedPoll.senderNodeId) {
-                            tddGrant.trySend(acceptedPoll.sequence)
-                            events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_grant_received", mapOf(
-                                "peerNodeId" to acceptedPoll.senderNodeId,
-                                "sequence" to acceptedPoll.sequence.toString(),
-                                "guardMs" to AcousticTddTiming.PEER_TURN_GUARD_MS.toString()
-                            )))
+                when (val admission = tddAdmissionGate.reservePollResponse()) {
+                    AcousticTddAdmissionGate.PollDecision.GrantPendingSend -> {
+                        scope?.launch {
+                            // The MASTER needs time to restart AudioRecord after its POLL TX.
+                            // Granting immediately can make the SLAVE start TX while MASTER RX is still down.
+                            delay(AcousticTddTiming.PEER_TURN_GUARD_MS)
+                            if (lastReceivedTddPollSequence == acceptedPoll.sequence && tddPeerNodeId == acceptedPoll.senderNodeId) {
+                                tddGrant.trySend(acceptedPoll.sequence)
+                                events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_grant_received", mapOf(
+                                    "peerNodeId" to acceptedPoll.senderNodeId,
+                                    "sequence" to acceptedPoll.sequence.toString(),
+                                    "guardMs" to AcousticTddTiming.PEER_TURN_GUARD_MS.toString()
+                                )))
+                            }
                         }
                     }
-                } else {
-                    scope?.launch {
-                        delay(AcousticTddTiming.PEER_TURN_GUARD_MS)
-                        if (lastReceivedTddPollSequence != acceptedPoll.sequence || tddPeerNodeId != acceptedPoll.senderNodeId) return@launch
-                        runCatching {
-                            transmitPacket(
-                                encodeAuthenticatedTddAck(acceptedPoll),
-                                "TDD-ACK-${acceptedPoll.sequence}",
-                                tddControl = true
-                            )
+                    is AcousticTddAdmissionGate.PollDecision.ReserveAck -> {
+                        val reservation = admission.reservation
+                        scope?.launch {
+                            try {
+                                delay(AcousticTddTiming.PEER_TURN_GUARD_MS)
+                                if (lastReceivedTddPollSequence != acceptedPoll.sequence ||
+                                    tddPeerNodeId != acceptedPoll.senderNodeId
+                                ) return@launch
+                                transmitPacket(
+                                    encodeAuthenticatedTddAck(acceptedPoll),
+                                    "TDD-ACK-${acceptedPoll.sequence}",
+                                    tddControl = true
+                                )
+                            } finally {
+                                // Release queued data senders only after the ACK has completed
+                                // (or definitively failed), never before it owns the turn.
+                                tddAdmissionGate.releaseAck(reservation)
+                            }
                         }
+                    }
+                    AcousticTddAdmissionGate.PollDecision.AckAlreadyReserved -> {
+                        events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_ack_already_reserved", mapOf(
+                            "sequence" to acceptedPoll.sequence.toString()
+                        )))
                     }
                 }
             }
@@ -5071,13 +5088,19 @@ class DmtOfdmAudioAdapter(
         tddPollPeerNodeId: String? = null
     ) {
         val sendJob = currentCoroutineContext()[Job]
-        var peer: String? = null
-        var coordinated = false
-        var slave = false
-        var grant: Long? = null
-        var waitForPeerTurn = false
-        var ownedPollSequence: Long? = null
-        tddTurnMutex.withLock {
+        // Register ordinary sends before queueing on tddTurnMutex. This closes the
+        // race where a POLL handler could reserve an ACK while a send was already
+        // waiting to acquire the turn mutex.
+        val sendAdmission = if (!tddControl) tddAdmissionGate.registerSend() else null
+        try {
+            sendAdmission?.let { tddAdmissionGate.awaitAckTurn(it) }
+            var peer: String? = null
+            var coordinated = false
+            var slave = false
+            var grant: Long? = null
+            var waitForPeerTurn = false
+            var ownedPollSequence: Long? = null
+            tddTurnMutex.withLock {
             try {
                 if (channelSurveyActive && !frameId.startsWith("CHANNEL-SURVEY-") &&
             !frameId.startsWith("RENDEZVOUS-CONFIRM-ACK-")) {
@@ -5095,12 +5118,7 @@ class DmtOfdmAudioAdapter(
                 coordinated = peer != null && peer != localNodeId
                 slave = coordinated && localNodeId > peer!!
                 if (slave && !tddControl) {
-                    pendingTddSends.incrementAndGet()
-                    try {
-                        grant = withTimeout(AcousticTddTiming.GRANT_TIMEOUT_MS) { tddGrant.receive() }
-                    } finally {
-                        pendingTddSends.decrementAndGet()
-                    }
+                    grant = withTimeout(AcousticTddTiming.GRANT_TIMEOUT_MS) { tddGrant.receive() }
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_grant_consumed", mapOf(
                         "peerNodeId" to (peer ?: "none"),
                         "sequence" to (grant?.toString() ?: "none"),
@@ -5224,6 +5242,9 @@ class DmtOfdmAudioAdapter(
                     ownedPollSequence = null
                 }
             }
+        }
+        } finally {
+            sendAdmission?.let { tddAdmissionGate.completeSend(it) }
         }
     }
 
