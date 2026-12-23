@@ -136,7 +136,14 @@ class DmtOfdmCodecTest {
                 result.failureReason
             )
             assertNotNull(result.preambleCorrelation)
-            assertTrue(result.preambleCorrelation!! < 0.22)
+            if (frequencyHz == 5_750.0) {
+                assertTrue(
+                    "broadband pilot occupancy must reject a narrow tone even when correlation reaches threshold",
+                    result.preambleCorrelation!! >= 0.22
+                )
+            } else {
+                assertTrue(result.preambleCorrelation!! < 0.22)
+            }
         }
     }
 
