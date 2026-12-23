@@ -282,7 +282,6 @@ class MainActivity : ComponentActivity() {
     private var acousticDiscoveryMonitorJob: Job? = null
     private var acousticKeepaliveSequence = 1
     private var acousticLastKeepaliveAckMs = 0L
-    private var acousticPoorQualitySamples = 0
     private var token: String? = null
     private var accountEmail: String = ""
     private var errorText by mutableStateOf("")
@@ -963,19 +962,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun requestAcousticRetraining(peerEmail: String, previousSessionId: String) {
-        acousticKeepaliveJob?.cancel()
-        acousticKeepaliveJob = null
-        acousticUiStage = "reconnecting"
-        acousticUiStatus = "Перезапускаем Acoustic v2 discovery после потери канала."
-        logger.info("ACOUSTIC_RETRAIN_REQUEST peer=" + peerEmail + " session=" + previousSessionId)
-        lifecycleScope.launch {
-            val runtime = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
-            val adapter = runtime?.adapter(DmtOfdmAudioAdapter.ADAPTER_ID) as? DmtOfdmAudioAdapter
-            adapter?.restartDiscoveryAfterConnectionLoss("retrain_requested")
-        }
-    }
-
     private fun startAcousticDiscovery(peerEmail: String) {
         acousticKeepaliveJob?.cancel()
         acousticKeepaliveJob = null
@@ -1388,32 +1374,6 @@ class MainActivity : ComponentActivity() {
             if (!diagnosticsActive) {
                 utDiagnosticsJob = launch {
                     runtime.diagnostics().collect { diagnostic ->
-                        if (diagnostic.adapterId == DmtOfdmAudioAdapter.ADAPTER_ID &&
-                            diagnostic.code == "audio_dmt_channel_trained"
-                        ) {
-                            val active = diagnostic.attributes["activeSubcarriers"]?.toIntOrNull() ?: 0
-                            val total = diagnostic.attributes["totalSubcarriers"]?.toIntOrNull() ?: 0
-                            val snr = diagnostic.attributes["estimatedSnrDb"]?.toDoubleOrNull() ?: Double.NaN
-                            val weak = total > 0 && (active < minOf(16, total) || snr < 6.0)
-                            if (diagnostic.attributes["connectionState"] == "SHOWTIME" &&
-                                acousticUiStage == "training"
-                            ) {
-                                acousticUiStage = "completed"
-                                acousticUiStatus = "SHOWTIME: физический канал обучен, соединение готово."
-                                appendAcousticMonitorEvent("✓ Обучение завершено · SHOWTIME")
-                            }
-                            acousticPoorQualitySamples = if (weak) acousticPoorQualitySamples + 1 else 0
-                            if (acousticPoorQualitySamples >= 3 && acousticUiPeerEmail.isNotBlank() &&
-                                acousticUiStage in setOf("completed", "training")
-                            ) {
-                                acousticPoorQualitySamples = 0
-                                val peer = acousticUiPeerEmail
-                                logger.warn("ACOUSTIC_CHANNEL_DEGRADED peer=${peer} active=${active}/${total} snrDb=${snr}; retraining")
-                                (runtime.adapter(DmtOfdmAudioAdapter.ADAPTER_ID) as? DmtOfdmAudioAdapter)
-                                    ?.markConnectionRetraining()
-                                requestAcousticRetraining(peer, acousticUiSessionId)
-                            }
-                        }
                         when (diagnostic.code) {
                             "acoustic_peer_state_observed" -> updateAcousticPeerModemState(
                                 "Наблюдается: " + acousticModemStateLabel(diagnostic.attributes["state"].orEmpty()),
