@@ -2178,10 +2178,30 @@ class DmtOfdmAudioAdapter(
                                 receiveGain = decoder.lastFrameReceiveGain
                             ))
                         } else {
-                            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_ignored_non_survey_frame", mapOf(
-                                "bytes" to decoded.size.toString(),
-                                "firstBin" to (decoder.lastDecodedFirstBin?.toString() ?: "unknown")
-                            )))
+                            // The survey owns its control frames exclusively, but the
+                            // ordinary digital Roger marker may trail CONNECT_CONFIRM_ACK
+                            // into CHANNEL_SURVEY. Route that one protocol frame through
+                            // the normal dispatcher so handlePacket() closes the peer turn.
+                            val marked = AcousticTurnMarkerCodec.unwrap(decoded)
+                            if (marked?.type == PACKET_ROGER_BEEP) {
+                                val queued = packetDispatcher?.offer(
+                                    ReceivedAudioPacket(decoded.copyOf(), decoder.lastChannelEstimate)
+                                ) == true
+                                events.tryEmit(AdapterEvent.Diagnostic(
+                                    if (queued) "audio_dmt_channel_survey_roger_beep_routed"
+                                    else "audio_dmt_channel_survey_roger_beep_route_rejected",
+                                    mapOf(
+                                        "bytes" to decoded.size.toString(),
+                                        "queued" to queued.toString(),
+                                        "protocolState" to protocolV2.snapshot().state.name
+                                    )
+                                ))
+                            } else {
+                                events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_ignored_non_survey_frame", mapOf(
+                                    "bytes" to decoded.size.toString(),
+                                    "firstBin" to (decoder.lastDecodedFirstBin?.toString() ?: "unknown")
+                                )))
+                            }
                         }
                     } else {
                         val queued = packetDispatcher?.offer(
@@ -2386,7 +2406,8 @@ class DmtOfdmAudioAdapter(
                 lastPeerRogerBeepReceivedAtMs = System.currentTimeMillis()
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_received", mapOf(
                     "peerNodeId" to (tddPeerNodeId ?: "unbound"),
-                    "waitMs" to (lastPeerRogerBeepReceivedAtMs - lastPeerPacketReceivedAtMs).coerceAtLeast(0L).toString()
+                    "waitMs" to (lastPeerRogerBeepReceivedAtMs - lastPeerPacketReceivedAtMs).coerceAtLeast(0L).toString(),
+                    "protocolState" to protocolV2.snapshot().state.name
                 )))
             }
             PACKET_CALLSIGN -> {
