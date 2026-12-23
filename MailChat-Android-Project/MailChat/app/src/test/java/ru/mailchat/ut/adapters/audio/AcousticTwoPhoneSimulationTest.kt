@@ -510,11 +510,16 @@ class AcousticTwoPhoneSimulationTest {
         setStage("$senderName->$receiverName #$sequence: verify durable UT Inbox")
         val inboundResult = receiver.inboundResults[frameId]
         assertTrue("$receiverName UT Runtime did not persist $frameId: $inboundResult",
-            inboundResult is InboundResult.Persisted)
+            inboundResult is InboundResult.Persisted && !inboundResult.duplicate)
         val persisted = receiver.inbox.get(sender.nodeId, transferId)
         assertNotNull("$receiverName durable Inbox record missing for $frameId", persisted)
         assertTrue("durable Inbox payload mismatch for $frameId",
             persisted!!.payload.contentEquals(payload))
+        withTimeout(5_000L) {
+            while (receiver.runtimeDiagnostics.none {
+                it.code == "peer_receipt_sent" && it.transferId == transferId
+            }) delay(10L)
+        }
         val committedIndex = receiver.runtimeDiagnostics.indexOfFirst {
             it.code == "inbox_committed" && it.transferId == transferId
         }
