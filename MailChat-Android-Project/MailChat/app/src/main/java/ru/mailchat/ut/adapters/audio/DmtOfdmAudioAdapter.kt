@@ -5359,6 +5359,11 @@ class DmtOfdmAudioAdapter(
                 runCatching { if (track.isPlaying) track.stop() }
                 track.release()
             }
+            // DmtOfdmStreamDecoder closes a captured frame only after 70 ms of
+            // trailing quiet. Each PCM segment (DMT, END tone, Baofeng beep,
+            // digital Roger marker) must be separated so the next segment is
+            // not appended to the previous decoder buffer.
+            delay(DMT_STREAM_TRAILING_QUIET_GUARD_MS)
         }
 
     private fun stopTrack() {
@@ -5552,6 +5557,7 @@ class DmtOfdmAudioAdapter(
         private const val DISCOVERY_INITIAL_JITTER_MS = 350L
         private const val ROGER_BEEP_DISABLED_GUARD_MS = 300L
         private const val ROGER_BEEP_WAIT_TIMEOUT_MS = 2_500L
+        private const val DMT_STREAM_TRAILING_QUIET_GUARD_MS = 100L
         private const val DISCOVERY_BEACON_TTL_MS = 60_000L
         private const val PACKET_TDD_POLL = AcousticTddPollCodec.PACKET_TYPE
         private const val PACKET_TDD_ACK = AcousticTddPollCodec.ACK_PACKET_TYPE
