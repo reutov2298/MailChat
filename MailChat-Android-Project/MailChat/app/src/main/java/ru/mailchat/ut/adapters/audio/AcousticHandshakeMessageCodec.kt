@@ -27,7 +27,7 @@ data class AcousticHandshakeMessage(
     val senderPublicKey: String = "",
     val signature: String = ""
 ) {
-    enum class Type { HELLO, HELLO_ACK, KEEPALIVE, KEEPALIVE_ACK }
+    enum class Type { KEEPALIVE, KEEPALIVE_ACK }
 }
 
 /**
@@ -146,8 +146,6 @@ object AcousticHandshakeMessageCodec {
     }
 
     private fun displayText(type: AcousticHandshakeMessage.Type): String = when (type) {
-        AcousticHandshakeMessage.Type.HELLO -> "Привет!"
-        AcousticHandshakeMessage.Type.HELLO_ACK -> "Привет, принято!"
         AcousticHandshakeMessage.Type.KEEPALIVE -> "Контроль акустического канала"
         AcousticHandshakeMessage.Type.KEEPALIVE_ACK -> "Акустический канал активен"
     }
