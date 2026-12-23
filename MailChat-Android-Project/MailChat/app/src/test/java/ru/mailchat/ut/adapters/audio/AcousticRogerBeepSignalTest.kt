@@ -38,6 +38,32 @@ class AcousticRogerBeepSignalTest {
     }
 
     @Test
+    fun detectsEachRogerFrequencyIndependently() {
+        val sampleRate = 48_000
+        val samples = AcousticRogerBeepSignal.generate(sampleRate)
+        val windowFrames = sampleRate * AcousticRogerBeepSignal.DETECTION_WINDOW_MS / 1_000
+        val firstStart = sampleRate * 5 / 1_000
+        val firstWindow = samples.copyOfRange(firstStart, firstStart + windowFrames)
+        val secondStart = sampleRate * AcousticRogerBeepSignal.FIRST_DURATION_MS / 1_000 +
+            sampleRate * 5 / 1_000
+        val secondWindow = samples.copyOfRange(secondStart, secondStart + windowFrames)
+
+        assertEquals(AcousticRogerBeepSignal.Component.FIRST,
+            AcousticRogerBeepSignal.detectComponent(firstWindow, sampleRate))
+        assertEquals(AcousticRogerBeepSignal.Component.SECOND,
+            AcousticRogerBeepSignal.detectComponent(secondWindow, sampleRate))
+    }
+
+    @Test
+    fun rejectsSilenceAndRogerComponentsBelowTheNoiseFloor() {
+        val sampleRate = 48_000
+        assertEquals(null, AcousticRogerBeepSignal.detectComponent(ShortArray(sampleRate / 8), sampleRate))
+        val quiet = AcousticRogerBeepSignal.generate(sampleRate, 0.001)
+        val window = quiet.copyOfRange(0, sampleRate * AcousticRogerBeepSignal.DETECTION_WINDOW_MS / 1_000)
+        assertEquals(null, AcousticRogerBeepSignal.detectComponent(window, sampleRate))
+    }
+
+    @Test
     fun amplitudeIsBoundedAndInvalidInputsAreRejected() {
         val quiet = AcousticRogerBeepSignal.generate(48_000, 0.2)
         assertTrue(quiet.maxOf { abs(it.toInt()) } < 8_000)
