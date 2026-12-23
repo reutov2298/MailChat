@@ -3,6 +3,8 @@ package ru.mailchat.ut.adapters.audio
 import android.content.Context
 import android.content.ContextWrapper
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
@@ -28,6 +30,7 @@ import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.UUID
@@ -372,6 +375,12 @@ class AcousticTwoPhoneSimulationTest {
         check(sent is ru.mailchat.ut.api.AdapterSendResult.Accepted) {
             "send rejected $frameId: $sent"
         }
+        assertTrue(
+            "$senderName did not emit acoustic Roger Beep for $frameId",
+            sender.observed.filterIsInstance<AdapterEvent.Diagnostic>().any {
+                it.code == "audio_dmt_roger_beep_sent" && it.attributes["frameId"] == frameId
+            }
+        )
 
         setStage("$senderName->$receiverName #$sequence: wait incoming frame")
         val incoming = nextMatching(receiver.events, {
@@ -389,17 +398,35 @@ class AcousticTwoPhoneSimulationTest {
         val receiverEndpoint = AdapterEndpoint(DmtOfdmAudioAdapter.ADAPTER_ID, sender.nodeId, sender.nodeId)
         assertTrue("peer receipt submission failed for $frameId",
             receiver.adapter.sendReceipt(receiverEndpoint, frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
+        assertTrue(
+            "$receiverName did not emit acoustic Roger Beep for receipt $frameId",
+            receiver.observed.filterIsInstance<AdapterEvent.Diagnostic>().any {
+                it.code == "audio_dmt_roger_beep_sent" && it.attributes["frameId"] == frameId
+            }
+        )
 
         setStage("$senderName->$receiverName #$sequence: wait peer delivery receipt")
         nextMatching(sender.events, {
             it is AdapterEvent.ReceiptObserved && it.frameId == frameId &&
                 it.level == AdapterAcknowledgementLevel.PEER_UT_RECEIVED
         }, 45_000L)
+        assertTrue(
+            "$senderName did not return to RX after $frameId",
+            sender.observed.filterIsInstance<AdapterEvent.Diagnostic>().any {
+                it.code == "audio_dmt_receiver_resumed_after_tx" && it.attributes["frameId"] == frameId
+            }
+        )
+        assertTrue(
+            "$receiverName did not return to RX after receipt $frameId",
+            receiver.observed.filterIsInstance<AdapterEvent.Diagnostic>().any {
+                it.code == "audio_dmt_receiver_resumed_after_tx" && it.attributes["frameId"] == frameId
+            }
+        )
         return text
     }
 
     @Test
-    fun twoVirtualPhonesCompleteAcousticV2AndExchangeThreeMessagesEachInStrictTurns() = runBlocking {
+    fun twoVirtualPhonesCompleteAcousticV2AndExchangeThreeMessagesEachWithoutFixedSendOrder() = runBlocking {
         val bus = VirtualPcmBus()
         val context = SimulationContext()
         val identityA = identity("phone-a@simulation.invalid")
@@ -436,8 +463,8 @@ class AcousticTwoPhoneSimulationTest {
             audioIo = VirtualAudioIo(identityB.nodeId, identityA.nodeId, bus)
         )
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val observedA = java.util.Collections.synchronizedList(mutableListOf<AdapterEvent>())
-        val observedB = java.util.Collections.synchronizedList(mutableListOf<AdapterEvent>())
+        val observedA = CopyOnWriteArrayList<AdapterEvent>()
+        val observedB = CopyOnWriteArrayList<AdapterEvent>()
         val channelA = Channel<AdapterEvent>(Channel.UNLIMITED)
         val channelB = Channel<AdapterEvent>(Channel.UNLIMITED)
         val report = mutableListOf<String>()
@@ -500,11 +527,34 @@ class AcousticTwoPhoneSimulationTest {
                 .mapNotNull { it.attributes["state"] }.distinct().joinToString(" -> ")
 
             val successfulMessages = mutableListOf<String>()
-            repeat(3) { index ->
-                stage = "A->B #${index + 1}"
-                successfulMessages += sendAndVerify(phoneA, phoneB, "A", "B", index + 1) { stage = it }
-                stage = "B->A #${index + 1}"
-                successfulMessages += sendAndVerify(phoneB, phoneA, "B", "A", index + 1) { stage = it }
+
+            // Both peers may initiate immediately after CONNECTED. The TDD
+            // arbiter, not a test-imposed A/B queue, must serialize the medium.
+            stage = "simultaneous independent sends A->B #1 and B->A #1"
+            val firstPair = coroutineScope {
+                val fromA = async {
+                    sendAndVerify(phoneA, phoneB, "A", "B", 1) { stage = it }
+                }
+                val fromB = async {
+                    sendAndVerify(phoneB, phoneA, "B", "A", 1) { stage = it }
+                }
+                listOf(fromA.await(), fromB.await())
+            }
+            successfulMessages += firstPair
+
+            // The remaining messages deliberately use a non-alternating order.
+            val remaining = listOf(
+                Triple(phoneB, phoneA, Triple("B", "A", 2)),
+                Triple(phoneA, phoneB, Triple("A", "B", 3)),
+                Triple(phoneB, phoneA, Triple("B", "A", 3)),
+                Triple(phoneA, phoneB, Triple("A", "B", 2))
+            )
+            remaining.forEach { (sender, receiver, metadata) ->
+                val (senderName, receiverName, sequence) = metadata
+                stage = "$senderName->$receiverName #$sequence"
+                successfulMessages += sendAndVerify(
+                    sender, receiver, senderName, receiverName, sequence
+                ) { stage = it }
             }
             report += "MESSAGES: " + successfulMessages.joinToString(", ")
             report += "DELIVERY RECEIPTS: 6/6"
