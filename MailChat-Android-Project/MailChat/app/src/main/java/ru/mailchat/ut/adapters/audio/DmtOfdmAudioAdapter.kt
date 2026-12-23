@@ -383,68 +383,70 @@ class DmtOfdmAudioAdapter(
                 "sessionId" to sessionId,
                 "rendezvousRole" to role.name
             )))
-            var peerAcknowledgedUs = false
-            // Randomized initial backoff prevents simultaneous READY bursts from colliding.
-            delay(Random.nextLong(250L, 1_800L))
+            // Reuse the role already agreed by rendezvous. Only the INITIATOR
+            // sends READY; the RESPONDER listens and replies READY_ACK. This
+            // prevents simultaneous READY bursts on the half-duplex channel.
+            val coordinator = role == AcousticRendezvousPolicy.Role.INITIATOR
             val rendezvousDeadline = System.currentTimeMillis() + 45_000L
-            while (channelSurveyActive && System.currentTimeMillis() < rendezvousDeadline &&
-                (peerToken == null || !peerAcknowledgedUs)
-            ) {
-                transmitSurveyMessage(
-                    AcousticChannelSurveyCodec.Message(
-                        AcousticChannelSurveyCodec.Type.READY, localToken, "000000000000"
-                    ),
-                    DmtOfdmCodec.DEFAULT_FIRST_BIN
-                )
-                val inbound = withTimeoutOrNull(1_200L) { channelSurveyInbound.receive() }
-                if (inbound != null) {
+            if (coordinator) {
+                while (channelSurveyActive && peerToken == null &&
+                    System.currentTimeMillis() < rendezvousDeadline
+                ) {
+                    transmitSurveyMessage(
+                        AcousticChannelSurveyCodec.Message(
+                            AcousticChannelSurveyCodec.Type.READY, localToken, "000000000000"
+                        ),
+                        DmtOfdmCodec.DEFAULT_FIRST_BIN
+                    )
+                    val inbound = withTimeoutOrNull(CHANNEL_SURVEY_READY_RESPONSE_TIMEOUT_MS) {
+                        channelSurveyInbound.receive()
+                    }
+                    if (inbound != null) {
+                        val message = inbound.message
+                        if (message.type == AcousticChannelSurveyCodec.Type.CANCEL &&
+                            message.recipientToken == "000000000000"
+                        ) throw IllegalStateException("Тест отменён вторым телефоном")
+                        if (message.type == AcousticChannelSurveyCodec.Type.READY_ACK &&
+                            message.recipientToken == localToken &&
+                            message.senderToken != localToken
+                        ) {
+                            peerToken = message.senderToken
+                        }
+                    }
+                }
+            } else {
+                while (channelSurveyActive && peerToken == null &&
+                    System.currentTimeMillis() < rendezvousDeadline
+                ) {
+                    val inbound = withTimeoutOrNull(CHANNEL_SURVEY_READY_RESPONSE_TIMEOUT_MS) {
+                        channelSurveyInbound.receive()
+                    } ?: continue
                     val message = inbound.message
                     if (message.type == AcousticChannelSurveyCodec.Type.CANCEL &&
                         message.recipientToken == "000000000000"
                     ) throw IllegalStateException("Тест отменён вторым телефоном")
-                    when {
-                        message.type == AcousticChannelSurveyCodec.Type.READY &&
-                            message.senderToken != localToken -> {
-                            peerToken = message.senderToken
-                            transmitSurveyMessage(
-                                AcousticChannelSurveyCodec.Message(
-                                    AcousticChannelSurveyCodec.Type.READY_ACK, localToken, message.senderToken
-                                ),
-                                DmtOfdmCodec.DEFAULT_FIRST_BIN
-                            )
-                        }
-                        message.type == AcousticChannelSurveyCodec.Type.READY_ACK &&
-                            message.recipientToken == localToken &&
-                            message.senderToken != localToken -> {
-                            peerToken = message.senderToken
-                            val firstAcknowledgement = !peerAcknowledgedUs
-                            peerAcknowledgedUs = true
-                            // One reciprocal ACK completes rendezvous; further ACKs are ignored to avoid a ping-pong.
-                            if (firstAcknowledgement) {
-                                transmitSurveyMessage(
-                                    AcousticChannelSurveyCodec.Message(
-                                        AcousticChannelSurveyCodec.Type.READY_ACK, localToken, message.senderToken
-                                    ),
-                                    DmtOfdmCodec.DEFAULT_FIRST_BIN
-                                )
-                            }
-                        }
+                    if (message.type == AcousticChannelSurveyCodec.Type.READY &&
+                        message.senderToken != localToken &&
+                        message.recipientToken == "000000000000"
+                    ) {
+                        peerToken = message.senderToken
+                        transmitSurveyMessage(
+                            AcousticChannelSurveyCodec.Message(
+                                AcousticChannelSurveyCodec.Type.READY_ACK, localToken, message.senderToken
+                            ),
+                            DmtOfdmCodec.DEFAULT_FIRST_BIN
+                        )
                     }
                 }
-                // Randomized backoff reduces repeated READY/READY_ACK collisions.
-                delay(Random.nextLong(350L, 1_500L))
             }
             val remoteToken = peerToken
             if (!channelSurveyActive) return
-            if (remoteToken == null || !peerAcknowledgedUs) {
-                throw IllegalStateException("Второй телефон не подтвердил готовность за 45 секунд")
+            if (remoteToken == null) {
+                throw IllegalStateException("Второй телефон не подтвердил READY за 45 секунд")
             }
             channelSurveyPeerToken = remoteToken
             testId = listOf(localToken, remoteToken).sorted().joinToString("-")
             channelSurveyCurrentTestId = testId
-            // Reuse the role already agreed by the real rendezvous; do not elect
-            // a second, unrelated coordinator for the survey.
-            val coordinator = role == AcousticRendezvousPolicy.Role.INITIATOR
             channelSurveyStatus = if (coordinator) "coordinator_measuring" else "responder_measuring"
             events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_peer_ready", mapOf(
                 "testId" to testId,
@@ -464,7 +466,7 @@ class DmtOfdmAudioAdapter(
                         ),
                         DmtOfdmCodec.DEFAULT_FIRST_BIN
                     )
-                    val ack = awaitSurveyMessage(testId, 2_000L) {
+                    val ack = awaitSurveyMessage(testId, CHANNEL_SURVEY_READY_RESPONSE_TIMEOUT_MS) {
                         it.type == AcousticChannelSurveyCodec.Type.START_ACK
                     }
                     started = ack != null
@@ -510,9 +512,37 @@ class DmtOfdmAudioAdapter(
                     )
                 }
             } else {
-                awaitSurveyMessage(testId, 20_000L) {
-                    it.type == AcousticChannelSurveyCodec.Type.START
-                } ?: throw IllegalStateException("Не получен START от второго телефона")
+                var startReceived = false
+                val startDeadline = System.currentTimeMillis() + 30_000L
+                while (channelSurveyActive && !startReceived &&
+                    System.currentTimeMillis() < startDeadline
+                ) {
+                    val inbound = withTimeoutOrNull(CHANNEL_SURVEY_READY_RESPONSE_TIMEOUT_MS) {
+                        channelSurveyInbound.receive()
+                    } ?: continue
+                    val message = inbound.message
+                    if (message.type == AcousticChannelSurveyCodec.Type.CANCEL &&
+                        message.recipientToken == localToken
+                    ) throw IllegalStateException("Тест отменён координатором")
+                    if (message.type == AcousticChannelSurveyCodec.Type.READY &&
+                        message.senderToken == remoteToken &&
+                        message.recipientToken == "000000000000"
+                    ) {
+                        // Coordinator retries READY if READY_ACK was lost.
+                        // Re-ACK duplicates while waiting for START.
+                        transmitSurveyMessage(
+                            AcousticChannelSurveyCodec.Message(
+                                AcousticChannelSurveyCodec.Type.READY_ACK, localToken, remoteToken
+                            ), DmtOfdmCodec.DEFAULT_FIRST_BIN
+                        )
+                    } else if (message.type == AcousticChannelSurveyCodec.Type.START &&
+                        message.senderToken == remoteToken &&
+                        message.recipientToken == localToken
+                    ) {
+                        startReceived = true
+                    }
+                }
+                if (!startReceived) throw IllegalStateException("Не получен START от второго телефона")
                 transmitSurveyMessage(
                     AcousticChannelSurveyCodec.Message(
                         AcousticChannelSurveyCodec.Type.START_ACK, localToken, remoteToken
@@ -5558,6 +5588,7 @@ class DmtOfdmAudioAdapter(
         private const val ROGER_BEEP_DISABLED_GUARD_MS = 300L
         private const val ROGER_BEEP_WAIT_TIMEOUT_MS = 2_500L
         private const val DMT_STREAM_TRAILING_QUIET_GUARD_MS = 100L
+        private const val CHANNEL_SURVEY_READY_RESPONSE_TIMEOUT_MS = 5_000L
         private const val DISCOVERY_BEACON_TTL_MS = 60_000L
         private const val PACKET_TDD_POLL = AcousticTddPollCodec.PACKET_TYPE
         private const val PACKET_TDD_ACK = AcousticTddPollCodec.ACK_PACKET_TYPE
