@@ -1215,6 +1215,7 @@ class DmtOfdmAudioAdapter(
             "state" to disconnected.state.name,
             "reason" to "receiver_stopped"
         )))
+        Unit
     }
 
     private suspend fun stopReceiverLoopLocked(reason: String) {
