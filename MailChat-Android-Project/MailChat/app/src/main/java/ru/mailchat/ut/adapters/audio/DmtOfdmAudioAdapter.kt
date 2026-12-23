@@ -863,7 +863,7 @@ class DmtOfdmAudioAdapter(
         return ready
     }
 
-    fun connectionSnapshot(): AcousticProtocolV2StateMachine.Snapshot = protocolV2.snapshot()
+    fun protocolSnapshot(): AcousticProtocolV2StateMachine.Snapshot = protocolV2.snapshot()
     fun activeProtocolSessionId(): String? {
         val snapshot = protocolV2.snapshot()
         return snapshot.sessionId.takeIf { snapshot.state == AcousticProtocolV2StateMachine.State.CONNECTED }
@@ -917,7 +917,7 @@ class DmtOfdmAudioAdapter(
             repeat(RETRAIN_REQUEST_MAX_ATTEMPTS) { attempt ->
                 if (retrainingRequestAccepted) return@launch
                 val latest = protocolV2.snapshot()
-                if (latest.state != AcousticProtocolV2StateMachine.State.CONNECTED ||
+                if (latest.state != AcousticProtocolV2StateMachine.State.RETRAINING ||
                     latest.peerNodeId != peerNodeId || latest.sessionId != sessionId
                 ) return@launch
                 try {
@@ -967,7 +967,6 @@ class DmtOfdmAudioAdapter(
             runCatching { protocolV2.channelDegraded() }.getOrNull() ?: return
         } else current
         AcousticV2SessionRegistry.clear(localNodeId)
-        connectionManager.beginRetraining()
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_channel_retraining_started", mapOf(
             "peerNodeId" to peerNodeId,
             "sessionId" to sessionId,
@@ -1328,11 +1327,6 @@ class DmtOfdmAudioAdapter(
         resetTrainingState()
         activeDmtProfile = DmtOfdmCodec.DEFAULT_PROFILE
         candidateDmtProfile = null
-        runCatching {
-            if (protocolV2.snapshot().state != AcousticProtocolV2StateMachine.State.DISCONNECTED) {
-                protocolV2.connectionLost()
-            }
-        }
         stopReceiving()
         packetDispatcher?.shutdown()
         packetDispatcher = null
@@ -4157,7 +4151,11 @@ class DmtOfdmAudioAdapter(
                     )))
                     return
                 }
-                if (current.state == AcousticProtocolV2StateMachine.State.CONNECTED) {
+                if (current.state in setOf(
+                        AcousticProtocolV2StateMachine.State.CONNECTED,
+                        AcousticProtocolV2StateMachine.State.RETRAINING
+                    )
+                ) {
                     beginChannelRetraining(peerNodeId, sessionId, "peer_requested")
                 }
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_retrain_request_accepted", mapOf(
@@ -4186,7 +4184,11 @@ class DmtOfdmAudioAdapter(
                 retrainingRequestAccepted = true
                 retrainingRequestJob?.cancel()
                 retrainingRequestJob = null
-                if (current.state == AcousticProtocolV2StateMachine.State.CONNECTED) {
+                if (current.state in setOf(
+                        AcousticProtocolV2StateMachine.State.CONNECTED,
+                        AcousticProtocolV2StateMachine.State.RETRAINING
+                    )
+                ) {
                     beginChannelRetraining(peerNodeId, sessionId, "request_accepted")
                 }
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_retrain_accept_received", mapOf(
