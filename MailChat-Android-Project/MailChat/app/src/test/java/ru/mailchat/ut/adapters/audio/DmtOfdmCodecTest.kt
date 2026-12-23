@@ -128,11 +128,14 @@ class DmtOfdmCodecTest {
             val tone = ShortArray(16_000) { index ->
                 (sin(2.0 * PI * frequencyHz * index / DmtOfdmCodec.SAMPLE_RATE) * 20_000.0).toInt().toShort()
             }
+            val result = DmtOfdmCodec.demodulateWithDiagnostics(tone)
             assertEquals(
                 "single $frequencyHz Hz control tone must not look like a DMT preamble",
                 "preamble_not_found",
-                DmtOfdmCodec.demodulateWithDiagnostics(tone).failureReason
+                result.failureReason
             )
+            assertNotNull(result.preambleCorrelation)
+            assertTrue(result.preambleCorrelation!! < 0.22)
         }
     }
 
