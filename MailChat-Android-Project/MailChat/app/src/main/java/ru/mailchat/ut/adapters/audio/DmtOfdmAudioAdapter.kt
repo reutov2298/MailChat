@@ -1019,8 +1019,6 @@ class DmtOfdmAudioAdapter(
         }
     }
 
-    private fun settingsProvider().normalized() = settingsProvider().normalized()
-
     override suspend fun initialize(context: AdapterContext) {
         appContext = context.applicationContext.applicationContext
         if (scope == null) {
