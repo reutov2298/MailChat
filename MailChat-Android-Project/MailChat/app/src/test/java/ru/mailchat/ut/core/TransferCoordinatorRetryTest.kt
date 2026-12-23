@@ -46,7 +46,7 @@ class TransferCoordinatorRetryTest {
         val advanceTo: (Long) -> Unit
     )
 
-    private fun fixture(): Fixture {
+    private suspend fun fixture(): Fixture {
         var clock = 1_800_000_000_000L
         val root = temporaryFolder.newFolder()
         val outbox = FileUtOutboxStore(java.io.File(root, "outbox"))
