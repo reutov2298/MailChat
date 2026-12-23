@@ -1289,20 +1289,6 @@ class DmtOfdmAudioAdapter(
             )))
         }
         when (message.type) {
-            AcousticHandshakeMessage.Type.HELLO -> {
-                val state = connectionManager.beginTraining(frame.senderNodeId)
-                events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf(
-                    "state" to state.state.name, "peerNodeId" to frame.senderNodeId
-                )))
-                applyNegotiatedProfile(message.sessionId, currentSettings())
-            }
-            AcousticHandshakeMessage.Type.HELLO_ACK -> {
-                val state = connectionManager.enterShowtime(frame.senderNodeId)
-                events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf(
-                    "state" to state.state.name, "peerNodeId" to frame.senderNodeId
-                )))
-                applyNegotiatedProfile(message.sessionId, currentSettings())
-            }
             AcousticHandshakeMessage.Type.KEEPALIVE -> {
                 connectionManager.keepaliveReceived()
                 reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CONNECTED, "KEEPALIVE", authenticated = true)
