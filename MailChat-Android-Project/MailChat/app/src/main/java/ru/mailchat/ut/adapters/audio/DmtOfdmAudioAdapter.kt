@@ -1763,17 +1763,41 @@ class DmtOfdmAudioAdapter(
         frameId: String,
         level: AdapterAcknowledgementLevel
     ): Boolean {
-        if (!settingsProvider().enabled || !hasRecordPermission() || endpoint.adapterId != ADAPTER_ID ||
-            endpoint.endpointId.isBlank() || endpoint.opaqueAddress != endpoint.endpointId ||
-            level != AdapterAcknowledgementLevel.PEER_UT_RECEIVED ||
-            !frameId.matches(Regex("[A-Za-z0-9._:-]{1,256}"))
-        ) return false
+        val invalidReason = when {
+            !settingsProvider().enabled -> "adapter_disabled"
+            !hasRecordPermission() -> "record_permission_missing"
+            endpoint.adapterId != ADAPTER_ID -> "wrong_adapter"
+            endpoint.endpointId.isBlank() || endpoint.opaqueAddress != endpoint.endpointId -> "invalid_endpoint"
+            level != AdapterAcknowledgementLevel.PEER_UT_RECEIVED -> "unsupported_receipt_level"
+            !frameId.matches(Regex("[A-Za-z0-9._:-]{1,256}")) -> "invalid_frame_id"
+            else -> null
+        }
+        if (invalidReason != null) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_receipt_rejected", mapOf(
+                "frameId" to frameId, "reason" to invalidReason
+            )))
+            return false
+        }
         val protocolSession = protocolV2.snapshot()
         val activeSession = AcousticV2SessionRegistry.activeSession(localNodeId, endpoint.endpointId)
-        if (protocolSession.state != AcousticProtocolV2StateMachine.State.CONNECTED ||
-            protocolSession.peerNodeId != endpoint.endpointId ||
-            activeSession?.sessionId != protocolSession.sessionId
-        ) return false
+        val sessionRejection = when {
+            protocolSession.state != AcousticProtocolV2StateMachine.State.CONNECTED -> "protocol_not_connected"
+            protocolSession.peerNodeId != endpoint.endpointId -> "protocol_peer_mismatch"
+            activeSession?.sessionId != protocolSession.sessionId -> "active_session_mismatch"
+            else -> null
+        }
+        if (sessionRejection != null) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_receipt_rejected", mapOf(
+                "frameId" to frameId,
+                "reason" to sessionRejection,
+                "protocolState" to protocolSession.state.name,
+                "protocolPeer" to (protocolSession.peerNodeId ?: "none"),
+                "endpointPeer" to endpoint.endpointId,
+                "protocolSessionId" to (protocolSession.sessionId ?: "none"),
+                "activeSessionId" to (activeSession?.sessionId ?: "none")
+            )))
+            return false
+        }
         // Deterministic stagger prevents both half-duplex peers from transmitting
         // their Roger at the same instant after simultaneous inbound transfers.
         val turnDelayMs = if (localNodeId <= endpoint.endpointId) 400L else 1_200L
