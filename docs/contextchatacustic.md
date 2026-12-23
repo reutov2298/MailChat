@@ -245,3 +245,24 @@
 - шесть сообщений и шесть peer receipts.
 
 **Не запускать полную проверку/сборку APK до PASS focused двухтелефонной эмуляции. Не публиковать Test Release без отдельного согласованного шага.**
+
+
+### 12.4. Результат эмуляции после фикса 5 секунд — попытка #19
+
+Дублирующие workflow #54 и #55 завершились FAIL (job IDs 158471827533 и 158471834693). Оба лога показывают одинаковый сценарий:
+- CHANNEL_SURVEY и двустороннее DMT training завершаются.
+- B передаёт финальный TRAINING ACK и переходит в IDENTIFICATION.
+- B ждёт Roger-маркер до 5000 ms, затем получает его около 5013–5014 ms — уже после RECOVERY.
+- A не получает KEY_ACK (key_ack_timeout, 30 секунд); обмен сообщениями не начинается. PCM collisions: 90, peak simultaneous transmitters: 2.
+
+### 12.5. Установленная причина и исправление
+
+По коду подтверждена причина задержки, более точная, чем прежняя гипотеза о недостаточном тайм-ауте: `AcousticPacketDispatchQueue` использует одного последовательного worker. В `handlePacket` ветка `PACKET_IDENTITY_EXCHANGE` синхронно вызывала `handleIdentityControl`. При обработке KEY_OFFER responder строит KEY_ACK и вызывает `sendIdentityMessage` → `transmitPacket` → `awaitPeerTurnBoundary`, где ожидает Roger-маркер. Но этот маркер тоже поступает через тот же packet-dispatch worker и стоит в очереди за текущим KEY_OFFER. Получается self-deadlock до тайм-аута; затем маркер обрабатывается уже после RECOVERY. Это согласуется с логом: B получает Roger сразу после `audio_dmt_turn_boundary_timeout`.
+
+Внесён фикс в `DmtOfdmAudioAdapter.kt`:
+- добавлен отдельный `identityInboundMutex` для упорядоченной обработки входящих identity сообщений;
+- `PACKET_IDENTITY_EXCHANGE` теперь запускает `handleIdentityControl` в отдельной coroutine, не блокируя единственный packet-dispatch worker;
+- ошибки асинхронной обработки пишутся в `audio_dmt_identity_dispatch_failed`; отмена coroutine пробрасывается штатно.
+
+Commit: `f4a56d1caad72dc82766df74e9a4d619176b073f`.
+PR #104 и #105 остаются открытыми и указывают на этот SHA. Автоматические workflow на новом SHA пока не появились в списке commit runs (ни push, ни pull_request); значит этот фикс ещё не прошёл эмуляцию. Не считать его проверенным. Следующее обязательное действие — запустить focused двухтелефонную эмуляцию именно на SHA f4a56d1caad72dc82766df74e9a4d619176b073f и проверить, что B обрабатывает Roger marker независимо от KEY_OFFER handler, отправляет KEY_ACK, затем оба телефона доходят до CONNECTED и обмениваются 6 сообщениями с 6 receipts. До PASS APK/Test Release не выпускать.
