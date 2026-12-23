@@ -49,7 +49,6 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
 import kotlin.math.max
@@ -2522,21 +2521,26 @@ class DmtOfdmAudioAdapter(
                     }
                     is AcousticTddAdmissionGate.PollDecision.ReserveAck -> {
                         val reservation = admission.reservation
-                        scope?.launch {
-                            try {
-                                delay(AcousticTddTiming.PEER_TURN_GUARD_MS)
-                                if (lastReceivedTddPollSequence != acceptedPoll.sequence ||
-                                    tddPeerNodeId != acceptedPoll.senderNodeId
-                                ) return@launch
-                                transmitPacket(
-                                    encodeAuthenticatedTddAck(acceptedPoll),
-                                    "TDD-ACK-${acceptedPoll.sequence}",
-                                    tddControl = true
-                                )
-                            } finally {
-                                // Release queued data senders only after the ACK has completed
-                                // (or definitively failed), never before it owns the turn.
-                                tddAdmissionGate.releaseAck(reservation)
+                        val ackScope = scope
+                        if (ackScope == null) {
+                            tddAdmissionGate.releaseAck(reservation)
+                        } else {
+                            ackScope.launch {
+                                try {
+                                    delay(AcousticTddTiming.PEER_TURN_GUARD_MS)
+                                    if (lastReceivedTddPollSequence != acceptedPoll.sequence ||
+                                        tddPeerNodeId != acceptedPoll.senderNodeId
+                                    ) return@launch
+                                    transmitPacket(
+                                        encodeAuthenticatedTddAck(acceptedPoll),
+                                        "TDD-ACK-${acceptedPoll.sequence}",
+                                        tddControl = true
+                                    )
+                                } finally {
+                                    // Release queued data senders only after the ACK has completed
+                                    // (or definitively failed), never before it owns the turn.
+                                    tddAdmissionGate.releaseAck(reservation)
+                                }
                             }
                         }
                     }
