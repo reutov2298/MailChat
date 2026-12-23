@@ -605,6 +605,8 @@ class AcousticTwoPhoneSimulationTest {
         try {
             adapterA.initialize(AdapterContext(context))
             adapterB.initialize(AdapterContext(context))
+            lateinit var phoneA: Phone
+            lateinit var phoneB: Phone
             val collectorA = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 adapterA.observeEvents().collect {
                     if (it is AdapterEvent.Diagnostic) {
@@ -675,8 +677,6 @@ class AcousticTwoPhoneSimulationTest {
             val storageB = temporaryFolder.newFolder("phone-b")
             val runtimeA = createUtRuntime(identityA.nodeId, adapterA, storageA)
             val runtimeB = createUtRuntime(identityB.nodeId, adapterB, storageB)
-            lateinit var phoneA: Phone
-            lateinit var phoneB: Phone
             phoneA = Phone(identityA.nodeId, adapterA, channelA, observedA, collectorA, storageA, runtimeA.runtime, runtimeA.inbox)
             phoneB = Phone(identityB.nodeId, adapterB, channelB, observedB, collectorB, storageB, runtimeB.runtime, runtimeB.inbox)
             observeRuntimeDiagnostics(phoneA, scope)
