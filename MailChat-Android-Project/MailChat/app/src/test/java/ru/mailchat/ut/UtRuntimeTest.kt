@@ -313,4 +313,33 @@ class UtRuntimeTest {
         assertEquals(1500, received.payload.size)
     }
 
+    @Test fun retransmittedAuthenticatedTransferDoesNotCreateDuplicateInboxEntry() = runBlocking {
+        val f = fixture()
+        val parts = frames()
+
+        parts.forEach { frame ->
+            f.runtime.handleIncomingFrame("adapter.test", f.endpoint, frame)
+        }
+        assertEquals(1, f.inbox.countPending())
+        assertEquals(1, f.adapter.receipts.size)
+
+        var retryResult: InboundResult = InboundResult.Incomplete
+        parts.forEach { frame ->
+            retryResult = f.runtime.handleIncomingFrame("adapter.test", f.endpoint, frame)
+        }
+
+        assertTrue(retryResult is InboundResult.Persisted)
+        assertTrue((retryResult as InboundResult.Persisted).duplicate)
+        assertEquals("A retransmission must not create a second Inbox item", 1, f.inbox.countPending())
+        assertEquals("A retransmission must receive a fresh durable-delivery receipt", 2, f.adapter.receipts.size)
+        assertEquals(
+            parts.first().frameId,
+            f.adapter.receipts.first().first
+        )
+        assertEquals(
+            f.adapter.receipts.first(),
+            f.adapter.receipts.last()
+        )
+    }
+
 }
