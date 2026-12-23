@@ -501,12 +501,17 @@ class AcousticTwoPhoneSimulationTest {
         val incoming = nextMatching(receiver.events, {
             it is AdapterEvent.IncomingFrame && it.frame.frameId == frameId
         }, 45_000L) as AdapterEvent.IncomingFrame
+        // UT processing is asynchronous so the adapter event collector remains free
+        // to route both peers' receipts while the test checks durable persistence.
+        withTimeout(45_000L) {
+            while (receiver.inboundResults[frameId] == null) delay(10L)
+        }
         assertEquals(text, String(incoming.frame.payload, Charsets.UTF_8))
         assertEquals(sender.nodeId, incoming.frame.senderNodeId)
         assertEquals(receiver.nodeId, incoming.frame.recipientNodeId)
 
-        // The event collector has already passed this frame through the real
-        // UtRuntime, authentication, durable FileUtInboxStore and peer receipt.
+        // The asynchronous event collector has now completed the real UT Runtime
+        // authentication, durable FileUtInboxStore commit and peer receipt.
         setStage("$senderName->$receiverName #$sequence: verify durable UT Inbox")
         val inboundResult = receiver.inboundResults[frameId]
         assertTrue("$receiverName UT Runtime did not persist $frameId: $inboundResult",
@@ -620,19 +625,30 @@ class AcousticTwoPhoneSimulationTest {
                         }
                     }
                     if (it is AdapterEvent.IncomingFrame) {
-                        observedA += it
+                        val incomingFrame = it
+                        observedA += incomingFrame
+                        // Publish immediately so simultaneous senders cannot steal each
+                        // other's receipt while both are still waiting for IncomingFrame.
+                        channelA.send(incomingFrame)
                         scope.launch {
-                            phoneA.inboundFrames[it.frame.frameId] = IncomingFrameSnapshot(it.endpoint, it.frame)
-                            phoneA.inboundResults[it.frame.frameId] = runCatching {
-                                phoneA.runtime.handleIncomingFrame(it.endpoint.adapterId, it.endpoint, it.frame)
+                            phoneA.inboundFrames[incomingFrame.frame.frameId] =
+                                IncomingFrameSnapshot(incomingFrame.endpoint, incomingFrame.frame)
+                            phoneA.inboundResults[incomingFrame.frame.frameId] = runCatching {
+                                phoneA.runtime.handleIncomingFrame(
+                                    incomingFrame.endpoint.adapterId,
+                                    incomingFrame.endpoint,
+                                    incomingFrame.frame
+                                )
                             }.getOrElse { error ->
                                 phoneA.observed += AdapterEvent.Diagnostic(
                                     "simulation_ut_inbound_failed",
-                                    mapOf("frameId" to it.frame.frameId, "error" to error.javaClass.simpleName)
+                                    mapOf(
+                                        "frameId" to incomingFrame.frame.frameId,
+                                        "error" to error.javaClass.simpleName
+                                    )
                                 )
                                 InboundResult.Incomplete
                             }
-                            channelA.send(it)
                         }
                     } else {
                         observedA += it
@@ -653,19 +669,30 @@ class AcousticTwoPhoneSimulationTest {
                         }
                     }
                     if (it is AdapterEvent.IncomingFrame) {
-                        observedB += it
+                        val incomingFrame = it
+                        observedB += incomingFrame
+                        // Publish immediately so simultaneous senders cannot steal each
+                        // other's receipt while both are still waiting for IncomingFrame.
+                        channelB.send(incomingFrame)
                         scope.launch {
-                            phoneB.inboundFrames[it.frame.frameId] = IncomingFrameSnapshot(it.endpoint, it.frame)
-                            phoneB.inboundResults[it.frame.frameId] = runCatching {
-                                phoneB.runtime.handleIncomingFrame(it.endpoint.adapterId, it.endpoint, it.frame)
+                            phoneB.inboundFrames[incomingFrame.frame.frameId] =
+                                IncomingFrameSnapshot(incomingFrame.endpoint, incomingFrame.frame)
+                            phoneB.inboundResults[incomingFrame.frame.frameId] = runCatching {
+                                phoneB.runtime.handleIncomingFrame(
+                                    incomingFrame.endpoint.adapterId,
+                                    incomingFrame.endpoint,
+                                    incomingFrame.frame
+                                )
                             }.getOrElse { error ->
                                 phoneB.observed += AdapterEvent.Diagnostic(
                                     "simulation_ut_inbound_failed",
-                                    mapOf("frameId" to it.frame.frameId, "error" to error.javaClass.simpleName)
+                                    mapOf(
+                                        "frameId" to incomingFrame.frame.frameId,
+                                        "error" to error.javaClass.simpleName
+                                    )
                                 )
                                 InboundResult.Incomplete
                             }
-                            channelB.send(it)
                         }
                     } else {
                         observedB += it
@@ -791,7 +818,7 @@ class AcousticTwoPhoneSimulationTest {
             // Re-submit the exact same authenticated transfer to UT. The durable
             // Inbox and dedup stores must return the existing record, not create
             // a second pending entry. Reopen both stores through a fresh runtime
-            // to model receiver process death/restart, then replay it once more.
+            // to model a UT Runtime restart over the same durable storage, then replay it once more.
             stage = "verify duplicate transfer deduplication on phone B"
             val firstIncoming = phoneB.inboundFrames.values.first {
                 String(it.frame.payload, Charsets.UTF_8) == "SIM-A-to-B-1"
@@ -839,8 +866,10 @@ class AcousticTwoPhoneSimulationTest {
                 ) { stage = it }
             }
             report += "MESSAGES: " + successfulMessages.joinToString(", ")
+            assertEquals("phone A durable Inbox count", 6, phoneA.inbox.countPending())
+            assertEquals("phone B durable Inbox count", 6, phoneB.inbox.countPending())
             report += "DELIVERY RECEIPTS: 12/12"
-            report += "DURABLE UT INBOX: 12 transfers; duplicate replay before/after receiver restart: PASS"
+            report += "DURABLE UT INBOX: A=6, B=6; duplicate replay before/after UT Runtime restart: PASS"
             report += "PCM COLLISIONS: ${bus.collisionCount}; peak simultaneous transmitters: ${bus.maxConcurrentTransmitters}"
             report += "DURATION: ${System.currentTimeMillis() - startedAtMs} ms"
             assertEquals("virtual half-duplex channel collision count", 0, bus.collisionCount)
@@ -864,6 +893,16 @@ class AcousticTwoPhoneSimulationTest {
             report += protocolTrace(observedA).map { "A $it" }
             report += "PHONE B rendezvous/callsign trace:"
             report += protocolTrace(observedB).map { "B $it" }
+            report += "PHONE A observed receipts: " + observedA.filterIsInstance<AdapterEvent.ReceiptObserved>()
+                .joinToString(" | ") { it.frameId + ":" + it.level.name }
+            report += "PHONE B observed receipts: " + observedB.filterIsInstance<AdapterEvent.ReceiptObserved>()
+                .joinToString(" | ") { it.frameId + ":" + it.level.name }
+            report += "PHONE A receipt diagnostics: " + observedA.filterIsInstance<AdapterEvent.Diagnostic>()
+                .filter { it.code.contains("roger") || it.code.contains("receipt") }.takeLast(30)
+                .joinToString(" | ") { it.code + it.attributes.entries.joinToString(prefix = "[", postfix = "]") { e -> e.key + "=" + e.value } }
+            report += "PHONE B receipt diagnostics: " + observedB.filterIsInstance<AdapterEvent.Diagnostic>()
+                .filter { it.code.contains("roger") || it.code.contains("receipt") }.takeLast(30)
+                .joinToString(" | ") { it.code + it.attributes.entries.joinToString(prefix = "[", postfix = "]") { e -> e.key + "=" + e.value } }
             report += "PHONE A recent diagnostics: " + observedA.filterIsInstance<AdapterEvent.Diagnostic>()
                 .takeLast(20).joinToString(" | ") { it.code + it.attributes.entries.joinToString(prefix = "[", postfix = "]") { e -> e.key + "=" + e.value } }
             report += "PHONE B recent diagnostics: " + observedB.filterIsInstance<AdapterEvent.Diagnostic>()
