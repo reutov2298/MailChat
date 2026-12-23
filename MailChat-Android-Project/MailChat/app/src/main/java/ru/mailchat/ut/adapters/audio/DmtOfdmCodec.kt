@@ -408,7 +408,7 @@ object DmtOfdmCodec {
         // Accumulate four short matched-filter windows independently. Taking
         // each window's complex magnitude tolerates slow phase/CFO drift over
         // the complete OFDM symbol without discarding the known pilot pattern.
-        val segmentCount = 4
+        val segmentCount = 2
         var numerator = 0.0
         var sampleEnergy = 0.0
         for (segment in 0 until segmentCount) {
