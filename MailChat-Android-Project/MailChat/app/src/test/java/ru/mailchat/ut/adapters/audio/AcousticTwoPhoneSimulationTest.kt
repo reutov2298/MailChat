@@ -460,6 +460,21 @@ class AcousticTwoPhoneSimulationTest {
             "phone $phoneName did not complete the previous TX boundary after entering CHANNEL_SURVEY; state=$surveyStateIndex boundary=$boundaryIndex",
             surveyStateIndex >= 0 && boundaryIndex > surveyStateIndex
         )
+        assertTrue(
+            "phone $phoneName did not observe a rendezvous confirm ACK",
+            diagnostics.any {
+                it.code == "audio_dmt_rendezvous_confirm_ack_sent" ||
+                    it.code == "audio_dmt_rendezvous_confirm_ack_received" ||
+                    it.code == "audio_dmt_rendezvous_confirm_acknowledged"
+            }
+        )
+        assertTrue(
+            "phone $phoneName did not detect any physical end-of-turn frequency",
+            diagnostics.any {
+                (it.code == "audio_dmt_control_tone_rx_detected" && it.attributes["command"] == "END") ||
+                    it.code == "audio_dmt_roger_beep_audio_detected"
+            }
+        )
     }
 
     private fun assertFullLifecycle(phoneName: String, events: List<AdapterEvent>) {
@@ -505,6 +520,7 @@ class AcousticTwoPhoneSimulationTest {
         senderName: String,
         receiverName: String,
         sequence: Int,
+        expectRogerBeep: Boolean,
         setStage: (String) -> Unit
     ): String {
         val text = "SIM-$senderName-to-$receiverName-$sequence"
@@ -537,11 +553,13 @@ class AcousticTwoPhoneSimulationTest {
         check(sent is ru.mailchat.ut.api.AdapterSendResult.Accepted) {
             "send rejected $frameId: $sent"
         }
-        assertTrue(
-            "$senderName did not emit acoustic Roger Beep for $frameId",
-            sender.observed.filterIsInstance<AdapterEvent.Diagnostic>().any {
-                it.code == "audio_dmt_roger_beep_sent" && it.attributes["frameId"] == frameId
-            }
+        val emittedRogerBeep = sender.observed.filterIsInstance<AdapterEvent.Diagnostic>().any {
+            it.code == "audio_dmt_roger_beep_sent" && it.attributes["frameId"] == frameId
+        }
+        assertEquals(
+            "$senderName Roger Beep emission mismatch for $frameId",
+            expectRogerBeep,
+            emittedRogerBeep
         )
 
         setStage("$senderName->$receiverName #$sequence: wait incoming frame")
@@ -635,7 +653,7 @@ class AcousticTwoPhoneSimulationTest {
             automaticTuning = true,
             beaconIntervalFromSeconds = 20.0,
             beaconIntervalToSeconds = 21.0,
-            rogerBeepEnabled = true
+            rogerBeepEnabled = false
         )
         val adapterA = DmtOfdmAudioAdapter(
             localNodeId = identityA.nodeId,
@@ -884,10 +902,10 @@ class AcousticTwoPhoneSimulationTest {
             stage = "simultaneous independent sends A->B #1 and B->A #1"
             val firstPair = coroutineScope {
                 val fromA = async {
-                    sendAndVerify(phoneA, phoneB, "A", "B", 1) { stage = it }
+                    sendAndVerify(phoneA, phoneB, "A", "B", 1, expectRogerBeep = true) { stage = it }
                 }
                 val fromB = async {
-                    sendAndVerify(phoneB, phoneA, "B", "A", 1) { stage = it }
+                    sendAndVerify(phoneB, phoneA, "B", "A", 1, expectRogerBeep = false) { stage = it }
                 }
                 listOf(fromA.await(), fromB.await())
             }
@@ -940,7 +958,8 @@ class AcousticTwoPhoneSimulationTest {
                 val (senderName, receiverName, sequence) = metadata
                 stage = "$senderName->$receiverName #$sequence"
                 successfulMessages += sendAndVerify(
-                    sender, receiver, senderName, receiverName, sequence
+                    sender, receiver, senderName, receiverName, sequence,
+                    expectRogerBeep = senderName == "A"
                 ) { stage = it }
             }
             report += "MESSAGES: " + successfulMessages.joinToString(", ")
