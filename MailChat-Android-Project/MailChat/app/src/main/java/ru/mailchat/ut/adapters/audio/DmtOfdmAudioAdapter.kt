@@ -3143,16 +3143,25 @@ class DmtOfdmAudioAdapter(
         }
     }
 
-    private fun toTrainingMetrics(estimate: DmtOfdmCodec.ChannelEstimate): AcousticTrainingCodec.Metrics =
-        AcousticTrainingCodec.quantize(
+    private fun toTrainingMetrics(estimate: DmtOfdmCodec.ChannelEstimate): AcousticTrainingCodec.Metrics {
+        // A noiseless digital/virtual PCM path can legitimately estimate +Infinity dB.
+        // Training wire format is finite and bounded, so saturate before encoding.
+        val finiteSnrDb = when {
+            estimate.estimatedSnrDb.isNaN() -> 0.0
+            estimate.estimatedSnrDb == Double.POSITIVE_INFINITY -> 300.0
+            estimate.estimatedSnrDb == Double.NEGATIVE_INFINITY -> -300.0
+            else -> estimate.estimatedSnrDb.coerceIn(-300.0, 300.0)
+        }
+        return AcousticTrainingCodec.quantize(
             AcousticTrainingCodec.Metrics(
                 activeSubcarriers = estimate.activeSubcarriers,
                 totalSubcarriers = estimate.totalSubcarriers,
-                snrDb = estimate.estimatedSnrDb,
+                snrDb = finiteSnrDb,
                 medianGain = estimate.medianGain,
                 subcarrierGains = estimate.gains
             )
         )
+    }
 
     private fun toTrainingResult(metrics: AcousticTrainingCodec.Metrics) =
         AcousticProtocolV2StateMachine.TrainingResult(
