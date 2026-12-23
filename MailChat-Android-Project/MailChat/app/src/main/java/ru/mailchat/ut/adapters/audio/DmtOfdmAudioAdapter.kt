@@ -2747,7 +2747,13 @@ class DmtOfdmAudioAdapter(
                         // The lower Node ID owns the initiator role even if the
                         // higher-ID request reached it before the peer callsign.
                         val localSessionId = AcousticRendezvousCodec.newSessionId()
-                        protocolV2.selectRoles(localNodeId, message.senderNodeId, localSessionId)
+                        val rendezvousState = protocolV2.selectRoles(localNodeId, message.senderNodeId, localSessionId)
+                        events.emit(AdapterEvent.Diagnostic("acoustic_state_changed", mapOf(
+                            "state" to rendezvousState.state.name,
+                            "peerNodeId" to message.senderNodeId,
+                            "sessionId" to localSessionId,
+                            "reason" to "incoming_request_tie_break_local_initiator"
+                        )))
                         events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_frame_rejected", mapOf(
                             "reason" to "simultaneous_request_tie_break_local_initiator",
                             "peerNodeId" to message.senderNodeId,
