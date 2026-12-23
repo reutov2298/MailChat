@@ -14,6 +14,8 @@ internal object AcousticChannelHealthPolicy {
         totalSubcarriers > 0 &&
             activeSubcarriers >= minOf(MIN_ACTIVE_SUBCARRIERS, totalSubcarriers) &&
             activeSubcarriers <= totalSubcarriers &&
-            estimatedSnrDb.isFinite() && estimatedSnrDb >= MIN_SNR_DB &&
+            // Positive infinity is a valid ideal/noiseless estimate (e.g. the
+            // deterministic PCM simulation); NaN and negative infinity remain invalid.
+            !estimatedSnrDb.isNaN() && estimatedSnrDb >= MIN_SNR_DB &&
             medianGain.isFinite() && medianGain >= 0.0
 }
