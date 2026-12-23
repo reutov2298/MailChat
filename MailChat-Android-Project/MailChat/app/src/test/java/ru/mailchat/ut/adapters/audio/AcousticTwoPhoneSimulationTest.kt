@@ -250,6 +250,31 @@ class AcousticTwoPhoneSimulationTest {
             event.code == "acoustic_state_changed" &&
             event.attributes["state"] == AcousticProtocolV2StateMachine.State.CONNECTED.name
 
+    private fun assertFullLifecycle(phoneName: String, events: List<AdapterEvent>) {
+        val states = events.filterIsInstance<AdapterEvent.Diagnostic>()
+            .filter { it.code == "acoustic_state_changed" }
+            .mapNotNull { it.attributes["state"] }
+        val required = listOf(
+            AcousticProtocolV2StateMachine.State.DISCOVERY.name,
+            AcousticProtocolV2StateMachine.State.RENDEZVOUS.name,
+            AcousticProtocolV2StateMachine.State.CHANNEL_SURVEY.name,
+            AcousticProtocolV2StateMachine.State.CHANNEL_TRAINING.name,
+            AcousticProtocolV2StateMachine.State.IDENTIFICATION.name,
+            AcousticProtocolV2StateMachine.State.KEY_ESTABLISHMENT.name,
+            AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION.name,
+            AcousticProtocolV2StateMachine.State.CONNECTED.name
+        )
+        var matched = 0
+        states.forEach { state ->
+            if (matched < required.size && state == required[matched]) matched += 1
+        }
+        assertEquals(
+            "phone $phoneName did not traverse full Acoustic v2 lifecycle; states=$states",
+            required.size,
+            matched
+        )
+    }
+
     private suspend fun sendAndVerify(
         sender: Phone,
         receiver: Phone,
@@ -371,8 +396,12 @@ class AcousticTwoPhoneSimulationTest {
             stage = "wait phone B CONNECTED"
             nextMatching(channelB, ::connectedEvent, 360_000L)
             startup.join()
+            stage = "assert full lifecycle A"
+            assertFullLifecycle("A", observedA)
+            stage = "assert full lifecycle B"
+            assertFullLifecycle("B", observedB)
             stage = "connection established"
-            report += "CONNECTION: both virtual phones reached CONNECTED"
+            report += "CONNECTION: both virtual phones reached CONNECTED; full lifecycle verified on A and B"
             report += "PHONE A phases: " + observedA.filterIsInstance<AdapterEvent.Diagnostic>()
                 .filter { it.code == "acoustic_state_changed" }
                 .mapNotNull { it.attributes["state"] }.distinct().joinToString(" -> ")
