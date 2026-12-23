@@ -7,6 +7,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.random.Random
+import kotlin.math.PI
+import kotlin.math.sin
 
 class DmtOfdmCodecTest {
     @Test
@@ -118,6 +120,20 @@ class DmtOfdmCodecTest {
         assertArrayEquals(payload, result.payload)
         assertNotNull(result.preambleOffsetSamples)
         assertNotNull(result.preambleCorrelation)
+    }
+
+    @Test
+    fun preambleDetectorRejectsEndAndRogerPureTones() {
+        for (frequencyHz in listOf(4_100.0, 1_123.0, 865.0)) {
+            val tone = ShortArray(16_000) { index ->
+                (sin(2.0 * PI * frequencyHz * index / DmtOfdmCodec.SAMPLE_RATE) * 20_000.0).toInt().toShort()
+            }
+            assertEquals(
+                "single $frequencyHz Hz control tone must not look like a DMT preamble",
+                "preamble_not_found",
+                DmtOfdmCodec.demodulateWithDiagnostics(tone).failureReason
+            )
+        }
     }
 
     @Test
