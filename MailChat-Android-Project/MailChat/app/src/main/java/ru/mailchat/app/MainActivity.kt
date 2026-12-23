@@ -1641,7 +1641,7 @@ class MainActivity : ComponentActivity() {
             if (adapter.isReceiverRunning()) {
                 logger.info("AUDIO_LISTENER_READY receiverJob=active peer=$peerEmail")
                 acousticUiStage = "listening"
-                acousticReceiverStatus = "Приёмник запущен. Ожидаем HELLO от второго телефона."
+                acousticReceiverStatus = "Приёмник запущен. Ожидаем акустический позывной."
             } else {
                 logger.warn("AUDIO_LISTENER_NOT_READY reason=receiver_job_inactive")
                 acousticReceiverStatus = "UT не запустил микрофон. Проверьте разрешение и журнал."
@@ -1657,7 +1657,7 @@ class MainActivity : ComponentActivity() {
         acousticFirstContactSession = ""
         val sessionId = acousticUiSessionId
         acousticUiStage = "cancelled"
-        acousticUiStatus = "Акустическая передача остановлена."
+        acousticUiStatus = "Акустическая сессия остановлена."
         acousticReceiverStatus = "Передача остановлена. Приёмник продолжает слушать."
         lifecycleScope.launch {
             val runtime = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
@@ -2073,37 +2073,6 @@ class MainActivity : ComponentActivity() {
                                     else "Передача завершена. Микрофон запускается…"
                                     acousticReceiverEvents = (acousticReceiverEvents + "RX: запуск микрофона").takeLast(300)
                                 }
-                                "audio_dmt_carrier_acquired" -> {
-                                    acousticReceiverStatus = "Обнаружен звуковой сигнал."
-                                    acousticReceiverEvents = (acousticReceiverEvents + ("Несущая " + (diagnostic.attributes["frequencyHz"] ?: "?") + " Гц")).takeLast(300)
-                                }
-                                "audio_dmt_packet_decoded" -> {
-                                    acousticReceiverStatus = "Кадр декодирован. Передаём его в UT."
-                                    acousticReceiverEvents = (acousticReceiverEvents + ("Кадр декодирован: " + (diagnostic.attributes["packetBytes"] ?: "?") + " Б")).takeLast(300)
-                                }
-                                "audio_dmt_packet_decode_failed" -> {
-                                    acousticReceiverStatus = "Сигнал обнаружен, но кадр не прошёл синхронизацию/CRC."
-                                    acousticReceiverEvents = (acousticReceiverEvents + "Ошибка декодирования").takeLast(300)
-                                }
-                                "audio_dmt_hello_receiver_armed", "audio_dmt_hello_receiver_armed" -> {
-                                    acousticReceiverStatus = "Ожидаем HELLO по DMT/OFDM."
-                                    acousticReceiverEvents = (acousticReceiverEvents + "Режим DMT/OFDM включён").takeLast(300)
-                                }
-                                "audio_dmt_hello_letter_decoded" -> {
-                                    val letter = diagnostic.attributes["letter"] ?: "?"
-                                    acousticReceiverStatus = "Распознана буква: $letter"
-                                    acousticReceiverEvents = (acousticReceiverEvents + "Морзе: $letter").takeLast(300)
-                                }
-                                "audio_dmt_hello_decoded", "audio_dmt_hello_decoded" -> {
-                                    val decoded = diagnostic.attributes["text"] ?: "?"
-                                    acousticReceiverStatus = "Декодировано: $decoded"
-                                    acousticReceiverEvents = (acousticReceiverEvents + "✓ Получено $decoded").takeLast(300)
-                                }
-                                "audio_dmt_hello_unexpected_text" -> {
-                                    val decoded = diagnostic.attributes["text"] ?: "?"
-                                    acousticReceiverStatus = "Получен неожиданный текст: $decoded"
-                                    acousticReceiverEvents = (acousticReceiverEvents + "Ошибка: $decoded вместо HELLO").takeLast(300)
-                                }
                             }
                             val summary = when (diagnostic.code) {
                                 "acoustic_discovery_started", "acoustic_beacon_started" -> "Слушаю эфир"
@@ -2122,29 +2091,7 @@ class MainActivity : ComponentActivity() {
                                 "acoustic_connection_failed" -> "Ошибка связи: ${diagnostic.attributes["reason"] ?: "причина не указана"}"
                                 "audio_dmt_discovery_restarted" -> "Восстанавливаю связь · слушаю эфир"
                                 "audio_dmt_receiver_started" -> "Приём: микрофон активен"
-                                "audio_dmt_carrier_acquired" -> "Приём: обнаружен звуковой сигнал"
-                                "audio_dmt_carrier_frequency_detected" -> "Автонастройка: частота ${diagnostic.attributes["frequencyHz"] ?: "?"} Гц"
-                                "audio_dmt_gap_observed" -> {
-                                    val kind = diagnostic.attributes["gapKind"]
-                                    val pulseCount = diagnostic.attributes["pulses"]?.toIntOrNull() ?: 0
-                                    if (kind == "frame" || kind == "byte" && pulseCount % 64 == 0) {
-                                        "Приём: пауза ${diagnostic.attributes["gapMs"] ?: "?"} мс ($kind)"
-                                    } else null
-                                }
-                                "audio_dmt_waveform_started" -> "Передача: начата последовательность импульсов"
                                 "audio_dmt_waveform_started" -> "DMT/OFDM: начата передача кадра ${diagnostic.attributes["payloadBytes"] ?: "?"} Б"
-                                "audio_dmt_transmit_progress" -> "Передача: импульсов ${diagnostic.attributes["pulses"] ?: "…"}"
-                                "audio_dmt_receive_progress" -> {
-                                    val pulses = diagnostic.attributes["pulses"]?.toIntOrNull() ?: 0
-                                    if (pulses % 256 == 0) "Приём: распознано импульсов $pulses" else null
-                                }
-                                "audio_dmt_packet_decoded" -> "Приём: пакет декодирован (${diagnostic.attributes["packetBytes"] ?: "?"} Б)"
-                                "audio_dmt_packet_decode_failed" -> "Приём: ошибка синхронизации/CRC"
-                                "audio_dmt_hello_transmit_started" -> "DMT/OFDM: передача HELLO начата"
-                                "audio_dmt_hello_transmit_completed" -> "DMT/OFDM: HELLO передано"
-                                "audio_dmt_hello_decoded" -> "DMT/OFDM: декодировано ${diagnostic.attributes["text"] ?: "?"}"
-                                "audio_dmt_hello_unexpected_text" -> "DMT/OFDM: принято ${diagnostic.attributes["text"] ?: "?"}, ожидалось HELLO"
-                                "audio_dmt_waveform_completed" -> "Передача: звуковая последовательность завершена"
                                 "audio_dmt_waveform_completed" -> "DMT/OFDM: аудиокадр передан"
                                 "audio_dmt_frame_received" -> "DMT/OFDM: UT-кадр принят (${diagnostic.attributes["bytes"] ?: "?"} Б)"
                                 "audio_dmt_channel_trained" -> "Обучение канала: ${diagnostic.attributes["activeSubcarriers"] ?: "?"}/${diagnostic.attributes["totalSubcarriers"] ?: "?"} поднесущих · SNR ${diagnostic.attributes["estimatedSnrDb"] ?: "?"} дБ"
