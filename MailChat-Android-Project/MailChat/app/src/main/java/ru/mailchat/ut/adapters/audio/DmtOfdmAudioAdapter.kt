@@ -2445,21 +2445,50 @@ class DmtOfdmAudioAdapter(
                     return
                 }
                 val acceptedPoll = requireNotNull(poll)
-                val boundaryReady = peerTurnBoundaryReady()
+                var boundaryReady = peerTurnBoundaryReady()
+                val boundaryPacketAtMs = lastPeerPacketReceivedAtMs
+                val boundaryRogerAtMs = lastPeerRogerBeepReceivedAtMs
+                val boundaryEndToneAtMs = lastPeerEndToneReceivedAtMs
+                if (!boundaryReady && lastPeerPacketRequiresRogerBeep &&
+                    boundaryRogerAtMs >= boundaryPacketAtMs &&
+                    boundaryEndToneAtMs >= boundaryPacketAtMs
+                ) {
+                    // The Roger marker has arrived. If END was detected less than the
+                    // required RX guard ago, defer this already-decoded POLL instead
+                    // of misclassifying the guard interval as a missing Roger Beep.
+                    val guardRemainingMs = AcousticControlToneCodec.RX_GUARD_MS -
+                        (System.currentTimeMillis() - boundaryEndToneAtMs)
+                    if (guardRemainingMs > 0L) {
+                        events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_waiting_rx_guard", mapOf(
+                            "sequence" to acceptedPoll.sequence.toString(),
+                            "guardRemainingMs" to guardRemainingMs.toString()
+                        )))
+                        delay(guardRemainingMs)
+                    }
+                    boundaryReady = lastPeerPacketReceivedAtMs == boundaryPacketAtMs &&
+                        peerTurnBoundaryReady()
+                }
                 if (!boundaryReady) {
                     val boundaryNowMs = System.currentTimeMillis()
-                    val boundaryPacketAtMs = lastPeerPacketReceivedAtMs
-                    val boundaryRogerAtMs = lastPeerRogerBeepReceivedAtMs
-                    val boundaryEndToneAtMs = lastPeerEndToneReceivedAtMs
+                    val reason = when {
+                        lastPeerPacketRequiresRogerBeep && lastPeerRogerBeepReceivedAtMs < lastPeerPacketReceivedAtMs ->
+                            "roger_beep_not_detected"
+                        lastPeerPacketRequiresRogerBeep &&
+                            lastPeerEndToneReceivedAtMs >= lastPeerPacketReceivedAtMs &&
+                            boundaryNowMs - lastPeerEndToneReceivedAtMs < AcousticControlToneCodec.RX_GUARD_MS ->
+                            "end_tone_rx_guard_not_elapsed"
+                        lastPeerPacketRequiresRogerBeep -> "peer_turn_boundary_changed"
+                        else -> "300ms_turn_guard_not_elapsed"
+                    }
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_rejected", mapOf(
-                        "reason" to if (lastPeerPacketRequiresRogerBeep) "roger_beep_not_detected" else "300ms_turn_guard_not_elapsed",
+                        "reason" to reason,
                         "rogerBeepRequired" to lastPeerPacketRequiresRogerBeep.toString(),
-                        "packetAtMs" to boundaryPacketAtMs.toString(),
-                        "rogerAtMs" to boundaryRogerAtMs.toString(),
-                        "endToneAtMs" to boundaryEndToneAtMs.toString(),
+                        "packetAtMs" to lastPeerPacketReceivedAtMs.toString(),
+                        "rogerAtMs" to lastPeerRogerBeepReceivedAtMs.toString(),
+                        "endToneAtMs" to lastPeerEndToneReceivedAtMs.toString(),
                         "nowMs" to boundaryNowMs.toString(),
-                        "rogerDeltaMs" to (boundaryRogerAtMs - boundaryPacketAtMs).toString(),
-                        "endToneAgeMs" to (boundaryNowMs - boundaryEndToneAtMs).toString()
+                        "rogerDeltaMs" to (lastPeerRogerBeepReceivedAtMs - lastPeerPacketReceivedAtMs).toString(),
+                        "endToneAgeMs" to (boundaryNowMs - lastPeerEndToneReceivedAtMs).toString()
                     )))
                     return
                 }
