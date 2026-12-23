@@ -143,6 +143,14 @@ internal object AcousticTrainingCodec {
         return Message(type, sequence, sender, recipient, session, metrics)
     }
 
+    /** Wire-safe finite SNR: noiseless links saturate at the protocol's +300 dB ceiling. */
+    fun boundedSnrDb(value: Double): Double = when {
+        value.isNaN() -> 0.0
+        value == Double.POSITIVE_INFINITY -> 300.0
+        value == Double.NEGATIVE_INFINITY -> -300.0
+        else -> value.coerceIn(-300.0, 300.0)
+    }
+
     /** Quantize local measurements before state storage so both peers select an identical profile. */
     fun quantize(metrics: Metrics): Metrics {
         val gains = metrics.subcarrierGains.map {
