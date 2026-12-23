@@ -55,6 +55,7 @@ jobs:
           --tests "ru.mailchat.ut.adapters.audio.AcousticTddAdmissionGateTest"
           --tests "ru.mailchat.ut.UtRoutingAndDispatchTest"
           --tests "ru.mailchat.ut.core.TransferCoordinatorRetryTest"
+          --tests "ru.mailchat.ut.UtRuntimeTest"
 
       - name: Publish focused test result summary
         if: always()
@@ -87,4 +88,4 @@ jobs:
                           print(value)
           PY
           fi
-          echo "This job runs the focused acoustic/UT tests only. The full unit suite and signed APK gate remain in android-build.yml." | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Focused acoustic/UT tests only. The signed APK workflow separately requires the two-phone simulation and the complete testDebugUnitTest suite." | tee -a "$GITHUB_STEP_SUMMARY"
