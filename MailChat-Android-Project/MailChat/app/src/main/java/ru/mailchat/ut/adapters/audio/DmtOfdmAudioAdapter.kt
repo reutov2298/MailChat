@@ -2148,6 +2148,18 @@ class DmtOfdmAudioAdapter(
             var activeSettings = settingsProvider().normalized()
             var nextBeaconAtMs = System.currentTimeMillis() + randomBeaconIntervalMs()
             while (isActive && settingsProvider().enabled && !channelSurveyActive) {
+                if (!AcousticReceiverReadinessPolicy.shouldStartDiscovery(
+                        receiverRequested, receiverJob?.isActive == true, isReceiverRunning()
+                    )
+                ) {
+                    events.emit(AdapterEvent.Diagnostic("acoustic_discovery_stopped_rx_not_ready", mapOf(
+                        "receiverRequested" to receiverRequested.toString(),
+                        "receiverJobActive" to (receiverJob?.isActive == true).toString(),
+                        "recordingState" to (recording?.recordingState?.toString() ?: "none")
+                    )))
+                    scheduleReceiverRecovery()
+                    return@launch
+                }
                 val latestSettings = settingsProvider().normalized()
                 if (latestSettings.beaconIntervalFromSeconds != activeSettings.beaconIntervalFromSeconds ||
                     latestSettings.beaconIntervalToSeconds != activeSettings.beaconIntervalToSeconds
