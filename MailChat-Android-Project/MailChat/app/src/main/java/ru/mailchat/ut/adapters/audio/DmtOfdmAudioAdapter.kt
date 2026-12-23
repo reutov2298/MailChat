@@ -110,7 +110,6 @@ class DmtOfdmAudioAdapter(
     private var packetDispatcher: AcousticPacketDispatchQueue<ReceivedAudioPacket>? = null
     private var discoveryJob: Job? = null
     private val discoveredPeers = ConcurrentHashMap<String, Long>()
-    private val connectionManager = AcousticConnectionManager()
     private val protocolV2 = AcousticProtocolV2StateMachine()
     private val rendezvousControlMutex = Mutex()
     @Volatile private var rendezvousAttemptJob: Job? = null
@@ -316,7 +315,6 @@ class DmtOfdmAudioAdapter(
                         "sessionId" to sessionId,
                         "reason" to "channel_survey_completed"
                     )))
-                    connectionManager.beginTraining(peerNodeId)
                     startChannelTraining(peerNodeId, sessionId, next.role)
                 } else if (finalStatus.startsWith("failed:")) {
                     failChannelSurvey(peerNodeId, sessionId, finalStatus.removePrefix("failed:").trim())
@@ -865,7 +863,7 @@ class DmtOfdmAudioAdapter(
         return ready
     }
 
-    fun connectionSnapshot(): AcousticConnectionManager.Snapshot = connectionManager.snapshot()
+    fun connectionSnapshot(): AcousticProtocolV2StateMachine.Snapshot = protocolV2.snapshot()
     fun activeProtocolSessionId(): String? {
         val snapshot = protocolV2.snapshot()
         return snapshot.sessionId.takeIf { snapshot.state == AcousticProtocolV2StateMachine.State.CONNECTED }
@@ -887,9 +885,9 @@ class DmtOfdmAudioAdapter(
         ) return
 
         AcousticV2SessionRegistry.clear(localNodeId)
-        val legacy = connectionManager.beginRetraining()
+        val retraining = runCatching { protocolV2.channelDegraded() }.getOrNull() ?: return
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf(
-            "state" to legacy.state.name,
+            "state" to retraining.state.name,
             "peerNodeId" to peerNodeId,
             "reason" to "channel_quality_retrain_request"
         )))
@@ -946,7 +944,7 @@ class DmtOfdmAudioAdapter(
             }
             val finalState = protocolV2.snapshot()
             if (!retrainingRequestAccepted &&
-                finalState.state == AcousticProtocolV2StateMachine.State.CONNECTED &&
+                finalState.state == AcousticProtocolV2StateMachine.State.RETRAINING &&
                 finalState.sessionId == sessionId
             ) {
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_retrain_request_timeout", mapOf(
@@ -959,11 +957,15 @@ class DmtOfdmAudioAdapter(
 
     private fun beginChannelRetraining(peerNodeId: String, sessionId: String, reason: String) {
         val current = protocolV2.snapshot()
-        if (current.state != AcousticProtocolV2StateMachine.State.CONNECTED ||
-            !channelTrainingFinalized ||
+        if (current.state !in setOf(
+                AcousticProtocolV2StateMachine.State.CONNECTED,
+                AcousticProtocolV2StateMachine.State.RETRAINING
+            ) || !channelTrainingFinalized ||
             current.peerNodeId != peerNodeId || current.sessionId != sessionId
         ) return
-        val retraining = runCatching { protocolV2.channelDegraded() }.getOrNull() ?: return
+        val retraining = if (current.state == AcousticProtocolV2StateMachine.State.CONNECTED) {
+            runCatching { protocolV2.channelDegraded() }.getOrNull() ?: return
+        } else current
         AcousticV2SessionRegistry.clear(localNodeId)
         connectionManager.beginRetraining()
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_channel_retraining_started", mapOf(
@@ -998,7 +1000,7 @@ class DmtOfdmAudioAdapter(
         runCatching {
             if (protocolV2.snapshot().state != AcousticProtocolV2StateMachine.State.DISCONNECTED) protocolV2.connectionLost()
         }
-        val snapshot = connectionManager.connectionLost()
+        val snapshot = protocolV2.snapshot()
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf(
             "state" to snapshot.state.name,
             "peerNodeId" to (snapshot.peerNodeId ?: ""),
@@ -1096,18 +1098,14 @@ class DmtOfdmAudioAdapter(
             "receiverRequested" to receiverRequested.toString(),
             "previousJobActive" to (receiverJob?.isActive == true).toString()
         )))
-        val previousState = connectionManager.snapshot()
-        val state = if (previousState.state == AcousticConnectionManager.State.DISCONNECTED ||
-            previousState.state == AcousticConnectionManager.State.RECONNECTING
+        var state = protocolV2.snapshot()
+        if (state.state == AcousticProtocolV2StateMachine.State.DISCONNECTED ||
+            state.state == AcousticProtocolV2StateMachine.State.RECOVERY
         ) {
             activeDmtProfile = DmtOfdmCodec.DEFAULT_PROFILE
             candidateDmtProfile = null
-            val v2State = protocolV2.snapshot().state
-            if (v2State == AcousticProtocolV2StateMachine.State.DISCONNECTED ||
-                v2State == AcousticProtocolV2StateMachine.State.RECOVERY
-            ) protocolV2.startDiscovery()
-            connectionManager.startDiscovery()
-        } else previousState
+            state = protocolV2.startDiscovery()
+        }
         events.emit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf("state" to state.state.name)))
         // Publish DISCOVERY before opening AudioRecord so an immediately arriving
         // callsign cannot race the state-machine initialization.
@@ -1209,12 +1207,6 @@ class DmtOfdmAudioAdapter(
                 "Acoustic v2 channel has not completed local validation"
             )
         }
-        AcousticHandshakeMessageCodec.decode(frame.payload, frame.senderNodeId, frame.recipientNodeId)?.let { message ->
-            when (message.type) {
-                AcousticHandshakeMessage.Type.KEEPALIVE -> connectionManager.keepaliveSent()
-                AcousticHandshakeMessage.Type.KEEPALIVE_ACK -> connectionManager.keepaliveAcknowledged()
-            }
-        }
         return try {
             transmitPacket(encodeDataPacket(frame), frame.frameId)
             events.emit(AdapterEvent.Diagnostic("audio_dmt_frame_transmitted", mapOf(
@@ -1268,11 +1260,9 @@ class DmtOfdmAudioAdapter(
         }
         when (message.type) {
             AcousticHandshakeMessage.Type.KEEPALIVE -> {
-                connectionManager.keepaliveReceived()
                 reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CONNECTED, "KEEPALIVE", authenticated = true)
             }
             AcousticHandshakeMessage.Type.KEEPALIVE_ACK -> {
-                connectionManager.keepaliveAcknowledged()
                 reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CONNECTED, "KEEPALIVE_ACK", authenticated = true)
             }
         }
@@ -1347,7 +1337,7 @@ class DmtOfdmAudioAdapter(
         packetDispatcher?.shutdown()
         packetDispatcher = null
         resetIdentityExchangeState()
-        val disconnected = connectionManager.stop()
+        val disconnected = protocolV2.disconnect()
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf("state" to disconnected.state.name)))
         scope?.cancel()
         scope = null
@@ -1563,15 +1553,15 @@ class DmtOfdmAudioAdapter(
                                 "txGain" to "%.3f".format(java.util.Locale.US, autoGainController.transmitGain)
                             )))
                         }
-                        val connection = connectionManager.onTrainingEstimate(
-                            peerNodeId = null,
+                        val channelUsable = AcousticChannelHealthPolicy.isUsable(
                             activeSubcarriers = estimate.activeSubcarriers,
                             totalSubcarriers = estimate.totalSubcarriers,
                             estimatedSnrDb = estimate.estimatedSnrDb,
                             medianGain = estimate.medianGain
                         )
-                        if (connection.state == AcousticConnectionManager.State.RETRAINING &&
-                            protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.CONNECTED &&
+                        val protocolState = protocolV2.snapshot()
+                        if (!channelUsable &&
+                            protocolState.state == AcousticProtocolV2StateMachine.State.CONNECTED &&
                             channelTrainingFinalized
                         ) {
                             markConnectionRetraining()
@@ -1581,7 +1571,7 @@ class DmtOfdmAudioAdapter(
                             "totalSubcarriers" to estimate.totalSubcarriers.toString(),
                             "estimatedSnrDb" to "%.1f".format(java.util.Locale.US, estimate.estimatedSnrDb),
                             "medianGain" to "%.4f".format(java.util.Locale.US, estimate.medianGain),
-                            "connectionState" to connection.state.name
+                            "connectionState" to protocolV2.snapshot().state.name
                         )))
                     }
                 }
@@ -1692,11 +1682,8 @@ class DmtOfdmAudioAdapter(
                     )))
                 }
                 if (System.currentTimeMillis() >= nextBeaconAtMs) {
-                    val state = connectionManager.snapshot().state
                     if (!channelSurveyActive &&
-                        protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.DISCOVERY &&
-                        (state == AcousticConnectionManager.State.SCANNING ||
-                            state == AcousticConnectionManager.State.DISCOVERED)
+                        protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.DISCOVERY
                     ) {
                         val payload = runCatching { discoveryBeaconProvider.invoke() }.getOrNull()
                         if (payload != null && payload.isNotEmpty() && payload.size <= MAX_CALLSIGN_BYTES) {
@@ -1767,13 +1754,12 @@ class DmtOfdmAudioAdapter(
             state == AcousticProtocolV2StateMachine.State.DISCONNECTED
         ) protocolV2.startDiscovery()
         discoveredPeers.clear()
-        val legacy = connectionManager.startDiscovery()
         lastPeerPacketReceivedAtMs = 0L
         lastPeerRogerBeepReceivedAtMs = 0L
         lastPeerPacketRequiresRogerBeep = false
         if (receiverJob?.isActive == true) scope?.let(::startDiscoveryLoop)
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_discovery_restarted", mapOf(
-            "reason" to reason, "state" to legacy.state.name
+            "reason" to reason, "state" to protocolV2.snapshot().state.name
         )))
     }
 
@@ -1845,12 +1831,10 @@ class DmtOfdmAudioAdapter(
                     )))
                     return
                 }
-                val legacy = connectionManager.peerDiscovered(callsign.nodeId)
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_callsign_received", mapOf(
                     "peerNodeId" to callsign.nodeId,
                     "role" to (protocolV2.snapshot().role?.name ?: "INITIATOR"),
                     "state" to protocolV2.snapshot().state.name,
-                    "legacyState" to legacy.state.name,
                     "payloadBytes" to marked.payload.size.toString()
                 )))
                 if (current.state == AcousticProtocolV2StateMachine.State.DISCOVERY ||
@@ -2193,9 +2177,9 @@ class DmtOfdmAudioAdapter(
                         "state" to AcousticProtocolV2StateMachine.State.RENDEZVOUS.name,
                         "peerNodeId" to message.senderNodeId, "sessionId" to message.sessionId
                     )))
-                    val legacy = connectionManager.peerDiscovered(message.senderNodeId)
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_request_peer_discovered", mapOf(
-                        "peerNodeId" to message.senderNodeId, "legacyState" to legacy.state.name
+                        "peerNodeId" to message.senderNodeId,
+                        "state" to protocolV2.snapshot().state.name
                     )))
                     rendezvousAcceptResponses = 0
                     scheduleResponderRendezvousExpiry(message.senderNodeId, message.sessionId)
@@ -3286,7 +3270,6 @@ class DmtOfdmAudioAdapter(
             retrainingRequestJob?.cancel()
             retrainingRequestJob = null
             identityStageTimeoutJob?.cancel()
-            val legacy = connectionManager.enterShowtime(peerNodeId)
             AcousticV2SessionRegistry.markConnected(localNodeId, peerNodeId, sessionId)
             events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_channel_retrained", mapOf(
                 "peerNodeId" to peerNodeId,
@@ -3295,7 +3278,7 @@ class DmtOfdmAudioAdapter(
                 "selectedSubcarrierCount" to profile.indices.size.toString(),
                 "selectedSubcarriers" to profile.indices.joinToString(","),
                 "identityReused" to "true",
-                "connectionState" to legacy.state.name
+                "connectionState" to protocolV2.snapshot().state.name
             )))
         } else {
             failChannelTraining(peerNodeId, sessionId, "weak_channel_measurement")
@@ -4150,7 +4133,6 @@ class DmtOfdmAudioAdapter(
                 pendingPeerRetrainingRequestProof = message.proof
                 if (current.state == AcousticProtocolV2StateMachine.State.CONNECTED) {
                     AcousticV2SessionRegistry.clear(localNodeId)
-                    connectionManager.beginRetraining()
                 }
                 val acceptProof = AcousticSessionKeyDerivation.encrypt(
                     active.sessionKey, "RETRAIN_ACCEPT", active.transcript,
@@ -4362,14 +4344,12 @@ class DmtOfdmAudioAdapter(
                 "peerNodeId" to peerNodeId, "sessionId" to sessionId
             )))
             AcousticV2SessionRegistry.markConnected(localNodeId, peerNodeId, sessionId)
-            val legacy = connectionManager.enterShowtime(peerNodeId)
             events.tryEmit(AdapterEvent.Diagnostic("acoustic_connected", mapOf(
                 "peerNodeId" to peerNodeId, "sessionId" to sessionId, "role" to role
             )))
             events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_acoustic_connected", mapOf(
                 "peerNodeId" to peerNodeId, "sessionId" to sessionId, "role" to role,
                 "state" to protocolV2.snapshot().state.name,
-                "legacyState" to legacy.state.name,
                 "identityAuthenticated" to "true",
                 "sessionKeyFingerprint" to identityContext?.sessionKey?.let(AcousticSessionKeyDerivation::fingerprint).orEmpty()
             )))
