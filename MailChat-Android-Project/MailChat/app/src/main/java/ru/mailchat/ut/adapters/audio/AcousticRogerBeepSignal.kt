@@ -9,9 +9,9 @@ import kotlin.math.sqrt
  * Baofeng UV-5R classic Roger Beep:
  * 1123 Hz for 136 ms immediately followed by 865 Hz for 202 ms.
  *
- * The physical sound is played before the DMT PACKET_ROGER_BEEP marker.
- * The digital marker remains the protocol-level confirmation used by the
- * receiver's turn gate; this waveform is the audible, radio-recognizable cue.
+ * The physical sound is played before the optional DMT PACKET_ROGER_BEEP marker.
+ * Either physical component can independently complete the acoustic turn gate;
+ * the digital marker is additional redundancy and diagnostics only.
  */
 internal object AcousticRogerBeepSignal {
     const val FIRST_FREQUENCY_HZ = 1_123
