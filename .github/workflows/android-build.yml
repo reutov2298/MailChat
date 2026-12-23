@@ -10,6 +10,12 @@ concurrency:
 
 on:
   workflow_dispatch:
+    inputs:
+      run_full_validation:
+        description: "Run the full unit suite and signed APK validation after the focused two-phone test passes"
+        required: false
+        type: boolean
+        default: false
   pull_request:
   push:
     branches: [main, test/email-body-template, test/gmail-sync-v2, test/sync-lock-recovery, test/diagnostics-notifications-reliability, feature/automatic-diagnostics, fix/mc-diag-02-upload-reliability, feature/mc-auto-update, feature/mc-auto-update-settings, fix/mc-upd-03, test/chat-list-auto-scroll-build79, test/self-send-build80, test/network-diagnostics-live, recovery/mc-build86-adaptive-polling, test/p2p-diagnostics-v2, feature/ut-core-v1-foundation, feature/ut-inbound-pipeline-v1, fix/upd-04-release-prefilter, integration/mc-profiles-on-build111, merge/ut-audio-into-integration-20261220, fix/acoustic-ut-reliability-20261220, feature/acoustic-monitor-handshake-20261220, feature/acoustic-hello-morse-test-20261220, feature/acoustic-dmt-modem-20261220, fix/acoustic-audio-output-20261220, fix/acoustic-hello-playback-timeout-20261220, feature/acoustic-chat-transport-20261220, feature/acoustic-first-contact-keys-20261220, feature/acoustic-connection-manager-20261220, feature/acoustic-roger-framing-20261220, fix/acoustic-first-contact-trust-gate-20261220, fix/acoustic-first-contact-monitor-20261220, fix/acoustic-tdd-handshake-build157, feature/ut-acoustic-protocol-v2-20261221, feature/ut-acoustic-settings-roger-beep-20261221, feature/ut-acoustic-10-audible-roger-beep-20261221, feature/ut-acoustic-11-rendezvous-stop-wait-20261221, feature/ut-acoustic-12-training-stop-wait-20261221, fix/acoustic-monitor-live-ui-20261221, fix/acoustic-identity-rx-diagnostics-20261221, feature/ut-acoustic-13-phy-monitor-20261221, fix/ut-acoustic-14-stage-watchdogs-monitor-20261221, fix/ut-acoustic-15-live-audio-graphs-20261221, feature/ut-acoustic-16-high-frequency-beacon-20261221, feature/ut-acoustic-17-channel-survey-20261222, feature/ut-acoustic-18-survey-reliability-beacon-restore-20261222, feature/ut-acoustic-19-survey-exclusive-arbitration-20261222, feature/ut-acoustic-20-auto-survey-before-training-20261222, feature/ut-acoustic-21-survey-receiver-readiness-20261222, feature/ut-acoustic-23-rendezvous-confirm-ack-20261223]
@@ -53,7 +59,7 @@ jobs:
           echo "MC_KEYSTORE_PATH=$RUNNER_TEMP/mc-release.jks" >> "$GITHUB_ENV"
 
       - name: Run full unit test suite
-        if: github.event_name != 'pull_request' || !startsWith(github.head_ref, 'test/ut-acoustic-fast-feedback-')
+        if: (github.event_name == 'workflow_dispatch' && (github.ref != 'refs/heads/test/ut-acoustic-fast-feedback-20261223' || inputs.run_full_validation)) || (github.event_name == 'push') || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'test/ut-acoustic-fast-feedback-'))
         timeout-minutes: 10
         env:
           GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
