@@ -39,6 +39,7 @@ jobs:
         uses: android-actions/setup-android@v4
 
       - name: Restore permanent signing key
+        if: github.event_name != 'pull_request' || github.head_ref == 'feature/ut-acoustic-16-high-frequency-beacon-20261221'
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
@@ -51,40 +52,26 @@ jobs:
           chmod 600 "$RUNNER_TEMP/mc-release.jks"
           echo "MC_KEYSTORE_PATH=$RUNNER_TEMP/mc-release.jks" >> "$GITHUB_ENV"
 
+      - name: Run mandatory two-phone acoustic simulation before APK validation
+        if: (github.event_name == 'workflow_dispatch') || (github.event_name == 'push') || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'test/ut-acoustic-fast-feedback-')) || (github.event_name == 'pull_request' && github.head_ref == 'test/ut-acoustic-fast-feedback-20261223')
+        timeout-minutes: 8
+        env:
+          GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
+        run: >
+          gradle testDebugUnitTest
+          --tests "ru.mailchat.ut.adapters.audio.AcousticTwoPhoneSimulationTest"
+
       - name: Run full unit test suite
+        if: (github.event_name == 'workflow_dispatch') || (github.event_name == 'push') || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'test/ut-acoustic-fast-feedback-')) || (github.event_name == 'pull_request' && github.head_ref == 'test/ut-acoustic-fast-feedback-20261223')
         timeout-minutes: 10
         env:
           GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
         run: gradle testDebugUnitTest
 
-      - name: Run DMT modem unit tests
-        env:
-          GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
-        run: gradle testDebugUnitTest --tests "ru.mailchat.ut.adapters.audio.DmtOfdmCodecTest"
-
-      - name: Run Acoustic v2 protocol and UT integration tests
-        env:
-          GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
-        run: |
-          gradle testDebugUnitTest \
-                                    --tests "ru.mailchat.ut.adapters.audio.AcousticUtFrameCodecTest" \
-            --tests "ru.mailchat.ut.adapters.audio.AcousticTurnMarkerCodecTest" \
-            --tests "ru.mailchat.ut.adapters.audio.AcousticTddPollCodecTest" \
-            --tests "ru.mailchat.ut.adapters.audio.AcousticTddPollTrackerTest" \
-            --tests "ru.mailchat.ut.adapters.audio.AcousticTddPollValidatorTest" \
-            --tests "ru.mailchat.ut.adapters.audio.AcousticPeerTrustPolicyTest" \
-            --tests "ru.mailchat.ut.adapters.audio.AcousticSpectrumScaleTest" \
-            --tests "ru.mailchat.ut.adapters.audio.AcousticTddTimingTest" \
-            --tests "ru.mailchat.ut.adapters.audio.AcousticAutoGainControllerTest" \
-            --tests "ru.mailchat.ut.adapters.audio.AcousticKeepaliveCodecTest" \
-            --tests "ru.mailchat.ut.adapters.audio.AcousticProtocolV2StateMachineTest" \
-            --tests "ru.mailchat.ut.adapters.audio.AcousticChannelHealthPolicyTest" \
-            --tests "ru.mailchat.ut.adapters.audio.AcousticIdentityTranscriptTest" \
-            --tests "ru.mailchat.ut.UtInboundPipelineTest" \
-            --tests "ru.mailchat.ut.UtRuntimeTest" \
-            --tests "ru.mailchat.app.McTrustedPeerIdentityResolverTest"
+      # DMT, acoustic protocol and UT tests are already included in the full unit suite.
 
       - name: Build signed MC test APK
+        if: github.event_name != 'pull_request' || github.head_ref == 'feature/ut-acoustic-16-high-frequency-beacon-20261221'
         env:
           GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -93,6 +80,7 @@ jobs:
         run: gradle assembleDebug
 
       - name: Verify APK identity and signature
+        if: github.event_name != 'pull_request' || github.head_ref == 'feature/ut-acoustic-16-high-frequency-beacon-20261221'
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}

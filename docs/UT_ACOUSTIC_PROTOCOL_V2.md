@@ -93,7 +93,7 @@ MC остаётся прикладным уровнем. Весь акустич
 
 - Survey остаётся отдельным pre-authentication control stage и не создаёт UT Inbox/MC сообщений.
 - Используется существующий DMT PHY и пять окон AcousticChannelSurveyCodec: firstBin 16, 50, 84, 118, 150; sample rate 48 kHz; 32 поднесущие; QPSK.
-- Координация survey использует bounded READY/READY_ACK, START/START_ACK, последовательные PROBE/PROBE_ACK, SWITCH_DIRECTION и DONE/DONE_ACK. Измерения выполняются в обоих направлениях; координатором survey остаётся INITIATOR из rendezvous, ответчиком — RESPONDER. Диагностические токены связывают кадры одной процедуры, но не переизбирают роли.
+- Координация survey использует bounded READY/READY_ACK, START/START_ACK, последовательные PROBE/PROBE_ACK, SWITCH_DIRECTION и DONE/DONE_ACK. Измерения выполняются в обоих направлениях; координатором survey остаётся INITIATOR из rendezvous, ответчиком — RESPONDER. Диагностические токены связывают кадры одной процедуры, но не переизбирают роли. READY handshake role-driven: только INITIATOR отправляет READY, RESPONDER слушает и отвечает READY_ACK; при повторном READY ответчик повторяет ACK, пока ждёт START. Окно ожидания ответа — 5 секунд, чтобы покрыть полный DMT/END/Roger Beep/digital-marker TX-turn с quiet guards. Одновременные READY-передачи запрещены.
 - Во время survey CALLSIGN discovery и обычные передачи заблокированы; уже начавшаяся передача должна завершиться до первого survey кадра. Используются существующие TDD-turn и physical TX mutex; второй AudioRecord не создаётся.
 - После завершения rendezvous/CONFIRM нельзя предполагать, что AudioRecord уже восстановлен: после остановки discovery и drain TX-turn адаптер дожидается активного receive job и фактического RECORDSTATE_RECORDING (до 5 секунд). При необходимости receiver loop перезапускается под lifecycleMutex; READY/PROBE запрещены до подтверждённой готовности RX.
 - Survey должен завершиться всеми пятью окнами в обоих направлениях и финальным DONE/DONE_ACK. При ошибке соединение сбрасывается в RECOVERY/DISCOVERY; обучение не запускается.
@@ -337,12 +337,23 @@ KEY_ACK/KEY_CONFIRM/KEY_CONFIRM_ACK используют HMAC-SHA256 proofs с d
 
 
 
+### 4.9 CONNECTED: независимая отправка и подтверждение доставки
+
+- После локального перехода обеих сторон в `CONNECTED` порядок пользовательских сообщений не фиксируется. Любая сторона может инициировать новый transfer независимо от предыдущего направления; протокол не должен навязывать чередование A/B.
+- Это не отменяет физический полудуплекс: все управляющие и пользовательские передачи по-прежнему проходят через единый аутентифицированный TDD turn arbiter. Одновременный TX запрещён; запросы отправки с любой стороны должны дождаться законного turn grant.
+- После каждого пользовательского кадра передатчик завершает полный TX-turn, включая акустический Roger Beep и цифровой маркер, возвращается в RX и ожидает `PEER_UT_RECEIVED`. Получатель отправляет receipt только после аутентификации и durable commit полного transfer в UT Inbox.
+- Для акустического адаптера предел — 3 передачи одного transfer всего: первая и максимум два повтора. Таймаут ожидания peer receipt использует acknowledgement timeout UT (15 секунд по умолчанию). После третьей передачи предоставляется полное окно подтверждения; если receipt не пришёл, transfer становится FAILED, четвёртая передача запрещена.
+- Повторы используют неизменный transfer ID/frame ID. Inbound deduplication предотвращает повторное создание сообщения при потере receipt или повторной передаче уже сохранённого transfer.
+- Получение корректного peer receipt немедленно завершает Outbox transfer и отменяет запланированные повторы. После каждого TX/receipt обе стороны возвращаются в RX; Roger Beep сигнализирует границу хода, но не заменяет цифровой peer receipt.
+- Эмуляция CONNECTED должна проверять независимые и одновременно инициированные отправки с обеих сторон, произвольный порядок следующих сообщений, TDD отсутствие коллизий, Roger Beep, peer receipts, дедупликацию повторов и терминальный отказ после трёх безуспешных попыток.
+
 ## 15. UT-ACOUSTIC-09 — настройки акустического адаптера и граница хода
 
 **Статус:** утверждено; реализация в отдельной feature-ветке.
 
 - Интервал маяка задаётся двумя полями «От, сек.» и «До, сек.». Допустимый диапазон — 0,1–60 секунд (по умолчанию 15–20 секунд для новых настроек; ранее сохранённые значения не перезаписываются), нижняя граница не выше верхней. Для каждого следующего маяка адаптер выбирает случайный интервал внутри заданного диапазона. Новые значения применяются без перезапуска приложения.
 - Roger Beep состоит из слышимой последовательности Baofeng UV-5R (1123 Hz / 136 ms, затем без паузы 865 Hz / 202 ms; всего 338 ms) и следующего за ней распознаваемого DMT/OFDM protocol frame PACKET_ROGER_BEEP; это не цифровой receipt ROGER. Звуковая последовательность воспроизводится через AudioTrack и должна полностью завершиться до передачи цифрового маркера.
+- Между каждым отдельным PCM-сегментом, который должен декодироваться независимо (DMT кадр, END/control tone, физический Roger Beep и DMT PACKET_ROGER_BEEP), выдерживается не менее 100 мс тишины. Это превышает 70-мс trailingQuiet guard DmtOfdmStreamDecoder и не позволяет склеить соседние сигналы в один capture. Guard является частью локального TX-turn и сам по себе не даёт разрешение на встречную передачу.
 - Для каждого обычного исходящего кадра, кроме callsign beacon и самого Roger Beep, адаптер передаёт Roger Beep, если настройка включена. Roger Beep передаётся до завершения локального TX-turn и возврата к обычному RX; сам маркер не запускает рекурсивный маркер.
 - Флаг ожидания Roger Beep переносится в turn marker каждого исходящего кадра. Принимающая сторона не начинает следующий локальный TX, включая rendezvous, обучение и обмен ключами, пока не обнаружит соответствующий Roger Beep; после привязки TDD дополнительным разрешением остаётся аутентифицированный POLL. Если отправитель объявил Roger Beep выключенным, принимающая сторона принимает следующий ход только после 300 мс с момента окончания принятого кадра.
 - Потеря обязательного Roger Beep не трактуется как выключенная настройка: grant блокируется, ожидание ограничено, затем запускается recovery с диагностикой.
@@ -489,3 +500,15 @@ Incoming KEEPALIVE is accepted only for the active peer/session and pinned Ed255
 After durable UT Inbox commit, the adapter consumes keepalive control transfers before MC delivery. For an incoming KEEPALIVE request, the generic PEER_UT_RECEIVED receipt is suppressed only after the signed KEEPALIVE_ACK has been successfully submitted to the UT Outbox. If ACK submission fails, the generic receipt is sent so the request does not retry indefinitely. An incoming KEEPALIVE_ACK may still receive a generic receipt to settle the ACK transfer's own Outbox record; there is no ACK-of-ACK. User-data transfers retain normal peer receipts. TDD POLL/ACK, physical Roger Beep, and other protocol-layer controls remain separate.
 
 Discovery transmission is gated by both an active receive job and AudioRecord.RECORDSTATE_RECORDING. Startup makes two bounded attempts, each with a 5-second readiness timeout. RX readiness is rechecked during discovery; loss of readiness immediately stops the beacon and schedules one bounded recovery cycle. There is no unbounded restart loop. No DMT/OFDM PHY parameters or rendezvous/training/key-exchange wire formats are changed.
+
+## Сброс границы радиообмена после теста канала
+
+**Переход после теста канала:** кадры `CHANNEL_SURVEY` используют отдельный обмен READY/START/PROBE/DONE и не проходят через обычный пакетный маркер Roger Beep. После успешного `DONE_ACK` обе стороны сбрасывают состояние границы предыдущего радиообмена (времена последнего пакета, Roger Beep и END, а также флаг обязательного Roger Beep) перед первым `TRAINING-PROBE-1`. Старое состояние от rendezvous не должно блокировать начало обучения; новый кадр обучения проходит обычный механизм TDD/turn-boundary.
+
+
+## Ожидание Roger Beep на границе полудуплексного хода
+
+- При включённом Roger Beep приёмник после DMT payload фиксирует время окончания пакета и ждёт цифровой `PACKET_ROGER_BEEP`, который отправитель передаёт только после завершения слышимого Baofeng-сигнала (1123 Hz / 136 ms, затем 865 Hz / 202 ms).
+- Максимальное окно ожидания маркера — 5 секунд. Оно покрывает передачу аудиосигнала, последующий DMT-маркер и задержку приёма/декодирования PCM. Диагностика должна записывать фактическое время ожидания и настроенный предел.
+- Если маркер не получен в пределах окна, передача не разрешается: активная сессия переводится в RECOVERY. Увеличение окна не ослабляет проверку маркера и не разрешает отправку без подтверждения.
+- Если отправитель отключил Roger Beep, вместо маркера применяется отдельная 300-ms пауза. Этот режим не смешивается с режимом обязательного маркера.

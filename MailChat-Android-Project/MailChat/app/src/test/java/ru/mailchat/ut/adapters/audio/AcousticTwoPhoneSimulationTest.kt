@@ -3,12 +3,15 @@ package ru.mailchat.ut.adapters.audio
 import android.content.Context
 import android.content.ContextWrapper
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -29,8 +32,10 @@ import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.UUID
 import javax.crypto.KeyAgreement
 
 /**
@@ -48,6 +53,8 @@ class AcousticTwoPhoneSimulationTest {
     private class VirtualPcmBus {
         private val inbound = ConcurrentHashMap<String, LinkedBlockingQueue<ShortArray>>()
         private val transmitting = linkedSetOf<String>()
+        private val phases = ConcurrentHashMap<String, String>()
+        private val collisionsByPhase = linkedMapOf<String, Int>()
         @Volatile var collisionCount: Int = 0
             private set
         @Volatile var maxConcurrentTransmitters: Int = 0
@@ -56,10 +63,31 @@ class AcousticTwoPhoneSimulationTest {
         fun queue(nodeId: String) = inbound.computeIfAbsent(nodeId) { LinkedBlockingQueue() }
 
         @Synchronized
+        fun setPhase(nodeId: String, phase: String) {
+            phases[nodeId] = phase
+        }
+
+        private fun recordCollision() {
+            val involved = transmitting.toList().sorted()
+            if (involved.size >= 2) {
+                val key = involved.joinToString(" + ") { nodeId ->
+                    "${nodeId.takeLast(8)}:${phases[nodeId] ?: "UNKNOWN"}"
+                }
+                collisionsByPhase[key] = (collisionsByPhase[key] ?: 0) + 1
+            }
+        }
+
+        @Synchronized
+        fun collisionBreakdown(): Map<String, Int> = collisionsByPhase.toMap()
+
+        @Synchronized
         fun beginTransmission(nodeId: String) {
             transmitting += nodeId
             maxConcurrentTransmitters = maxOf(maxConcurrentTransmitters, transmitting.size)
-            if (transmitting.size > 1) collisionCount += 1
+            if (transmitting.size > 1) {
+                collisionCount += 1
+                recordCollision()
+            }
         }
 
         @Synchronized
@@ -67,9 +95,26 @@ class AcousticTwoPhoneSimulationTest {
             require(from != to)
             if (transmitting.any { it != from }) {
                 collisionCount += 1
+                recordCollision()
                 return // half-duplex collision: the receiving phone gets no valid PCM
             }
             queue(to).put(samples.copyOf())
+        }
+
+        @Synchronized
+        fun isTransmitting(nodeId: String): Boolean = nodeId in transmitting
+
+        @Synchronized
+        fun isIdle(): Boolean = transmitting.isEmpty()
+
+        @Synchronized
+        fun resetCollisionMetrics(): Pair<Int, Int> {
+            check(transmitting.isEmpty()) { "cannot reset half-duplex metrics while a phone is transmitting" }
+            val previous = collisionCount to maxConcurrentTransmitters
+            collisionCount = 0
+            maxConcurrentTransmitters = 0
+            collisionsByPhase.clear()
+            return previous
         }
 
         @Synchronized
@@ -92,7 +137,7 @@ class AcousticTwoPhoneSimulationTest {
             context: Context,
             sampleRate: Int,
             bufferBytes: Int
-        ): AcousticAudioInput = VirtualInput(bus.queue(localNodeId), sampleRate)
+        ): AcousticAudioInput = VirtualInput(bus.queue(localNodeId), peerNodeId, sampleRate, bus)
 
         override fun createOutput(
             context: Context,
@@ -102,7 +147,9 @@ class AcousticTwoPhoneSimulationTest {
 
         private class VirtualInput(
             private val queue: LinkedBlockingQueue<ShortArray>,
-            override val sampleRate: Int
+            private val peerNodeId: String,
+            override val sampleRate: Int,
+            private val bus: VirtualPcmBus
         ) : AcousticAudioInput {
             @Volatile private var recording = false
             private var pending: ShortArray? = null
@@ -116,14 +163,27 @@ class AcousticTwoPhoneSimulationTest {
                 var copied = 0
                 while (copied < size && recording) {
                     if (pending == null || pendingOffset >= pending!!.size) {
+                        val readSilenceMs = ((size - copied).toLong() * 1_000L / sampleRate).coerceAtLeast(1L)
                         pending = try {
-                            queue.poll(100, TimeUnit.MILLISECONDS)
+                            queue.poll(readSilenceMs, TimeUnit.MILLISECONDS)
                         } catch (_: InterruptedException) {
                             Thread.currentThread().interrupt()
                             return copied
                         }
                         pendingOffset = 0
-                        if (pending == null || pending!!.isEmpty()) continue
+                        if (pending == null || pending!!.isEmpty()) {
+                            if (bus.isTransmitting(peerNodeId)) {
+                                // The peer is still playing this waveform; its
+                                // next paced PCM block is due shortly. Do not
+                                // invent a silence gap between adjacent blocks.
+                                continue
+                            }
+                            // The peer is idle, so the real microphone would
+                            // deliver room silence. Return zeros at the current
+                            // AudioRecord block cadence to close the DMT frame.
+                            buffer.fill(0, offset + copied, offset + size)
+                            return size
+                        }
                     }
                     val current = pending ?: continue
                     val count = minOf(size - copied, current.size - pendingOffset)
@@ -155,22 +215,26 @@ class AcousticTwoPhoneSimulationTest {
             override fun play() { playing = true; bus.beginTransmission(from) }
             override fun write(buffer: ShortArray, offset: Int, size: Int): Int {
                 if (!playing) return -1
-                // AudioTrack.write() is asynchronous with respect to playback.
-                // Pace virtual PCM at the real sample rate so the peer cannot
-                // decode a complete frame and answer before this transmitter's
-                // samples have physically elapsed on the simulated half-duplex
-                // medium. Deliver each chunk only after its airtime has passed.
-                val airtimeMs = (size.toLong() * 1_000L / sampleRate).coerceAtLeast(1L)
-                try {
-                    Thread.sleep(airtimeMs)
-                } catch (interrupted: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    return -1
+                // Stream PCM at the same 240-sample / 5 ms cadence as the
+                // virtual AudioRecord reader. Delivering a whole 2048-sample
+                // AudioTrack chunk in one burst creates artificial gaps and
+                // hides the real trailing-quiet boundary between transmissions.
+                var written = 0
+                while (written < size) {
+                    val count = minOf(240, size - written)
+                    val airtimeMs = (count.toLong() * 1_000L / sampleRate).coerceAtLeast(1L)
+                    try {
+                        Thread.sleep(airtimeMs)
+                    } catch (interrupted: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return -1
+                    }
+                    if (!playing) return -1
+                    bus.deliver(from, to, buffer.copyOfRange(offset + written, offset + written + count))
+                    head += count
+                    written += count
                 }
-                if (!playing) return -1
-                bus.deliver(from, to, buffer.copyOfRange(offset, offset + size))
-                head += size
-                return size
+                return written
             }
             override fun pause() { playing = false; bus.endTransmission(from) }
             override fun flush() = Unit
@@ -263,6 +327,38 @@ class AcousticTwoPhoneSimulationTest {
             event.code == "acoustic_state_changed" &&
             event.attributes["state"] == AcousticProtocolV2StateMachine.State.CONNECTED.name
 
+    private fun protocolTrace(events: List<AdapterEvent>): List<String> =
+        events.filterIsInstance<AdapterEvent.Diagnostic>()
+            .filter { event ->
+                val code = event.code.lowercase()
+                code == "acoustic_state_changed" ||
+                    code.contains("rendezvous") ||
+                    code.contains("callsign") ||
+                    code.contains("roger_beep") ||
+                    code.contains("turn_boundary") ||
+                    code.contains("peer_turn_end") ||
+                    code.contains("turn_end_received") ||
+                    code.contains("turn_marker_rejected") ||
+                    code.contains("frame_decode") ||
+                    code.contains("capture_buffer_overflow") ||
+                    code.contains("receiver_paused_for_tx") ||
+                    code.contains("receiver_resumed_after_tx") ||
+                    code.contains("waveform_started") ||
+                    code.contains("waveform_completed") ||
+                    code.contains("control_tone") ||
+                    code.contains("channel_survey") ||
+                    code.contains("survey") ||
+                    code.contains("probe") ||
+                    code.contains("training") ||
+                    code.startsWith("acoustic_connect_")
+            }
+            .takeLast(180)
+            .map { event ->
+                event.code + event.attributes.entries.joinToString(prefix = "[", postfix = "]") {
+                    entry -> entry.key + "=" + entry.value
+                }
+            }
+
     private fun assertFullLifecycle(phoneName: String, events: List<AdapterEvent>) {
         val states = events.filterIsInstance<AdapterEvent.Diagnostic>()
             .filter { it.code == "acoustic_state_changed" }
@@ -299,11 +395,18 @@ class AcousticTwoPhoneSimulationTest {
         val text = "SIM-$senderName-to-$receiverName-$sequence"
         setStage("$senderName->$receiverName #$sequence: encode/send")
         val payload = text.toByteArray(Charsets.UTF_8)
-        val frameId = "two-phone-$senderName-$receiverName-$sequence"
+        // AcousticUtFrameCodec requires a canonical UUID transfer ID and
+        // derives every frame ID from that UUID plus the zero-padded chunk index.
+        val transferId = TransferId(
+            UUID.nameUUIDFromBytes(
+                "two-phone-transfer-$senderName-$receiverName-$sequence".toByteArray(Charsets.UTF_8)
+            ).toString()
+        )
+        val frameId = "${transferId.value}-0000"
         val now = System.currentTimeMillis()
         val frame = UtFrame(
             protocolVersion = 1,
-            transferId = TransferId("two-phone-transfer-$senderName-$receiverName-$sequence"),
+            transferId = transferId,
             frameId = frameId,
             senderNodeId = sender.nodeId,
             recipientNodeId = receiver.nodeId,
@@ -319,6 +422,12 @@ class AcousticTwoPhoneSimulationTest {
         check(sent is ru.mailchat.ut.api.AdapterSendResult.Accepted) {
             "send rejected $frameId: $sent"
         }
+        assertTrue(
+            "$senderName did not emit acoustic Roger Beep for $frameId",
+            sender.observed.filterIsInstance<AdapterEvent.Diagnostic>().any {
+                it.code == "audio_dmt_roger_beep_sent" && it.attributes["frameId"] == frameId
+            }
+        )
 
         setStage("$senderName->$receiverName #$sequence: wait incoming frame")
         val incoming = nextMatching(receiver.events, {
@@ -336,17 +445,35 @@ class AcousticTwoPhoneSimulationTest {
         val receiverEndpoint = AdapterEndpoint(DmtOfdmAudioAdapter.ADAPTER_ID, sender.nodeId, sender.nodeId)
         assertTrue("peer receipt submission failed for $frameId",
             receiver.adapter.sendReceipt(receiverEndpoint, frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
+        assertTrue(
+            "$receiverName did not emit acoustic Roger Beep for receipt $frameId",
+            receiver.observed.filterIsInstance<AdapterEvent.Diagnostic>().any {
+                it.code == "audio_dmt_roger_beep_sent" && it.attributes["frameId"] == frameId
+            }
+        )
 
         setStage("$senderName->$receiverName #$sequence: wait peer delivery receipt")
         nextMatching(sender.events, {
             it is AdapterEvent.ReceiptObserved && it.frameId == frameId &&
                 it.level == AdapterAcknowledgementLevel.PEER_UT_RECEIVED
         }, 45_000L)
+        assertTrue(
+            "$senderName did not return to RX after $frameId",
+            sender.observed.filterIsInstance<AdapterEvent.Diagnostic>().any {
+                it.code == "audio_dmt_receiver_resumed_after_tx" && it.attributes["frameId"] == frameId
+            }
+        )
+        assertTrue(
+            "$receiverName did not return to RX after receipt $frameId",
+            receiver.observed.filterIsInstance<AdapterEvent.Diagnostic>().any {
+                it.code == "audio_dmt_receiver_resumed_after_tx" && it.attributes["frameId"] == frameId
+            }
+        )
         return text
     }
 
     @Test
-    fun twoVirtualPhonesCompleteAcousticV2AndExchangeThreeMessagesEachInStrictTurns() = runBlocking {
+    fun twoVirtualPhonesCompleteAcousticV2AndExchangeThreeMessagesEachWithoutFixedSendOrder() = runBlocking {
         val bus = VirtualPcmBus()
         val context = SimulationContext()
         val identityA = identity("phone-a@simulation.invalid")
@@ -383,8 +510,8 @@ class AcousticTwoPhoneSimulationTest {
             audioIo = VirtualAudioIo(identityB.nodeId, identityA.nodeId, bus)
         )
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val observedA = java.util.Collections.synchronizedList(mutableListOf<AdapterEvent>())
-        val observedB = java.util.Collections.synchronizedList(mutableListOf<AdapterEvent>())
+        val observedA = CopyOnWriteArrayList<AdapterEvent>()
+        val observedB = CopyOnWriteArrayList<AdapterEvent>()
         val channelA = Channel<AdapterEvent>(Channel.UNLIMITED)
         val channelB = Channel<AdapterEvent>(Channel.UNLIMITED)
         val report = mutableListOf<String>()
@@ -393,29 +520,124 @@ class AcousticTwoPhoneSimulationTest {
         try {
             adapterA.initialize(AdapterContext(context))
             adapterB.initialize(AdapterContext(context))
-            val collectorA = scope.launch { adapterA.observeEvents().collect { observedA += it; channelA.send(it) } }
-            val collectorB = scope.launch { adapterB.observeEvents().collect { observedB += it; channelB.send(it) } }
+            val collectorA = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                adapterA.observeEvents().collect {
+                    if (it is AdapterEvent.Diagnostic) {
+                        when (it.code) {
+                            "acoustic_state_changed" ->
+                                bus.setPhase(identityA.nodeId, it.attributes["state"] ?: "UNKNOWN")
+                            "acoustic_peer_state_observed", "acoustic_peer_state_confirmed" -> {
+                                val peer = it.attributes["peerNodeId"]
+                                if (!peer.isNullOrBlank()) bus.setPhase(peer, it.attributes["state"] ?: "UNKNOWN")
+                            }
+                        }
+                    }
+                    observedA += it
+                    channelA.send(it)
+                }
+            }
+            val collectorB = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                adapterB.observeEvents().collect {
+                    if (it is AdapterEvent.Diagnostic) {
+                        when (it.code) {
+                            "acoustic_state_changed" ->
+                                bus.setPhase(identityB.nodeId, it.attributes["state"] ?: "UNKNOWN")
+                            "acoustic_peer_state_observed", "acoustic_peer_state_confirmed" -> {
+                                val peer = it.attributes["peerNodeId"]
+                                if (!peer.isNullOrBlank()) bus.setPhase(peer, it.attributes["state"] ?: "UNKNOWN")
+                            }
+                        }
+                    }
+                    observedB += it
+                    channelB.send(it)
+                }
+            }
             val phoneA = Phone(identityA.nodeId, adapterA, channelA, observedA, collectorA)
             val phoneB = Phone(identityB.nodeId, adapterB, channelB, observedB, collectorB)
 
             stage = "start receiver A"
-            val startup = scope.launch {
-                adapterA.startReceiving()
-                delay(2_000L) // let A's first beacon finish before B joins the half-duplex medium
-                stage = "start receiver B"
-                adapterB.startReceiving()
-            }
+            adapterA.startReceiving()
+            stage = "wait for phone A's first completed callsign"
+            nextMatching(channelA, {
+                it is AdapterEvent.Diagnostic && it.code == "audio_dmt_callsign_transmitted"
+            }, 20_000L)
+
+            // Start B only after A has completed its first physical beacon and
+            // returned to RX. A fixed delay was unsafe: the configured beacon
+            // interval is 15–16 seconds, so both phones could otherwise beacon
+            // at almost the same time and collide on the half-duplex medium.
+            stage = "start receiver B after A beacon"
+            adapterB.startReceiving()
+
             stage = "wait phone A CONNECTED"
-            nextMatching(channelA, ::connectedEvent, 360_000L)
+            nextMatching(channelA, ::connectedEvent, 120_000L)
             stage = "wait phone B CONNECTED"
-            nextMatching(channelB, ::connectedEvent, 360_000L)
-            startup.join()
+            nextMatching(channelB, ::connectedEvent, 120_000L)
             stage = "assert full lifecycle A"
             assertFullLifecycle("A", observedA)
             stage = "assert full lifecycle B"
             assertFullLifecycle("B", observedB)
+            stage = "assert survey boundary reset before training A and B"
+            fun assertSurveyBoundaryReset(phone: String, observed: List<AdapterEvent>) {
+                val diagnostics = observed.filterIsInstance<AdapterEvent.Diagnostic>()
+                val resetIndex = diagnostics.indexOfFirst {
+                    it.code == "audio_dmt_peer_turn_boundary_reset" &&
+                        it.attributes["reason"] == "channel_survey_completed"
+                }
+                val firstTrainingIndex = diagnostics.indexOfFirst {
+                    it.code == "TRAINING_TURN_STARTED" || it.code == "TRAINING_RX_WINDOW_STARTED"
+                }
+                assertTrue(
+                    "phone $phone must reset the pre-survey turn boundary before channel training; reset=$resetIndex training=$firstTrainingIndex",
+                    resetIndex >= 0 && firstTrainingIndex > resetIndex
+                )
+            }
+            fun assertSurveyWaitsForPeerTurnBoundary(phone: String, observed: List<AdapterEvent>) {
+                val diagnostics = observed.filterIsInstance<AdapterEvent.Diagnostic>()
+                val waitCompleted = diagnostics.indexOfFirst {
+                    it.code == "audio_dmt_channel_survey_peer_turn_boundary_completed"
+                }
+                val firstSurveyTx = diagnostics.indexOfFirst {
+                    it.code == "audio_dmt_channel_survey_tx"
+                }
+                assertTrue(
+                    "phone $phone must finish the previous peer TX turn before its first survey frame; boundary=$waitCompleted firstSurveyTx=$firstSurveyTx",
+                    waitCompleted >= 0 && firstSurveyTx > waitCompleted
+                )
+            }
+            assertSurveyBoundaryReset("A", observedA)
+            assertSurveyBoundaryReset("B", observedB)
+            assertSurveyWaitsForPeerTurnBoundary("A", observedA)
+            assertSurveyWaitsForPeerTurnBoundary("B", observedB)
+            stage = "verify digital Roger marker is routed during channel survey"
+            val surveyRogerRoutes = (observedA + observedB).filterIsInstance<AdapterEvent.Diagnostic>()
+                .count { it.code == "audio_dmt_channel_survey_roger_beep_routed" }
+            val surveyRogerReceipts = (observedA + observedB).filterIsInstance<AdapterEvent.Diagnostic>()
+                .count {
+                    it.code == "audio_dmt_roger_beep_received" &&
+                        it.attributes["protocolState"] == "CHANNEL_SURVEY"
+                }
+            assertTrue(
+                "at least one digital Roger marker must be routed and handled during CHANNEL_SURVEY; routes=$surveyRogerRoutes received=$surveyRogerReceipts",
+                surveyRogerRoutes >= 1 && surveyRogerReceipts >= 1
+            )
+            stage = "wait for both phones to return to RX after CONNECTED"
+            withTimeout(5_000L) {
+                while (!bus.isIdle()) delay(10L)
+            }
+            val preConnectedCollisionBreakdown = bus.collisionBreakdown()
+            val preConnectedCollisionMetrics = bus.resetCollisionMetrics()
             stage = "connection established"
             report += "CONNECTION: both virtual phones reached CONNECTED; full lifecycle verified on A and B"
+            report += "PRE-CONNECT DISCOVERY/BOOTSTRAP COLLISIONS: ${preConnectedCollisionMetrics.first}; peak transmitters: ${preConnectedCollisionMetrics.second}"
+            report += "PRE-CONNECT COLLISION PHASE BREAKDOWN: " + preConnectedCollisionBreakdown
+                .entries.sortedByDescending { it.value }
+                .joinToString("; ") { "${it.key}=${it.value}" }.ifBlank { "none" }
+            assertEquals("pre-CONNECTED half-duplex collisions", 0, preConnectedCollisionMetrics.first)
+            assertTrue(
+                "pre-CONNECTED simultaneous transmitters exceeded one",
+                preConnectedCollisionMetrics.second <= 1
+            )
             report += "PHONE A phases: " + observedA.filterIsInstance<AdapterEvent.Diagnostic>()
                 .filter { it.code == "acoustic_state_changed" }
                 .mapNotNull { it.attributes["state"] }.distinct().joinToString(" -> ")
@@ -424,11 +646,34 @@ class AcousticTwoPhoneSimulationTest {
                 .mapNotNull { it.attributes["state"] }.distinct().joinToString(" -> ")
 
             val successfulMessages = mutableListOf<String>()
-            repeat(3) { index ->
-                stage = "A->B #${index + 1}"
-                successfulMessages += sendAndVerify(phoneA, phoneB, "A", "B", index + 1) { stage = it }
-                stage = "B->A #${index + 1}"
-                successfulMessages += sendAndVerify(phoneB, phoneA, "B", "A", index + 1) { stage = it }
+
+            // Both peers may initiate immediately after CONNECTED. The TDD
+            // arbiter, not a test-imposed A/B queue, must serialize the medium.
+            stage = "simultaneous independent sends A->B #1 and B->A #1"
+            val firstPair = coroutineScope {
+                val fromA = async {
+                    sendAndVerify(phoneA, phoneB, "A", "B", 1) { stage = it }
+                }
+                val fromB = async {
+                    sendAndVerify(phoneB, phoneA, "B", "A", 1) { stage = it }
+                }
+                listOf(fromA.await(), fromB.await())
+            }
+            successfulMessages += firstPair
+
+            // The remaining messages deliberately use a non-alternating order.
+            val remaining = listOf(
+                Triple(phoneB, phoneA, Triple("B", "A", 2)),
+                Triple(phoneA, phoneB, Triple("A", "B", 3)),
+                Triple(phoneB, phoneA, Triple("B", "A", 3)),
+                Triple(phoneA, phoneB, Triple("A", "B", 2))
+            )
+            remaining.forEach { (sender, receiver, metadata) ->
+                val (senderName, receiverName, sequence) = metadata
+                stage = "$senderName->$receiverName #$sequence"
+                successfulMessages += sendAndVerify(
+                    sender, receiver, senderName, receiverName, sequence
+                ) { stage = it }
             }
             report += "MESSAGES: " + successfulMessages.joinToString(", ")
             report += "DELIVERY RECEIPTS: 6/6"
@@ -451,6 +696,10 @@ class AcousticTwoPhoneSimulationTest {
             report += "PHONE B last states: " + observedB.filterIsInstance<AdapterEvent.Diagnostic>()
                 .filter { it.code == "acoustic_state_changed" }.takeLast(12)
                 .joinToString(" | ") { it.attributes["state"] ?: "?" }
+            report += "PHONE A rendezvous/callsign trace:"
+            report += protocolTrace(observedA).map { "A $it" }
+            report += "PHONE B rendezvous/callsign trace:"
+            report += protocolTrace(observedB).map { "B $it" }
             report += "PHONE A recent diagnostics: " + observedA.filterIsInstance<AdapterEvent.Diagnostic>()
                 .takeLast(20).joinToString(" | ") { it.code + it.attributes.entries.joinToString(prefix = "[", postfix = "]") { e -> e.key + "=" + e.value } }
             report += "PHONE B recent diagnostics: " + observedB.filterIsInstance<AdapterEvent.Diagnostic>()

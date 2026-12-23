@@ -8,6 +8,7 @@ class AcousticChannelHealthPolicyTest {
     @Test fun acceptsUsableBidirectionalPhyEstimate() {
         assertTrue(AcousticChannelHealthPolicy.isUsable(32, 32, 18.0, 0.75))
         assertTrue(AcousticChannelHealthPolicy.isUsable(16, 32, 6.0, 0.01))
+        assertTrue(AcousticChannelHealthPolicy.isUsable(32, 32, Double.POSITIVE_INFINITY, 0.75))
     }
 
     @Test fun rejectsWeakOrMalformedPhyEstimate() {
@@ -16,6 +17,7 @@ class AcousticChannelHealthPolicyTest {
         assertFalse(AcousticChannelHealthPolicy.isUsable(33, 32, 18.0, 0.75))
         assertFalse(AcousticChannelHealthPolicy.isUsable(32, 0, 18.0, 0.75))
         assertFalse(AcousticChannelHealthPolicy.isUsable(32, 32, Double.NaN, 0.75))
+        assertFalse(AcousticChannelHealthPolicy.isUsable(32, 32, Double.NEGATIVE_INFINITY, 0.75))
         assertFalse(AcousticChannelHealthPolicy.isUsable(32, 32, 18.0, Double.NaN))
         assertFalse(AcousticChannelHealthPolicy.isUsable(32, 32, 18.0, -0.01))
     }

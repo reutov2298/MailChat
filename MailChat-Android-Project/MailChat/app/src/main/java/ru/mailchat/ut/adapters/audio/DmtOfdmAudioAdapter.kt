@@ -49,7 +49,6 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
 import kotlin.math.max
@@ -92,7 +91,9 @@ class DmtOfdmAudioAdapter(
     private val tddTurnMutex = Mutex()
     private val tddGrant = Channel<Long>(Channel.CONFLATED)
     private val tddResponseCompleted = Channel<Unit>(Channel.CONFLATED)
-    private val pendingTddSends = AtomicInteger(0)
+    // Admission is reserved before taking tddTurnMutex so a mandatory POLL response
+    // cannot be overtaken by a new user send.
+    private val tddAdmissionGate = AcousticTddAdmissionGate()
     @Volatile private var tddPeerNodeId: String? = null
     @Volatile private var lastReceivedTddPollSequence = 0L
     @Volatile private var lastPeerPacketReceivedAtMs = 0L
@@ -100,6 +101,8 @@ class DmtOfdmAudioAdapter(
     @Volatile private var lastPeerEndToneReceivedAtMs = 0L
     @Volatile private var lastPeerPacketRequiresRogerBeep = false
     @Volatile private var tddPollJob: Job? = null
+    @Volatile private var tddResponseBoundaryJob: Job? = null
+    @Volatile private var tddResponseBoundarySequence: Long? = null
     private val tddPollTracker = AcousticTddPollTracker()
     private val lifecycleMutex = Mutex()
     private var appContext: Context? = null
@@ -117,6 +120,8 @@ class DmtOfdmAudioAdapter(
     @Volatile private var rendezvousAcceptSignal: CompletableDeferred<Unit>? = null
     @Volatile private var rendezvousConfirmAckSessionId: String? = null
     @Volatile private var rendezvousConfirmAckSignal: CompletableDeferred<Unit>? = null
+    // Inbound identity handling must not block the packet-dispatch worker while it waits for peer Roger.
+    private val identityInboundMutex = Mutex()
     private val identityControlMutex = Mutex()
     @Volatile private var identityExchangeJob: Job? = null
     @Volatile private var identityStageTimeoutJob: Job? = null
@@ -282,6 +287,20 @@ class DmtOfdmAudioAdapter(
                     "recordingState" to (recording?.isRecording?.toString() ?: "none"),
                     "receiverJobActive" to (receiverJob?.isActive == true).toString()
                 )))
+                // CONNECT_CONFIRM_ACK is decoded before its sender has necessarily
+                // finished END + Roger Beep + digital boundary marker. The receiver
+                // must not start the first survey READY during that remaining TX turn.
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_peer_turn_boundary_wait_started", mapOf(
+                    "peerNodeId" to peerNodeId,
+                    "sessionId" to sessionId,
+                    "state" to protocolV2.snapshot().state.name
+                )))
+                awaitPeerTurnBoundary()
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_peer_turn_boundary_completed", mapOf(
+                    "peerNodeId" to peerNodeId,
+                    "sessionId" to sessionId,
+                    "state" to protocolV2.snapshot().state.name
+                )))
                 events.emit(AdapterEvent.Diagnostic("acoustic_beacon_stopped", mapOf(
                     "reason" to "automatic_channel_survey_started",
                     "state" to protocolV2.snapshot().state.name,
@@ -312,6 +331,14 @@ class DmtOfdmAudioAdapter(
                 )))
             } finally {
                 val finalStatus = channelSurveyStatus
+                if (finalStatus == "completed") {
+                    // Channel-survey frames use their own READY/START/PROBE/DONE
+                    // exchange and deliberately bypass the ordinary packet/Roger
+                    // marker path. Do not carry a pre-survey packet boundary into
+                    // the first training PROBE: it may otherwise wait forever for
+                    // a Roger marker that belongs to a frame before the survey.
+                    resetPeerTurnBoundaryAfterChannelSurvey(peerNodeId, sessionId)
+                }
                 channelSurveyActive = false
                 channelSurveyJob = null
                 channelSurveyCurrentTestId = ""
@@ -383,68 +410,70 @@ class DmtOfdmAudioAdapter(
                 "sessionId" to sessionId,
                 "rendezvousRole" to role.name
             )))
-            var peerAcknowledgedUs = false
-            // Randomized initial backoff prevents simultaneous READY bursts from colliding.
-            delay(Random.nextLong(250L, 1_800L))
+            // Reuse the role already agreed by rendezvous. Only the INITIATOR
+            // sends READY; the RESPONDER listens and replies READY_ACK. This
+            // prevents simultaneous READY bursts on the half-duplex channel.
+            val coordinator = role == AcousticRendezvousPolicy.Role.INITIATOR
             val rendezvousDeadline = System.currentTimeMillis() + 45_000L
-            while (channelSurveyActive && System.currentTimeMillis() < rendezvousDeadline &&
-                (peerToken == null || !peerAcknowledgedUs)
-            ) {
-                transmitSurveyMessage(
-                    AcousticChannelSurveyCodec.Message(
-                        AcousticChannelSurveyCodec.Type.READY, localToken, "000000000000"
-                    ),
-                    DmtOfdmCodec.DEFAULT_FIRST_BIN
-                )
-                val inbound = withTimeoutOrNull(1_200L) { channelSurveyInbound.receive() }
-                if (inbound != null) {
+            if (coordinator) {
+                while (channelSurveyActive && peerToken == null &&
+                    System.currentTimeMillis() < rendezvousDeadline
+                ) {
+                    transmitSurveyMessage(
+                        AcousticChannelSurveyCodec.Message(
+                            AcousticChannelSurveyCodec.Type.READY, localToken, "000000000000"
+                        ),
+                        DmtOfdmCodec.DEFAULT_FIRST_BIN
+                    )
+                    val inbound = withTimeoutOrNull(CHANNEL_SURVEY_READY_RESPONSE_TIMEOUT_MS) {
+                        channelSurveyInbound.receive()
+                    }
+                    if (inbound != null) {
+                        val message = inbound.message
+                        if (message.type == AcousticChannelSurveyCodec.Type.CANCEL &&
+                            message.recipientToken == "000000000000"
+                        ) throw IllegalStateException("Тест отменён вторым телефоном")
+                        if (message.type == AcousticChannelSurveyCodec.Type.READY_ACK &&
+                            message.recipientToken == localToken &&
+                            message.senderToken != localToken
+                        ) {
+                            peerToken = message.senderToken
+                        }
+                    }
+                }
+            } else {
+                while (channelSurveyActive && peerToken == null &&
+                    System.currentTimeMillis() < rendezvousDeadline
+                ) {
+                    val inbound = withTimeoutOrNull(CHANNEL_SURVEY_READY_RESPONSE_TIMEOUT_MS) {
+                        channelSurveyInbound.receive()
+                    } ?: continue
                     val message = inbound.message
                     if (message.type == AcousticChannelSurveyCodec.Type.CANCEL &&
                         message.recipientToken == "000000000000"
                     ) throw IllegalStateException("Тест отменён вторым телефоном")
-                    when {
-                        message.type == AcousticChannelSurveyCodec.Type.READY &&
-                            message.senderToken != localToken -> {
-                            peerToken = message.senderToken
-                            transmitSurveyMessage(
-                                AcousticChannelSurveyCodec.Message(
-                                    AcousticChannelSurveyCodec.Type.READY_ACK, localToken, message.senderToken
-                                ),
-                                DmtOfdmCodec.DEFAULT_FIRST_BIN
-                            )
-                        }
-                        message.type == AcousticChannelSurveyCodec.Type.READY_ACK &&
-                            message.recipientToken == localToken &&
-                            message.senderToken != localToken -> {
-                            peerToken = message.senderToken
-                            val firstAcknowledgement = !peerAcknowledgedUs
-                            peerAcknowledgedUs = true
-                            // One reciprocal ACK completes rendezvous; further ACKs are ignored to avoid a ping-pong.
-                            if (firstAcknowledgement) {
-                                transmitSurveyMessage(
-                                    AcousticChannelSurveyCodec.Message(
-                                        AcousticChannelSurveyCodec.Type.READY_ACK, localToken, message.senderToken
-                                    ),
-                                    DmtOfdmCodec.DEFAULT_FIRST_BIN
-                                )
-                            }
-                        }
+                    if (message.type == AcousticChannelSurveyCodec.Type.READY &&
+                        message.senderToken != localToken &&
+                        message.recipientToken == "000000000000"
+                    ) {
+                        peerToken = message.senderToken
+                        transmitSurveyMessage(
+                            AcousticChannelSurveyCodec.Message(
+                                AcousticChannelSurveyCodec.Type.READY_ACK, localToken, message.senderToken
+                            ),
+                            DmtOfdmCodec.DEFAULT_FIRST_BIN
+                        )
                     }
                 }
-                // Randomized backoff reduces repeated READY/READY_ACK collisions.
-                delay(Random.nextLong(350L, 1_500L))
             }
             val remoteToken = peerToken
             if (!channelSurveyActive) return
-            if (remoteToken == null || !peerAcknowledgedUs) {
-                throw IllegalStateException("Второй телефон не подтвердил готовность за 45 секунд")
+            if (remoteToken == null) {
+                throw IllegalStateException("Второй телефон не подтвердил READY за 45 секунд")
             }
             channelSurveyPeerToken = remoteToken
             testId = listOf(localToken, remoteToken).sorted().joinToString("-")
             channelSurveyCurrentTestId = testId
-            // Reuse the role already agreed by the real rendezvous; do not elect
-            // a second, unrelated coordinator for the survey.
-            val coordinator = role == AcousticRendezvousPolicy.Role.INITIATOR
             channelSurveyStatus = if (coordinator) "coordinator_measuring" else "responder_measuring"
             events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_peer_ready", mapOf(
                 "testId" to testId,
@@ -464,7 +493,7 @@ class DmtOfdmAudioAdapter(
                         ),
                         DmtOfdmCodec.DEFAULT_FIRST_BIN
                     )
-                    val ack = awaitSurveyMessage(testId, 2_000L) {
+                    val ack = awaitSurveyMessage(testId, CHANNEL_SURVEY_READY_RESPONSE_TIMEOUT_MS) {
                         it.type == AcousticChannelSurveyCodec.Type.START_ACK
                     }
                     started = ack != null
@@ -510,9 +539,37 @@ class DmtOfdmAudioAdapter(
                     )
                 }
             } else {
-                awaitSurveyMessage(testId, 20_000L) {
-                    it.type == AcousticChannelSurveyCodec.Type.START
-                } ?: throw IllegalStateException("Не получен START от второго телефона")
+                var startReceived = false
+                val startDeadline = System.currentTimeMillis() + 30_000L
+                while (channelSurveyActive && !startReceived &&
+                    System.currentTimeMillis() < startDeadline
+                ) {
+                    val inbound = withTimeoutOrNull(CHANNEL_SURVEY_READY_RESPONSE_TIMEOUT_MS) {
+                        channelSurveyInbound.receive()
+                    } ?: continue
+                    val message = inbound.message
+                    if (message.type == AcousticChannelSurveyCodec.Type.CANCEL &&
+                        message.recipientToken == localToken
+                    ) throw IllegalStateException("Тест отменён координатором")
+                    if (message.type == AcousticChannelSurveyCodec.Type.READY &&
+                        message.senderToken == remoteToken &&
+                        message.recipientToken == "000000000000"
+                    ) {
+                        // Coordinator retries READY if READY_ACK was lost.
+                        // Re-ACK duplicates while waiting for START.
+                        transmitSurveyMessage(
+                            AcousticChannelSurveyCodec.Message(
+                                AcousticChannelSurveyCodec.Type.READY_ACK, localToken, remoteToken
+                            ), DmtOfdmCodec.DEFAULT_FIRST_BIN
+                        )
+                    } else if (message.type == AcousticChannelSurveyCodec.Type.START &&
+                        message.senderToken == remoteToken &&
+                        message.recipientToken == localToken
+                    ) {
+                        startReceived = true
+                    }
+                }
+                if (!startReceived) throw IllegalStateException("Не получен START от второго телефона")
                 transmitSurveyMessage(
                     AcousticChannelSurveyCodec.Message(
                         AcousticChannelSurveyCodec.Type.START_ACK, localToken, remoteToken
@@ -1148,6 +1205,10 @@ class DmtOfdmAudioAdapter(
                     activeDmtProfile = DmtOfdmCodec.DEFAULT_PROFILE
                     candidateDmtProfile = null
                     state = protocolV2.startDiscovery()
+                    events.emit(AdapterEvent.Diagnostic("acoustic_state_changed", mapOf(
+                        "state" to state.state.name,
+                        "reason" to "receiver_started"
+                    )))
                 }
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf("state" to state.state.name)))
                 launchReceiverLoop(activeScope)
@@ -1716,17 +1777,41 @@ class DmtOfdmAudioAdapter(
         frameId: String,
         level: AdapterAcknowledgementLevel
     ): Boolean {
-        if (!settingsProvider().enabled || !hasRecordPermission() || endpoint.adapterId != ADAPTER_ID ||
-            endpoint.endpointId.isBlank() || endpoint.opaqueAddress != endpoint.endpointId ||
-            level != AdapterAcknowledgementLevel.PEER_UT_RECEIVED ||
-            !frameId.matches(Regex("[A-Za-z0-9._:-]{1,256}"))
-        ) return false
+        val invalidReason = when {
+            !settingsProvider().enabled -> "adapter_disabled"
+            !hasRecordPermission() -> "record_permission_missing"
+            endpoint.adapterId != ADAPTER_ID -> "wrong_adapter"
+            endpoint.endpointId.isBlank() || endpoint.opaqueAddress != endpoint.endpointId -> "invalid_endpoint"
+            level != AdapterAcknowledgementLevel.PEER_UT_RECEIVED -> "unsupported_receipt_level"
+            !frameId.matches(Regex("[A-Za-z0-9._:-]{1,256}")) -> "invalid_frame_id"
+            else -> null
+        }
+        if (invalidReason != null) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_receipt_rejected", mapOf(
+                "frameId" to frameId, "reason" to invalidReason
+            )))
+            return false
+        }
         val protocolSession = protocolV2.snapshot()
         val activeSession = AcousticV2SessionRegistry.activeSession(localNodeId, endpoint.endpointId)
-        if (protocolSession.state != AcousticProtocolV2StateMachine.State.CONNECTED ||
-            protocolSession.peerNodeId != endpoint.endpointId ||
-            activeSession?.sessionId != protocolSession.sessionId
-        ) return false
+        val sessionRejection = when {
+            protocolSession.state != AcousticProtocolV2StateMachine.State.CONNECTED -> "protocol_not_connected"
+            protocolSession.peerNodeId != endpoint.endpointId -> "protocol_peer_mismatch"
+            activeSession?.sessionId != protocolSession.sessionId -> "active_session_mismatch"
+            else -> null
+        }
+        if (sessionRejection != null) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_receipt_rejected", mapOf(
+                "frameId" to frameId,
+                "reason" to sessionRejection,
+                "protocolState" to protocolSession.state.name,
+                "protocolPeer" to (protocolSession.peerNodeId ?: "none"),
+                "endpointPeer" to endpoint.endpointId,
+                "protocolSessionId" to (protocolSession.sessionId ?: "none"),
+                "activeSessionId" to (activeSession?.sessionId ?: "none")
+            )))
+            return false
+        }
         // Deterministic stagger prevents both half-duplex peers from transmitting
         // their Roger at the same instant after simultaneous inbound transfers.
         val turnDelayMs = if (localNodeId <= endpoint.endpointId) 400L else 1_200L
@@ -2093,10 +2178,30 @@ class DmtOfdmAudioAdapter(
                                 receiveGain = decoder.lastFrameReceiveGain
                             ))
                         } else {
-                            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_ignored_non_survey_frame", mapOf(
-                                "bytes" to decoded.size.toString(),
-                                "firstBin" to (decoder.lastDecodedFirstBin?.toString() ?: "unknown")
-                            )))
+                            // The survey owns its control frames exclusively, but the
+                            // ordinary digital Roger marker may trail CONNECT_CONFIRM_ACK
+                            // into CHANNEL_SURVEY. Route that one protocol frame through
+                            // the normal dispatcher so handlePacket() closes the peer turn.
+                            val marked = AcousticTurnMarkerCodec.unwrap(decoded)
+                            if (marked?.type == PACKET_ROGER_BEEP) {
+                                val queued = packetDispatcher?.offer(
+                                    ReceivedAudioPacket(decoded.copyOf(), decoder.lastChannelEstimate)
+                                ) == true
+                                events.tryEmit(AdapterEvent.Diagnostic(
+                                    if (queued) "audio_dmt_channel_survey_roger_beep_routed"
+                                    else "audio_dmt_channel_survey_roger_beep_route_rejected",
+                                    mapOf(
+                                        "bytes" to decoded.size.toString(),
+                                        "queued" to queued.toString(),
+                                        "protocolState" to protocolV2.snapshot().state.name
+                                    )
+                                ))
+                            } else {
+                                events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_ignored_non_survey_frame", mapOf(
+                                    "bytes" to decoded.size.toString(),
+                                    "firstBin" to (decoder.lastDecodedFirstBin?.toString() ?: "unknown")
+                                )))
+                            }
                         }
                     } else {
                         val queued = packetDispatcher?.offer(
@@ -2301,7 +2406,8 @@ class DmtOfdmAudioAdapter(
                 lastPeerRogerBeepReceivedAtMs = System.currentTimeMillis()
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_received", mapOf(
                     "peerNodeId" to (tddPeerNodeId ?: "unbound"),
-                    "waitMs" to (lastPeerRogerBeepReceivedAtMs - lastPeerPacketReceivedAtMs).coerceAtLeast(0L).toString()
+                    "waitMs" to (lastPeerRogerBeepReceivedAtMs - lastPeerPacketReceivedAtMs).coerceAtLeast(0L).toString(),
+                    "protocolState" to protocolV2.snapshot().state.name
                 )))
             }
             PACKET_CALLSIGN -> {
@@ -2359,7 +2465,34 @@ class DmtOfdmAudioAdapter(
                 handleRendezvousControl(marked.type, marked.payload)
             PACKET_TRAINING_PROBE, PACKET_TRAINING_REPORT, PACKET_TRAINING_ACK ->
                 handleTrainingControl(marked.type, marked.payload, channelEstimate)
-            PACKET_IDENTITY_EXCHANGE -> handleIdentityControl(marked.payload)
+            PACKET_IDENTITY_EXCHANGE -> {
+                // KEY_OFFER/KEY_ACK handlers may transmit a reply. transmitPacket waits for
+                // the peer's digital Roger marker; doing that on the single packet-dispatch
+                // worker deadlocks marker delivery because the marker is queued behind this
+                // handler. Run the protocol work independently and keep inbound identity
+                // messages ordered without holding up subsequent physical-layer packets.
+                val inboundScope = scope
+                if (inboundScope == null) {
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_identity_dispatch_rejected", mapOf(
+                        "reason" to "adapter_scope_unavailable"
+                    )))
+                } else {
+                    inboundScope.launch {
+                        identityInboundMutex.withLock {
+                            try {
+                                handleIdentityControl(marked.payload)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                events.emit(AdapterEvent.Diagnostic("audio_dmt_identity_dispatch_failed", mapOf(
+                                    "reason" to error.javaClass.simpleName,
+                                    "message" to (error.message ?: "").take(240)
+                                )))
+                            }
+                        }
+                    }
+                }
+            }
             PACKET_TDD_POLL -> {
                 val poll = decodeAuthenticatedTddControl(marked.payload, acknowledgement = false)
                 val rejection = AcousticTddPollValidator.pollRejectionReason(
@@ -2378,45 +2511,114 @@ class DmtOfdmAudioAdapter(
                     return
                 }
                 val acceptedPoll = requireNotNull(poll)
-                val boundaryReady = peerTurnBoundaryReady()
+                var boundaryReady = peerTurnBoundaryReady()
+                val boundaryPacketAtMs = lastPeerPacketReceivedAtMs
+                val boundaryRogerAtMs = lastPeerRogerBeepReceivedAtMs
+                val boundaryEndToneAtMs = lastPeerEndToneReceivedAtMs
+                if (!boundaryReady && lastPeerPacketRequiresRogerBeep &&
+                    boundaryRogerAtMs >= boundaryPacketAtMs &&
+                    boundaryEndToneAtMs >= boundaryPacketAtMs
+                ) {
+                    // END can be detected more than once while the receiver is
+                    // finishing a control-tone sequence. A later END restarts the
+                    // RX guard, so wait against the newest timestamp until the
+                    // boundary is genuinely clear instead of checking only once.
+                    while (!boundaryReady &&
+                        lastPeerPacketReceivedAtMs == boundaryPacketAtMs &&
+                        lastPeerPacketRequiresRogerBeep &&
+                        lastPeerRogerBeepReceivedAtMs >= boundaryPacketAtMs &&
+                        lastPeerEndToneReceivedAtMs >= boundaryPacketAtMs
+                    ) {
+                        val latestEndToneAtMs = lastPeerEndToneReceivedAtMs
+                        val guardRemainingMs = AcousticControlToneCodec.RX_GUARD_MS -
+                            (System.currentTimeMillis() - latestEndToneAtMs)
+                        if (guardRemainingMs > 0L) {
+                            events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_waiting_rx_guard", mapOf(
+                                "sequence" to acceptedPoll.sequence.toString(),
+                                "guardRemainingMs" to guardRemainingMs.toString(),
+                                "endToneAtMs" to latestEndToneAtMs.toString()
+                            )))
+                            delay(guardRemainingMs)
+                        }
+                        boundaryReady = lastPeerPacketReceivedAtMs == boundaryPacketAtMs &&
+                            peerTurnBoundaryReady()
+                    }
+                }
                 if (!boundaryReady) {
+                    val boundaryNowMs = System.currentTimeMillis()
+                    val reason = when {
+                        lastPeerPacketRequiresRogerBeep && lastPeerRogerBeepReceivedAtMs < lastPeerPacketReceivedAtMs ->
+                            "roger_beep_not_detected"
+                        lastPeerPacketRequiresRogerBeep &&
+                            lastPeerEndToneReceivedAtMs >= lastPeerPacketReceivedAtMs &&
+                            boundaryNowMs - lastPeerEndToneReceivedAtMs < AcousticControlToneCodec.RX_GUARD_MS ->
+                            "end_tone_rx_guard_not_elapsed"
+                        lastPeerPacketRequiresRogerBeep -> "peer_turn_boundary_changed"
+                        else -> "300ms_turn_guard_not_elapsed"
+                    }
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_rejected", mapOf(
-                        "reason" to if (lastPeerPacketRequiresRogerBeep) "roger_beep_not_detected" else "300ms_turn_guard_not_elapsed",
-                        "rogerBeepRequired" to lastPeerPacketRequiresRogerBeep.toString()
+                        "reason" to reason,
+                        "rogerBeepRequired" to lastPeerPacketRequiresRogerBeep.toString(),
+                        "packetAtMs" to lastPeerPacketReceivedAtMs.toString(),
+                        "rogerAtMs" to lastPeerRogerBeepReceivedAtMs.toString(),
+                        "endToneAtMs" to lastPeerEndToneReceivedAtMs.toString(),
+                        "nowMs" to boundaryNowMs.toString(),
+                        "rogerDeltaMs" to (lastPeerRogerBeepReceivedAtMs - lastPeerPacketReceivedAtMs).toString(),
+                        "endToneAgeMs" to (boundaryNowMs - lastPeerEndToneReceivedAtMs).toString()
                     )))
                     return
                 }
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_received", mapOf(
                     "peerNodeId" to acceptedPoll.senderNodeId,
                     "sequence" to acceptedPoll.sequence.toString(),
-                    "pendingSends" to pendingTddSends.get().toString()
+                    "pendingSends" to tddAdmissionGate.pendingSendCount.toString()
                 )))
                 lastReceivedTddPollSequence = acceptedPoll.sequence
-                if (pendingTddSends.get() > 0) {
-                    scope?.launch {
-                        // The MASTER needs time to restart AudioRecord after its POLL TX.
-                        // Granting immediately can make the SLAVE start TX while MASTER RX is still down.
-                        delay(AcousticTddTiming.PEER_TURN_GUARD_MS)
-                        if (lastReceivedTddPollSequence == acceptedPoll.sequence && tddPeerNodeId == acceptedPoll.senderNodeId) {
-                            tddGrant.trySend(acceptedPoll.sequence)
-                            events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_grant_received", mapOf(
-                                "peerNodeId" to acceptedPoll.senderNodeId,
-                                "sequence" to acceptedPoll.sequence.toString(),
-                                "guardMs" to AcousticTddTiming.PEER_TURN_GUARD_MS.toString()
-                            )))
+                when (val admission = tddAdmissionGate.reservePollResponse()) {
+                    AcousticTddAdmissionGate.PollDecision.GrantPendingSend -> {
+                        scope?.launch {
+                            // The MASTER needs time to restart AudioRecord after its POLL TX.
+                            // Granting immediately can make the SLAVE start TX while MASTER RX is still down.
+                            delay(AcousticTddTiming.PEER_TURN_GUARD_MS)
+                            if (lastReceivedTddPollSequence == acceptedPoll.sequence && tddPeerNodeId == acceptedPoll.senderNodeId) {
+                                tddGrant.trySend(acceptedPoll.sequence)
+                                events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_grant_received", mapOf(
+                                    "peerNodeId" to acceptedPoll.senderNodeId,
+                                    "sequence" to acceptedPoll.sequence.toString(),
+                                    "guardMs" to AcousticTddTiming.PEER_TURN_GUARD_MS.toString()
+                                )))
+                            }
                         }
                     }
-                } else {
-                    scope?.launch {
-                        delay(AcousticTddTiming.PEER_TURN_GUARD_MS)
-                        if (lastReceivedTddPollSequence != acceptedPoll.sequence || tddPeerNodeId != acceptedPoll.senderNodeId) return@launch
-                        runCatching {
-                            transmitPacket(
-                                encodeAuthenticatedTddAck(acceptedPoll),
-                                "TDD-ACK-${acceptedPoll.sequence}",
-                                tddControl = true
-                            )
+                    is AcousticTddAdmissionGate.PollDecision.ReserveAck -> {
+                        val reservation = admission.reservation
+                        val ackScope = scope
+                        if (ackScope == null) {
+                            tddAdmissionGate.releaseAck(reservation)
+                        } else {
+                            ackScope.launch {
+                                try {
+                                    delay(AcousticTddTiming.PEER_TURN_GUARD_MS)
+                                    if (lastReceivedTddPollSequence != acceptedPoll.sequence ||
+                                        tddPeerNodeId != acceptedPoll.senderNodeId
+                                    ) return@launch
+                                    transmitPacket(
+                                        encodeAuthenticatedTddAck(acceptedPoll),
+                                        "TDD-ACK-${acceptedPoll.sequence}",
+                                        tddControl = true
+                                    )
+                                } finally {
+                                    // Release queued data senders only after the ACK has completed
+                                    // (or definitively failed), never before it owns the turn.
+                                    tddAdmissionGate.releaseAck(reservation)
+                                }
+                            }
                         }
+                    }
+                    AcousticTddAdmissionGate.PollDecision.AckAlreadyReserved -> {
+                        events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_ack_already_reserved", mapOf(
+                            "sequence" to acceptedPoll.sequence.toString()
+                        )))
                     }
                 }
             }
@@ -2442,19 +2644,24 @@ class DmtOfdmAudioAdapter(
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_ack_received", mapOf(
                     "peerNodeId" to acceptedAck.senderNodeId, "sequence" to acceptedAck.sequence.toString()
                 )))
-                tddResponseCompleted.trySend(Unit)
+                if (activeSequence != null) {
+                    scheduleTddResponseCompletion(
+                        acceptedAck.senderNodeId, activeSequence, "TDD_ACK"
+                    )
+                }
             }
             PACKET_DATA -> {
                 val frame = AcousticUtFrameCodec.decode(marked.payload)
                 if (frame.recipientNodeId != localNodeId || frame.senderNodeId == localNodeId) return
+                val activeSequence = tddPollTracker.awaitingSequence()
                 if (frame.senderNodeId == tddPeerNodeId && localNodeId < frame.senderNodeId &&
-                    tddPollTracker.awaitingSequence() != null
+                    activeSequence != null
                 ) {
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_data_response_received", mapOf(
                         "peerNodeId" to frame.senderNodeId,
-                        "activeSequence" to (tddPollTracker.awaitingSequence()?.toString() ?: "none")
+                        "activeSequence" to activeSequence.toString()
                     )))
-                    tddResponseCompleted.trySend(Unit)
+                    scheduleTddResponseCompletion(frame.senderNodeId, activeSequence, "DATA")
                 }
                 val endpoint = AdapterEndpoint(ADAPTER_ID, frame.senderNodeId, frame.senderNodeId)
                 events.emit(AdapterEvent.IncomingFrame(endpoint, frame))
@@ -2469,14 +2676,15 @@ class DmtOfdmAudioAdapter(
                 val recipientNodeId = input.readUTF()
                 val level = AdapterAcknowledgementLevel.valueOf(input.readUTF())
                 if (senderNodeId == recipientNodeId || recipientNodeId != localNodeId || input.available() != 0) return
+                val activeSequence = tddPollTracker.awaitingSequence()
                 if (senderNodeId == tddPeerNodeId && localNodeId < senderNodeId &&
-                    tddPollTracker.awaitingSequence() != null
+                    activeSequence != null
                 ) {
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_roger_response_received", mapOf(
                         "peerNodeId" to senderNodeId,
-                        "activeSequence" to (tddPollTracker.awaitingSequence()?.toString() ?: "none")
+                        "activeSequence" to activeSequence.toString()
                     )))
-                    tddResponseCompleted.trySend(Unit)
+                    scheduleTddResponseCompletion(senderNodeId, activeSequence, "ROGER")
                 }
                 events.emit(AdapterEvent.ReceiptObserved(frameId, level))
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_received", mapOf(
@@ -2637,7 +2845,13 @@ class DmtOfdmAudioAdapter(
                         // The lower Node ID owns the initiator role even if the
                         // higher-ID request reached it before the peer callsign.
                         val localSessionId = AcousticRendezvousCodec.newSessionId()
-                        protocolV2.selectRoles(localNodeId, message.senderNodeId, localSessionId)
+                        val rendezvousState = protocolV2.selectRoles(localNodeId, message.senderNodeId, localSessionId)
+                        events.emit(AdapterEvent.Diagnostic("acoustic_state_changed", mapOf(
+                            "state" to rendezvousState.state.name,
+                            "peerNodeId" to message.senderNodeId,
+                            "sessionId" to localSessionId,
+                            "reason" to "incoming_request_tie_break_local_initiator"
+                        )))
                         events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_frame_rejected", mapOf(
                             "reason" to "simultaneous_request_tie_break_local_initiator",
                             "peerNodeId" to message.senderNodeId,
@@ -2992,7 +3206,7 @@ class DmtOfdmAudioAdapter(
         }
     }
 
-    private fun completeRendezvous(peerNodeId: String, sessionId: String) {
+    private suspend fun completeRendezvous(peerNodeId: String, sessionId: String) {
         val current = protocolV2.snapshot()
         if (current.peerNodeId != peerNodeId || current.sessionId != sessionId) return
         if (current.state == AcousticProtocolV2StateMachine.State.RENDEZVOUS) {
@@ -3000,17 +3214,19 @@ class DmtOfdmAudioAdapter(
             rendezvousExpiryJob = null
             rendezvousAttemptJob?.cancel()
             val next = protocolV2.rendezvousCompleted(peerNodeId, sessionId)
-            events.tryEmit(AdapterEvent.Diagnostic("acoustic_state_changed", mapOf(
+            // Lifecycle transitions are contract-critical diagnostics. Use suspending
+            // emit so a busy diagnostic stream cannot silently drop RENDEZVOUS.
+            events.emit(AdapterEvent.Diagnostic("acoustic_state_changed", mapOf(
                 "state" to next.state.name,
                 "peerNodeId" to peerNodeId,
                 "sessionId" to sessionId,
                 "reason" to "rendezvous_completed"
             )))
-            events.tryEmit(AdapterEvent.Diagnostic("acoustic_rendezvous_completed", mapOf(
+            events.emit(AdapterEvent.Diagnostic("acoustic_rendezvous_completed", mapOf(
                 "peerNodeId" to peerNodeId, "sessionId" to sessionId,
                 "role" to (next.role?.name ?: "unknown")
             )))
-            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_completed", mapOf(
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_completed", mapOf(
                 "peerNodeId" to peerNodeId, "sessionId" to sessionId,
                 "role" to (next.role?.name ?: "unknown"),
                 "nextState" to next.state.name,
@@ -3105,16 +3321,19 @@ class DmtOfdmAudioAdapter(
         }
     }
 
-    private fun toTrainingMetrics(estimate: DmtOfdmCodec.ChannelEstimate): AcousticTrainingCodec.Metrics =
-        AcousticTrainingCodec.quantize(
+    private fun toTrainingMetrics(estimate: DmtOfdmCodec.ChannelEstimate): AcousticTrainingCodec.Metrics {
+        // Keep noiseless/high-SNR channel estimates inside the finite wire range.
+        val finiteSnrDb = AcousticTrainingCodec.boundedSnrDb(estimate.estimatedSnrDb)
+        return AcousticTrainingCodec.quantize(
             AcousticTrainingCodec.Metrics(
                 activeSubcarriers = estimate.activeSubcarriers,
                 totalSubcarriers = estimate.totalSubcarriers,
-                snrDb = estimate.estimatedSnrDb,
+                snrDb = finiteSnrDb,
                 medianGain = estimate.medianGain,
                 subcarrierGains = estimate.gains
             )
         )
+    }
 
     private fun toTrainingResult(metrics: AcousticTrainingCodec.Metrics) =
         AcousticProtocolV2StateMachine.TrainingResult(
@@ -4264,7 +4483,13 @@ class DmtOfdmAudioAdapter(
                 val existing = identityContext
                 if (existing == null) {
                     if (message.peerNonce.isNotEmpty() || message.senderNonce.isBlank()) return
-                    protocolV2.identityVerified(peerNodeId, sessionId)
+                    val keyState = protocolV2.identityVerified(peerNodeId, sessionId)
+                    events.emit(AdapterEvent.Diagnostic("acoustic_state_changed", mapOf(
+                        "state" to keyState.state.name,
+                        "peerNodeId" to peerNodeId,
+                        "sessionId" to sessionId,
+                        "reason" to "peer_identity_verified"
+                    )))
                     val responderNonce = AcousticRendezvousCodec.newSessionId()
                     identityContext = runCatching {
                         createIdentityContext(
@@ -4336,7 +4561,13 @@ class DmtOfdmAudioAdapter(
                 }
                 reportPeerProtocolState(AcousticProtocolV2StateMachine.State.KEY_ESTABLISHMENT, "KEY_ACK", authenticated = true)
                 if (identityContext == null) {
-                    protocolV2.identityVerified(peerNodeId, sessionId)
+                    val keyState = protocolV2.identityVerified(peerNodeId, sessionId)
+                    events.tryEmit(AdapterEvent.Diagnostic("acoustic_state_changed", mapOf(
+                        "state" to keyState.state.name,
+                        "peerNodeId" to peerNodeId,
+                        "sessionId" to sessionId,
+                        "reason" to "peer_key_ack_verified"
+                    )))
                     protocolV2.keysEstablished(peerNodeId, sessionId)
                     events.tryEmit(AdapterEvent.Diagnostic("acoustic_key_exchange_completed", mapOf(
                         "peerNodeId" to peerNodeId, "sessionId" to sessionId
@@ -4938,13 +5169,19 @@ class DmtOfdmAudioAdapter(
         tddPollPeerNodeId: String? = null
     ) {
         val sendJob = currentCoroutineContext()[Job]
-        var peer: String? = null
-        var coordinated = false
-        var slave = false
-        var grant: Long? = null
-        var waitForPeerTurn = false
-        var ownedPollSequence: Long? = null
-        tddTurnMutex.withLock {
+        // Register ordinary sends before queueing on tddTurnMutex. This closes the
+        // race where a POLL handler could reserve an ACK while a send was already
+        // waiting to acquire the turn mutex.
+        val sendAdmission = if (!tddControl) tddAdmissionGate.registerSend() else null
+        try {
+            sendAdmission?.let { tddAdmissionGate.awaitAckTurn(it) }
+            var peer: String? = null
+            var coordinated = false
+            var slave = false
+            var grant: Long? = null
+            var waitForPeerTurn = false
+            var ownedPollSequence: Long? = null
+            tddTurnMutex.withLock {
             try {
                 if (channelSurveyActive && !frameId.startsWith("CHANNEL-SURVEY-") &&
             !frameId.startsWith("RENDEZVOUS-CONFIRM-ACK-")) {
@@ -4962,12 +5199,7 @@ class DmtOfdmAudioAdapter(
                 coordinated = peer != null && peer != localNodeId
                 slave = coordinated && localNodeId > peer!!
                 if (slave && !tddControl) {
-                    pendingTddSends.incrementAndGet()
-                    try {
-                        grant = withTimeout(AcousticTddTiming.GRANT_TIMEOUT_MS) { tddGrant.receive() }
-                    } finally {
-                        pendingTddSends.decrementAndGet()
-                    }
+                    grant = withTimeout(AcousticTddTiming.GRANT_TIMEOUT_MS) { tddGrant.receive() }
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_grant_consumed", mapOf(
                         "peerNodeId" to (peer ?: "none"),
                         "sequence" to (grant?.toString() ?: "none"),
@@ -5092,6 +5324,9 @@ class DmtOfdmAudioAdapter(
                 }
             }
         }
+        } finally {
+            sendAdmission?.let { tddAdmissionGate.completeSend(it) }
+        }
     }
 
     private fun bindTddPeer(peerNodeId: String, startPolling: Boolean = true, source: String = "unknown") {
@@ -5146,6 +5381,18 @@ class DmtOfdmAudioAdapter(
         }
     }
 
+    private fun resetPeerTurnBoundaryAfterChannelSurvey(peerNodeId: String, sessionId: String) {
+        lastPeerPacketReceivedAtMs = 0L
+        lastPeerRogerBeepReceivedAtMs = 0L
+        lastPeerEndToneReceivedAtMs = 0L
+        lastPeerPacketRequiresRogerBeep = false
+        events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_peer_turn_boundary_reset", mapOf(
+            "reason" to "channel_survey_completed",
+            "peerNodeId" to peerNodeId,
+            "sessionId" to sessionId
+        )))
+    }
+
     private fun peerTurnBoundaryReady(): Boolean {
         val packetAt = lastPeerPacketReceivedAtMs
         if (packetAt <= 0L) return true
@@ -5171,8 +5418,11 @@ class DmtOfdmAudioAdapter(
                 ) delay(20L)
                 if (lastPeerPacketReceivedAtMs != packetAt) continue
                 if (lastPeerRogerBeepReceivedAtMs < packetAt) {
+                    val waitedMs = (System.currentTimeMillis() - packetAt).coerceAtLeast(0L)
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_turn_boundary_timeout", mapOf(
-                        "reason" to "roger_beep_not_detected", "waitedMs" to ROGER_BEEP_WAIT_TIMEOUT_MS.toString()
+                        "reason" to "roger_beep_not_detected",
+                        "waitedMs" to waitedMs.toString(),
+                        "timeoutMs" to ROGER_BEEP_WAIT_TIMEOUT_MS.toString()
                     )))
                     markConnectionLost("roger_beep_not_detected")
                     throw IllegalStateException("Acoustic Roger Beep was not detected")
@@ -5200,6 +5450,60 @@ class DmtOfdmAudioAdapter(
                 if (lastPeerPacketReceivedAtMs != packetAt) continue
             }
             return
+        }
+    }
+
+    /**
+     * A decoded DMT packet is not the end of a half-duplex response turn. The
+     * peer still has to emit END, its audible Roger Beep and the digital marker,
+     * followed by the RX guard. Keep the packet dispatcher free while waiting.
+     */
+    private fun scheduleTddResponseCompletion(
+        peerNodeId: String,
+        sequence: Long,
+        responseType: String
+    ) {
+        if (tddResponseBoundarySequence == sequence && tddResponseBoundaryJob?.isActive == true) return
+        val activeScope = scope ?: return
+        tddResponseBoundarySequence = sequence
+        tddResponseBoundaryJob = activeScope.launch {
+            try {
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_response_waiting_boundary", mapOf(
+                    "peerNodeId" to peerNodeId,
+                    "sequence" to sequence.toString(),
+                    "responseType" to responseType
+                )))
+                awaitPeerTurnBoundary()
+                if (tddPeerNodeId != peerNodeId || tddPollTracker.awaitingSequence() != sequence) {
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_response_boundary_stale", mapOf(
+                        "peerNodeId" to peerNodeId,
+                        "sequence" to sequence.toString(),
+                        "responseType" to responseType
+                    )))
+                    return@launch
+                }
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_response_boundary_completed", mapOf(
+                    "peerNodeId" to peerNodeId,
+                    "sequence" to sequence.toString(),
+                    "responseType" to responseType
+                )))
+                tddResponseCompleted.trySend(Unit)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_response_boundary_failed", mapOf(
+                    "peerNodeId" to peerNodeId,
+                    "sequence" to sequence.toString(),
+                    "responseType" to responseType,
+                    "reason" to error.javaClass.simpleName,
+                    "message" to (error.message ?: "").take(160)
+                )))
+            } finally {
+                if (tddResponseBoundarySequence == sequence) {
+                    tddResponseBoundarySequence = null
+                    tddResponseBoundaryJob = null
+                }
+            }
         }
     }
 
@@ -5359,6 +5663,11 @@ class DmtOfdmAudioAdapter(
                 runCatching { if (track.isPlaying) track.stop() }
                 track.release()
             }
+            // DmtOfdmStreamDecoder closes a captured frame only after 70 ms of
+            // trailing quiet. Each PCM segment (DMT, END tone, Baofeng beep,
+            // digital Roger marker) must be separated so the next segment is
+            // not appended to the previous decoder buffer.
+            delay(DMT_STREAM_TRAILING_QUIET_GUARD_MS)
         }
 
     private fun stopTrack() {
@@ -5551,7 +5860,9 @@ class DmtOfdmAudioAdapter(
         private const val DISCOVERY_INITIAL_DELAY_MS = 0L
         private const val DISCOVERY_INITIAL_JITTER_MS = 350L
         private const val ROGER_BEEP_DISABLED_GUARD_MS = 300L
-        private const val ROGER_BEEP_WAIT_TIMEOUT_MS = 2_500L
+        private const val ROGER_BEEP_WAIT_TIMEOUT_MS = 5_000L
+        private const val DMT_STREAM_TRAILING_QUIET_GUARD_MS = 100L
+        private const val CHANNEL_SURVEY_READY_RESPONSE_TIMEOUT_MS = 5_000L
         private const val DISCOVERY_BEACON_TTL_MS = 60_000L
         private const val PACKET_TDD_POLL = AcousticTddPollCodec.PACKET_TYPE
         private const val PACKET_TDD_ACK = AcousticTddPollCodec.ACK_PACKET_TYPE

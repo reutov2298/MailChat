@@ -1,0 +1,91 @@
+name: UT Acoustic Fast Feedback
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "MailChat-Android-Project/MailChat/app/src/main/java/ru/mailchat/ut/adapters/audio/**"
+      - "MailChat-Android-Project/MailChat/app/src/main/java/ru/mailchat/ut/core/**"
+      - "MailChat-Android-Project/MailChat/app/src/main/java/ru/mailchat/ut/work/**"
+      - "MailChat-Android-Project/MailChat/app/src/test/java/ru/mailchat/ut/**"
+      - ".github/workflows/acoustic-fast-check.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ut-acoustic-fast-${{ github.event.pull_request.number || github.ref }}-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  acoustic-two-phone:
+    name: Acoustic two-phone simulation (repeat ${{ matrix.repeat }})
+    strategy:
+      fail-fast: false
+      matrix:
+        repeat: [1, 2]
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    defaults:
+      run:
+        working-directory: MailChat-Android-Project/MailChat
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Run focused acoustic and UT tests
+        timeout-minutes: 7
+        run: >
+          gradle testDebugUnitTest
+          --tests "ru.mailchat.ut.adapters.audio.AcousticTwoPhoneSimulationTest"
+          --tests "ru.mailchat.ut.adapters.audio.AcousticTddAdmissionGateTest"
+          --tests "ru.mailchat.ut.UtRoutingAndDispatchTest"
+          --tests "ru.mailchat.ut.core.TransferCoordinatorRetryTest"
+          --tests "ru.mailchat.ut.UtRuntimeTest"
+
+      - name: Publish focused test result summary
+        if: always()
+        run: |
+          REPORT="app/build/test-results/testDebugUnitTest"
+          if [ -d "$REPORT" ]; then
+            python3 - "$REPORT"/*.xml <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import sys
+          import xml.etree.ElementTree as ET
+
+          for path in sys.argv[1:]:
+              try:
+                  root = ET.parse(path).getroot()
+              except (ET.ParseError, OSError):
+                  continue
+              suites = list(root.iter("testsuite")) if root.tag == "testsuites" else [root]
+              for suite in suites:
+                  print(
+                      "SUITE: {name} tests={tests} failures={failures} errors={errors} skipped={skipped}".format(
+                          name=suite.get("name", "unknown"),
+                          tests=suite.get("tests", "0"),
+                          failures=suite.get("failures", "0"),
+                          errors=suite.get("errors", "0"),
+                          skipped=suite.get("skipped", "0"),
+                      )
+                  )
+                  for node in list(suite.iter("system-out")) + list(suite.iter("failure")) + list(suite.iter("error")):
+                      value = (node.text or "").strip()
+                      if value:
+                          print(value)
+          PY
+          fi
+          echo "Focused acoustic/UT tests only. The signed APK workflow separately requires the two-phone simulation and the complete testDebugUnitTest suite." | tee -a "$GITHUB_STEP_SUMMARY"
