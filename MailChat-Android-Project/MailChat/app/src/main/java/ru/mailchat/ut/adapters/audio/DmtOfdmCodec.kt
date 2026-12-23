@@ -313,15 +313,27 @@ object DmtOfdmCodec {
         findPreambleDetailed(samples)?.offsetSamples
 
     private fun findPreambleDetailed(samples: ShortArray, carrierBins: IntArray = bins): PreambleDetection? {
+        // A valid preamble is a pair of adjacent, identical OFDM pilot symbols.
+        // Requiring both symbols prevents a single accidental correlation peak
+        // from being treated as frame synchronization.
         if (samples.size < SYMBOL_SAMPLES * 2) return null
         val reference = buildOfdmSymbol(pilot, 1.0, carrierBins)
+        // A 90-degree rotation of every pilot carrier forms the quadrature
+        // reference. Using both references makes the matched filter insensitive
+        // to a common acoustic phase rotation.
+        val quadraturePilot = pilot.map { (real, imaginary) -> Pair(-imaginary, real) }.toTypedArray()
+        val quadratureReference = buildOfdmSymbol(quadraturePilot, 1.0, carrierBins)
         val referenceEnergy = reference.sumOf { it.toDouble() * it.toDouble() }
-        val searchEnd = min(samples.size - SYMBOL_SAMPLES, SAMPLE_RATE / 2)
+        val searchEnd = min(samples.size - SYMBOL_SAMPLES * 2, SAMPLE_RATE / 2)
         var bestOffset = -1
         var bestScore = 0.0
         var offset = 0
         while (offset <= searchEnd) {
-            val score = correlationScore(samples, offset, reference, referenceEnergy)
+            val firstScore = correlationScore(samples, offset, reference, quadratureReference, referenceEnergy)
+            val secondScore = correlationScore(
+                samples, offset + SYMBOL_SAMPLES, reference, quadratureReference, referenceEnergy
+            )
+            val score = min(firstScore, secondScore)
             if (score > bestScore) {
                 bestScore = score
                 bestOffset = offset
@@ -330,28 +342,21 @@ object DmtOfdmCodec {
         }
         if (bestOffset < 0 || bestScore < SYNC_THRESHOLD) return null
 
+        // Refine the coarse two-sample scan to single-sample timing resolution.
         val from = max(0, bestOffset - 2)
         val to = min(searchEnd, bestOffset + 2)
         for (candidate in from..to) {
-            val score = correlationScore(samples, candidate, reference, referenceEnergy)
+            val firstScore = correlationScore(samples, candidate, reference, quadratureReference, referenceEnergy)
+            val secondScore = correlationScore(
+                samples, candidate + SYMBOL_SAMPLES, reference, quadratureReference, referenceEnergy
+            )
+            val score = min(firstScore, secondScore)
             if (score > bestScore) {
                 bestScore = score
                 bestOffset = candidate
             }
         }
-
-        // The two adjacent training symbols are identical. Prefer the first
-        // pilot when the correlation peak lands on the second one.
-        val previousPilotOffset = bestOffset - SYMBOL_SAMPLES
-        if (previousPilotOffset >= 0) {
-            val previousPilotScore = correlationScore(samples, previousPilotOffset, reference, referenceEnergy)
-            if (previousPilotScore >= SYNC_THRESHOLD) {
-                return PreambleDetection(previousPilotOffset, previousPilotScore)
-            }
-        }
-        val nextPilotScore = correlationScore(samples, bestOffset + SYMBOL_SAMPLES, reference, referenceEnergy)
-        if (nextPilotScore >= SYNC_THRESHOLD) return PreambleDetection(bestOffset, bestScore)
-        return null
+        return PreambleDetection(bestOffset, bestScore)
     }
 
     private fun estimatePilotMetrics(first: DoubleArray, second: DoubleArray, carrierBins: IntArray = bins): PilotMetrics {
@@ -396,17 +401,30 @@ object DmtOfdmCodec {
         samples: ShortArray,
         offset: Int,
         reference: ShortArray,
+        quadratureReference: ShortArray,
         referenceEnergy: Double
     ): Double {
         if (offset < 0 || offset + reference.size > samples.size) return 0.0
-        var dot = 0.0
-        var energy = 0.0
-        for (i in reference.indices) {
-            val value = samples[offset + i].toDouble() / Short.MAX_VALUE
-            dot += value * reference[i]
-            energy += value * value
+        // Accumulate four short matched-filter windows independently. Taking
+        // each window's complex magnitude tolerates slow phase/CFO drift over
+        // the complete OFDM symbol without discarding the known pilot pattern.
+        val segmentCount = 4
+        var numerator = 0.0
+        var sampleEnergy = 0.0
+        for (segment in 0 until segmentCount) {
+            val start = segment * reference.size / segmentCount
+            val end = (segment + 1) * reference.size / segmentCount
+            var inPhase = 0.0
+            var quadrature = 0.0
+            for (i in start until end) {
+                val value = samples[offset + i].toDouble() / Short.MAX_VALUE
+                inPhase += value * reference[i]
+                quadrature += value * quadratureReference[i]
+                sampleEnergy += value * value
+            }
+            numerator += hypot(inPhase, quadrature)
         }
-        return abs(dot) / sqrt((energy * referenceEnergy).coerceAtLeast(1e-18))
+        return numerator / sqrt((sampleEnergy * referenceEnergy).coerceAtLeast(1e-18))
     }
 
     private fun estimateComplexChannel(first: DoubleArray, second: DoubleArray, carrierBins: IntArray = bins): Array<Pair<Double, Double>> {
