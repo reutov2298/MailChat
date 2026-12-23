@@ -172,7 +172,7 @@ class DmtOfdmAudioAdapter(
     private var keepalivePeerEmail: String? = null
     private var keepalivePeerPublicKey: String? = null
     private var keepaliveSequence = 0L
-    private var keepalivePendingSequence: Long? = null
+    private val keepaliveOutstandingTransfers = mutableMapOf<Long, String>()
     private var keepaliveLastAckAtMs = 0L
     private var keepaliveLastInboundSequence = 0L
 
@@ -1341,7 +1341,9 @@ class DmtOfdmAudioAdapter(
         if (!AcousticKeepaliveCodec.isMessage(frame.payload)) return false
         val message = AcousticKeepaliveCodec.decode(frame.payload, frame.senderNodeId, frame.recipientNodeId)
             ?: return true
-        if (message.recipientNodeId != localNodeId || message.senderNodeId != frame.senderNodeId) return true
+        if (message.recipientNodeId != localNodeId || message.senderNodeId != frame.senderNodeId ||
+            message.transferId != frame.transferId.value
+        ) return true
 
         val protocol = protocolV2.snapshot()
         val activeSession = AcousticV2SessionRegistry.activeSession(localNodeId, frame.senderNodeId)
@@ -1373,6 +1375,7 @@ class DmtOfdmAudioAdapter(
 
         var accepted = false
         var sendAck = false
+        var confirmedTransferId: String? = null
         var rejection = ""
         synchronized(keepaliveStateLock) {
             if (keepaliveSessionId != message.sessionId) {
@@ -1403,10 +1406,11 @@ class DmtOfdmAudioAdapter(
                 }
                 AcousticKeepaliveMessage.Type.KEEPALIVE_ACK -> {
                     if (AcousticKeepaliveSequencePolicy.matchesOutstandingAck(
-                            keepalivePendingSequence, message.sequence
+                            keepaliveOutstandingTransfers, message.sequence, message.acknowledgedTransferId
                         )
                     ) {
-                        keepalivePendingSequence = null
+                        confirmedTransferId = message.acknowledgedTransferId
+                        keepaliveOutstandingTransfers.remove(message.sequence)
                         keepaliveLastAckAtMs = System.currentTimeMillis()
                         accepted = true
                     } else {
@@ -1430,7 +1434,8 @@ class DmtOfdmAudioAdapter(
                     type = AcousticKeepaliveMessage.Type.KEEPALIVE_ACK,
                     sessionId = message.sessionId,
                     recipientNodeId = frame.senderNodeId,
-                    sequence = message.sequence
+                    sequence = message.sequence,
+                    acknowledgedTransferId = message.transferId
                 )
                 events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_keepalive_ack_sent", mapOf(
                     "sessionId" to message.sessionId,
@@ -1444,6 +1449,20 @@ class DmtOfdmAudioAdapter(
                     "sessionId" to message.sessionId,
                     "peerNodeId" to frame.senderNodeId,
                     "reason" to error.javaClass.simpleName
+                )))
+            }
+        }
+        confirmedTransferId?.let { acknowledgedId ->
+            val receiptFrameId = "$acknowledgedId-0000"
+            if (!events.tryEmit(AdapterEvent.ReceiptObserved(
+                    receiptFrameId,
+                    AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+                ))
+            ) {
+                events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_keepalive_outbox_receipt_event_dropped", mapOf(
+                    "sessionId" to message.sessionId,
+                    "sequence" to message.sequence.toString(),
+                    "transferId" to acknowledgedId
                 )))
             }
         }
@@ -1478,7 +1497,7 @@ class DmtOfdmAudioAdapter(
         keepalivePeerEmail = null
         keepalivePeerPublicKey = null
         keepaliveSequence = 0L
-        keepalivePendingSequence = null
+        keepaliveOutstandingTransfers.clear()
         keepaliveLastAckAtMs = 0L
         keepaliveLastInboundSequence = 0L
     }
@@ -1551,7 +1570,7 @@ class DmtOfdmAudioAdapter(
                     } else if (now >= nextSendAtMs) {
                         val sequence = synchronized(keepaliveStateLock) {
                             if (keepaliveSessionId != activeSessionId || keepaliveSequence == Long.MAX_VALUE) null
-                            else (++keepaliveSequence).also { keepalivePendingSequence = it }
+                            else ++keepaliveSequence
                         }
                         if (sequence == null) {
                             markConnectionLost("keepalive_sequence_exhausted")
@@ -1595,38 +1614,68 @@ class DmtOfdmAudioAdapter(
         type: AcousticKeepaliveMessage.Type,
         sessionId: String,
         recipientNodeId: String,
-        sequence: Long
+        sequence: Long,
+        acknowledgedTransferId: String? = null
     ): TransferId {
         val local = localIdentityProvider?.invoke()
             ?: throw IllegalStateException("Acoustic identity provider unavailable")
         val submit = keepaliveSubmitter
             ?: throw IllegalStateException("UT keepalive submitter unavailable")
+        val transferId = TransferId(java.util.UUID.randomUUID().toString())
         val unsigned = AcousticKeepaliveMessage(
             type = type,
             sessionId = sessionId,
             senderNodeId = localNodeId,
             recipientNodeId = recipientNodeId,
+            transferId = transferId.value,
+            acknowledgedTransferId = acknowledgedTransferId,
             sequence = sequence,
             receiveLevelDbfsX10 = lastReceiveLevelDbfsX10(),
             senderPublicKey = local.ed25519PublicKey
         )
         val signed = unsigned.copy(signature = local.sign(AcousticKeepaliveCodec.canonicalBytes(unsigned)))
         val transfer = OutboundTransfer(
-            transferId = TransferId(java.util.UUID.randomUUID().toString()),
+            transferId = transferId,
             recipientNodeId = recipientNodeId,
             payload = AcousticKeepaliveCodec.encode(signed),
-            expiresAtMs = System.currentTimeMillis() + 30 * 60_000L,
+            expiresAtMs = System.currentTimeMillis() + 2 * KEEPALIVE_TIMEOUT_MS,
             priority = TransferPriority.URGENT,
             policy = DeliveryPolicy.SINGLE,
             preferredAdapterId = ADAPTER_ID
         )
-        val transferId = submit(transfer)
+        if (type == AcousticKeepaliveMessage.Type.KEEPALIVE) {
+            synchronized(keepaliveStateLock) {
+                check(keepaliveSessionId == sessionId) { "Acoustic keepalive session changed before submission" }
+                check(keepaliveOutstandingTransfers.size < MAX_KEEPALIVE_OUTSTANDING) {
+                    "Too many outstanding Acoustic keepalive requests"
+                }
+                keepaliveOutstandingTransfers[sequence] = transferId.value
+            }
+        } else {
+            require(!acknowledgedTransferId.isNullOrBlank()) {
+                "KEEPALIVE_ACK must identify the exact request transfer it confirms"
+            }
+        }
+        try {
+            val submittedId = submit(transfer)
+            check(submittedId == transferId) { "UT returned a different keepalive Transfer ID" }
+        } catch (error: Exception) {
+            if (type == AcousticKeepaliveMessage.Type.KEEPALIVE) {
+                synchronized(keepaliveStateLock) {
+                    if (keepaliveOutstandingTransfers[sequence] == transferId.value) {
+                        keepaliveOutstandingTransfers.remove(sequence)
+                    }
+                }
+            }
+            throw error
+        }
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_keepalive_transfer_submitted", mapOf(
             "sessionId" to sessionId,
             "type" to type.name,
             "sequence" to sequence.toString(),
             "transferId" to transferId.value,
-            "recipientNodeId" to recipientNodeId
+            "recipientNodeId" to recipientNodeId,
+            "acknowledgedTransferId" to (acknowledgedTransferId ?: "none")
         )))
         return transferId
     }
@@ -5486,6 +5535,7 @@ class DmtOfdmAudioAdapter(
         private const val KEEPALIVE_INITIAL_STAGGER_HIGH_MS = 18_000L
         private const val KEEPALIVE_INTERVAL_MS = 20_000L
         private const val KEEPALIVE_TIMEOUT_MS = 65_000L
+        private const val MAX_KEEPALIVE_OUTSTANDING = 4
         const val ADAPTER_ID = "audio.acoustic.dmt.ofdm"
         const val MAX_FRAME_BYTES = 1_024
         const val MAX_TRANSFER_BYTES = 8L * 1024L * 1024L

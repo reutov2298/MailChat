@@ -98,8 +98,10 @@ class McUtInboundAuthenticator(
                 ) ?: return reject("keepalive_malformed_or_address_invalid")
                 if (keepalive.senderNodeId != frame.senderNodeId ||
                     keepalive.recipientNodeId != localNodeId ||
-                    keepalive.senderPublicKey != knownPublicKey
-                ) return reject("keepalive_identity_or_pinned_key_mismatch")
+                    keepalive.senderPublicKey != knownPublicKey ||
+                    keepalive.transferId != transfer.transferId.value ||
+                    keepalive.transferId != transfer.transferId.value
+                ) return reject("keepalive_identity_or_transfer_id_mismatch")
                 if (keepalive.sequence <= 0L) {
                     return reject("keepalive_sequence_invalid")
                 }

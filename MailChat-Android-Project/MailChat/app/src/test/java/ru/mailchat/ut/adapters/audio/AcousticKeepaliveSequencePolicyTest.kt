@@ -19,10 +19,22 @@ class AcousticKeepaliveSequencePolicyTest {
             AcousticKeepaliveSequencePolicy.classifyInbound(42L, 0L))
     }
 
-    @Test fun ackMustMatchTheCurrentlyOutstandingSequence() {
-        assertTrue(AcousticKeepaliveSequencePolicy.matchesOutstandingAck(12L, 12L))
-        assertFalse(AcousticKeepaliveSequencePolicy.matchesOutstandingAck(null, 12L))
-        assertFalse(AcousticKeepaliveSequencePolicy.matchesOutstandingAck(13L, 12L))
-        assertFalse(AcousticKeepaliveSequencePolicy.matchesOutstandingAck(12L, 0L))
+    @Test fun ackMustMatchBothOutstandingSequenceAndTransferId() {
+        val outstanding = mapOf(12L to "keepalive-transfer-12")
+        assertTrue(AcousticKeepaliveSequencePolicy.matchesOutstandingAck(
+            outstanding, 12L, "keepalive-transfer-12"
+        ))
+        assertFalse(AcousticKeepaliveSequencePolicy.matchesOutstandingAck(
+            emptyMap(), 12L, "keepalive-transfer-12"
+        ))
+        assertFalse(AcousticKeepaliveSequencePolicy.matchesOutstandingAck(
+            outstanding, 13L, "keepalive-transfer-12"
+        ))
+        assertFalse(AcousticKeepaliveSequencePolicy.matchesOutstandingAck(
+            outstanding, 12L, "different-transfer-12"
+        ))
+        assertFalse(AcousticKeepaliveSequencePolicy.matchesOutstandingAck(
+            outstanding, 0L, "keepalive-transfer-12"
+        ))
     }
 }

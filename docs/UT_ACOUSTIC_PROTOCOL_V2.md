@@ -482,7 +482,7 @@ CI и loopback tests не заменяют физический тест. Для
 
 ## UT-ACOUSTIC-24: UT-owned keepalive and receiver-ready discovery
 
-The Acoustic v2 adapter owns keepalive scheduling and processing. It starts after CONNECTED without an Activity or monitor observer, submits signed control transfers through the UT Outbox, and tracks one current outstanding sequence. Keepalive uses wire version 4 with a positive 64-bit monotonic sequence and a fresh random UT Transfer ID per transfer.
+The Acoustic v2 adapter owns keepalive scheduling and processing. It starts after CONNECTED without an Activity or monitor observer, submits signed control transfers through the UT Outbox, and tracks outstanding requests by sequence and Transfer ID. Keepalive uses wire version 4 with a positive 64-bit monotonic sequence and a fresh random UT Transfer ID per transfer. The transfer ID is part of the Ed25519-signed canonical payload and must match the outer UT envelope. KEEPALIVE_ACK also signs the exact original request Transfer ID; when accepted, the adapter emits `ReceiptObserved` for that request so its durable Outbox record completes.
 
 Incoming KEEPALIVE is accepted only for the active peer/session and pinned Ed25519 identity. A strictly newer request is accepted; an exact duplicate of the latest request may be re-ACKed idempotently without refreshing liveness; older requests are replayed and ignored. KEEPALIVE_ACK refreshes liveness only when its sequence exactly matches the current outstanding request. A stale or unrelated ACK is ignored.
 

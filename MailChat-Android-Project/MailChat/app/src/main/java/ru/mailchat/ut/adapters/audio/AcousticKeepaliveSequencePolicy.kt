@@ -11,6 +11,10 @@ internal object AcousticKeepaliveSequencePolicy {
         else -> InboundRequest.STALE
     }
 
-    fun matchesOutstandingAck(outstandingSequence: Long?, receivedSequence: Long): Boolean =
-        outstandingSequence != null && receivedSequence > 0L && outstandingSequence == receivedSequence
+    fun matchesOutstandingAck(
+        outstandingTransfers: Map<Long, String>,
+        receivedSequence: Long,
+        acknowledgedTransferId: String?
+    ): Boolean = receivedSequence > 0L && !acknowledgedTransferId.isNullOrBlank() &&
+        outstandingTransfers[receivedSequence] == acknowledgedTransferId
 }
