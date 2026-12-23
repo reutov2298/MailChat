@@ -13,7 +13,7 @@ permissions:
 
 concurrency:
   group: ut-acoustic-fast-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   acoustic-two-phone:
