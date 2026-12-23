@@ -54,6 +54,7 @@ jobs:
           --tests "ru.mailchat.ut.adapters.audio.AcousticTwoPhoneSimulationTest"
           --tests "ru.mailchat.ut.adapters.audio.AcousticTddAdmissionGateTest"
           --tests "ru.mailchat.ut.UtRoutingAndDispatchTest"
+          --tests "ru.mailchat.ut.core.TransferCoordinatorRetryTest"
 
       - name: Publish focused test result summary
         if: always()
