@@ -125,6 +125,8 @@ CI для коммита `45b62d40` прошёл: полный unit suite, DMT m
 - Удалён отдельный HELLO test mode и 1 kHz speaker-output test path.
 - Удалены старые ветви `HELLO/HELLO_ACK` из session keepalive-пути. Существующий keepalive codec переименован в `AcousticKeepaliveCodec`; он содержит только `KEEPALIVE/KEEPALIVE_ACK`. Wire codec использует версию 3.
 - Удалены неиспользуемые UI callbacks и diagnostic mappings, оставшиеся от Morse/HELLO экспериментов.
+- Удалён дублирующий MC-side poor-channel counter и принудительный discovery restart из `MainActivity`; оценка качества и запуск retraining теперь выполняются внутри DMT adapter через `AcousticChannelHealthPolicy` и Acoustic v2 FSM.
+- Удалены старые UI diagnostic handlers для четырёхнотного greeting, неиспользуемые текущим адаптером.
 
 ### 3.2. Единый источник состояния
 
