@@ -99,6 +99,7 @@ class DmtOfdmAudioAdapter(
     @Volatile private var lastReceivedTddPollSequence = 0L
     @Volatile private var lastPeerPacketReceivedAtMs = 0L
     @Volatile private var lastPeerRogerBeepReceivedAtMs = 0L
+    @Volatile private var lastPeerEndToneReceivedAtMs = 0L
     @Volatile private var lastPeerPacketRequiresRogerBeep = false
     @Volatile private var tddPollJob: Job? = null
     private val tddPollTracker = AcousticTddPollTracker()
@@ -1540,6 +1541,9 @@ class DmtOfdmAudioAdapter(
                             nowMs - lastControlToneAtMs >= 1_000L)) {
                         lastDetectedControlTone = detectedTone
                         lastControlToneAtMs = nowMs
+                        if (detectedTone == AcousticControlTone.END) {
+                            lastPeerEndToneReceivedAtMs = nowMs
+                        }
                         events.emit(AdapterEvent.Diagnostic("audio_dmt_control_tone_rx_detected", mapOf(
                             "command" to detectedTone.name,
                             "frequencyHz" to detectedTone.frequencyHz.toString(),
@@ -4624,7 +4628,9 @@ class DmtOfdmAudioAdapter(
         val packetAt = lastPeerPacketReceivedAtMs
         if (packetAt <= 0L) return true
         return if (lastPeerPacketRequiresRogerBeep) {
-            lastPeerRogerBeepReceivedAtMs >= packetAt
+            val endToneAt = lastPeerEndToneReceivedAtMs
+            lastPeerRogerBeepReceivedAtMs >= packetAt &&
+                (endToneAt < packetAt || System.currentTimeMillis() - endToneAt >= AcousticControlToneCodec.RX_GUARD_MS)
         } else {
             System.currentTimeMillis() - packetAt >= ROGER_BEEP_DISABLED_GUARD_MS
         }
@@ -4648,6 +4654,17 @@ class DmtOfdmAudioAdapter(
                     )))
                     markConnectionLost("roger_beep_not_detected")
                     throw IllegalStateException("Acoustic Roger Beep was not detected")
+                }
+                val endToneAt = lastPeerEndToneReceivedAtMs
+                if (endToneAt >= packetAt) {
+                    val guardRemaining = AcousticControlToneCodec.RX_GUARD_MS -
+                        (System.currentTimeMillis() - endToneAt)
+                    if (guardRemaining > 0L) delay(guardRemaining)
+                    if (lastPeerPacketReceivedAtMs != packetAt) continue
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_control_tone_rx_guard_completed", mapOf(
+                        "command" to AcousticControlTone.END.name,
+                        "guardMs" to AcousticControlToneCodec.RX_GUARD_MS.toString()
+                    )))
                 }
             } else {
                 val remaining = ROGER_BEEP_DISABLED_GUARD_MS - (System.currentTimeMillis() - packetAt)
