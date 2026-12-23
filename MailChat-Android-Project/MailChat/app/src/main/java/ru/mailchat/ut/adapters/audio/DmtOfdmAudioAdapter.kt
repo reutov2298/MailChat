@@ -101,6 +101,8 @@ class DmtOfdmAudioAdapter(
     @Volatile private var lastPeerEndToneReceivedAtMs = 0L
     @Volatile private var lastPeerPacketRequiresRogerBeep = false
     @Volatile private var tddPollJob: Job? = null
+    @Volatile private var tddResponseBoundaryJob: Job? = null
+    @Volatile private var tddResponseBoundarySequence: Long? = null
     private val tddPollTracker = AcousticTddPollTracker()
     private val lifecycleMutex = Mutex()
     private var appContext: Context? = null
@@ -2573,19 +2575,24 @@ class DmtOfdmAudioAdapter(
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_ack_received", mapOf(
                     "peerNodeId" to acceptedAck.senderNodeId, "sequence" to acceptedAck.sequence.toString()
                 )))
-                tddResponseCompleted.trySend(Unit)
+                if (activeSequence != null) {
+                    scheduleTddResponseCompletion(
+                        acceptedAck.senderNodeId, activeSequence, "TDD_ACK"
+                    )
+                }
             }
             PACKET_DATA -> {
                 val frame = AcousticUtFrameCodec.decode(marked.payload)
                 if (frame.recipientNodeId != localNodeId || frame.senderNodeId == localNodeId) return
+                val activeSequence = tddPollTracker.awaitingSequence()
                 if (frame.senderNodeId == tddPeerNodeId && localNodeId < frame.senderNodeId &&
-                    tddPollTracker.awaitingSequence() != null
+                    activeSequence != null
                 ) {
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_data_response_received", mapOf(
                         "peerNodeId" to frame.senderNodeId,
-                        "activeSequence" to (tddPollTracker.awaitingSequence()?.toString() ?: "none")
+                        "activeSequence" to activeSequence.toString()
                     )))
-                    tddResponseCompleted.trySend(Unit)
+                    scheduleTddResponseCompletion(frame.senderNodeId, activeSequence, "DATA")
                 }
                 val endpoint = AdapterEndpoint(ADAPTER_ID, frame.senderNodeId, frame.senderNodeId)
                 events.emit(AdapterEvent.IncomingFrame(endpoint, frame))
@@ -2600,14 +2607,15 @@ class DmtOfdmAudioAdapter(
                 val recipientNodeId = input.readUTF()
                 val level = AdapterAcknowledgementLevel.valueOf(input.readUTF())
                 if (senderNodeId == recipientNodeId || recipientNodeId != localNodeId || input.available() != 0) return
+                val activeSequence = tddPollTracker.awaitingSequence()
                 if (senderNodeId == tddPeerNodeId && localNodeId < senderNodeId &&
-                    tddPollTracker.awaitingSequence() != null
+                    activeSequence != null
                 ) {
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_roger_response_received", mapOf(
                         "peerNodeId" to senderNodeId,
-                        "activeSequence" to (tddPollTracker.awaitingSequence()?.toString() ?: "none")
+                        "activeSequence" to activeSequence.toString()
                     )))
-                    tddResponseCompleted.trySend(Unit)
+                    scheduleTddResponseCompletion(senderNodeId, activeSequence, "ROGER")
                 }
                 events.emit(AdapterEvent.ReceiptObserved(frameId, level))
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_received", mapOf(
@@ -5373,6 +5381,60 @@ class DmtOfdmAudioAdapter(
                 if (lastPeerPacketReceivedAtMs != packetAt) continue
             }
             return
+        }
+    }
+
+    /**
+     * A decoded DMT packet is not the end of a half-duplex response turn. The
+     * peer still has to emit END, its audible Roger Beep and the digital marker,
+     * followed by the RX guard. Keep the packet dispatcher free while waiting.
+     */
+    private fun scheduleTddResponseCompletion(
+        peerNodeId: String,
+        sequence: Long,
+        responseType: String
+    ) {
+        if (tddResponseBoundarySequence == sequence && tddResponseBoundaryJob?.isActive == true) return
+        val activeScope = scope ?: return
+        tddResponseBoundarySequence = sequence
+        tddResponseBoundaryJob = activeScope.launch {
+            try {
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_response_waiting_boundary", mapOf(
+                    "peerNodeId" to peerNodeId,
+                    "sequence" to sequence.toString(),
+                    "responseType" to responseType
+                )))
+                awaitPeerTurnBoundary()
+                if (tddPeerNodeId != peerNodeId || tddPollTracker.awaitingSequence() != sequence) {
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_response_boundary_stale", mapOf(
+                        "peerNodeId" to peerNodeId,
+                        "sequence" to sequence.toString(),
+                        "responseType" to responseType
+                    )))
+                    return@launch
+                }
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_response_boundary_completed", mapOf(
+                    "peerNodeId" to peerNodeId,
+                    "sequence" to sequence.toString(),
+                    "responseType" to responseType
+                )))
+                tddResponseCompleted.trySend(Unit)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_response_boundary_failed", mapOf(
+                    "peerNodeId" to peerNodeId,
+                    "sequence" to sequence.toString(),
+                    "responseType" to responseType,
+                    "reason" to error.javaClass.simpleName,
+                    "message" to (error.message ?: "").take(160)
+                )))
+            } finally {
+                if (tddResponseBoundarySequence == sequence) {
+                    tddResponseBoundarySequence = null
+                    tddResponseBoundaryJob = null
+                }
+            }
         }
     }
 
