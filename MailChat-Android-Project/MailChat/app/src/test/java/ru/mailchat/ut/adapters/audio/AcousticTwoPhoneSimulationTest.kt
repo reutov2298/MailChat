@@ -294,6 +294,9 @@ class AcousticTwoPhoneSimulationTest {
                     it.code.contains("turn_boundary") ||
                     it.code.contains("peer_turn_end") ||
                     it.code.contains("control_tone") ||
+                    it.code.contains("channel_survey") ||
+                    it.code.contains("survey") ||
+                    it.code.contains("probe") ||
                     it.code.startsWith("acoustic_connect_")
             }
             .takeLast(100)
