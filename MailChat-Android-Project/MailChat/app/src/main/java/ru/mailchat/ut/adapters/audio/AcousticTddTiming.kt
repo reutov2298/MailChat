@@ -6,7 +6,10 @@ internal object AcousticTddTiming {
     const val ROGER_MARKER_COPIES = 2
     const val ROGER_MARKER_INTER_COPY_GAP_MS = 180L
     const val POLL_INTERVAL_MS = 250L
-    // A full ACK waveform is under one second; this budget includes RX restart and scheduling jitter.
-    const val RESPONSE_TIMEOUT_MS = 4_000L
+    // Budget the complete slowest authenticated identity response: 1.5s peer guard +
+    // up to 1.77s DMT frame + 150ms END + 338ms Roger + two 330ms markers
+    // separated by 180ms + 500ms RX guard + scheduling margin. The old 4s
+    // timeout expired mid-frame and injected NACK into the peer's transmission.
+    const val RESPONSE_TIMEOUT_MS = 7_000L
     const val GRANT_TIMEOUT_MS = 6_000L
 }
