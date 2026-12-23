@@ -11,7 +11,7 @@ import ru.mailchat.ut.work.UtRuntimeFactoryRegistry
 import ru.mailchat.ut.work.UtRuntimeProvider
 import ru.mailchat.ut.work.WorkManagerUtDispatchScheduler
 import ru.mailchat.ut.work.UtRecoveryProfilePolicy
-import ru.mailchat.ut.adapters.audio.AcousticMorseAudioAdapter
+import ru.mailchat.ut.adapters.audio.DmtOfdmAudioAdapter
 import ru.mailchat.ut.adapters.audio.AudioAdapterSettingsStore
 import ru.mailchat.ut.adapters.gmail.GmailAdapter
 import ru.mailchat.ut.adapters.p2p.IpP2pAdapter
@@ -118,7 +118,7 @@ class McApplication : Application(), UtRuntimeProvider {
         val changed = when (adapterId) {
             UtAdapterSelectionStore.GMAIL_ADAPTER_ID,
             UtAdapterSelectionStore.P2P_ADAPTER_ID -> selectionStore.setEnabled(adapterId, enabled)
-            AcousticMorseAudioAdapter.ADAPTER_ID -> audioStore.save(previousAudio.copy(enabled = enabled))
+            DmtOfdmAudioAdapter.ADAPTER_ID -> audioStore.save(previousAudio.copy(enabled = enabled))
             else -> false
         }
         if (!changed) return false
@@ -136,7 +136,7 @@ class McApplication : Application(), UtRuntimeProvider {
             when (adapterId) {
                 UtAdapterSelectionStore.GMAIL_ADAPTER_ID,
                 UtAdapterSelectionStore.P2P_ADAPTER_ID -> selectionStore.save(previousSelection)
-                AcousticMorseAudioAdapter.ADAPTER_ID -> audioStore.save(previousAudio)
+                DmtOfdmAudioAdapter.ADAPTER_ID -> audioStore.save(previousAudio)
             }
             WorkManagerUtDispatchScheduler.cancelProfile(applicationContext, profile)
             val failedRuntime = synchronized(runtimeLock) { runtimes.remove(profile.profileId) }
