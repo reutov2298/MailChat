@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
@@ -77,6 +78,18 @@ class AcousticTwoPhoneSimulationTest {
 
         @Synchronized
         fun isTransmitting(nodeId: String): Boolean = nodeId in transmitting
+
+        @Synchronized
+        fun isIdle(): Boolean = transmitting.isEmpty()
+
+        @Synchronized
+        fun resetCollisionMetrics(): Pair<Int, Int> {
+            check(transmitting.isEmpty()) { "cannot reset half-duplex metrics while a phone is transmitting" }
+            val previous = collisionCount to maxConcurrentTransmitters
+            collisionCount = 0
+            maxConcurrentTransmitters = 0
+            return previous
+        }
 
         @Synchronized
         fun endTransmission(nodeId: String) {
@@ -517,8 +530,14 @@ class AcousticTwoPhoneSimulationTest {
             }
             assertSurveyBoundaryReset("A", observedA)
             assertSurveyBoundaryReset("B", observedB)
+            stage = "wait for both phones to return to RX after CONNECTED"
+            withTimeout(5_000L) {
+                while (!bus.isIdle()) delay(10L)
+            }
+            val preConnectedCollisionMetrics = bus.resetCollisionMetrics()
             stage = "connection established"
             report += "CONNECTION: both virtual phones reached CONNECTED; full lifecycle verified on A and B"
+            report += "PRE-CONNECT DISCOVERY/BOOTSTRAP COLLISIONS: ${preConnectedCollisionMetrics.first}; peak transmitters: ${preConnectedCollisionMetrics.second}"
             report += "PHONE A phases: " + observedA.filterIsInstance<AdapterEvent.Diagnostic>()
                 .filter { it.code == "acoustic_state_changed" }
                 .mapNotNull { it.attributes["state"] }.distinct().joinToString(" -> ")
