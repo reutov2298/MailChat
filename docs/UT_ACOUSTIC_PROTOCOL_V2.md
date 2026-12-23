@@ -266,7 +266,7 @@ KEY_ACK/KEY_CONFIRM/KEY_CONFIRM_ACK используют HMAC-SHA256 proofs с d
 4. Двустороннее обучение, выбор общего профиля и stream decoding — реализованы.
 5. Ed25519 identity proof, X25519/HKDF-SHA256, TOFU и AES-GCM channel validation — реализованы.
 6. Post-identity TDD binding и bounded retry/recovery — интегрированы; требуется физическая проверка полудуплексного поведения.
-7. Полная end-to-end проверка обычных MC сообщений, UT Inbox/ROGER и длительной сессии — остаётся.
+7. Полная end-to-end проверка обычных сообщений через реальный UT Runtime, durable Inbox, PEER_UT_RECEIVED и длительную двустороннюю сессию — реализуется в тестовой ветке UT-ACOUSTIC-25; результат должен быть подтверждён CI.
 8. CI, unit tests, DMT tests, acoustic tests, signed APK и signature verification — успешно на commit 29bf30c13dc966e7d1e33bbe3273e0c4971b66ad.
 9. Test Release и физический тест на двух телефонах — остаются; release не публиковать до отдельной проверки.
 10. Полный анализ свежих логов обеих установок после физического теста.
