@@ -576,11 +576,12 @@ class AcousticTwoPhoneSimulationTest {
             withTimeout(5_000L) {
                 while (!bus.isIdle()) delay(10L)
             }
+            val preConnectedCollisionBreakdown = bus.collisionBreakdown()
             val preConnectedCollisionMetrics = bus.resetCollisionMetrics()
             stage = "connection established"
             report += "CONNECTION: both virtual phones reached CONNECTED; full lifecycle verified on A and B"
             report += "PRE-CONNECT DISCOVERY/BOOTSTRAP COLLISIONS: ${preConnectedCollisionMetrics.first}; peak transmitters: ${preConnectedCollisionMetrics.second}"
-            report += "PRE-CONNECT COLLISION PHASE BREAKDOWN: " + bus.collisionBreakdown()
+            report += "PRE-CONNECT COLLISION PHASE BREAKDOWN: " + preConnectedCollisionBreakdown
                 .entries.sortedByDescending { it.value }
                 .joinToString("; ") { "${it.key}=${it.value}" }.ifBlank { "none" }
             report += "PHONE A phases: " + observedA.filterIsInstance<AdapterEvent.Diagnostic>()
