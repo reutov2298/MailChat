@@ -4835,7 +4835,11 @@ class DmtOfdmAudioAdapter(
         val amplitude = (settings.transmitVolumePercent / 100.0 * autoGain).coerceIn(0.05, 1.0)
         events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_audio_started", mapOf(
             "frameId" to frameId,
-            "frequencyHz" to AcousticRogerBeepSignal.FREQUENCY_HZ.toString(),
+            "waveform" to "BAOFENG_UV5R_CLASSIC",
+            "firstFrequencyHz" to AcousticRogerBeepSignal.FIRST_FREQUENCY_HZ.toString(),
+            "firstDurationMs" to AcousticRogerBeepSignal.FIRST_DURATION_MS.toString(),
+            "secondFrequencyHz" to AcousticRogerBeepSignal.SECOND_FREQUENCY_HZ.toString(),
+            "secondDurationMs" to AcousticRogerBeepSignal.SECOND_DURATION_MS.toString(),
             "durationMs" to AcousticRogerBeepSignal.DURATION_MS.toString(),
             "amplitude" to amplitude.toString()
         )))
@@ -4845,7 +4849,7 @@ class DmtOfdmAudioAdapter(
             playPcm(
                 AcousticRogerBeepSignal.generate(SAMPLE_RATE, amplitude),
                 0,
-                "ROGER_BEEP_880HZ"
+                "ROGER_BEEP_BAOFENG_UV5R"
             )
         } catch (cancelled: CancellationException) {
             events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_audio_failed", mapOf(
@@ -4862,7 +4866,11 @@ class DmtOfdmAudioAdapter(
         }
         events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_audio_completed", mapOf(
             "frameId" to frameId,
-            "frequencyHz" to AcousticRogerBeepSignal.FREQUENCY_HZ.toString(),
+            "waveform" to "BAOFENG_UV5R_CLASSIC",
+            "firstFrequencyHz" to AcousticRogerBeepSignal.FIRST_FREQUENCY_HZ.toString(),
+            "firstDurationMs" to AcousticRogerBeepSignal.FIRST_DURATION_MS.toString(),
+            "secondFrequencyHz" to AcousticRogerBeepSignal.SECOND_FREQUENCY_HZ.toString(),
+            "secondDurationMs" to AcousticRogerBeepSignal.SECOND_DURATION_MS.toString(),
             "durationMs" to AcousticRogerBeepSignal.DURATION_MS.toString()
         )))
         try {
