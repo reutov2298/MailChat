@@ -2447,9 +2447,19 @@ class DmtOfdmAudioAdapter(
                 val acceptedPoll = requireNotNull(poll)
                 val boundaryReady = peerTurnBoundaryReady()
                 if (!boundaryReady) {
+                    val boundaryNowMs = System.currentTimeMillis()
+                    val boundaryPacketAtMs = lastPeerPacketReceivedAtMs
+                    val boundaryRogerAtMs = lastPeerRogerBeepReceivedAtMs
+                    val boundaryEndToneAtMs = lastPeerEndToneReceivedAtMs
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_rejected", mapOf(
                         "reason" to if (lastPeerPacketRequiresRogerBeep) "roger_beep_not_detected" else "300ms_turn_guard_not_elapsed",
-                        "rogerBeepRequired" to lastPeerPacketRequiresRogerBeep.toString()
+                        "rogerBeepRequired" to lastPeerPacketRequiresRogerBeep.toString(),
+                        "packetAtMs" to boundaryPacketAtMs.toString(),
+                        "rogerAtMs" to boundaryRogerAtMs.toString(),
+                        "endToneAtMs" to boundaryEndToneAtMs.toString(),
+                        "nowMs" to boundaryNowMs.toString(),
+                        "rogerDeltaMs" to (boundaryRogerAtMs - boundaryPacketAtMs).toString(),
+                        "endToneAgeMs" to (boundaryNowMs - boundaryEndToneAtMs).toString()
                     )))
                     return
                 }
