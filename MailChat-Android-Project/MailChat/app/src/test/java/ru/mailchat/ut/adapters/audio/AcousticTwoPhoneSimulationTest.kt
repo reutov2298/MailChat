@@ -17,14 +17,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import ru.mailchat.ut.api.AdapterContext
 import ru.mailchat.ut.api.AdapterEndpoint
 import ru.mailchat.ut.api.AdapterEvent
 import ru.mailchat.ut.api.AdapterAcknowledgementLevel
 import ru.mailchat.ut.api.TransferId
 import ru.mailchat.ut.api.UtFrame
+import ru.mailchat.ut.core.*
+import java.io.File
 import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
@@ -46,6 +51,8 @@ import javax.crypto.KeyAgreement
  * receipt path without relying on a host microphone/speaker.
  */
 class AcousticTwoPhoneSimulationTest {
+    @get:Rule val temporaryFolder = TemporaryFolder()
+
     private class SimulationContext : ContextWrapper(null) {
         override fun getApplicationContext(): Context = this
     }
@@ -243,13 +250,74 @@ class AcousticTwoPhoneSimulationTest {
         }
     }
 
+    private data class RuntimeFixture(
+        val runtime: UtRuntime,
+        val inbox: FileUtInboxStore
+    )
+
+    private data class IncomingFrameSnapshot(
+        val endpoint: AdapterEndpoint,
+        val frame: UtFrame
+    )
+
     private data class Phone(
         val nodeId: String,
         val adapter: DmtOfdmAudioAdapter,
         val events: Channel<AdapterEvent>,
         val observed: MutableList<AdapterEvent>,
-        val collector: kotlinx.coroutines.Job
+        val collector: Job,
+        val storageRoot: File,
+        var runtime: UtRuntime,
+        var inbox: FileUtInboxStore,
+        val runtimeDiagnostics: MutableList<UtRuntimeDiagnostic> = CopyOnWriteArrayList(),
+        val inboundResults: MutableMap<String, InboundResult> = ConcurrentHashMap(),
+        val inboundFrames: MutableMap<String, IncomingFrameSnapshot> = ConcurrentHashMap(),
+        var runtimeCollector: Job? = null
     )
+
+    private fun createUtRuntime(
+        localNodeId: String,
+        adapter: DmtOfdmAudioAdapter,
+        storageRoot: File
+    ): RuntimeFixture {
+        val outbox = FileUtOutboxStore(File(storageRoot, "outbox"))
+        val inbox = FileUtInboxStore(File(storageRoot, "inbox"))
+        val dedup = FileDeduplicationStore(File(storageRoot, "dedup"))
+        val registry = UtAdapterRegistry().also { it.register(adapter) }
+        val endpoints = InMemoryUtEndpointDirectory()
+        val planner = RoutePlanner(registry, endpoints)
+        val coordinator = TransferCoordinator(outbox, registry, planner, localNodeId)
+        val runtime = UtRuntime(
+            DefaultUtClient(outbox),
+            coordinator,
+            registry,
+            inbox,
+            UtInboundProcessor(localNodeId, FrameReassembler(), inbox, dedup),
+            UtInboundAuthenticator { adapterId, endpoint, transfer, frame ->
+                adapterId == DmtOfdmAudioAdapter.ADAPTER_ID &&
+                    endpoint.adapterId == adapterId &&
+                    endpoint.endpointId == transfer.senderNodeId &&
+                    frame.senderNodeId == transfer.senderNodeId &&
+                    frame.recipientNodeId == localNodeId
+            }
+        )
+        return RuntimeFixture(runtime, inbox)
+    }
+
+    private fun observeRuntimeDiagnostics(phone: Phone, scope: CoroutineScope) {
+        phone.runtimeCollector?.cancel()
+        phone.runtimeCollector = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            phone.runtime.diagnostics().collect { phone.runtimeDiagnostics += it }
+        }
+    }
+
+    private fun restartUtRuntime(phone: Phone, scope: CoroutineScope) {
+        val reopened = createUtRuntime(phone.nodeId, phone.adapter, phone.storageRoot)
+        phone.runtime = reopened.runtime
+        phone.inbox = reopened.inbox
+        phone.runtimeDiagnostics.clear()
+        observeRuntimeDiagnostics(phone, scope)
+    }
 
     private fun identity(email: String): AcousticLocalIdentity {
         val ed = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
@@ -437,14 +505,26 @@ class AcousticTwoPhoneSimulationTest {
         assertEquals(sender.nodeId, incoming.frame.senderNodeId)
         assertEquals(receiver.nodeId, incoming.frame.recipientNodeId)
 
-        // Simulate the UT durable-Inbox boundary before asking the adapter for
-        // its normal peer receipt. The adapter binds the authenticated TDD peer.
-        setStage("$senderName->$receiverName #$sequence: persist incoming frame")
-        val consumed = receiver.adapter.onIncomingPersisted(incoming.endpoint, incoming.frame)
-        assertEquals(false, consumed)
-        val receiverEndpoint = AdapterEndpoint(DmtOfdmAudioAdapter.ADAPTER_ID, sender.nodeId, sender.nodeId)
-        assertTrue("peer receipt submission failed for $frameId",
-            receiver.adapter.sendReceipt(receiverEndpoint, frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
+        // The event collector has already passed this frame through the real
+        // UtRuntime, authentication, durable FileUtInboxStore and peer receipt.
+        setStage("$senderName->$receiverName #$sequence: verify durable UT Inbox")
+        val inboundResult = receiver.inboundResults[frameId]
+        assertTrue("$receiverName UT Runtime did not persist $frameId: $inboundResult",
+            inboundResult is InboundResult.Persisted)
+        val persisted = receiver.inbox.get(sender.nodeId, transferId)
+        assertNotNull("$receiverName durable Inbox record missing for $frameId", persisted)
+        assertTrue("durable Inbox payload mismatch for $frameId",
+            persisted!!.payload.contentEquals(payload))
+        val committedIndex = receiver.runtimeDiagnostics.indexOfFirst {
+            it.code == "inbox_committed" && it.transferId == transferId
+        }
+        val receiptIndex = receiver.runtimeDiagnostics.indexOfFirst {
+            it.code == "peer_receipt_sent" && it.transferId == transferId
+        }
+        assertTrue(
+            "UT peer receipt must follow durable Inbox commit for $frameId; commit=$committedIndex receipt=$receiptIndex",
+            committedIndex >= 0 && receiptIndex > committedIndex
+        )
         assertTrue(
             "$receiverName did not emit acoustic Roger Beep for receipt $frameId",
             receiver.observed.filterIsInstance<AdapterEvent.Diagnostic>().any {
@@ -532,6 +612,20 @@ class AcousticTwoPhoneSimulationTest {
                             }
                         }
                     }
+                    if (it is AdapterEvent.IncomingFrame) {
+                        phoneA.inboundFrames[it.frame.frameId] = IncomingFrameSnapshot(it.endpoint, it.frame)
+                        phoneA.inboundResults[it.frame.frameId] = runCatching {
+                            phoneA.runtime.handleIncomingFrame(it.endpoint.adapterId, it.endpoint, it.frame)
+                        }.getOrElse { error ->
+                            AdapterEvent.Diagnostic(
+                                "simulation_ut_inbound_failed",
+                                mapOf("frameId" to it.frame.frameId, "error" to error.javaClass.simpleName)
+                            ).let { diagnostic ->
+                                phoneA.observed += diagnostic
+                            }
+                            InboundResult.Incomplete
+                        }
+                    }
                     observedA += it
                     channelA.send(it)
                 }
@@ -548,12 +642,34 @@ class AcousticTwoPhoneSimulationTest {
                             }
                         }
                     }
+                    if (it is AdapterEvent.IncomingFrame) {
+                        phoneB.inboundFrames[it.frame.frameId] = IncomingFrameSnapshot(it.endpoint, it.frame)
+                        phoneB.inboundResults[it.frame.frameId] = runCatching {
+                            phoneB.runtime.handleIncomingFrame(it.endpoint.adapterId, it.endpoint, it.frame)
+                        }.getOrElse { error ->
+                            AdapterEvent.Diagnostic(
+                                "simulation_ut_inbound_failed",
+                                mapOf("frameId" to it.frame.frameId, "error" to error.javaClass.simpleName)
+                            ).let { diagnostic ->
+                                phoneB.observed += diagnostic
+                            }
+                            InboundResult.Incomplete
+                        }
+                    }
                     observedB += it
                     channelB.send(it)
                 }
             }
-            val phoneA = Phone(identityA.nodeId, adapterA, channelA, observedA, collectorA)
-            val phoneB = Phone(identityB.nodeId, adapterB, channelB, observedB, collectorB)
+            val storageA = temporaryFolder.newFolder("phone-a")
+            val storageB = temporaryFolder.newFolder("phone-b")
+            val runtimeA = createUtRuntime(identityA.nodeId, adapterA, storageA)
+            val runtimeB = createUtRuntime(identityB.nodeId, adapterB, storageB)
+            lateinit var phoneA: Phone
+            lateinit var phoneB: Phone
+            phoneA = Phone(identityA.nodeId, adapterA, channelA, observedA, collectorA, storageA, runtimeA.runtime, runtimeA.inbox)
+            phoneB = Phone(identityB.nodeId, adapterB, channelB, observedB, collectorB, storageB, runtimeB.runtime, runtimeB.inbox)
+            observeRuntimeDiagnostics(phoneA, scope)
+            observeRuntimeDiagnostics(phoneB, scope)
 
             stage = "start receiver A"
             adapterA.startReceiving()
@@ -661,12 +777,48 @@ class AcousticTwoPhoneSimulationTest {
             }
             successfulMessages += firstPair
 
+            // Re-submit the exact same authenticated transfer to UT. The durable
+            // Inbox and dedup stores must return the existing record, not create
+            // a second pending entry. Reopen both stores through a fresh runtime
+            // to model receiver process death/restart, then replay it once more.
+            stage = "verify duplicate transfer deduplication on phone B"
+            val firstIncoming = phoneB.inboundFrames.values.first {
+                String(it.frame.payload, Charsets.UTF_8) == "SIM-A-to-B-1"
+            }
+            val firstTransferId = firstIncoming.frame.transferId
+            val pendingBeforeDuplicate = phoneB.inbox.countPending()
+            val duplicateBeforeRestart = phoneB.runtime.handleIncomingFrame(
+                firstIncoming.endpoint.adapterId, firstIncoming.endpoint, firstIncoming.frame
+            )
+            assertTrue("duplicate transfer was not recognized before restart: $duplicateBeforeRestart",
+                duplicateBeforeRestart is InboundResult.Persisted && duplicateBeforeRestart.duplicate)
+            assertEquals("duplicate created a second Inbox entry", pendingBeforeDuplicate, phoneB.inbox.countPending())
+
+            stage = "reopen phone B durable UT Inbox and dedup after restart"
+            restartUtRuntime(phoneB, scope)
+            val restored = phoneB.inbox.get(phoneA.nodeId, firstTransferId)
+            assertNotNull("phone B lost its committed Inbox record after restart", restored)
+            assertTrue("phone B restored a different payload after restart",
+                restored!!.payload.contentEquals(firstIncoming.frame.payload))
+            val duplicateAfterRestart = phoneB.runtime.handleIncomingFrame(
+                firstIncoming.endpoint.adapterId, firstIncoming.endpoint, firstIncoming.frame
+            )
+            assertTrue("replayed transfer was not deduplicated after restart: $duplicateAfterRestart",
+                duplicateAfterRestart is InboundResult.Persisted && duplicateAfterRestart.duplicate)
+            assertEquals("restart replay created a duplicate Inbox entry", pendingBeforeDuplicate, phoneB.inbox.countPending())
+
             // The remaining messages deliberately use a non-alternating order.
             val remaining = listOf(
                 Triple(phoneB, phoneA, Triple("B", "A", 2)),
                 Triple(phoneA, phoneB, Triple("A", "B", 3)),
                 Triple(phoneB, phoneA, Triple("B", "A", 3)),
-                Triple(phoneA, phoneB, Triple("A", "B", 2))
+                Triple(phoneA, phoneB, Triple("A", "B", 2)),
+                Triple(phoneA, phoneB, Triple("A", "B", 4)),
+                Triple(phoneB, phoneA, Triple("B", "A", 4)),
+                Triple(phoneB, phoneA, Triple("B", "A", 5)),
+                Triple(phoneA, phoneB, Triple("A", "B", 5)),
+                Triple(phoneA, phoneB, Triple("A", "B", 6)),
+                Triple(phoneB, phoneA, Triple("B", "A", 6))
             )
             remaining.forEach { (sender, receiver, metadata) ->
                 val (senderName, receiverName, sequence) = metadata
@@ -676,14 +828,15 @@ class AcousticTwoPhoneSimulationTest {
                 ) { stage = it }
             }
             report += "MESSAGES: " + successfulMessages.joinToString(", ")
-            report += "DELIVERY RECEIPTS: 6/6"
+            report += "DELIVERY RECEIPTS: 12/12"
+            report += "DURABLE UT INBOX: 12 transfers; duplicate replay before/after receiver restart: PASS"
             report += "PCM COLLISIONS: ${bus.collisionCount}; peak simultaneous transmitters: ${bus.maxConcurrentTransmitters}"
             report += "DURATION: ${System.currentTimeMillis() - startedAtMs} ms"
             assertEquals("virtual half-duplex channel collision count", 0, bus.collisionCount)
             assertTrue("more than one virtual phone transmitted at once", bus.maxConcurrentTransmitters <= 1)
             report += "RESULT: PASS"
             println("ACOUSTIC_TWO_PHONE_SIMULATION_REPORT\n" + report.joinToString("\n"))
-            assertEquals(6, successfulMessages.size)
+            assertEquals(12, successfulMessages.size)
         } catch (error: Throwable) {
             report += "FAILED STAGE: $stage"
             report += "DURATION: ${System.currentTimeMillis() - startedAtMs} ms"
