@@ -405,6 +405,46 @@ class UtRoutingAndDispatchTest {
     }
 
     @Test
+    fun acousticPeerReceiptCancelsAllScheduledRetries() = runBlocking {
+        var clock = now
+        val store = FileUtOutboxStore(temporaryFolder.newFolder("acoustic-receipt-cancels-retry-outbox"))
+        val registry = UtAdapterRegistry()
+        val acoustic = adapter("audio.acoustic.dmt.ofdm")
+        registry.register(acoustic)
+        val endpoints = InMemoryUtEndpointDirectory { clock }
+        endpoints.put("node-recipient-01", endpoint("audio.acoustic.dmt.ofdm"))
+        val coordinator = TransferCoordinator(
+            store,
+            registry,
+            RoutePlanner(registry, endpoints, nowMs = { clock }),
+            localNodeId = "node-local-01",
+            nowMs = { clock },
+            acknowledgementTimeoutMs = 1_000L,
+            maxAttemptsByAdapter = mapOf("audio.acoustic.dmt.ofdm" to 3)
+        )
+        val outbound = request(
+            id = "acoustic-receipt-cancels-retry-01",
+            policy = DeliveryPolicy.SINGLE,
+            preferredAdapterId = "audio.acoustic.dmt.ofdm"
+        )
+        store.enqueue(StoredTransfer(request = outbound, updatedAtMs = clock))
+
+        assertTrue(coordinator.dispatch(outbound.transferId) is DispatchOutcome.WaitingForAcknowledgement)
+        assertTrue(
+            coordinator.handleReceipt(
+                "audio.acoustic.dmt.ofdm",
+                outbound.transferId.value + "-0000",
+                AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+            )
+        )
+        assertEquals(TransferState.COMPLETED, store.get(outbound.transferId)!!.state)
+
+        clock += 10_000L
+        assertTrue(coordinator.dispatchPending().isEmpty())
+        assertEquals(1, acoustic.sentFrames.size)
+    }
+
+    @Test
     fun dispatchPendingRecoversRecordsLeftInDispatchingState() = runBlocking {
         val store = FileUtOutboxStore(temporaryFolder.newFolder("dispatch-recovery-outbox"))
         val registry = UtAdapterRegistry()
