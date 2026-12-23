@@ -262,6 +262,21 @@ class AcousticTwoPhoneSimulationTest {
             event.code == "acoustic_state_changed" &&
             event.attributes["state"] == AcousticProtocolV2StateMachine.State.CONNECTED.name
 
+    private fun protocolTrace(events: List<AdapterEvent>): List<String> =
+        events.filterIsInstance<AdapterEvent.Diagnostic>()
+            .filter {
+                it.code == "acoustic_state_changed" ||
+                    it.code.contains("rendezvous") ||
+                    it.code.contains("callsign") ||
+                    it.code.startsWith("acoustic_connect_")
+            }
+            .takeLast(100)
+            .map { event ->
+                event.code + event.attributes.entries.joinToString(prefix = "[", postfix = "]") {
+                    entry -> entry.key + "=" + entry.value
+                }
+            }
+
     private fun assertFullLifecycle(phoneName: String, events: List<AdapterEvent>) {
         val states = events.filterIsInstance<AdapterEvent.Diagnostic>()
             .filter { it.code == "acoustic_state_changed" }
@@ -456,6 +471,10 @@ class AcousticTwoPhoneSimulationTest {
             report += "PHONE B last states: " + observedB.filterIsInstance<AdapterEvent.Diagnostic>()
                 .filter { it.code == "acoustic_state_changed" }.takeLast(12)
                 .joinToString(" | ") { it.attributes["state"] ?: "?" }
+            report += "PHONE A rendezvous/callsign trace:"
+            report += protocolTrace(observedA).map { "A $it" }
+            report += "PHONE B rendezvous/callsign trace:"
+            report += protocolTrace(observedB).map { "B $it" }
             report += "PHONE A recent diagnostics: " + observedA.filterIsInstance<AdapterEvent.Diagnostic>()
                 .takeLast(20).joinToString(" | ") { it.code + it.attributes.entries.joinToString(prefix = "[", postfix = "]") { e -> e.key + "=" + e.value } }
             report += "PHONE B recent diagnostics: " + observedB.filterIsInstance<AdapterEvent.Diagnostic>()
