@@ -286,20 +286,22 @@ class AcousticTwoPhoneSimulationTest {
 
     private fun protocolTrace(events: List<AdapterEvent>): List<String> =
         events.filterIsInstance<AdapterEvent.Diagnostic>()
-            .filter {
-                it.code == "acoustic_state_changed" ||
-                    it.code.contains("rendezvous") ||
-                    it.code.contains("callsign") ||
-                    it.code.contains("roger_beep") ||
-                    it.code.contains("turn_boundary") ||
-                    it.code.contains("peer_turn_end") ||
-                    it.code.contains("control_tone") ||
-                    it.code.contains("channel_survey") ||
-                    it.code.contains("survey") ||
-                    it.code.contains("probe") ||
-                    it.code.startsWith("acoustic_connect_")
+            .filter { event ->
+                val code = event.code.lowercase()
+                code == "acoustic_state_changed" ||
+                    code.contains("rendezvous") ||
+                    code.contains("callsign") ||
+                    code.contains("roger_beep") ||
+                    code.contains("turn_boundary") ||
+                    code.contains("peer_turn_end") ||
+                    code.contains("control_tone") ||
+                    code.contains("channel_survey") ||
+                    code.contains("survey") ||
+                    code.contains("probe") ||
+                    code.contains("training") ||
+                    code.startsWith("acoustic_connect_")
             }
-            .takeLast(100)
+            .takeLast(180)
             .map { event ->
                 event.code + event.attributes.entries.joinToString(prefix = "[", postfix = "]") {
                     entry -> entry.key + "=" + entry.value
