@@ -115,14 +115,22 @@ class AcousticTwoPhoneSimulationTest {
                 var copied = 0
                 while (copied < size && recording) {
                     if (pending == null || pendingOffset >= pending!!.size) {
+                        val readSilenceMs = ((size - copied).toLong() * 1_000L / sampleRate).coerceAtLeast(1L)
                         pending = try {
-                            queue.poll(100, TimeUnit.MILLISECONDS)
+                            queue.poll(readSilenceMs, TimeUnit.MILLISECONDS)
                         } catch (_: InterruptedException) {
                             Thread.currentThread().interrupt()
                             return copied
                         }
                         pendingOffset = 0
-                        if (pending == null || pending!!.isEmpty()) continue
+                        if (pending == null || pending!!.isEmpty()) {
+                            // A real microphone keeps producing PCM while the
+                            // channel is idle. Return sample-rate-paced silence
+                            // so DmtOfdmStreamDecoder can observe its 70 ms quiet
+                            // frame boundary instead of waiting forever for data.
+                            buffer.fill(0, offset + copied, offset + size)
+                            return size
+                        }
                     }
                     val current = pending ?: continue
                     val count = minOf(size - copied, current.size - pendingOffset)
@@ -154,22 +162,26 @@ class AcousticTwoPhoneSimulationTest {
             override fun play() { playing = true; bus.beginTransmission(from) }
             override fun write(buffer: ShortArray, offset: Int, size: Int): Int {
                 if (!playing) return -1
-                // AudioTrack.write() is asynchronous with respect to playback.
-                // Pace virtual PCM at the real sample rate so the peer cannot
-                // decode a complete frame and answer before this transmitter's
-                // samples have physically elapsed on the simulated half-duplex
-                // medium. Deliver each chunk only after its airtime has passed.
-                val airtimeMs = (size.toLong() * 1_000L / sampleRate).coerceAtLeast(1L)
-                try {
-                    Thread.sleep(airtimeMs)
-                } catch (interrupted: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    return -1
+                // Stream PCM at the same 240-sample / 5 ms cadence as the
+                // virtual AudioRecord reader. Delivering a whole 2048-sample
+                // AudioTrack chunk in one burst creates artificial gaps and
+                // hides the real trailing-quiet boundary between transmissions.
+                var written = 0
+                while (written < size) {
+                    val count = minOf(240, size - written)
+                    val airtimeMs = (count.toLong() * 1_000L / sampleRate).coerceAtLeast(1L)
+                    try {
+                        Thread.sleep(airtimeMs)
+                    } catch (interrupted: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return -1
+                    }
+                    if (!playing) return -1
+                    bus.deliver(from, to, buffer.copyOfRange(offset + written, offset + written + count))
+                    head += count
+                    written += count
                 }
-                if (!playing) return -1
-                bus.deliver(from, to, buffer.copyOfRange(offset, offset + size))
-                head += size
-                return size
+                return written
             }
             override fun pause() { playing = false; bus.endTransmission(from) }
             override fun flush() = Unit
