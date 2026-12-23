@@ -1231,8 +1231,6 @@ class DmtOfdmAudioAdapter(
         }
         AcousticHandshakeMessageCodec.decode(frame.payload, frame.senderNodeId, frame.recipientNodeId)?.let { message ->
             when (message.type) {
-                AcousticHandshakeMessage.Type.HELLO -> connectionManager.beginHandshake(frame.recipientNodeId)
-                AcousticHandshakeMessage.Type.HELLO_ACK -> connectionManager.enterShowtime(frame.recipientNodeId)
                 AcousticHandshakeMessage.Type.KEEPALIVE -> connectionManager.keepaliveSent()
                 AcousticHandshakeMessage.Type.KEEPALIVE_ACK -> connectionManager.keepaliveAcknowledged()
             }
