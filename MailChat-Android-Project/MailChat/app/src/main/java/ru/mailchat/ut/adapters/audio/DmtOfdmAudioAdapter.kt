@@ -288,9 +288,9 @@ class DmtOfdmAudioAdapter(
                     "recordingState" to (recording?.isRecording?.toString() ?: "none"),
                     "receiverJobActive" to (receiverJob?.isActive == true).toString()
                 )))
-                // CONNECT_CONFIRM_ACK is decoded before its sender has necessarily
-                // finished END + Roger Beep + digital boundary marker. The receiver
-                // must not start the first survey READY during that remaining TX turn.
+                // CONNECT_CONFIRM_ACK may be decoded before its sender has finished
+                // the physical turn. END (4100 Hz) or either Roger frequency
+                // (1123/865 Hz) is sufficient; the digital marker is optional.
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_peer_turn_boundary_wait_started", mapOf(
                     "peerNodeId" to peerNodeId,
                     "sessionId" to sessionId,
@@ -2407,6 +2407,8 @@ class DmtOfdmAudioAdapter(
         discoveredPeers.clear()
         lastPeerPacketReceivedAtMs = 0L
         lastPeerRogerBeepReceivedAtMs = 0L
+        lastPeerRogerAudioDetectedAtMs = 0L
+        lastPeerEndToneReceivedAtMs = 0L
         lastPeerPacketRequiresRogerBeep = false
         if (receiverJob?.isActive == true && isReceiverRunning()) scope?.let(::startDiscoveryLoop)
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_discovery_restarted", mapOf(
@@ -2507,10 +2509,10 @@ class DmtOfdmAudioAdapter(
                 handleTrainingControl(marked.type, marked.payload, channelEstimate)
             PACKET_IDENTITY_EXCHANGE -> {
                 // KEY_OFFER/KEY_ACK handlers may transmit a reply. transmitPacket waits for
-                // the peer's digital Roger marker; doing that on the single packet-dispatch
-                // worker deadlocks marker delivery because the marker is queued behind this
-                // handler. Run the protocol work independently and keep inbound identity
-                // messages ordered without holding up subsequent physical-layer packets.
+                // a physical end-of-turn frequency (END or either Roger tone); doing that on
+                // the single packet-dispatch worker can deadlock tone delivery behind this
+                // handler. Run protocol work independently and keep inbound identity messages
+                // ordered without holding up subsequent physical-layer packets.
                 val inboundScope = scope
                 if (inboundScope == null) {
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_identity_dispatch_rejected", mapOf(
@@ -5515,8 +5517,9 @@ class DmtOfdmAudioAdapter(
 
     /**
      * A decoded DMT packet is not the end of a half-duplex response turn. The
-     * peer still has to emit END, its audible Roger Beep and the digital marker,
-     * followed by the RX guard. Keep the packet dispatcher free while waiting.
+     * receiver must detect at least one of END (4100 Hz), Roger first (1123 Hz),
+     * or Roger second (865 Hz), then complete the RX guard. The digital marker
+     * is supplemental and is not required for turn completion.
      */
     private fun scheduleTddResponseCompletion(
         peerNodeId: String,
@@ -5821,8 +5824,8 @@ class DmtOfdmAudioAdapter(
             "amplitude" to amplitude.toString()
         )))
         try {
-            // The audible cue must finish before the digital marker is emitted.
-            // The receiver opens its next-turn gate only after decoding that marker.
+            // The audible cue precedes the optional digital marker. The receiver's
+            // turn gate can already complete from END or either detected Roger tone.
             playPcm(
                 AcousticRogerBeepSignal.generate(SAMPLE_RATE, amplitude),
                 0,
