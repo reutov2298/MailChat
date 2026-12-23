@@ -318,7 +318,7 @@ object DmtOfdmCodec {
     }
 
     private fun findPreamble(samples: ShortArray): Int? =
-        findPreambleDetailed(samples)?.offsetSamples
+        findPreambleDetailed(samples)?.takeIf { it.accepted }?.offsetSamples
 
     private fun findPreambleDetailed(samples: ShortArray, carrierBins: IntArray = bins): PreambleDetection? {
         // A valid preamble is a pair of adjacent, identical OFDM pilot symbols.
