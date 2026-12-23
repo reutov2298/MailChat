@@ -118,6 +118,8 @@ class DmtOfdmAudioAdapter(
     @Volatile private var rendezvousAcceptResponses = 0
     @Volatile private var rendezvousAcceptSessionId: String? = null
     @Volatile private var rendezvousAcceptSignal: CompletableDeferred<Unit>? = null
+    @Volatile private var rendezvousConfirmAckSessionId: String? = null
+    @Volatile private var rendezvousConfirmAckSignal: CompletableDeferred<Unit>? = null
     private val identityControlMutex = Mutex()
     @Volatile private var identityExchangeJob: Job? = null
     @Volatile private var identityStageTimeoutJob: Job? = null
@@ -1959,7 +1961,7 @@ class DmtOfdmAudioAdapter(
                     rendezvousAttemptJob = scope?.launch { runInitiatorRendezvous(callsign.nodeId, sessionId) }
                 }
             }
-            PACKET_CONNECT_REQUEST, PACKET_CONNECT_ACCEPT, PACKET_CONNECT_CONFIRM ->
+            PACKET_CONNECT_REQUEST, PACKET_CONNECT_ACCEPT, PACKET_CONNECT_CONFIRM, PACKET_CONNECT_CONFIRM_ACK ->
                 handleRendezvousControl(marked.type, marked.payload)
             PACKET_TRAINING_PROBE, PACKET_TRAINING_REPORT, PACKET_TRAINING_ACK ->
                 handleTrainingControl(marked.type, marked.payload, channelEstimate)
@@ -2207,6 +2209,7 @@ class DmtOfdmAudioAdapter(
             PACKET_CONNECT_REQUEST -> AcousticRendezvousCodec.Type.CONNECT_REQUEST
             PACKET_CONNECT_ACCEPT -> AcousticRendezvousCodec.Type.CONNECT_ACCEPT
             PACKET_CONNECT_CONFIRM -> AcousticRendezvousCodec.Type.CONNECT_CONFIRM
+            PACKET_CONNECT_CONFIRM_ACK -> AcousticRendezvousCodec.Type.CONNECT_CONFIRM_ACK
             else -> return
         }
         if (message == null || message.type != expectedType ||
@@ -2395,63 +2398,92 @@ class DmtOfdmAudioAdapter(
                 }
                 scope?.launch {
                     rendezvousControlMutex.withLock {
-                        var confirmSent = false
-                        for (attempt in 0 until RENDEZVOUS_MAX_ATTEMPTS) {
-                            val active = protocolV2.snapshot()
-                            if (active.peerNodeId != message.senderNodeId || active.sessionId != message.sessionId ||
-                                active.state != AcousticProtocolV2StateMachine.State.RENDEZVOUS
-                            ) return@withLock
-                            delay(RENDEZVOUS_RESPONSE_GUARD_MS)
-                            val confirm = AcousticRendezvousCodec.Message(
-                                AcousticRendezvousCodec.Type.CONNECT_CONFIRM,
-                                localNodeId, message.senderNodeId, message.sessionId
-                            )
-                            try {
-                                transmitPacket(
-                                    AcousticTurnMarkerCodec.wrap(PACKET_CONNECT_CONFIRM, AcousticRendezvousCodec.encode(confirm)),
-                                    "RENDEZVOUS-CONFIRM-" + message.sessionId
+                        val confirmAck = CompletableDeferred<Unit>()
+                        rendezvousConfirmAckSessionId = message.sessionId
+                        rendezvousConfirmAckSignal = confirmAck
+                        var confirmAcknowledged = false
+                        try {
+                            for (attempt in 0 until AcousticRendezvousConfirmPolicy.MAX_ATTEMPTS) {
+                                val active = protocolV2.snapshot()
+                                if (active.peerNodeId != message.senderNodeId || active.sessionId != message.sessionId ||
+                                    active.state != AcousticProtocolV2StateMachine.State.RENDEZVOUS
+                                ) return@withLock
+                                delay(RENDEZVOUS_RESPONSE_GUARD_MS)
+                                val confirm = AcousticRendezvousCodec.Message(
+                                    AcousticRendezvousCodec.Type.CONNECT_CONFIRM,
+                                    localNodeId, message.senderNodeId, message.sessionId
                                 )
-                                confirmSent = true
-                                events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_confirm_sent", mapOf(
-                                    "peerNodeId" to message.senderNodeId, "sessionId" to message.sessionId,
-                                    "attempt" to (attempt + 1).toString()
-                                )))
-                                events.emit(AdapterEvent.Diagnostic("acoustic_connect_confirm_sent", mapOf(
-                                    "peerNodeId" to message.senderNodeId, "sessionId" to message.sessionId,
-                                    "attempt" to (attempt + 1).toString()
-                                )))
-                                break
-                            } catch (error: Exception) {
-                                if (error is CancellationException) throw error
-                                events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_confirm_failed", mapOf(
-                                    "peerNodeId" to message.senderNodeId, "sessionId" to message.sessionId,
-                                    "attempt" to (attempt + 1).toString(),
-                                    "reason" to error.javaClass.simpleName
-                                )))
-                                if (attempt < RENDEZVOUS_MAX_ATTEMPTS - 1) delay(RENDEZVOUS_RETRY_DELAY_MS)
+                                try {
+                                    events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_confirm_tx_started", mapOf(
+                                        "peerNodeId" to message.senderNodeId, "sessionId" to message.sessionId,
+                                        "attempt" to (attempt + 1).toString()
+                                    )))
+                                    transmitPacket(
+                                        AcousticTurnMarkerCodec.wrap(PACKET_CONNECT_CONFIRM, AcousticRendezvousCodec.encode(confirm)),
+                                        "RENDEZVOUS-CONFIRM-" + message.sessionId
+                                    )
+                                    events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_confirm_tx_completed", mapOf(
+                                        "peerNodeId" to message.senderNodeId, "sessionId" to message.sessionId,
+                                        "attempt" to (attempt + 1).toString()
+                                    )))
+                                    events.emit(AdapterEvent.Diagnostic("acoustic_connect_confirm_sent", mapOf(
+                                        "peerNodeId" to message.senderNodeId, "sessionId" to message.sessionId,
+                                        "attempt" to (attempt + 1).toString()
+                                    )))
+                                    confirmAcknowledged = withTimeoutOrNull(AcousticRendezvousConfirmPolicy.ACK_TIMEOUT_MS) {
+                                        confirmAck.await()
+                                        true
+                                    } == true
+                                    if (confirmAcknowledged) break
+                                    events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_confirm_ack_timeout", mapOf(
+                                        "peerNodeId" to message.senderNodeId, "sessionId" to message.sessionId,
+                                        "attempt" to (attempt + 1).toString(),
+                                        "timeoutMs" to AcousticRendezvousConfirmPolicy.ACK_TIMEOUT_MS.toString()
+                                    )))
+                                } catch (error: Exception) {
+                                    if (error is CancellationException) throw error
+                                    events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_confirm_failed", mapOf(
+                                        "peerNodeId" to message.senderNodeId, "sessionId" to message.sessionId,
+                                        "attempt" to (attempt + 1).toString(),
+                                        "reason" to error.javaClass.simpleName
+                                    )))
+                                }
+                                if (AcousticRendezvousConfirmPolicy.shouldRetry(attempt, confirmAcknowledged)) {
+                                    delay(RENDEZVOUS_RETRY_DELAY_MS)
+                                }
                             }
-                        }
-                        if (confirmSent) {
-                            // One successful CONFIRM is enough; both peers enter training immediately.
-                            completeRendezvous(message.senderNodeId, message.sessionId)
-                        } else {
-                            events.emit(AdapterEvent.Diagnostic("acoustic_connection_failed", mapOf(
-                                "peerNodeId" to message.senderNodeId, "sessionId" to message.sessionId,
-                                "stage" to "rendezvous", "reason" to "confirm_transmit_failed"
-                            )))
-                            protocolV2.connectionLost()
-                            delay(Random.nextLong(150L, 451L))
-                            restartDiscoveryAfterRecovery()
+                            if (confirmAcknowledged) {
+                                events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_confirm_acknowledged", mapOf(
+                                    "peerNodeId" to message.senderNodeId, "sessionId" to message.sessionId
+                                )))
+                                completeRendezvous(message.senderNodeId, message.sessionId)
+                            } else {
+                                events.emit(AdapterEvent.Diagnostic("acoustic_connection_failed", mapOf(
+                                    "peerNodeId" to message.senderNodeId, "sessionId" to message.sessionId,
+                                    "stage" to "rendezvous", "reason" to "confirm_ack_timeout"
+                                )))
+                                protocolV2.connectionLost()
+                                delay(Random.nextLong(150L, 451L))
+                                restartDiscoveryAfterRecovery()
+                            }
+                        } finally {
+                            if (rendezvousConfirmAckSessionId == message.sessionId) {
+                                rendezvousConfirmAckSessionId = null
+                                rendezvousConfirmAckSignal = null
+                            }
                         }
                     }
                 }
             }
             AcousticRendezvousCodec.Type.CONNECT_CONFIRM -> {
-                if (current.role != AcousticRendezvousPolicy.Role.RESPONDER ||
-                    current.peerNodeId != message.senderNodeId || current.sessionId != message.sessionId ||
-                    current.state !in setOf(
-                        AcousticProtocolV2StateMachine.State.RENDEZVOUS,
-                        AcousticProtocolV2StateMachine.State.CHANNEL_TRAINING
+                if (!AcousticRendezvousConfirmPolicy.acceptsConfirm(
+                        localNodeId = localNodeId,
+                        peerNodeId = message.senderNodeId,
+                        sessionId = message.sessionId,
+                        activePeerNodeId = current.peerNodeId,
+                        activeSessionId = current.sessionId,
+                        activeRole = current.role,
+                        activeState = current.state
                     )
                 ) {
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_confirm_rejected", mapOf(
@@ -2465,8 +2497,77 @@ class DmtOfdmAudioAdapter(
                     )))
                     return
                 }
-                reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CHANNEL_SURVEY, "CONNECT_CONFIRM")
-                completeRendezvous(message.senderNodeId, message.sessionId)
+                if (current.state == AcousticProtocolV2StateMachine.State.RENDEZVOUS) {
+                    reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CHANNEL_SURVEY, "CONNECT_CONFIRM")
+                    scheduleResponderRendezvousExpiry(message.senderNodeId, message.sessionId)
+                }
+                // A CONFIRM is not complete until the responder's ACK reaches the initiator.
+                // Repeated CONFIRM frames are idempotently ACKed while the survey is active.
+                scope?.launch {
+                    rendezvousControlMutex.withLock {
+                        val active = protocolV2.snapshot()
+                        if (active.peerNodeId != message.senderNodeId || active.sessionId != message.sessionId ||
+                            active.state !in setOf(
+                                AcousticProtocolV2StateMachine.State.RENDEZVOUS,
+                                AcousticProtocolV2StateMachine.State.CHANNEL_SURVEY
+                            )
+                        ) return@withLock
+                        val ack = AcousticRendezvousCodec.Message(
+                            AcousticRendezvousCodec.Type.CONNECT_CONFIRM_ACK,
+                            localNodeId, message.senderNodeId, message.sessionId
+                        )
+                        try {
+                            transmitPacket(
+                                AcousticTurnMarkerCodec.wrap(PACKET_CONNECT_CONFIRM_ACK, AcousticRendezvousCodec.encode(ack)),
+                                "RENDEZVOUS-CONFIRM-ACK-" + message.sessionId
+                            )
+                            events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_confirm_ack_sent", mapOf(
+                                "peerNodeId" to message.senderNodeId, "sessionId" to message.sessionId,
+                                "duplicate" to (active.state == AcousticProtocolV2StateMachine.State.CHANNEL_SURVEY).toString()
+                            )))
+                            if (active.state == AcousticProtocolV2StateMachine.State.RENDEZVOUS) {
+                                completeRendezvous(message.senderNodeId, message.sessionId)
+                            }
+                        } catch (error: Exception) {
+                            if (error is CancellationException) throw error
+                            events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_confirm_ack_failed", mapOf(
+                                "peerNodeId" to message.senderNodeId, "sessionId" to message.sessionId,
+                                "reason" to error.javaClass.simpleName
+                            )))
+                        }
+                    }
+                }
+            }
+            AcousticRendezvousCodec.Type.CONNECT_CONFIRM_ACK -> {
+                if (!AcousticRendezvousConfirmPolicy.acceptsAck(
+                        localNodeId = localNodeId,
+                        peerNodeId = message.senderNodeId,
+                        sessionId = message.sessionId,
+                        activePeerNodeId = current.peerNodeId,
+                        activeSessionId = current.sessionId,
+                        activeRole = current.role,
+                        activeState = current.state
+                    )
+                ) {
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_confirm_ack_rejected", mapOf(
+                        "reason" to "stale_or_unselected_session",
+                        "incomingPeerNodeId" to message.senderNodeId,
+                        "incomingSessionId" to message.sessionId,
+                        "activePeerNodeId" to (current.peerNodeId ?: "none"),
+                        "activeSessionId" to (current.sessionId ?: "none"),
+                        "activeRole" to (current.role?.name ?: "none"),
+                        "activeState" to current.state.name
+                    )))
+                    return
+                }
+                val signaled = if (rendezvousConfirmAckSessionId == message.sessionId) {
+                    rendezvousConfirmAckSignal?.complete(Unit) == true
+                } else false
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_rendezvous_confirm_ack_received", mapOf(
+                    "peerNodeId" to message.senderNodeId,
+                    "sessionId" to message.sessionId,
+                    "waiterSignaled" to signaled.toString()
+                )))
             }
         }
     }
@@ -4439,7 +4540,8 @@ class DmtOfdmAudioAdapter(
         var ownedPollSequence: Long? = null
         tddTurnMutex.withLock {
             try {
-                if (channelSurveyActive && !frameId.startsWith("CHANNEL-SURVEY-")) {
+                if (channelSurveyActive && !frameId.startsWith("CHANNEL-SURVEY-") &&
+            !frameId.startsWith("RENDEZVOUS-CONFIRM-ACK-")) {
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_tx_blocked_by_channel_survey", mapOf(
                         "frameId" to frameId,
                         "reason" to "exclusive_survey_ownership"
@@ -5080,6 +5182,7 @@ class DmtOfdmAudioAdapter(
         private const val PACKET_CONNECT_REQUEST = 7
         private const val PACKET_CONNECT_ACCEPT = 8
         private const val PACKET_CONNECT_CONFIRM = 9
+        private const val PACKET_CONNECT_CONFIRM_ACK = 15
         private const val PACKET_TRAINING_PROBE = 10
         private const val PACKET_TRAINING_REPORT = 11
         private const val PACKET_TRAINING_ACK = 12
@@ -5096,6 +5199,7 @@ class DmtOfdmAudioAdapter(
         private const val RENDEZVOUS_ACCEPT_RESPONSE_TIMEOUT_MS = AcousticRendezvousPolicy.ACCEPT_RESPONSE_TIMEOUT_MS
         private const val RENDEZVOUS_RESPONDER_TIMEOUT_MS = AcousticRendezvousPolicy.RESPONDER_TIMEOUT_MS
         private const val RENDEZVOUS_RESPONSE_GUARD_MS = 80L
+        private const val RENDEZVOUS_CONFIRM_ACK_TIMEOUT_MS = 4_000L
         private const val IDENTITY_RESPONSE_GUARD_MS = 350L
         private const val MAX_CALLSIGN_BYTES = 64
         private const val PACKET_ROGER = 2
