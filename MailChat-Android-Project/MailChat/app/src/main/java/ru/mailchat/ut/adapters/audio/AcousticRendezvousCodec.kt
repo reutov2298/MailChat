@@ -6,15 +6,16 @@ import java.security.SecureRandom
  * Bounded, address-specific rendezvous control envelope.
  *
  * The session ID is a fresh 128-bit initiator nonce. It is echoed unchanged
- * by ACCEPT and CONFIRM, making duplicate/lost control frames idempotently
- * identifiable. This envelope is not authenticated; identity proof follows
+ * by ACCEPT, CONFIRM and CONFIRM_ACK, making duplicate/lost control frames
+ * idempotently identifiable. This envelope is not authenticated; identity proof follows
  * channel training.
  */
 internal object AcousticRendezvousCodec {
     enum class Type(val wire: Int) {
         CONNECT_REQUEST(1),
         CONNECT_ACCEPT(2),
-        CONNECT_CONFIRM(3);
+        CONNECT_CONFIRM(3),
+        CONNECT_CONFIRM_ACK(4);
 
         companion object {
             fun fromWire(value: Int): Type? = entries.firstOrNull { it.wire == value }

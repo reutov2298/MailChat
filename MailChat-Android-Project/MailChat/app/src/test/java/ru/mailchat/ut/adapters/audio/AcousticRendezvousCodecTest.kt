@@ -22,6 +22,16 @@ class AcousticRendezvousCodecTest {
         }
     }
 
+    @Test fun confirmAckHasItsOwnWireTypeAndRoundTrips() {
+        val session = "cd".repeat(16)
+        val message = AcousticRendezvousCodec.Message(
+            AcousticRendezvousCodec.Type.CONNECT_CONFIRM_ACK, a, b, session
+        )
+        val encoded = AcousticRendezvousCodec.encode(message)
+        assertEquals(4, encoded[5].toInt() and 0xff)
+        assertEquals(message, AcousticRendezvousCodec.decode(encoded))
+    }
+
     @Test fun rejectsMalformedAddressVersionTypeLengthAndEmptySession() {
         val valid = AcousticRendezvousCodec.encode(
             AcousticRendezvousCodec.Message(
