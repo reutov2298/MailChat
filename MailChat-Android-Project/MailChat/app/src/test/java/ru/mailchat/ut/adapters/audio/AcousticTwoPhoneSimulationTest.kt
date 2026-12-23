@@ -163,7 +163,19 @@ class AcousticTwoPhoneSimulationTest {
             verify = { encodedKey, payload, signature ->
                 verifyEd25519(encodedKey, payload, signature)
             },
-            deriveSharedSecret = { encodedKey -> deriveX25519(x, encodedKey) }
+            deriveSharedSecret = { encodedKey -> deriveX25519(x, encodedKey) },
+            validateX25519PublicKey = { encodedKey ->
+                runCatching {
+                    KeyFactory.getInstance("X25519").generatePublic(
+                        X509EncodedKeySpec(Base64.getDecoder().decode(encodedKey))
+                    )
+                }.isSuccess
+            },
+            trustedPeerEd25519PublicKey = { null },
+            trustedPeerX25519PublicKey = { null },
+            trustedPeerIdentityForNodeId = { null },
+            pinPeerKeysAfterConfirmation = { _, _, _ -> true },
+            ensurePeerChat = { true }
         )
     }
 
