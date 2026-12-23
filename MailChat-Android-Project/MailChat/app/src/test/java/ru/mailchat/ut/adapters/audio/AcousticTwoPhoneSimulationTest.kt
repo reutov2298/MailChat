@@ -351,20 +351,21 @@ class AcousticTwoPhoneSimulationTest {
         val context = SimulationContext()
         val identityA = identity("phone-a@simulation.invalid")
         val identityB = identity("phone-b@simulation.invalid")
-        // Deliberately stagger the two discovery schedules. Equal fixed beacon
-        // periods would create a deterministic collision in a simultaneous-start test.
+        // Use realistic discovery intervals instead of sub-second intervals shorter
+        // than the 474 ms callsign waveform. Different windows reduce repeated
+        // overlap while retaining independent, randomized discovery schedules.
         val settingsA = AudioAdapterSettings(
             enabled = true,
             automaticTuning = true,
-            beaconIntervalFromSeconds = 0.15,
-            beaconIntervalToSeconds = 0.25,
+            beaconIntervalFromSeconds = 15.0,
+            beaconIntervalToSeconds = 16.0,
             rogerBeepEnabled = true
         )
         val settingsB = AudioAdapterSettings(
             enabled = true,
             automaticTuning = true,
-            beaconIntervalFromSeconds = 0.35,
-            beaconIntervalToSeconds = 0.45,
+            beaconIntervalFromSeconds = 20.0,
+            beaconIntervalToSeconds = 21.0,
             rogerBeepEnabled = true
         )
         val adapterA = DmtOfdmAudioAdapter(
