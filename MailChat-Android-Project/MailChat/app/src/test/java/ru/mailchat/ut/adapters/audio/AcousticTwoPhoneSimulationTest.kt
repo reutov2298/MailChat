@@ -337,6 +337,14 @@ class AcousticTwoPhoneSimulationTest {
                     code.contains("roger_beep") ||
                     code.contains("turn_boundary") ||
                     code.contains("peer_turn_end") ||
+                    code.contains("turn_end_received") ||
+                    code.contains("turn_marker_rejected") ||
+                    code.contains("frame_decode") ||
+                    code.contains("capture_buffer_overflow") ||
+                    code.contains("receiver_paused_for_tx") ||
+                    code.contains("receiver_resumed_after_tx") ||
+                    code.contains("waveform_started") ||
+                    code.contains("waveform_completed") ||
                     code.contains("control_tone") ||
                     code.contains("channel_survey") ||
                     code.contains("survey") ||
