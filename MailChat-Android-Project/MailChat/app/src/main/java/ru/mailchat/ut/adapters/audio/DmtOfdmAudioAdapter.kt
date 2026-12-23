@@ -157,8 +157,6 @@ class DmtOfdmAudioAdapter(
     @Volatile private var monitorSnapshotCount = 0L
     @Volatile private var receiverStopping = false
     @Volatile private var receiverRequested = false
-    @Volatile private var negotiatedSettings: AudioAdapterSettings? = null
-    @Volatile private var negotiatedSessionId: String? = null
 
     private data class ReceivedAudioPacket(
         val bytes: ByteArray,
