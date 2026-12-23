@@ -478,3 +478,14 @@ CI и loopback tests не заменяют физический тест. Для
 - Discovery использует DMT/OFDM callsign. Morse-кодеки и четырёхнотный greeting detector не являются частью текущего runtime.
 - Цифровой UT `ROGER` receipt и акустический Roger Beep — разные механизмы; ни один из них не заменяет PHY CRC, Ed25519 authentication или UT delivery semantics.
 - Ни один пункт этой спецификации не считается физически подтверждённым только по результатам unit tests или успешной сборки APK. Для приёмки нужны свежие логи обоих телефонов и проверка обычного MC сообщения после CONNECTED.
+
+
+## UT-ACOUSTIC-24: UT-owned keepalive and receiver-ready discovery
+
+The Acoustic v2 adapter owns keepalive scheduling and processing. It starts after CONNECTED without an Activity or monitor observer, submits signed control transfers through the UT Outbox, and tracks outstanding requests by sequence and Transfer ID. Keepalive uses wire version 4 with a positive 64-bit monotonic sequence and a fresh random UT Transfer ID per transfer. The transfer ID is part of the Ed25519-signed canonical payload and must match the outer UT envelope. KEEPALIVE_ACK also signs the exact original request Transfer ID; when accepted, the adapter emits `ReceiptObserved` for that request so its durable Outbox record completes.
+
+Incoming KEEPALIVE is accepted only for the active peer/session and pinned Ed25519 identity. A strictly newer request is accepted; only a duplicate with the same sequence and the same signed Transfer ID may be re-ACKed idempotently without refreshing liveness. Reusing the same sequence with a different Transfer ID and older requests are rejected as replay. KEEPALIVE_ACK refreshes liveness only when its sequence exactly matches the current outstanding request. A stale or unrelated ACK is ignored.
+
+After durable UT Inbox commit, the adapter consumes keepalive control transfers before MC delivery. For an incoming KEEPALIVE request, the generic PEER_UT_RECEIVED receipt is suppressed only after the signed KEEPALIVE_ACK has been successfully submitted to the UT Outbox. If ACK submission fails, the generic receipt is sent so the request does not retry indefinitely. An incoming KEEPALIVE_ACK may still receive a generic receipt to settle the ACK transfer's own Outbox record; there is no ACK-of-ACK. User-data transfers retain normal peer receipts. TDD POLL/ACK, physical Roger Beep, and other protocol-layer controls remain separate.
+
+Discovery transmission is gated by both an active receive job and AudioRecord.RECORDSTATE_RECORDING. Startup makes two bounded attempts, each with a 5-second readiness timeout. RX readiness is rechecked during discovery; loss of readiness immediately stops the beacon and schedules one bounded recovery cycle. There is no unbounded restart loop. No DMT/OFDM PHY parameters or rendezvous/training/key-exchange wire formats are changed.

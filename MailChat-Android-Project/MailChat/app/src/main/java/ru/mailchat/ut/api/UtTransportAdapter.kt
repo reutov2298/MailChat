@@ -152,8 +152,18 @@ interface UtTransportAdapter {
      */
     fun acceptedRecipientNodeIds(): Set<String> = emptySet()
 
-    /** Called after UT durably commits a complete incoming transfer to its Inbox. */
-    suspend fun onIncomingPersisted(endpoint: AdapterEndpoint, frame: UtFrame) = Unit
+    /**
+     * Called after UT durably commits a complete incoming transfer to its Inbox.
+     * Return true when the adapter consumed a transport-control transfer; UT then
+     * marks it delivered without forwarding it to MC or sending a generic peer receipt.
+     */
+    suspend fun onIncomingPersisted(endpoint: AdapterEndpoint, frame: UtFrame): Boolean = false
+
+    /**
+     * For adapter-consumed control transfers, decide whether a generic peer receipt
+     * is still required. Defaults to true; a signed protocol ACK may replace it.
+     */
+    suspend fun shouldSendReceiptForConsumedTransfer(endpoint: AdapterEndpoint, frame: UtFrame): Boolean = true
 
     /** Sends a peer receipt only when this transport can genuinely provide one. */
     suspend fun sendReceipt(

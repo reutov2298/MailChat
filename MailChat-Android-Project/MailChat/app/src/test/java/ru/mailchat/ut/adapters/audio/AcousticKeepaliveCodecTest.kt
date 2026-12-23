@@ -2,6 +2,7 @@ package ru.mailchat.ut.adapters.audio
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -16,7 +17,8 @@ class AcousticKeepaliveCodecTest {
         sessionId = "123e4567-e89b-12d3-a456-426614174000",
         senderNodeId = sender,
         recipientNodeId = recipient,
-        sequence = 17,
+        transferId = "keepalive-transfer-17",
+        sequence = 17L,
         receiveLevelDbfsX10 = -425,
         senderPublicKey = Base64.getEncoder().encodeToString(ByteArray(44) { 1 }),
         signature = Base64.getEncoder().encodeToString(ByteArray(64) { 2 })
@@ -51,12 +53,43 @@ class AcousticKeepaliveCodecTest {
             AcousticKeepaliveMessage.Type.KEEPALIVE,
             AcousticKeepaliveMessage.Type.KEEPALIVE_ACK
         ).forEach { type ->
-            val original = sample().copy(type = type, sequence = 17)
+            val original = sample().copy(
+                type = type,
+                sequence = 17L,
+                acknowledgedTransferId = if (type == AcousticKeepaliveMessage.Type.KEEPALIVE_ACK) {
+                    "keepalive-transfer-ack-17"
+                } else null
+            )
             val decoded = AcousticKeepaliveCodec.decode(
                 AcousticKeepaliveCodec.encode(original), sender, recipient
             )
             assertEquals(original, decoded)
         }
+    }
+
+    @Test
+    fun sequenceUsesSignedPositiveLongRange() {
+        val original = sample().copy(sequence = Long.MAX_VALUE)
+        val decoded = AcousticKeepaliveCodec.decode(
+            AcousticKeepaliveCodec.encode(original), sender, recipient
+        )
+        assertEquals(Long.MAX_VALUE, decoded?.sequence)
+    }
+
+    @Test
+    fun signatureCanonicalBytesBindBothOwnAndAcknowledgedTransferIds() {
+        val original = sample()
+        assertFalse(AcousticKeepaliveCodec.canonicalBytes(original).contentEquals(
+            AcousticKeepaliveCodec.canonicalBytes(original.copy(transferId = "different-transfer-17"))
+        ))
+        val ack = original.copy(
+            type = AcousticKeepaliveMessage.Type.KEEPALIVE_ACK,
+            transferId = "keepalive-ack-transfer-17",
+            acknowledgedTransferId = "keepalive-transfer-17"
+        )
+        assertFalse(AcousticKeepaliveCodec.canonicalBytes(ack).contentEquals(
+            AcousticKeepaliveCodec.canonicalBytes(ack.copy(acknowledgedTransferId = "different-transfer-17"))
+        ))
     }
 
     @Test

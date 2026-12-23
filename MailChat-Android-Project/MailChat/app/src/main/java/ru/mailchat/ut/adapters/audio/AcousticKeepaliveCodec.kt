@@ -14,7 +14,11 @@ data class AcousticKeepaliveMessage(
     val sessionId: String,
     val senderNodeId: String,
     val recipientNodeId: String,
-    val sequence: Int,
+    /** UT Transfer ID of this exact signed control transfer. */
+    val transferId: String,
+    /** Original KEEPALIVE transfer ID confirmed by KEEPALIVE_ACK; null for requests. */
+    val acknowledgedTransferId: String? = null,
+    val sequence: Long,
     /** Signed report of the received peer signal, in tenths of dBFS; -1200 means unavailable. */
     val receiveLevelDbfsX10: Int = -1200,
     val senderPublicKey: String = "",
@@ -26,7 +30,7 @@ data class AcousticKeepaliveMessage(
 /** Compact signed control envelope for the active Acoustic v2 keepalive exchange. */
 object AcousticKeepaliveCodec {
     private const val MAGIC = 0x4D434155 // MCAU
-    private const val VERSION = 3
+    private const val VERSION = 4
     private const val SIGNATURE_BYTES = 64
     private const val MAX_BYTES = 512
 
@@ -39,7 +43,9 @@ object AcousticKeepaliveCodec {
             data.writeUTF(message.sessionId)
             data.writeUTF(message.senderNodeId)
             data.writeUTF(message.recipientNodeId)
-            data.writeInt(message.sequence)
+            data.writeUTF(message.transferId)
+            data.writeUTF(message.acknowledgedTransferId.orEmpty())
+            data.writeLong(message.sequence)
             data.writeShort(message.receiveLevelDbfsX10)
             data.writeUTF(message.senderPublicKey)
         }
@@ -50,7 +56,13 @@ object AcousticKeepaliveCodec {
         require(message.sessionId.matches(Regex("[A-Za-z0-9._-]{8,128}")))
         require(message.senderNodeId.isNotBlank() && message.senderNodeId.length <= 256)
         require(message.recipientNodeId.isNotBlank() && message.recipientNodeId.length <= 256)
-        require(message.sequence in 0..255)
+        require(message.transferId.matches(Regex("[A-Za-z0-9._-]{8,128}")))
+        when (message.type) {
+            AcousticKeepaliveMessage.Type.KEEPALIVE -> require(message.acknowledgedTransferId == null)
+            AcousticKeepaliveMessage.Type.KEEPALIVE_ACK ->
+                require(message.acknowledgedTransferId?.matches(Regex("[A-Za-z0-9._-]{8,128}")) == true)
+        }
+        require(message.sequence > 0L)
         require(message.receiveLevelDbfsX10 in -1200..0)
         require(message.senderPublicKey.length in 1..1_024)
         val session = UUID.fromString(message.sessionId)
@@ -63,7 +75,9 @@ object AcousticKeepaliveCodec {
             data.writeByte(message.type.ordinal)
             data.writeLong(session.mostSignificantBits)
             data.writeLong(session.leastSignificantBits)
-            data.writeByte(message.sequence)
+            data.writeUTF(message.transferId)
+            data.writeUTF(message.acknowledgedTransferId.orEmpty())
+            data.writeLong(message.sequence)
             data.writeShort(message.receiveLevelDbfsX10)
             data.writeUTF(message.senderPublicKey)
             data.write(signatureBytes)
@@ -89,7 +103,16 @@ object AcousticKeepaliveCodec {
                 val type = AcousticKeepaliveMessage.Type.values().getOrNull(data.readUnsignedByte())
                     ?: return null
                 val sessionId = UUID(data.readLong(), data.readLong()).toString()
-                val sequence = data.readUnsignedByte()
+                val transferId = data.readUTF()
+                val acknowledgedTransferId = data.readUTF().ifEmpty { null }
+                val sequence = data.readLong()
+                require(transferId.matches(Regex("[A-Za-z0-9._-]{8,128}")))
+                when (type) {
+                    AcousticKeepaliveMessage.Type.KEEPALIVE -> require(acknowledgedTransferId == null)
+                    AcousticKeepaliveMessage.Type.KEEPALIVE_ACK ->
+                        require(acknowledgedTransferId?.matches(Regex("[A-Za-z0-9._-]{8,128}")) == true)
+                }
+                require(sequence > 0L)
                 val receiveLevelDbfsX10 = data.readShort().toInt()
                 require(receiveLevelDbfsX10 in -1200..0)
                 val senderPublicKey = data.readUTF()
@@ -100,6 +123,8 @@ object AcousticKeepaliveCodec {
                     sessionId = sessionId,
                     senderNodeId = senderNodeId,
                     recipientNodeId = recipientNodeId,
+                    transferId = transferId,
+                    acknowledgedTransferId = acknowledgedTransferId,
                     sequence = sequence,
                     receiveLevelDbfsX10 = receiveLevelDbfsX10,
                     senderPublicKey = senderPublicKey,

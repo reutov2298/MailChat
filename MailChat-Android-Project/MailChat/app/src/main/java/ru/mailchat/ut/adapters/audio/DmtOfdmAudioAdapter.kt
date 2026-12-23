@@ -41,6 +41,10 @@ import ru.mailchat.ut.api.AdapterEndpoint
 import ru.mailchat.ut.api.AdapterEvent
 import ru.mailchat.ut.api.AdapterSendResult
 import ru.mailchat.ut.api.AdapterStatus
+import ru.mailchat.ut.api.DeliveryPolicy
+import ru.mailchat.ut.api.OutboundTransfer
+import ru.mailchat.ut.api.TransferId
+import ru.mailchat.ut.api.TransferPriority
 import ru.mailchat.ut.api.DiscoveryRequest
 import ru.mailchat.ut.api.DiscoveryResult
 import ru.mailchat.ut.api.TransportCapabilities
@@ -156,6 +160,23 @@ class DmtOfdmAudioAdapter(
     @Volatile private var monitorSnapshotCount = 0L
     @Volatile private var receiverStopping = false
     @Volatile private var receiverRequested = false
+    @Volatile private var receiverStartupInProgress = false
+    @Volatile private var receiverRecoveryScheduled = false
+
+    // UT-owned keepalive lifecycle. MainActivity is not involved in protocol liveness.
+    @Volatile private var keepaliveSubmitter: (suspend (OutboundTransfer) -> TransferId)? = null
+    @Volatile private var keepaliveSupervisorJob: Job? = null
+    private val keepaliveStateLock = Any()
+    private var keepaliveSessionId: String? = null
+    private var keepalivePeerNodeId: String? = null
+    private var keepalivePeerEmail: String? = null
+    private var keepalivePeerPublicKey: String? = null
+    private var keepaliveSequence = 0L
+    private val keepaliveOutstandingTransfers = mutableMapOf<Long, String>()
+    private val keepaliveAckedRequestTransferIds = mutableSetOf<String>()
+    private var keepaliveLastAckAtMs = 0L
+    private var keepaliveLastInboundSequence = 0L
+    private var keepaliveLastInboundTransferId: String? = null
 
     private data class ReceivedAudioPacket(
         val bytes: ByteArray,
@@ -983,6 +1004,7 @@ class DmtOfdmAudioAdapter(
     }
 
     fun markConnectionLost(reason: String = "keepalive_timeout") {
+        resetKeepaliveSessionState()
         AcousticV2SessionRegistry.clear(localNodeId)
         tddPollJob?.cancel()
         tddPollJob = null
@@ -1068,8 +1090,15 @@ class DmtOfdmAudioAdapter(
     override suspend fun startReceiving() = lifecycleMutex.withLock {
         receiverRequested = true
         startReceiverLoopLocked()
+        scope?.let(::startKeepaliveSupervisor)
+        Unit
     }
 
+    /**
+     * AudioRecord startup is asynchronous. Discovery is not allowed to transmit
+     * until the receive job is active and AudioRecord reports RECORDSTATE_RECORDING.
+     * Two bounded attempts are made; a failed receiver never leaves a beacon running.
+     */
     private suspend fun startReceiverLoopLocked() {
         receiverStopping = false
         if (!settingsProvider().enabled || !hasRecordPermission()) {
@@ -1082,44 +1111,112 @@ class DmtOfdmAudioAdapter(
         val activeScope = checkNotNull(scope) { "DmtOfdmAudioAdapter is not initialized" }
         val existingJob = receiverJob
         if (existingJob?.isActive == true) {
-            val recordingReady = withTimeoutOrNull(500L) {
-                while (recording?.recordingState != AudioRecord.RECORDSTATE_RECORDING) delay(20L)
-                true
+            val ready = withTimeoutOrNull(RX_READY_TIMEOUT_MS) {
+                while (existingJob.isActive && !AcousticReceiverReadinessPolicy.isReady(
+                        receiverRequested, existingJob.isActive, isReceiverRunning()
+                    )
+                ) delay(25L)
+                AcousticReceiverReadinessPolicy.isReady(
+                    receiverRequested, existingJob.isActive, isReceiverRunning()
+                )
             } ?: false
-            if (recordingReady) {
+            if (ready) {
                 startDiscoveryLoop(activeScope)
                 return
             }
             events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_job_stale", mapOf(
                 "jobActive" to existingJob.isActive.toString(),
                 "recordingState" to (recording?.recordingState?.toString() ?: "none"),
-                "reason" to "recording_not_started_within_500ms"
+                "reason" to "recording_not_started_within_timeout"
             )))
+            stopDiscoveryBeacon("receiver_not_ready")
             stopReceiverLoopLocked("stale_receiver_job")
         }
-        events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_start_requested", mapOf(
-            "reason" to "lifecycle_or_recovery",
-            "receiverRequested" to receiverRequested.toString(),
-            "previousJobActive" to (receiverJob?.isActive == true).toString()
-        )))
-        var state = protocolV2.snapshot()
-        if (state.state == AcousticProtocolV2StateMachine.State.DISCONNECTED ||
-            state.state == AcousticProtocolV2StateMachine.State.RECOVERY
-        ) {
-            activeDmtProfile = DmtOfdmCodec.DEFAULT_PROFILE
-            candidateDmtProfile = null
-            state = protocolV2.startDiscovery()
+
+        var ready = false
+        receiverStartupInProgress = true
+        try {
+            for (attempt in 1..RX_START_MAX_ATTEMPTS) {
+                receiverStopping = false
+                if (!settingsProvider().enabled || !hasRecordPermission() || !receiverRequested) {
+                    break
+                }
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_start_requested", mapOf(
+                    "reason" to "lifecycle_or_recovery",
+                    "attempt" to attempt.toString(),
+                    "maxAttempts" to RX_START_MAX_ATTEMPTS.toString(),
+                    "receiverRequested" to receiverRequested.toString()
+                )))
+                var state = protocolV2.snapshot()
+                if (state.state == AcousticProtocolV2StateMachine.State.DISCONNECTED ||
+                    state.state == AcousticProtocolV2StateMachine.State.RECOVERY
+                ) {
+                    activeDmtProfile = DmtOfdmCodec.DEFAULT_PROFILE
+                    candidateDmtProfile = null
+                    state = protocolV2.startDiscovery()
+                }
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf("state" to state.state.name)))
+                launchReceiverLoop(activeScope)
+                ready = withTimeoutOrNull(RX_READY_TIMEOUT_MS) {
+                    while (receiverJob?.isActive == true && !AcousticReceiverReadinessPolicy.isReady(
+                            receiverRequested, receiverJob?.isActive == true, isReceiverRunning()
+                        )
+                    ) delay(25L)
+                    AcousticReceiverReadinessPolicy.isReady(
+                        receiverRequested, receiverJob?.isActive == true, isReceiverRunning()
+                    )
+                } ?: false
+                events.emit(AdapterEvent.Diagnostic(
+                    if (ready) "audio_dmt_receiver_ready" else "audio_dmt_receiver_start_attempt_failed",
+                    mapOf(
+                        "attempt" to attempt.toString(),
+                        "maxAttempts" to RX_START_MAX_ATTEMPTS.toString(),
+                        "receiverJobActive" to (receiverJob?.isActive == true).toString(),
+                        "recordingState" to (recording?.recordingState?.toString() ?: "none"),
+                        "reason" to if (ready) "none" else "audio_record_not_recording"
+                    )
+                ))
+                if (ready) break
+                stopDiscoveryBeacon("receiver_start_failed")
+                stopReceiverLoopLocked("receiver_start_attempt_failed")
+                if (attempt < RX_START_MAX_ATTEMPTS) delay(RX_START_RETRY_DELAY_MS)
+            }
+        } finally {
+            receiverStartupInProgress = false
         }
-        events.emit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf("state" to state.state.name)))
-        // Publish DISCOVERY before opening AudioRecord so an immediately arriving
-        // callsign cannot race the state-machine initialization.
-        receiverJob = activeScope.launch { receiveLoop() }
+        if (!ready) {
+            stopDiscoveryBeacon("receiver_start_exhausted")
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_start_exhausted", mapOf(
+                "attempts" to RX_START_MAX_ATTEMPTS.toString(),
+                "receiverRequested" to receiverRequested.toString()
+            )))
+            throw IllegalStateException("AudioRecord did not reach RECORDSTATE_RECORDING after bounded retries")
+        }
+        if (!AcousticReceiverReadinessPolicy.isReady(
+                receiverRequested, receiverJob?.isActive == true, isReceiverRunning()
+            )
+        ) {
+            scheduleReceiverRecovery()
+            throw IllegalStateException("AudioRecord stopped before discovery could start")
+        }
+        // This is the only initial path that starts discovery; RX is confirmed ready.
         startDiscoveryLoop(activeScope)
     }
 
     override suspend fun stopReceiving() = lifecycleMutex.withLock {
         receiverRequested = false
+        keepaliveSupervisorJob?.cancelAndJoin()
+        keepaliveSupervisorJob = null
+        resetKeepaliveSessionState()
+        stopDiscoveryBeacon("receiver_stopped")
         stopReceiverLoopLocked("explicit_stop")
+        AcousticV2SessionRegistry.clear(localNodeId)
+        val disconnected = protocolV2.disconnect()
+        events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf(
+            "state" to disconnected.state.name,
+            "reason" to "receiver_stopped"
+        )))
+        Unit
     }
 
     private suspend fun stopReceiverLoopLocked(reason: String) {
@@ -1249,12 +1346,95 @@ class DmtOfdmAudioAdapter(
         return true
     }
 
-    override suspend fun onIncomingPersisted(endpoint: AdapterEndpoint, frame: UtFrame) {
+    override suspend fun onIncomingPersisted(endpoint: AdapterEndpoint, frame: UtFrame): Boolean {
         bindTddPeer(frame.senderNodeId, source = "authenticated_inbound_frame")
+        if (!AcousticKeepaliveCodec.isMessage(frame.payload)) return false
         val message = AcousticKeepaliveCodec.decode(frame.payload, frame.senderNodeId, frame.recipientNodeId)
-            ?: return
-        if (message.recipientNodeId != localNodeId || message.senderNodeId != frame.senderNodeId) return
-        if (settingsProvider().automaticTuning && message.receiveLevelDbfsX10 > -1200) {
+            ?: return true
+        if (message.recipientNodeId != localNodeId || message.senderNodeId != frame.senderNodeId ||
+            message.transferId != frame.transferId.value
+        ) return true
+
+        val protocol = protocolV2.snapshot()
+        val activeSession = AcousticV2SessionRegistry.activeSession(localNodeId, frame.senderNodeId)
+        if (protocol.state != AcousticProtocolV2StateMachine.State.CONNECTED ||
+            protocol.peerNodeId != frame.senderNodeId || protocol.sessionId != message.sessionId ||
+            activeSession?.sessionId != message.sessionId
+        ) {
+            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_keepalive_rejected", mapOf(
+                "reason" to "session_not_active",
+                "sessionId" to message.sessionId,
+                "peerNodeId" to frame.senderNodeId
+            )))
+            return true
+        }
+
+        val localIdentity = localIdentityProvider?.invoke()
+        val trustedPeer = localIdentity?.trustedPeerIdentityForNodeId(frame.senderNodeId)
+        if (localIdentity == null || trustedPeer == null ||
+            message.senderPublicKey != trustedPeer.second ||
+            !localIdentity.verify(trustedPeer.second, AcousticKeepaliveCodec.canonicalBytes(message), message.signature)
+        ) {
+            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_keepalive_rejected", mapOf(
+                "reason" to "signature_or_pinned_identity_invalid",
+                "sessionId" to message.sessionId,
+                "peerNodeId" to frame.senderNodeId
+            )))
+            return true
+        }
+
+        var accepted = false
+        var sendAck = false
+        var confirmedTransferId: String? = null
+        var rejection = ""
+        synchronized(keepaliveStateLock) {
+            if (keepaliveSessionId != message.sessionId) {
+                resetKeepaliveSessionStateLocked()
+                keepaliveSessionId = message.sessionId
+                keepalivePeerNodeId = frame.senderNodeId
+                keepalivePeerEmail = trustedPeer.first
+                keepalivePeerPublicKey = trustedPeer.second
+                keepaliveLastAckAtMs = System.currentTimeMillis()
+            }
+            when (message.type) {
+                AcousticKeepaliveMessage.Type.KEEPALIVE -> {
+                    when (AcousticKeepaliveSequencePolicy.classifyInbound(
+                        keepaliveLastInboundSequence,
+                        keepaliveLastInboundTransferId,
+                        message.sequence,
+                        message.transferId
+                    )) {
+                        AcousticKeepaliveSequencePolicy.InboundRequest.NEW -> {
+                            keepaliveLastInboundSequence = message.sequence
+                            keepaliveLastInboundTransferId = message.transferId
+                            accepted = true
+                            sendAck = true
+                        }
+                        AcousticKeepaliveSequencePolicy.InboundRequest.DUPLICATE -> {
+                            // Only the exact same signed request/Transfer ID is re-ACKed.
+                            sendAck = true
+                            rejection = "duplicate_request_reacked"
+                        }
+                        AcousticKeepaliveSequencePolicy.InboundRequest.STALE -> rejection = "replayed_request"
+                    }
+                }
+                AcousticKeepaliveMessage.Type.KEEPALIVE_ACK -> {
+                    if (AcousticKeepaliveSequencePolicy.matchesOutstandingAck(
+                            keepaliveOutstandingTransfers, message.sequence, message.acknowledgedTransferId
+                        )
+                    ) {
+                        confirmedTransferId = message.acknowledgedTransferId
+                        keepaliveOutstandingTransfers.remove(message.sequence)
+                        keepaliveLastAckAtMs = System.currentTimeMillis()
+                        accepted = true
+                    } else {
+                        rejection = "ack_does_not_match_outstanding_request"
+                    }
+                }
+            }
+        }
+
+        if (accepted && settingsProvider().automaticTuning && message.receiveLevelDbfsX10 > -1200) {
             val remoteLevel = message.receiveLevelDbfsX10 / 10.0
             val txGain = autoGainController.observeRemoteReceiveLevel(remoteLevel)
             events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_auto_gain_tx_adjusted", mapOf(
@@ -1262,14 +1442,279 @@ class DmtOfdmAudioAdapter(
                 "txGain" to "%.3f".format(java.util.Locale.US, txGain)
             )))
         }
-        when (message.type) {
-            AcousticKeepaliveMessage.Type.KEEPALIVE -> {
-                reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CONNECTED, "KEEPALIVE", authenticated = true)
-            }
-            AcousticKeepaliveMessage.Type.KEEPALIVE_ACK -> {
-                reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CONNECTED, "KEEPALIVE_ACK", authenticated = true)
+        if (sendAck) {
+            try {
+                sendKeepaliveControl(
+                    type = AcousticKeepaliveMessage.Type.KEEPALIVE_ACK,
+                    sessionId = message.sessionId,
+                    recipientNodeId = frame.senderNodeId,
+                    sequence = message.sequence,
+                    acknowledgedTransferId = message.transferId
+                )
+                synchronized(keepaliveStateLock) {
+                    keepaliveAckedRequestTransferIds += message.transferId
+                }
+                events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_keepalive_ack_sent", mapOf(
+                    "sessionId" to message.sessionId,
+                    "peerNodeId" to frame.senderNodeId,
+                    "sequence" to message.sequence.toString()
+                )))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_keepalive_ack_failed", mapOf(
+                    "sessionId" to message.sessionId,
+                    "peerNodeId" to frame.senderNodeId,
+                    "reason" to error.javaClass.simpleName
+                )))
             }
         }
+        confirmedTransferId?.let { acknowledgedId ->
+            val receiptFrameId = "$acknowledgedId-0000"
+            if (!events.tryEmit(AdapterEvent.ReceiptObserved(
+                    receiptFrameId,
+                    AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+                ))
+            ) {
+                events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_keepalive_outbox_receipt_event_dropped", mapOf(
+                    "sessionId" to message.sessionId,
+                    "sequence" to message.sequence.toString(),
+                    "transferId" to acknowledgedId
+                )))
+            }
+        }
+        if (accepted) {
+            reportPeerProtocolState(
+                AcousticProtocolV2StateMachine.State.CONNECTED,
+                message.type.name,
+                authenticated = true
+            )
+        } else {
+            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_keepalive_ignored", mapOf(
+                "sessionId" to message.sessionId,
+                "peerNodeId" to frame.senderNodeId,
+                "type" to message.type.name,
+                "reason" to rejection.ifBlank { "not_correlated" },
+                "sequence" to message.sequence.toString()
+            )))
+        }
+        // The signed KEEPALIVE_ACK is the sole UT-level confirmation for this control transfer.
+        return true
+    }
+
+    /** Installs the UT Outbox submission path before runtime start. */
+    fun configureKeepaliveSubmitter(submitter: suspend (OutboundTransfer) -> TransferId) {
+        keepaliveSubmitter = submitter
+        scope?.let(::startKeepaliveSupervisor)
+    }
+
+    private fun resetKeepaliveSessionStateLocked() {
+        keepaliveSessionId = null
+        keepalivePeerNodeId = null
+        keepalivePeerEmail = null
+        keepalivePeerPublicKey = null
+        keepaliveSequence = 0L
+        keepaliveOutstandingTransfers.clear()
+        keepaliveAckedRequestTransferIds.clear()
+        keepaliveLastAckAtMs = 0L
+        keepaliveLastInboundSequence = 0L
+        keepaliveLastInboundTransferId = null
+    }
+
+    private fun resetKeepaliveSessionState() {
+        synchronized(keepaliveStateLock) { resetKeepaliveSessionStateLocked() }
+    }
+
+    private fun startKeepaliveSupervisor(activeScope: CoroutineScope) {
+        if (keepaliveSupervisorJob?.isActive == true) return
+        keepaliveSupervisorJob = activeScope.launch {
+            var observedSession = ""
+            var nextSendAtMs = 0L
+            while (isActive) {
+                val protocol = protocolV2.snapshot()
+                val sessionId = protocol.sessionId
+                val peerNodeId = protocol.peerNodeId
+                val eligible = protocol.state == AcousticProtocolV2StateMachine.State.CONNECTED &&
+                    !sessionId.isNullOrBlank() && !peerNodeId.isNullOrBlank() &&
+                    keepaliveSubmitter != null
+                if (eligible) {
+                    val activeSessionId = requireNotNull(sessionId)
+                    val activePeerNodeId = requireNotNull(peerNodeId)
+                    if (observedSession != activeSessionId) {
+                        val local = localIdentityProvider?.invoke()
+                        val peer = local?.trustedPeerIdentityForNodeId(activePeerNodeId)
+                        if (local == null || peer == null) {
+                            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_keepalive_start_deferred", mapOf(
+                                "sessionId" to activeSessionId,
+                                "peerNodeId" to activePeerNodeId,
+                                "reason" to "trusted_identity_unavailable"
+                            )))
+                            delay(500L)
+                            continue
+                        }
+                        synchronized(keepaliveStateLock) {
+                            if (keepaliveSessionId != activeSessionId) {
+                                resetKeepaliveSessionStateLocked()
+                                keepaliveSessionId = activeSessionId
+                                keepaliveLastAckAtMs = System.currentTimeMillis()
+                            }
+                            keepalivePeerNodeId = activePeerNodeId
+                            keepalivePeerEmail = peer.first
+                            keepalivePeerPublicKey = peer.second
+                        }
+                        observedSession = activeSessionId
+                        nextSendAtMs = System.currentTimeMillis() +
+                            if (localNodeId < activePeerNodeId) KEEPALIVE_INITIAL_STAGGER_LOW_MS
+                            else KEEPALIVE_INITIAL_STAGGER_HIGH_MS
+                        events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_keepalive_started", mapOf(
+                            "sessionId" to activeSessionId,
+                            "peerNodeId" to activePeerNodeId,
+                            "initialDelayMs" to (nextSendAtMs - System.currentTimeMillis()).coerceAtLeast(0L).toString()
+                        )))
+                    }
+                    val now = System.currentTimeMillis()
+                    val timedOut = synchronized(keepaliveStateLock) {
+                        keepaliveSessionId == activeSessionId &&
+                            keepaliveLastAckAtMs > 0L &&
+                            now - keepaliveLastAckAtMs > KEEPALIVE_TIMEOUT_MS
+                    }
+                    if (timedOut) {
+                        events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_keepalive_timeout", mapOf(
+                            "sessionId" to activeSessionId,
+                            "peerNodeId" to activePeerNodeId,
+                            "timeoutMs" to KEEPALIVE_TIMEOUT_MS.toString()
+                        )))
+                        markConnectionLost("keepalive_timeout")
+                        observedSession = ""
+                    } else if (now >= nextSendAtMs) {
+                        val sequence = synchronized(keepaliveStateLock) {
+                            if (keepaliveSessionId != activeSessionId || keepaliveSequence == Long.MAX_VALUE) null
+                            else ++keepaliveSequence
+                        }
+                        if (sequence == null) {
+                            markConnectionLost("keepalive_sequence_exhausted")
+                            observedSession = ""
+                        } else {
+                            try {
+                                sendKeepaliveControl(
+                                    AcousticKeepaliveMessage.Type.KEEPALIVE,
+                                    activeSessionId,
+                                    activePeerNodeId,
+                                    sequence
+                                )
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_keepalive_send_failed", mapOf(
+                                    "sessionId" to activeSessionId,
+                                    "peerNodeId" to activePeerNodeId,
+                                    "sequence" to sequence.toString(),
+                                    "reason" to error.javaClass.simpleName
+                                )))
+                            }
+                            nextSendAtMs = now + KEEPALIVE_INTERVAL_MS
+                        }
+                    }
+                } else if (observedSession.isNotBlank()) {
+                    synchronized(keepaliveStateLock) { resetKeepaliveSessionStateLocked() }
+                    events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_keepalive_stopped", mapOf(
+                        "sessionId" to observedSession,
+                        "reason" to "session_not_connected"
+                    )))
+                    observedSession = ""
+                    nextSendAtMs = 0L
+                }
+                delay(250L)
+            }
+        }
+    }
+
+    private suspend fun sendKeepaliveControl(
+        type: AcousticKeepaliveMessage.Type,
+        sessionId: String,
+        recipientNodeId: String,
+        sequence: Long,
+        acknowledgedTransferId: String? = null
+    ): TransferId {
+        val local = localIdentityProvider?.invoke()
+            ?: throw IllegalStateException("Acoustic identity provider unavailable")
+        val submit = keepaliveSubmitter
+            ?: throw IllegalStateException("UT keepalive submitter unavailable")
+        val transferId = TransferId(java.util.UUID.randomUUID().toString())
+        val unsigned = AcousticKeepaliveMessage(
+            type = type,
+            sessionId = sessionId,
+            senderNodeId = localNodeId,
+            recipientNodeId = recipientNodeId,
+            transferId = transferId.value,
+            acknowledgedTransferId = acknowledgedTransferId,
+            sequence = sequence,
+            receiveLevelDbfsX10 = lastReceiveLevelDbfsX10(),
+            senderPublicKey = local.ed25519PublicKey
+        )
+        val signed = unsigned.copy(signature = local.sign(AcousticKeepaliveCodec.canonicalBytes(unsigned)))
+        val transfer = OutboundTransfer(
+            transferId = transferId,
+            recipientNodeId = recipientNodeId,
+            payload = AcousticKeepaliveCodec.encode(signed),
+            expiresAtMs = System.currentTimeMillis() + 2 * KEEPALIVE_TIMEOUT_MS,
+            priority = TransferPriority.URGENT,
+            policy = DeliveryPolicy.SINGLE,
+            preferredAdapterId = ADAPTER_ID
+        )
+        if (type == AcousticKeepaliveMessage.Type.KEEPALIVE) {
+            synchronized(keepaliveStateLock) {
+                check(keepaliveSessionId == sessionId) { "Acoustic keepalive session changed before submission" }
+                check(keepaliveOutstandingTransfers.size < MAX_KEEPALIVE_OUTSTANDING) {
+                    "Too many outstanding Acoustic keepalive requests"
+                }
+                keepaliveOutstandingTransfers[sequence] = transferId.value
+            }
+        } else {
+            require(!acknowledgedTransferId.isNullOrBlank()) {
+                "KEEPALIVE_ACK must identify the exact request transfer it confirms"
+            }
+        }
+        try {
+            val submittedId = submit(transfer)
+            check(submittedId == transferId) { "UT returned a different keepalive Transfer ID" }
+        } catch (error: Exception) {
+            if (type == AcousticKeepaliveMessage.Type.KEEPALIVE) {
+                synchronized(keepaliveStateLock) {
+                    if (keepaliveOutstandingTransfers[sequence] == transferId.value) {
+                        keepaliveOutstandingTransfers.remove(sequence)
+                    }
+                }
+            }
+            throw error
+        }
+        events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_keepalive_transfer_submitted", mapOf(
+            "sessionId" to sessionId,
+            "type" to type.name,
+            "sequence" to sequence.toString(),
+            "transferId" to transferId.value,
+            "recipientNodeId" to recipientNodeId,
+            "acknowledgedTransferId" to (acknowledgedTransferId ?: "none")
+        )))
+        return transferId
+    }
+
+    override suspend fun shouldSendReceiptForConsumedTransfer(
+        endpoint: AdapterEndpoint,
+        frame: UtFrame
+    ): Boolean {
+        val message = AcousticKeepaliveCodec.decode(frame.payload, frame.senderNodeId, frame.recipientNodeId)
+            ?: return false
+        // KEEPALIVE is covered by the signed KEEPALIVE_ACK. A received KEEPALIVE_ACK
+        // has no ACK-of-ACK, so its own Outbox still needs a durable peer receipt.
+        val signedAckSubmitted = if (message.type == AcousticKeepaliveMessage.Type.KEEPALIVE) {
+            synchronized(keepaliveStateLock) {
+                keepaliveAckedRequestTransferIds.remove(message.transferId)
+            }
+        } else {
+            false
+        }
+        return AcousticKeepaliveReceiptPolicy.shouldSendGenericReceipt(message.type, signedAckSubmitted)
     }
 
     override suspend fun sendReceipt(
@@ -1341,6 +1786,54 @@ class DmtOfdmAudioAdapter(
         scope?.cancel()
         scope = null
         appContext = null
+    }
+
+    private fun launchReceiverLoop(activeScope: CoroutineScope) {
+        receiverJob = activeScope.launch {
+            try {
+                receiveLoop()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_receiver_failed", mapOf(
+                    "reason" to error.javaClass.simpleName,
+                    "message" to (error.message ?: "").take(200)
+                )))
+            } finally {
+                if (!receiverStopping && receiverRequested && !receiverStartupInProgress) {
+                    scheduleReceiverRecovery()
+                }
+            }
+        }
+    }
+
+    /** Stops discovery immediately, then allows one bounded restart cycle. */
+    private fun scheduleReceiverRecovery() {
+        stopDiscoveryBeacon("receiver_loop_terminated")
+        if (receiverRecoveryScheduled) return
+        receiverRecoveryScheduled = true
+        val recoveryScope = scope
+        if (recoveryScope == null) {
+            receiverRecoveryScheduled = false
+            return
+        }
+        recoveryScope.launch {
+            try {
+                delay(RX_START_RETRY_DELAY_MS)
+                lifecycleMutex.withLock {
+                    if (receiverRequested && settingsProvider().enabled && !isReceiverRunning()) {
+                        runCatching { startReceiverLoopLocked() }.onFailure { error ->
+                            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_receiver_recovery_exhausted", mapOf(
+                                "reason" to error.javaClass.simpleName,
+                                "message" to (error.message ?: "").take(200)
+                            )))
+                        }
+                    }
+                }
+            } finally {
+                receiverRecoveryScheduled = false
+            }
+        }
     }
 
     private suspend fun receiveLoop() = withContext(Dispatchers.IO) {
@@ -1637,7 +2130,6 @@ class DmtOfdmAudioAdapter(
             runCatching { input.release() }
             if (recording === input) recording = null
             events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_stopped"))
-            events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_stopped"))
         }
     }
 
@@ -1649,6 +2141,18 @@ class DmtOfdmAudioAdapter(
     }
 
     private fun startDiscoveryLoop(activeScope: CoroutineScope) {
+        if (!AcousticReceiverReadinessPolicy.shouldStartDiscovery(
+                receiverRequested, receiverJob?.isActive == true, isReceiverRunning()
+            )
+        ) {
+            events.tryEmit(AdapterEvent.Diagnostic("acoustic_discovery_start_blocked", mapOf(
+                "reason" to "receiver_not_ready",
+                "receiverRequested" to receiverRequested.toString(),
+                "receiverJobActive" to (receiverJob?.isActive == true).toString(),
+                "recordingState" to (recording?.recordingState?.toString() ?: "none")
+            )))
+            return
+        }
         if (channelSurveyActive) {
             events.tryEmit(AdapterEvent.Diagnostic("acoustic_discovery_start_blocked", mapOf(
                 "reason" to "channel_survey_exclusive"
@@ -1669,6 +2173,18 @@ class DmtOfdmAudioAdapter(
             var activeSettings = settingsProvider().normalized()
             var nextBeaconAtMs = System.currentTimeMillis() + randomBeaconIntervalMs()
             while (isActive && settingsProvider().enabled && !channelSurveyActive) {
+                if (!AcousticReceiverReadinessPolicy.shouldStartDiscovery(
+                        receiverRequested, receiverJob?.isActive == true, isReceiverRunning()
+                    )
+                ) {
+                    events.emit(AdapterEvent.Diagnostic("acoustic_discovery_stopped_rx_not_ready", mapOf(
+                        "receiverRequested" to receiverRequested.toString(),
+                        "receiverJobActive" to (receiverJob?.isActive == true).toString(),
+                        "recordingState" to (recording?.recordingState?.toString() ?: "none")
+                    )))
+                    scheduleReceiverRecovery()
+                    return@launch
+                }
                 val latestSettings = settingsProvider().normalized()
                 if (latestSettings.beaconIntervalFromSeconds != activeSettings.beaconIntervalFromSeconds ||
                     latestSettings.beaconIntervalToSeconds != activeSettings.beaconIntervalToSeconds
@@ -1756,7 +2272,7 @@ class DmtOfdmAudioAdapter(
         lastPeerPacketReceivedAtMs = 0L
         lastPeerRogerBeepReceivedAtMs = 0L
         lastPeerPacketRequiresRogerBeep = false
-        if (receiverJob?.isActive == true) scope?.let(::startDiscoveryLoop)
+        if (receiverJob?.isActive == true && isReceiverRunning()) scope?.let(::startDiscoveryLoop)
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_discovery_restarted", mapOf(
             "reason" to reason, "state" to protocolV2.snapshot().state.name
         )))
@@ -5050,6 +5566,14 @@ class DmtOfdmAudioAdapter(
     }
 
     companion object {
+        private const val RX_READY_TIMEOUT_MS = 5_000L
+        private const val RX_START_MAX_ATTEMPTS = 2
+        private const val RX_START_RETRY_DELAY_MS = 300L
+        private const val KEEPALIVE_INITIAL_STAGGER_LOW_MS = 8_000L
+        private const val KEEPALIVE_INITIAL_STAGGER_HIGH_MS = 18_000L
+        private const val KEEPALIVE_INTERVAL_MS = 20_000L
+        private const val KEEPALIVE_TIMEOUT_MS = 65_000L
+        private const val MAX_KEEPALIVE_OUTSTANDING = 4
         const val ADAPTER_ID = "audio.acoustic.dmt.ofdm"
         const val MAX_FRAME_BYTES = 1_024
         const val MAX_TRANSFER_BYTES = 8L * 1024L * 1024L
