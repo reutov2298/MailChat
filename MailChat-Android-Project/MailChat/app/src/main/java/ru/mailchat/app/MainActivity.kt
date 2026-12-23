@@ -1141,7 +1141,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             AcousticKeepaliveMessage.Type.KEEPALIVE_ACK -> {
-                updateAcousticPeerModemState("SHOWTIME · подтвердил KEEPALIVE", "KEEPALIVE_ACK")
+                updateAcousticPeerModemState("CONNECTED · подтвердил KEEPALIVE", "KEEPALIVE_ACK")
                 acousticLastKeepaliveAckMs = System.currentTimeMillis()
                 acousticUiStatus = "Акустический канал активен. Контрольный обмен подтверждён."
                 logger.info("ACOUSTIC_KEEPALIVE_ACK_RX peer=$peerEmail session=${message.sessionId} seq=${message.sequence}")
@@ -1567,8 +1567,8 @@ class MainActivity : ComponentActivity() {
                                 "audio_dmt_callsign_transmitted" -> "Маяк отправлен · слушаю эфир"
                                 "acoustic_callsign_detected", "audio_dmt_callsign_received" -> "Найден абонент"
                                 "audio_dmt_rendezvous_request_sent", "audio_dmt_rendezvous_accept_sent",
-                                "audio_dmt_rendezvous_confirm_sent" -> "Отправляю приветствие"
-                                "acoustic_rendezvous_completed" -> "Приветствие подтверждено · начинаю обучение канала"
+                                "audio_dmt_rendezvous_confirm_sent" -> "Согласую rendezvous"
+                                "acoustic_rendezvous_completed" -> "Rendezvous подтверждён · начинаю проверку канала"
                                 "acoustic_channel_training_started" -> "Обучение канала"
                                 "acoustic_channel_training_completed" -> "Обучение завершено · идентификация абонента"
                                 "acoustic_key_exchange_started" -> "Авторизация"
