@@ -117,6 +117,8 @@ class DmtOfdmAudioAdapter(
     @Volatile private var rendezvousAcceptSignal: CompletableDeferred<Unit>? = null
     @Volatile private var rendezvousConfirmAckSessionId: String? = null
     @Volatile private var rendezvousConfirmAckSignal: CompletableDeferred<Unit>? = null
+    // Inbound identity handling must not block the packet-dispatch worker while it waits for peer Roger.
+    private val identityInboundMutex = Mutex()
     private val identityControlMutex = Mutex()
     @Volatile private var identityExchangeJob: Job? = null
     @Volatile private var identityStageTimeoutJob: Job? = null
@@ -2397,7 +2399,34 @@ class DmtOfdmAudioAdapter(
                 handleRendezvousControl(marked.type, marked.payload)
             PACKET_TRAINING_PROBE, PACKET_TRAINING_REPORT, PACKET_TRAINING_ACK ->
                 handleTrainingControl(marked.type, marked.payload, channelEstimate)
-            PACKET_IDENTITY_EXCHANGE -> handleIdentityControl(marked.payload)
+            PACKET_IDENTITY_EXCHANGE -> {
+                // KEY_OFFER/KEY_ACK handlers may transmit a reply. transmitPacket waits for
+                // the peer's digital Roger marker; doing that on the single packet-dispatch
+                // worker deadlocks marker delivery because the marker is queued behind this
+                // handler. Run the protocol work independently and keep inbound identity
+                // messages ordered without holding up subsequent physical-layer packets.
+                val inboundScope = scope
+                if (inboundScope == null) {
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_identity_dispatch_rejected", mapOf(
+                        "reason" to "adapter_scope_unavailable"
+                    )))
+                } else {
+                    inboundScope.launch {
+                        identityInboundMutex.withLock {
+                            try {
+                                handleIdentityControl(marked.payload)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                events.emit(AdapterEvent.Diagnostic("audio_dmt_identity_dispatch_failed", mapOf(
+                                    "reason" to error.javaClass.simpleName,
+                                    "message" to (error.message ?: "").take(240)
+                                )))
+                            }
+                        }
+                    }
+                }
+            }
             PACKET_TDD_POLL -> {
                 val poll = decodeAuthenticatedTddControl(marked.payload, acknowledgement = false)
                 val rejection = AcousticTddPollValidator.pollRejectionReason(
