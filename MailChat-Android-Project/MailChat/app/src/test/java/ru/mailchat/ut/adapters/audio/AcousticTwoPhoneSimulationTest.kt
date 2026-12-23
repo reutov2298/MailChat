@@ -268,6 +268,10 @@ class AcousticTwoPhoneSimulationTest {
                 it.code == "acoustic_state_changed" ||
                     it.code.contains("rendezvous") ||
                     it.code.contains("callsign") ||
+                    it.code.contains("roger_beep") ||
+                    it.code.contains("turn_boundary") ||
+                    it.code.contains("peer_turn_end") ||
+                    it.code.contains("control_tone") ||
                     it.code.startsWith("acoustic_connect_")
             }
             .takeLast(100)
