@@ -12,13 +12,13 @@ class AcousticHandshakeMessageCodecTest {
     private val recipient = "ed25519:" + "22".repeat(32)
 
     private fun sample() = AcousticHandshakeMessage(
-        type = AcousticHandshakeMessage.Type.HELLO,
+        type = AcousticHandshakeMessage.Type.KEEPALIVE,
         sessionId = "123e4567-e89b-12d3-a456-426614174000",
         senderNodeId = sender,
         recipientNodeId = recipient,
-        sequence = 1,
+        sequence = 17,
         automaticTuning = true,
-        text = "Привет!",
+        text = "Контроль акустического канала",
         frequencyHz = 1_300,
         dotDurationMs = 80,
         interPulseGapUnits = 1,
@@ -30,7 +30,7 @@ class AcousticHandshakeMessageCodecTest {
     )
 
     @Test
-    fun handshakeMessageRoundTripsAllNegotiatedTimingFields() {
+    fun keepaliveMessageRoundTripsSignedFields() {
         val original = sample()
         val encoded = AcousticHandshakeMessageCodec.encode(original)
         assertTrue(AcousticHandshakeMessageCodec.isMessage(encoded))
