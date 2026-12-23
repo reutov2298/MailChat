@@ -59,7 +59,8 @@ class DefaultUtRuntimeFactory(
             outbox = outbox,
             registry = registry,
             routePlanner = routePlanner,
-            localNodeId = localNodeId
+            localNodeId = localNodeId,
+            maxAttemptsByAdapter = mapOf("audio.acoustic.dmt.ofdm" to 3)
         )
         val submissionClient = DefaultUtClient(outbox)
         val inboundProcessor = UtInboundProcessor(
