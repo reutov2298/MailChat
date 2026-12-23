@@ -1015,7 +1015,7 @@ class MainActivity : ComponentActivity() {
                     var lastState = ""
                     var keepaliveSession = ""
                     while (isActive && acousticDiscoveryObserverToken == observerToken) {
-                        val snapshot = adapter.connectionSnapshot()
+                        val snapshot = adapter.protocolSnapshot()
                         val peerNodeId = snapshot.peerNodeId
                         val trusted = peerNodeId?.let { identity.trustedPeerIdentityForNodeId(it) }
                         if (peerNodeId != null) {
@@ -1026,29 +1026,35 @@ class MainActivity : ComponentActivity() {
                         val protocolSession = adapter.activeProtocolSessionId()
                         if (state != lastState) {
                             val description = when (state) {
-                                "SCANNING" -> "Поиск акустического позывного"
-                                "DISCOVERED" -> "Позывной обнаружен; выполняется rendezvous"
-                                "TRAINING" -> "Двустороннее обучение DMT/OFDM и проверка идентичности"
-                                "HANDSHAKE" -> "Проверка криптографической идентичности"
-                                "SHOWTIME", "KEEPALIVE" -> "SHOWTIME: акустический канал готов"
+                                "DISCONNECTED" -> "Акустический канал отключён"
+                                "DISCOVERY" -> "Поиск акустического позывного"
+                                "RENDEZVOUS" -> "Согласование ролей и rendezvous"
+                                "CHANNEL_SURVEY" -> "Проверка доступности канала"
+                                "CHANNEL_TRAINING" -> "Двустороннее обучение DMT/OFDM"
+                                "IDENTIFICATION" -> "Проверка криптографической идентичности"
+                                "KEY_ESTABLISHMENT" -> "Согласование ключей сеанса"
+                                "CHANNEL_VALIDATION" -> "Проверка защищённого канала"
+                                "CONNECTED" -> "SHOWTIME: акустический канал готов"
                                 "RETRAINING" -> "Повторное обучение канала"
-                                "RECONNECTING" -> "Восстановление акустического соединения"
+                                "RECOVERY" -> "Восстановление акустического соединения"
                                 else -> state
                             }
                             acousticPeerModemState = description
                             acousticUiStage = when (state) {
-                                "SCANNING" -> "scanning"
-                                "DISCOVERED" -> "discovered"
-                                "TRAINING", "HANDSHAKE" -> "training"
-                                "SHOWTIME", "KEEPALIVE" -> "completed"
-                                "RETRAINING", "RECONNECTING" -> "reconnecting"
+                                "DISCONNECTED" -> "idle"
+                                "DISCOVERY" -> "scanning"
+                                "RENDEZVOUS" -> "rendezvous"
+                                "CHANNEL_SURVEY", "CHANNEL_TRAINING" -> "training"
+                                "IDENTIFICATION", "KEY_ESTABLISHMENT", "CHANNEL_VALIDATION" -> "identification"
+                                "CONNECTED" -> "completed"
+                                "RETRAINING", "RECOVERY" -> "reconnecting"
                                 else -> state.lowercase(Locale.ROOT)
                             }
                             acousticUiStatus = if (trusted != null) description + " · " + trusted.email else description
                             appendAcousticMonitorEvent(description)
                             lastState = state
                         }
-                        if (state in setOf("SHOWTIME", "KEEPALIVE") && protocolSession != null && trusted != null) {
+                        if (state == "CONNECTED" && protocolSession != null && trusted != null) {
                             acousticUiSessionId = protocolSession
                             if (keepaliveSession != protocolSession) {
                                 acousticKeepaliveJob?.cancel()
