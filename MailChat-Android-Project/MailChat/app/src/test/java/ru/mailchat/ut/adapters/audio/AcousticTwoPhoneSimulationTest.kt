@@ -30,6 +30,7 @@ import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.UUID
 import javax.crypto.KeyAgreement
 
 /**
@@ -344,11 +345,18 @@ class AcousticTwoPhoneSimulationTest {
         val text = "SIM-$senderName-to-$receiverName-$sequence"
         setStage("$senderName->$receiverName #$sequence: encode/send")
         val payload = text.toByteArray(Charsets.UTF_8)
-        val frameId = "two-phone-$senderName-$receiverName-$sequence"
+        // AcousticUtFrameCodec requires a canonical UUID transfer ID and
+        // derives every frame ID from that UUID plus the zero-padded chunk index.
+        val transferId = TransferId(
+            UUID.nameUUIDFromBytes(
+                "two-phone-transfer-$senderName-$receiverName-$sequence".toByteArray(Charsets.UTF_8)
+            ).toString()
+        )
+        val frameId = "${transferId.value}-0000"
         val now = System.currentTimeMillis()
         val frame = UtFrame(
             protocolVersion = 1,
-            transferId = TransferId("two-phone-transfer-$senderName-$receiverName-$sequence"),
+            transferId = transferId,
             frameId = frameId,
             senderNodeId = sender.nodeId,
             recipientNodeId = receiver.nodeId,
