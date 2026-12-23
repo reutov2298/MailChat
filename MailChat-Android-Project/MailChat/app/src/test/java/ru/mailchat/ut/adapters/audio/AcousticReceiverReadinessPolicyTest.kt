@@ -12,6 +12,13 @@ class AcousticReceiverReadinessPolicyTest {
         assertFalse(AcousticReceiverReadinessPolicy.isReady(true, true, false))
     }
 
+    @Test fun discoveryCanStartOnlyAfterAudioRecordIsActuallyRecording() {
+        assertTrue(AcousticReceiverReadinessPolicy.shouldStartDiscovery(true, true, true))
+        assertFalse(AcousticReceiverReadinessPolicy.shouldStartDiscovery(true, true, false))
+        assertFalse(AcousticReceiverReadinessPolicy.shouldStartDiscovery(true, false, true))
+        assertFalse(AcousticReceiverReadinessPolicy.shouldStartDiscovery(false, true, true))
+    }
+
     @Test fun restartIsRequestedOnlyWhenReceiverWasRequestedButNotActuallyReady() {
         assertFalse(AcousticReceiverReadinessPolicy.shouldRestart(false, false, false))
         assertFalse(AcousticReceiverReadinessPolicy.shouldRestart(true, true, true))

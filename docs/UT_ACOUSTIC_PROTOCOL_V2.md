@@ -478,3 +478,14 @@ CI и loopback tests не заменяют физический тест. Для
 - Discovery использует DMT/OFDM callsign. Morse-кодеки и четырёхнотный greeting detector не являются частью текущего runtime.
 - Цифровой UT `ROGER` receipt и акустический Roger Beep — разные механизмы; ни один из них не заменяет PHY CRC, Ed25519 authentication или UT delivery semantics.
 - Ни один пункт этой спецификации не считается физически подтверждённым только по результатам unit tests или успешной сборки APK. Для приёмки нужны свежие логи обоих телефонов и проверка обычного MC сообщения после CONNECTED.
+
+
+## UT-ACOUSTIC-24: UT-owned keepalive and receiver-ready discovery
+
+The Acoustic v2 adapter owns keepalive scheduling and processing. It starts after CONNECTED without an Activity or monitor observer, submits signed control transfers through the UT Outbox, and tracks one current outstanding sequence. Keepalive uses wire version 4 with a positive 64-bit monotonic sequence and a fresh random UT Transfer ID per transfer.
+
+Incoming KEEPALIVE is accepted only for the active peer/session and pinned Ed25519 identity. A strictly newer request is accepted; an exact duplicate of the latest request may be re-ACKed idempotently without refreshing liveness; older requests are replayed and ignored. KEEPALIVE_ACK refreshes liveness only when its sequence exactly matches the current outstanding request. A stale or unrelated ACK is ignored.
+
+After durable UT Inbox commit, the adapter consumes keepalive control transfers before MC delivery. The signed KEEPALIVE_ACK is the sole UT-level confirmation for that control transfer, so the generic PEER_UT_RECEIVED receipt is suppressed for keepalive only. User-data transfers retain normal peer receipts. TDD POLL/ACK, physical Roger Beep, and other protocol-layer controls remain separate.
+
+Discovery transmission is gated by both an active receive job and AudioRecord.RECORDSTATE_RECORDING. Startup makes two bounded attempts, each with a 5-second readiness timeout. A failed receiver cannot leave a beacon running. Unexpected RX termination stops discovery and schedules one bounded recovery cycle; there is no unbounded restart loop. No DMT/OFDM PHY parameters or rendezvous/training/key-exchange wire formats are changed.

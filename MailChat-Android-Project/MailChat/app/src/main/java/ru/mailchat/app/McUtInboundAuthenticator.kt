@@ -100,7 +100,7 @@ class McUtInboundAuthenticator(
                     keepalive.recipientNodeId != localNodeId ||
                     keepalive.senderPublicKey != knownPublicKey
                 ) return reject("keepalive_identity_or_pinned_key_mismatch")
-                if (keepalive.sequence !in 2..255) {
+                if (keepalive.sequence <= 0L) {
                     return reject("keepalive_sequence_invalid")
                 }
                 val activeSession = AcousticV2SessionRegistry.activeSession(localNodeId, frame.senderNodeId)

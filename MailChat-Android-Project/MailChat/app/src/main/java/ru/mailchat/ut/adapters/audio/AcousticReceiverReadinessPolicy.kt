@@ -7,4 +7,7 @@ internal object AcousticReceiverReadinessPolicy {
 
     fun shouldRestart(receiverRequested: Boolean, receiverJobActive: Boolean, recording: Boolean): Boolean =
         receiverRequested && !isReady(receiverRequested, receiverJobActive, recording)
+
+    fun shouldStartDiscovery(receiverRequested: Boolean, receiverJobActive: Boolean, recording: Boolean): Boolean =
+        isReady(receiverRequested, receiverJobActive, recording)
 }

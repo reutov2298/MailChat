@@ -404,7 +404,7 @@ class UtRuntime(
             )
             // Notify the adapter only after the durable UT Inbox commit. Gmail's
             // adapter uses SERVICE_ACCEPTED and deliberately does not send a peer receipt.
-            try {
+            val adapterConsumedTransfer = try {
                 adapter.onIncomingPersisted(
                     endpoint,
                     frame.copy(
@@ -420,6 +420,15 @@ class UtRuntime(
                 runtimeDiagnostics.emit(
                     UtRuntimeDiagnostic("adapter_incoming_persisted_callback_failed", adapterId, frame.transferId, error.javaClass.simpleName)
                 )
+                false
+            }
+            if (adapterConsumedTransfer) {
+                markIncomingDelivered(result.transfer.senderNodeId, result.transfer.transferId)
+                runtimeDiagnostics.emit(UtRuntimeDiagnostic(
+                    "adapter_control_transfer_consumed", adapterId, frame.transferId,
+                    attributes = mapOf("genericPeerReceiptSuppressed" to "true")
+                ))
+                return result
             }
             // Re-emission is intentional: MC ingestion must be idempotent and can
             // recover after a process death between Inbox commit and MC commit.

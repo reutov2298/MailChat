@@ -138,11 +138,14 @@ object McUtRuntimeComposition {
                 )
             })
         }
-        return DefaultUtRuntimeFactory(
+        val runtime = DefaultUtRuntimeFactory(
             localNodeId = localNodeId,
             authenticator = authenticator,
             adapterFactories = factories,
             endpointDirectoryFactory = { EncryptedUtEndpointDirectory(it, profile) }
         ).create(app, profile)
+        (runtime.adapter(DmtOfdmAudioAdapter.ADAPTER_ID) as? DmtOfdmAudioAdapter)
+            ?.configureKeepaliveSubmitter { transfer -> runtime.submit(transfer) }
+        return runtime
     }
 }

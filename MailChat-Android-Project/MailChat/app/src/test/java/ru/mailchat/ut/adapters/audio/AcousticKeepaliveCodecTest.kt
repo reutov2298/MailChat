@@ -16,7 +16,7 @@ class AcousticKeepaliveCodecTest {
         sessionId = "123e4567-e89b-12d3-a456-426614174000",
         senderNodeId = sender,
         recipientNodeId = recipient,
-        sequence = 17,
+        sequence = 17L,
         receiveLevelDbfsX10 = -425,
         senderPublicKey = Base64.getEncoder().encodeToString(ByteArray(44) { 1 }),
         signature = Base64.getEncoder().encodeToString(ByteArray(64) { 2 })
@@ -51,12 +51,21 @@ class AcousticKeepaliveCodecTest {
             AcousticKeepaliveMessage.Type.KEEPALIVE,
             AcousticKeepaliveMessage.Type.KEEPALIVE_ACK
         ).forEach { type ->
-            val original = sample().copy(type = type, sequence = 17)
+            val original = sample().copy(type = type, sequence = 17L)
             val decoded = AcousticKeepaliveCodec.decode(
                 AcousticKeepaliveCodec.encode(original), sender, recipient
             )
             assertEquals(original, decoded)
         }
+    }
+
+    @Test
+    fun sequenceUsesSignedPositiveLongRange() {
+        val original = sample().copy(sequence = Long.MAX_VALUE)
+        val decoded = AcousticKeepaliveCodec.decode(
+            AcousticKeepaliveCodec.encode(original), sender, recipient
+        )
+        assertEquals(Long.MAX_VALUE, decoded?.sequence)
     }
 
     @Test
