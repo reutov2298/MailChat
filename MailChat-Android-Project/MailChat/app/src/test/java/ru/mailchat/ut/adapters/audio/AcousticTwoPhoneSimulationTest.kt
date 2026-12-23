@@ -53,6 +53,8 @@ class AcousticTwoPhoneSimulationTest {
     private class VirtualPcmBus {
         private val inbound = ConcurrentHashMap<String, LinkedBlockingQueue<ShortArray>>()
         private val transmitting = linkedSetOf<String>()
+        private val phases = ConcurrentHashMap<String, String>()
+        private val collisionsByPhase = linkedMapOf<String, Int>()
         @Volatile var collisionCount: Int = 0
             private set
         @Volatile var maxConcurrentTransmitters: Int = 0
@@ -61,10 +63,31 @@ class AcousticTwoPhoneSimulationTest {
         fun queue(nodeId: String) = inbound.computeIfAbsent(nodeId) { LinkedBlockingQueue() }
 
         @Synchronized
+        fun setPhase(nodeId: String, phase: String) {
+            phases[nodeId] = phase
+        }
+
+        private fun recordCollision() {
+            val involved = transmitting.toList().sorted()
+            if (involved.size >= 2) {
+                val key = involved.joinToString(" + ") { nodeId ->
+                    "${nodeId.takeLast(8)}:${phases[nodeId] ?: "UNKNOWN"}"
+                }
+                collisionsByPhase[key] = (collisionsByPhase[key] ?: 0) + 1
+            }
+        }
+
+        @Synchronized
+        fun collisionBreakdown(): Map<String, Int> = collisionsByPhase.toMap()
+
+        @Synchronized
         fun beginTransmission(nodeId: String) {
             transmitting += nodeId
             maxConcurrentTransmitters = maxOf(maxConcurrentTransmitters, transmitting.size)
-            if (transmitting.size > 1) collisionCount += 1
+            if (transmitting.size > 1) {
+                collisionCount += 1
+                recordCollision()
+            }
         }
 
         @Synchronized
@@ -72,6 +95,7 @@ class AcousticTwoPhoneSimulationTest {
             require(from != to)
             if (transmitting.any { it != from }) {
                 collisionCount += 1
+                recordCollision()
                 return // half-duplex collision: the receiving phone gets no valid PCM
             }
             queue(to).put(samples.copyOf())
@@ -89,6 +113,7 @@ class AcousticTwoPhoneSimulationTest {
             val previous = collisionCount to maxConcurrentTransmitters
             collisionCount = 0
             maxConcurrentTransmitters = 0
+            collisionsByPhase.clear()
             return previous
         }
 
@@ -487,8 +512,24 @@ class AcousticTwoPhoneSimulationTest {
         try {
             adapterA.initialize(AdapterContext(context))
             adapterB.initialize(AdapterContext(context))
-            val collectorA = scope.launch(start = CoroutineStart.UNDISPATCHED) { adapterA.observeEvents().collect { observedA += it; channelA.send(it) } }
-            val collectorB = scope.launch(start = CoroutineStart.UNDISPATCHED) { adapterB.observeEvents().collect { observedB += it; channelB.send(it) } }
+            val collectorA = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                adapterA.observeEvents().collect {
+                    if (it is AdapterEvent.Diagnostic && it.code == "acoustic_state_changed") {
+                        bus.setPhase(identityA.nodeId, it.attributes["state"] ?: "UNKNOWN")
+                    }
+                    observedA += it
+                    channelA.send(it)
+                }
+            }
+            val collectorB = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                adapterB.observeEvents().collect {
+                    if (it is AdapterEvent.Diagnostic && it.code == "acoustic_state_changed") {
+                        bus.setPhase(identityB.nodeId, it.attributes["state"] ?: "UNKNOWN")
+                    }
+                    observedB += it
+                    channelB.send(it)
+                }
+            }
             val phoneA = Phone(identityA.nodeId, adapterA, channelA, observedA, collectorA)
             val phoneB = Phone(identityB.nodeId, adapterB, channelB, observedB, collectorB)
 
@@ -539,6 +580,9 @@ class AcousticTwoPhoneSimulationTest {
             stage = "connection established"
             report += "CONNECTION: both virtual phones reached CONNECTED; full lifecycle verified on A and B"
             report += "PRE-CONNECT DISCOVERY/BOOTSTRAP COLLISIONS: ${preConnectedCollisionMetrics.first}; peak transmitters: ${preConnectedCollisionMetrics.second}"
+            report += "PRE-CONNECT COLLISION PHASE BREAKDOWN: " + bus.collisionBreakdown()
+                .entries.sortedByDescending { it.value }
+                .joinToString("; ") { "${it.key}=${it.value}" }.ifBlank { "none" }
             report += "PHONE A phases: " + observedA.filterIsInstance<AdapterEvent.Diagnostic>()
                 .filter { it.code == "acoustic_state_changed" }
                 .mapNotNull { it.attributes["state"] }.distinct().joinToString(" -> ")
