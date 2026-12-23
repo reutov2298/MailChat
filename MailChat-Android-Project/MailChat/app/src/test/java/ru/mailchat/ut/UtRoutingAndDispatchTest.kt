@@ -346,6 +346,65 @@ class UtRoutingAndDispatchTest {
     }
 
     @Test
+    fun acousticDeliveryStopsAfterThreeTotalAttemptsWhenPeerReceiptNeverArrives() = runBlocking {
+        var clock = now
+        val store = FileUtOutboxStore(temporaryFolder.newFolder("acoustic-three-attempt-outbox"))
+        val registry = UtAdapterRegistry()
+        val acoustic = adapter("audio.acoustic.dmt.ofdm")
+        registry.register(acoustic)
+        val endpoints = InMemoryUtEndpointDirectory { clock }
+        endpoints.put("node-recipient-01", endpoint("audio.acoustic.dmt.ofdm"))
+        val coordinator = TransferCoordinator(
+            store,
+            registry,
+            RoutePlanner(registry, endpoints, nowMs = { clock }),
+            localNodeId = "node-local-01",
+            nowMs = { clock },
+            acknowledgementTimeoutMs = 1_000L,
+            maxAttemptsByAdapter = mapOf("audio.acoustic.dmt.ofdm" to 3)
+        )
+        val outbound = request(
+            id = "acoustic-three-attempt-01",
+            policy = DeliveryPolicy.SINGLE,
+            preferredAdapterId = "audio.acoustic.dmt.ofdm"
+        )
+        store.enqueue(StoredTransfer(request = outbound, updatedAtMs = clock))
+
+        val first = coordinator.dispatch(outbound.transferId)
+        assertTrue(first is DispatchOutcome.WaitingForAcknowledgement)
+        assertEquals(1, store.get(outbound.transferId)!!.attemptCount)
+
+        clock += 1_001L
+        val second = coordinator.dispatchPending().single()
+        assertTrue(second is DispatchOutcome.WaitingForAcknowledgement)
+        assertEquals(2, store.get(outbound.transferId)!!.attemptCount)
+
+        clock += 1_001L
+        val third = coordinator.dispatchPending().single()
+        assertTrue(third is DispatchOutcome.WaitingForAcknowledgement)
+        assertEquals(3, store.get(outbound.transferId)!!.attemptCount)
+        assertEquals(3, acoustic.sentFrames.size)
+        assertEquals(1, acoustic.sentFrames.map { it.frameId }.distinct().size)
+
+        // The third send still gets its full receipt window. Once that timeout
+        // expires, the transfer becomes terminal instead of being rescheduled
+        // forever or silently creating a fourth transmission.
+        clock += 1_001L
+        val exhausted = coordinator.dispatchPending().single()
+        assertTrue(exhausted is DispatchOutcome.Failed)
+        assertEquals(TransferState.FAILED, store.get(outbound.transferId)!!.state)
+        assertEquals(3, store.get(outbound.transferId)!!.attemptCount)
+        assertEquals(3, acoustic.sentFrames.size)
+        assertFalse(
+            coordinator.handleReceipt(
+                "audio.acoustic.dmt.ofdm",
+                outbound.transferId.value + "-0000",
+                AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+            )
+        )
+    }
+
+    @Test
     fun dispatchPendingRecoversRecordsLeftInDispatchingState() = runBlocking {
         val store = FileUtOutboxStore(temporaryFolder.newFolder("dispatch-recovery-outbox"))
         val registry = UtAdapterRegistry()
