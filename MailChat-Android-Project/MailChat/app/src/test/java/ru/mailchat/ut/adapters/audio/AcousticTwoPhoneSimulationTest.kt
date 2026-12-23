@@ -514,8 +514,15 @@ class AcousticTwoPhoneSimulationTest {
             adapterB.initialize(AdapterContext(context))
             val collectorA = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 adapterA.observeEvents().collect {
-                    if (it is AdapterEvent.Diagnostic && it.code == "acoustic_state_changed") {
-                        bus.setPhase(identityA.nodeId, it.attributes["state"] ?: "UNKNOWN")
+                    if (it is AdapterEvent.Diagnostic) {
+                        when (it.code) {
+                            "acoustic_state_changed" ->
+                                bus.setPhase(identityA.nodeId, it.attributes["state"] ?: "UNKNOWN")
+                            "acoustic_peer_state_observed", "acoustic_peer_state_confirmed" -> {
+                                val peer = it.attributes["peerNodeId"]
+                                if (!peer.isNullOrBlank()) bus.setPhase(peer, it.attributes["state"] ?: "UNKNOWN")
+                            }
+                        }
                     }
                     observedA += it
                     channelA.send(it)
@@ -523,8 +530,15 @@ class AcousticTwoPhoneSimulationTest {
             }
             val collectorB = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 adapterB.observeEvents().collect {
-                    if (it is AdapterEvent.Diagnostic && it.code == "acoustic_state_changed") {
-                        bus.setPhase(identityB.nodeId, it.attributes["state"] ?: "UNKNOWN")
+                    if (it is AdapterEvent.Diagnostic) {
+                        when (it.code) {
+                            "acoustic_state_changed" ->
+                                bus.setPhase(identityB.nodeId, it.attributes["state"] ?: "UNKNOWN")
+                            "acoustic_peer_state_observed", "acoustic_peer_state_confirmed" -> {
+                                val peer = it.attributes["peerNodeId"]
+                                if (!peer.isNullOrBlank()) bus.setPhase(peer, it.attributes["state"] ?: "UNKNOWN")
+                            }
+                        }
                     }
                     observedB += it
                     channelB.send(it)
