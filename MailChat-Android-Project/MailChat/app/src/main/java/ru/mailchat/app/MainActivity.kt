@@ -1101,16 +1101,9 @@ class MainActivity : ComponentActivity() {
             logger.warn("AUDIO_HANDSHAKE_REJECTED reason=identity_mismatch session=${message.sessionId}")
             return true
         }
-        if (message.type != AcousticHandshakeMessage.Type.KEEPALIVE &&
-            message.type != AcousticHandshakeMessage.Type.KEEPALIVE_ACK
-        ) {
-            runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
-            logger.warn("AUDIO_HANDSHAKE_REJECTED reason=legacy_hello_disabled_v2")
-            return true
-        }
         if (message.sequence !in 2..255) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
-            logger.warn("AUDIO_HANDSHAKE_REJECTED reason=sequence_mismatch session=${message.sessionId} expected=$expectedSequence actual=${message.sequence}")
+            logger.warn("AUDIO_HANDSHAKE_REJECTED reason=sequence_mismatch session=${message.sessionId} expected=2..255 actual=${message.sequence}")
             return true
         }
         val trustedIdentity = identity.trustedPeerIdentityForNodeId(message.senderNodeId)
