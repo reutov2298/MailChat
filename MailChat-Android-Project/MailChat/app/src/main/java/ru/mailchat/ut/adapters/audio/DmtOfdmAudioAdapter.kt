@@ -5247,17 +5247,17 @@ class DmtOfdmAudioAdapter(
                         if (tddPollPeerNodeId != null) {
                             // READY accompanies an authenticated POLL. The POLL, not this tone,
                             // is the only permission for the peer to begin its response.
-                            withTimeout(3_000L) { transmitControlTone(AcousticControlTone.READY, frameId) }
+                            withTimeout(AcousticAudioPlaybackPolicy.controlToneTimeoutMs(AcousticControlToneCodec.DURATION_MS, DMT_STREAM_TRAILING_QUIET_GUARD_MS)) { transmitControlTone(AcousticControlTone.READY, frameId) }
                         }
                         if (!isBeacon && tddPollPeerNodeId == null) {
                             // Acoustic ACK mirrors an already authenticated DMT/TDD ACK frame;
                             // it is a physical cue, not a standalone grant.
                             if (markedOutgoing?.type == PACKET_TDD_ACK) {
-                                withTimeout(3_000L) { transmitControlTone(AcousticControlTone.ACK, frameId) }
+                                withTimeout(AcousticAudioPlaybackPolicy.controlToneTimeoutMs(AcousticControlToneCodec.DURATION_MS, DMT_STREAM_TRAILING_QUIET_GUARD_MS)) { transmitControlTone(AcousticControlTone.ACK, frameId) }
                             }
                             // END announces that payload TX has drained and this endpoint is
                             // about to return to RX. TDD POLL/ACK remains authoritative.
-                            withTimeout(3_000L) { transmitControlTone(AcousticControlTone.END, frameId) }
+                            withTimeout(AcousticAudioPlaybackPolicy.controlToneTimeoutMs(AcousticControlToneCodec.DURATION_MS, DMT_STREAM_TRAILING_QUIET_GUARD_MS)) { transmitControlTone(AcousticControlTone.END, frameId) }
                             if (requiresRogerBeep) {
                                 withTimeout(MAX_TRANSMISSION_TIME_MS) { transmitRogerBeep(frameId) }
                             } else {
@@ -5591,7 +5591,7 @@ class DmtOfdmAudioAdapter(
             val context = appContext ?: throw IllegalStateException("Audio adapter is not initialized")
             val minimum = audioIo.minOutputBufferSize(SAMPLE_RATE)
             require(minimum > 0) { "Audio output is unavailable: minBuffer=$minimum" }
-            val bufferBytes = max(minimum, minOf(SAMPLE_RATE / 4, samples.size))
+            val bufferBytes = AcousticAudioPlaybackPolicy.outputBufferBytes(minimum, samples.size, SAMPLE_RATE / 4 * Short.SIZE_BYTES)
             val track = audioIo.createOutput(context, SAMPLE_RATE, bufferBytes)
             try {
                 require(track.initialized) { "AudioTrack initialization failed" }
@@ -5621,26 +5621,41 @@ class DmtOfdmAudioAdapter(
                     offset += count
                 }
                 val expectedFrames = samples.size
+                val expectedDurationMs = samples.size * 1_000L / SAMPLE_RATE
                 val playbackDeadline = System.nanoTime() +
-                    ((samples.size * 1_000_000_000L / SAMPLE_RATE) + 3_000_000_000L)
+                    ((expectedDurationMs + AcousticAudioPlaybackPolicy.PLAYBACK_HEAD_TIMEOUT_GRACE_MS) * 1_000_000L)
                 var playbackHead = 0
+                var playbackComplete = false
                 var lastPlaybackDiagnosticNs = System.nanoTime()
                 val playbackStartedNs = lastPlaybackDiagnosticNs
-                while (playbackHead < expectedFrames) {
+                while (!playbackComplete) {
                     currentCoroutineContext().ensureActive()
                     playbackHead = track.playbackHeadPosition
                     val nowNs = System.nanoTime()
+                    val elapsedMs = (nowNs - playbackStartedNs) / 1_000_000L
+                    playbackComplete = AcousticAudioPlaybackPolicy.isPlaybackComplete(
+                        playbackHead, expectedFrames, elapsedMs, expectedDurationMs
+                    )
+                    if (playbackComplete && playbackHead < expectedFrames) {
+                        events.emit(AdapterEvent.Diagnostic("audio_dmt_playback_head_fallback", mapOf(
+                            "playbackHeadFrames" to playbackHead.toString(),
+                            "expectedFrames" to expectedFrames.toString(),
+                            "elapsedMs" to elapsedMs.toString(),
+                            "expectedDurationMs" to expectedDurationMs.toString(),
+                            "playState" to track.isPlaying.toString()
+                        )))
+                    }
                     if (nowNs - lastPlaybackDiagnosticNs >= 250_000_000L) {
                         events.emit(AdapterEvent.Diagnostic("audio_dmt_playback_progress", mapOf(
                             "playbackHeadFrames" to playbackHead.toString(),
                             "expectedFrames" to expectedFrames.toString(),
                             "playState" to track.isPlaying.toString(),
                             "bufferBytes" to bufferBytes.toString(),
-                            "elapsedMs" to ((nowNs - playbackStartedNs) / 1_000_000L).toString()
+                            "elapsedMs" to elapsedMs.toString()
                         )))
                         lastPlaybackDiagnosticNs = nowNs
                     }
-                    if (nowNs > playbackDeadline) {
+                    if (!playbackComplete && nowNs > playbackDeadline) {
                         val message = "AudioTrack playback timeout: head=$playbackHead expected=$expectedFrames playing=${track.isPlaying} bufferBytes=$bufferBytes samples=${samples.size}"
                         events.emit(AdapterEvent.Diagnostic("audio_dmt_playback_timeout", mapOf(
                             "message" to message,
@@ -5649,7 +5664,7 @@ class DmtOfdmAudioAdapter(
                         )))
                         throw IllegalStateException(message)
                     }
-                    delay(10)
+                    if (!playbackComplete) delay(10)
                 }
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_waveform_completed", mapOf(
                     "samplesWritten" to offset.toString(),
@@ -5705,11 +5720,25 @@ class DmtOfdmAudioAdapter(
             "durationMs" to AcousticControlToneCodec.DURATION_MS.toString(),
             "amplitude" to amplitude.toString()
         )))
-        playPcm(
-            AcousticControlToneCodec.generate(tone, SAMPLE_RATE, amplitude),
-            0,
-            "CONTROL_TONE_${tone.name}"
-        )
+        try {
+            playPcm(
+                AcousticControlToneCodec.generate(tone, SAMPLE_RATE, amplitude),
+                0,
+                "CONTROL_TONE_${tone.name}"
+            )
+        } catch (cancelled: CancellationException) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_control_tone_tx_failed", mapOf(
+                "frameId" to frameId, "command" to tone.name,
+                "reason" to if (cancelled is TimeoutCancellationException) "timeout" else "cancelled"
+            )))
+            throw cancelled
+        } catch (error: Exception) {
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_control_tone_tx_failed", mapOf(
+                "frameId" to frameId, "command" to tone.name,
+                "reason" to error.javaClass.simpleName, "message" to (error.message ?: "")
+            )))
+            throw error
+        }
         events.emit(AdapterEvent.Diagnostic("audio_dmt_control_tone_tx_completed", mapOf(
             "frameId" to frameId,
             "command" to tone.name,
