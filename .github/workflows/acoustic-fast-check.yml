@@ -5,7 +5,9 @@ on:
   pull_request:
     paths:
       - "MailChat-Android-Project/MailChat/app/src/main/java/ru/mailchat/ut/adapters/audio/**"
-      - "MailChat-Android-Project/MailChat/app/src/test/java/ru/mailchat/ut/adapters/audio/**"
+      - "MailChat-Android-Project/MailChat/app/src/main/java/ru/mailchat/ut/core/**"
+      - "MailChat-Android-Project/MailChat/app/src/main/java/ru/mailchat/ut/work/**"
+      - "MailChat-Android-Project/MailChat/app/src/test/java/ru/mailchat/ut/**"
       - ".github/workflows/acoustic-fast-check.yml"
 
 permissions:
@@ -45,6 +47,7 @@ jobs:
         run: >
           gradle testDebugUnitTest
           --tests "ru.mailchat.ut.adapters.audio.AcousticTwoPhoneSimulationTest"
+          --tests "ru.mailchat.ut.UtRoutingAndDispatchTest"
 
       - name: Publish focused test result summary
         if: always()
