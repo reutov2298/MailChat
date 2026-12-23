@@ -578,7 +578,7 @@ class AcousticTwoPhoneSimulationTest {
     }
 
     @Test
-    fun twoVirtualPhonesCompleteAcousticV2AndExchangeThreeMessagesEachWithoutFixedSendOrder() = runBlocking {
+    fun twoVirtualPhonesCompleteAcousticV2AndExchangeSixMessagesEachWithoutFixedSendOrder() = runBlocking {
         val bus = VirtualPcmBus()
         val context = SimulationContext()
         val identityA = identity("phone-a@simulation.invalid")
