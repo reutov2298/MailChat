@@ -1218,12 +1218,6 @@ class DmtOfdmAudioAdapter(
             endpoint.opaqueAddress != frame.recipientNodeId || frame.senderNodeId != localNodeId
         ) return rejected(TransportErrorCode.SECURITY_REJECTED, "Audio endpoint/frame identity mismatch")
         if (frame.payload.size > MAX_FRAME_BYTES) return rejected(TransportErrorCode.TOO_LARGE, "DMT UT frame exceeds adapter limit")
-        if (AcousticFirstContactMessageCodec.decode(frame.payload) != null) {
-            return rejected(
-                TransportErrorCode.SECURITY_REJECTED,
-                "Legacy acoustic KEY_OFFER bootstrap is disabled in Acoustic v2"
-            )
-        }
         val protocolSession = protocolV2.snapshot()
         val activeSession = AcousticV2SessionRegistry.activeSession(localNodeId, frame.recipientNodeId)
         if (protocolSession.state != AcousticProtocolV2StateMachine.State.CONNECTED ||
