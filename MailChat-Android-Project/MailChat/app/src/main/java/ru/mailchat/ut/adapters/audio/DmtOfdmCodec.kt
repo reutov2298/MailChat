@@ -18,7 +18,7 @@ import kotlin.math.sqrt
  *
  * 32 QPSK subcarriers are transmitted concurrently in each OFDM symbol.
  * The two known training symbols estimate the complex channel response;
- * payload bits use rate-1/3 repetition coding for a deliberately robust
+ * payload bits use rate-1/3 soft-decision repetition coding for a deliberately robust
  * first physical experiment. This is a DSP core, not yet an Android audio
  * I/O adapter. All input/output samples are signed mono PCM16 at 48 kHz.
  */
