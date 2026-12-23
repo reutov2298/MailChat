@@ -811,6 +811,7 @@ class AcousticTwoPhoneSimulationTest {
             stage = "start receiver B after A beacon"
             adapterB.startReceiving()
 
+            // The test beacon cadence stays outside the 650 ms rendezvous tie-break window.
             stage = "wait phone A completes first four stages"
             nextMatching(channelA, ::surveyBoundaryCompleted, 45_000L)
             stage = "wait phone B completes first four stages"
