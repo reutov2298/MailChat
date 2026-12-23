@@ -124,7 +124,6 @@ import ru.mailchat.ut.adapters.audio.DmtOfdmAudioAdapter
 import ru.mailchat.ut.adapters.audio.AudioAdapterSettingsStore
 import ru.mailchat.ut.adapters.audio.AcousticHandshakeMessage
 import ru.mailchat.ut.adapters.audio.AcousticHandshakeMessageCodec
-import ru.mailchat.ut.adapters.audio.AcousticHandshakeProfileNegotiator
 import ru.mailchat.ut.adapters.audio.AcousticRendezvousPolicy
 import ru.mailchat.ut.adapters.audio.AcousticPeerTrustPolicy
 import ru.mailchat.ut.adapters.audio.AcousticSpectrumScale
@@ -930,7 +929,6 @@ class MainActivity : ComponentActivity() {
                 ?: return@launch
             delay(if (localNodeId < peerNodeId) 8_000L else 18_000L)
             while (isActive && adapter.activeProtocolSessionId() == sessionId) {
-                val settings = AudioAdapterSettingsStore(applicationContext, profileContext).load()
                 if (!settings.enabled) break
                 if (System.currentTimeMillis() - acousticLastKeepaliveAckMs > 65_000L) {
                     acousticUiStage = "reconnecting"
@@ -953,13 +951,6 @@ class MainActivity : ComponentActivity() {
                     senderNodeId = localNodeId,
                     recipientNodeId = peerNodeId,
                     sequence = sequence,
-                    automaticTuning = settings.automaticTuning,
-                    text = "Контроль акустического канала",
-                    frequencyHz = settings.frequencyHz,
-                    dotDurationMs = settings.dotDurationMs,
-                    interPulseGapUnits = settings.interPulseGapUnits,
-                    interByteGapUnits = settings.interByteGapUnits,
-                    endOfFrameGapUnits = settings.endOfFrameGapUnits
                 )
                 try {
                     sendAcousticHandshakeTransfer(runtime, message)
@@ -1128,18 +1119,8 @@ class MainActivity : ComponentActivity() {
         if (peerEmail.isNotBlank() && repo.ensureChat(peerEmail)) {
             runOnUiThread { chats = repo.chats() }
         }
-        val settingsStore = AudioAdapterSettingsStore(applicationContext, profileContext)
         val adapter = runtime.adapter(DmtOfdmAudioAdapter.ADAPTER_ID) as? DmtOfdmAudioAdapter
         adapter?.setSignalMonitoringEnabled(true)
-        val negotiated = AcousticHandshakeProfileNegotiator.negotiate(
-            local = settingsStore.load(),
-            remoteAutomaticTuning = message.automaticTuning,
-            remoteFrequencyHz = message.frequencyHz,
-            remoteDotDurationMs = message.dotDurationMs,
-            remoteInterPulseGapUnits = message.interPulseGapUnits,
-            remoteInterByteGapUnits = message.interByteGapUnits,
-            remoteEndOfFrameGapUnits = message.endOfFrameGapUnits
-        )
         if (acousticUiSessionId != message.sessionId) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
             logger.info("AUDIO_HANDSHAKE_IGNORED reason=session_mismatch session=${message.sessionId}")
@@ -1147,10 +1128,9 @@ class MainActivity : ComponentActivity() {
         }
         acousticUiPeerEmail = peerEmail
         acousticUiPeerNodeId = message.senderNodeId
-        adapter?.applyNegotiatedProfile(message.sessionId, negotiated)
         acousticUiProfile = "DMT/OFDM · 32 поднесущие · QPSK · FFT 512 · CP 64 · 48 кГц"
         runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
-        appendAcousticMonitorEvent("↓ ${message.type.name}: ${message.text.ifBlank { "служебный кадр" }}")
+        appendAcousticMonitorEvent("↓ ${message.type.name}")
         logger.info(
             "AUDIO_HANDSHAKE_RX session=${message.sessionId} type=${message.type.name} " +
                 "transferId=${transfer.transferId} senderNodeId=${message.senderNodeId}"
@@ -1226,7 +1206,6 @@ class MainActivity : ComponentActivity() {
             val adapter = runtime?.adapter(DmtOfdmAudioAdapter.ADAPTER_ID) as? DmtOfdmAudioAdapter
 
                 val forcedStop = runCatching { adapter?.cancelActiveTransmission("monitor_button") }.getOrNull() ?: false
-            if (sessionId.isNotBlank()) adapter?.clearNegotiatedProfile(sessionId)
 
             logger.info(
                 "ACOUSTIC_TX_STOPPED source=monitor_button " +
@@ -3221,7 +3200,7 @@ class MainActivity : ComponentActivity() {
                         stage = acousticUiStage.takeIf { hasHandshakeSession } ?: "listening",
                         status = if (!audioSettings.enabled) "Акустический адаптер отключён. Открытие монитора не запускает микрофон." else if (hasHandshakeSession) acousticUiStatus else acousticReceiverStatus,
                         peer = if (hasHandshakeSession) acousticUiPeerEmail.ifBlank { acousticUiPeerNodeId } else "Ожидание входящего собеседника",
-                        profile = acousticUiProfile.ifBlank { "Профиль адаптера · " + AudioAdapterSettingsStore(applicationContext, profileContext).load().frequencyHz + " Гц" },
+                        profile = acousticUiProfile.ifBlank { "Профиль адаптера · " + "DMT/OFDM · 32 поднесущие · QPSK · FFT 512 · CP 64 · 48 кГц" },
                         startedAt = if (hasHandshakeSession) acousticUiStartedAt else acousticReceiverStartedAt,
                         events = if (hasHandshakeSession) acousticUiEvents else acousticReceiverEvents,
                         waveform = acousticSignalWaveform,
