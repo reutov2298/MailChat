@@ -97,7 +97,8 @@ class DmtOfdmAudioAdapter(
     @Volatile private var tddPeerNodeId: String? = null
     @Volatile private var lastReceivedTddPollSequence = 0L
     @Volatile private var lastPeerPacketReceivedAtMs = 0L
-    @Volatile private var lastPeerRogerBeepReceivedAtMs = 0L
+    @Volatile private var lastPeerRogerBeepReceivedAtMs = 0L // optional digital marker diagnostics only
+    @Volatile private var lastPeerRogerAudioDetectedAtMs = 0L
     @Volatile private var lastPeerEndToneReceivedAtMs = 0L
     @Volatile private var lastPeerPacketRequiresRogerBeep = false
     @Volatile private var tddPollJob: Job? = null
@@ -1982,6 +1983,10 @@ class DmtOfdmAudioAdapter(
             var controlWindowFilled = 0
             var lastDetectedControlTone: AcousticControlTone? = null
             var lastControlToneAtMs = 0L
+            val rogerWindow = ShortArray(SAMPLE_RATE * AcousticRogerBeepSignal.DETECTION_WINDOW_MS / 1_000)
+            var rogerWindowFilled = 0
+            var lastDetectedRogerComponent: AcousticRogerBeepSignal.Component? = null
+            var lastRogerComponentAtMs = 0L
             var lastMonitorAt = System.nanoTime()
             var observedCompletedFrames = 0L
             var observedBufferOverflows = 0L
@@ -2021,6 +2026,41 @@ class DmtOfdmAudioAdapter(
                         )))
                     } else if (detectedTone == null) {
                         lastDetectedControlTone = null
+                    }
+                }
+                // The two Roger frequencies are independent fallback end markers.
+                // A 120 ms rolling window fits inside both the 136 ms and 202 ms tones.
+                val rogerSamplesToKeep = minOf(count, rogerWindow.size)
+                if (rogerSamplesToKeep < rogerWindow.size) {
+                    System.arraycopy(rogerWindow, rogerSamplesToKeep, rogerWindow, 0,
+                        rogerWindow.size - rogerSamplesToKeep)
+                    System.arraycopy(block, 0, rogerWindow, rogerWindow.size - rogerSamplesToKeep,
+                        rogerSamplesToKeep)
+                    rogerWindowFilled = (rogerWindowFilled + rogerSamplesToKeep).coerceAtMost(rogerWindow.size)
+                } else {
+                    System.arraycopy(block, count - rogerWindow.size, rogerWindow, 0, rogerWindow.size)
+                    rogerWindowFilled = rogerWindow.size
+                }
+                if (rogerWindowFilled == rogerWindow.size) {
+                    val detectedComponent = AcousticRogerBeepSignal.detectComponent(rogerWindow, SAMPLE_RATE)
+                    val rogerNowMs = System.currentTimeMillis()
+                    if (detectedComponent != null) {
+                        lastPeerRogerAudioDetectedAtMs = rogerNowMs
+                        if (detectedComponent != lastDetectedRogerComponent ||
+                            rogerNowMs - lastRogerComponentAtMs >= 500L
+                        ) {
+                            lastDetectedRogerComponent = detectedComponent
+                            lastRogerComponentAtMs = rogerNowMs
+                            events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_audio_detected", mapOf(
+                                "component" to detectedComponent.name,
+                                "frequencyHz" to detectedComponent.frequencyHz.toString(),
+                                "windowMs" to AcousticRogerBeepSignal.DETECTION_WINDOW_MS.toString(),
+                                "peerNodeId" to (protocolV2.snapshot().peerNodeId ?: "unbound"),
+                                "sessionId" to (protocolV2.snapshot().sessionId ?: "none")
+                            )))
+                        }
+                    } else {
+                        lastDetectedRogerComponent = null
                     }
                 }
                 val decoded = decoder.push(block, count)
@@ -2513,30 +2553,30 @@ class DmtOfdmAudioAdapter(
                 val acceptedPoll = requireNotNull(poll)
                 var boundaryReady = peerTurnBoundaryReady()
                 val boundaryPacketAtMs = lastPeerPacketReceivedAtMs
-                val boundaryRogerAtMs = lastPeerRogerBeepReceivedAtMs
+                val boundaryRogerAudioAtMs = lastPeerRogerAudioDetectedAtMs
                 val boundaryEndToneAtMs = lastPeerEndToneReceivedAtMs
-                if (!boundaryReady && lastPeerPacketRequiresRogerBeep &&
-                    boundaryRogerAtMs >= boundaryPacketAtMs &&
-                    boundaryEndToneAtMs >= boundaryPacketAtMs
+                if (!boundaryReady && AcousticTurnBoundaryPolicy.hasCompletionSignal(
+                        boundaryPacketAtMs, boundaryEndToneAtMs, boundaryRogerAudioAtMs
+                    )
                 ) {
-                    // END can be detected more than once while the receiver is
-                    // finishing a control-tone sequence. A later END restarts the
-                    // RX guard, so wait against the newest timestamp until the
-                    // boundary is genuinely clear instead of checking only once.
-                    while (!boundaryReady &&
-                        lastPeerPacketReceivedAtMs == boundaryPacketAtMs &&
-                        lastPeerPacketRequiresRogerBeep &&
-                        lastPeerRogerBeepReceivedAtMs >= boundaryPacketAtMs &&
-                        lastPeerEndToneReceivedAtMs >= boundaryPacketAtMs
+                    // END or either Roger frequency is sufficient. Keep the guard
+                    // anchored to the latest successfully detected component.
+                    while (!boundaryReady && lastPeerPacketReceivedAtMs == boundaryPacketAtMs &&
+                        AcousticTurnBoundaryPolicy.hasCompletionSignal(
+                            boundaryPacketAtMs, lastPeerEndToneReceivedAtMs, lastPeerRogerAudioDetectedAtMs
+                        )
                     ) {
-                        val latestEndToneAtMs = lastPeerEndToneReceivedAtMs
-                        val guardRemainingMs = AcousticControlToneCodec.RX_GUARD_MS -
-                            (System.currentTimeMillis() - latestEndToneAtMs)
+                        val guardRemainingMs = AcousticTurnBoundaryPolicy.guardRemainingMs(
+                            boundaryPacketAtMs, lastPeerEndToneReceivedAtMs,
+                            lastPeerRogerAudioDetectedAtMs, System.currentTimeMillis(),
+                            AcousticControlToneCodec.RX_GUARD_MS
+                        )
                         if (guardRemainingMs > 0L) {
                             events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_waiting_rx_guard", mapOf(
                                 "sequence" to acceptedPoll.sequence.toString(),
                                 "guardRemainingMs" to guardRemainingMs.toString(),
-                                "endToneAtMs" to latestEndToneAtMs.toString()
+                                "endToneAtMs" to lastPeerEndToneReceivedAtMs.toString(),
+                                "rogerAudioAtMs" to lastPeerRogerAudioDetectedAtMs.toString()
                             )))
                             delay(guardRemainingMs)
                         }
@@ -2546,25 +2586,18 @@ class DmtOfdmAudioAdapter(
                 }
                 if (!boundaryReady) {
                     val boundaryNowMs = System.currentTimeMillis()
-                    val reason = when {
-                        lastPeerPacketRequiresRogerBeep && lastPeerRogerBeepReceivedAtMs < lastPeerPacketReceivedAtMs ->
-                            "roger_beep_not_detected"
-                        lastPeerPacketRequiresRogerBeep &&
-                            lastPeerEndToneReceivedAtMs >= lastPeerPacketReceivedAtMs &&
-                            boundaryNowMs - lastPeerEndToneReceivedAtMs < AcousticControlToneCodec.RX_GUARD_MS ->
-                            "end_tone_rx_guard_not_elapsed"
-                        lastPeerPacketRequiresRogerBeep -> "peer_turn_boundary_changed"
-                        else -> "300ms_turn_guard_not_elapsed"
-                    }
+                    val hasSignal = AcousticTurnBoundaryPolicy.hasCompletionSignal(
+                        lastPeerPacketReceivedAtMs, lastPeerEndToneReceivedAtMs, lastPeerRogerAudioDetectedAtMs
+                    )
+                    val reason = if (!hasSignal) "turn_signal_not_detected" else "turn_signal_rx_guard_not_elapsed"
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_rejected", mapOf(
                         "reason" to reason,
                         "rogerBeepRequired" to lastPeerPacketRequiresRogerBeep.toString(),
                         "packetAtMs" to lastPeerPacketReceivedAtMs.toString(),
-                        "rogerAtMs" to lastPeerRogerBeepReceivedAtMs.toString(),
+                        "rogerMarkerAtMs" to lastPeerRogerBeepReceivedAtMs.toString(),
+                        "rogerAudioAtMs" to lastPeerRogerAudioDetectedAtMs.toString(),
                         "endToneAtMs" to lastPeerEndToneReceivedAtMs.toString(),
-                        "nowMs" to boundaryNowMs.toString(),
-                        "rogerDeltaMs" to (lastPeerRogerBeepReceivedAtMs - lastPeerPacketReceivedAtMs).toString(),
-                        "endToneAgeMs" to (boundaryNowMs - lastPeerEndToneReceivedAtMs).toString()
+                        "nowMs" to boundaryNowMs.toString()
                     )))
                     return
                 }
@@ -5390,10 +5423,10 @@ class DmtOfdmAudioAdapter(
                         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_failed", mapOf(
                             "reason" to error.javaClass.simpleName
                         )))
-                        if (error.message?.contains("Roger Beep was not detected") == true &&
+                        if (error.message?.contains("turn completion signal was not detected") == true &&
                             protocolV2.snapshot().state != AcousticProtocolV2StateMachine.State.RECOVERY
                         ) {
-                            markConnectionLost("roger_beep_not_detected")
+                            markConnectionLost("turn_signal_not_detected")
                             return@launch
                         }
                     }
@@ -5404,6 +5437,7 @@ class DmtOfdmAudioAdapter(
     private fun resetPeerTurnBoundaryAfterChannelSurvey(peerNodeId: String, sessionId: String) {
         lastPeerPacketReceivedAtMs = 0L
         lastPeerRogerBeepReceivedAtMs = 0L
+        lastPeerRogerAudioDetectedAtMs = 0L
         lastPeerEndToneReceivedAtMs = 0L
         lastPeerPacketRequiresRogerBeep = false
         events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_peer_turn_boundary_reset", mapOf(
@@ -5416,53 +5450,59 @@ class DmtOfdmAudioAdapter(
     private fun peerTurnBoundaryReady(): Boolean {
         val packetAt = lastPeerPacketReceivedAtMs
         if (packetAt <= 0L) return true
-        return if (lastPeerPacketRequiresRogerBeep) {
-            val endToneAt = lastPeerEndToneReceivedAtMs
-            lastPeerRogerBeepReceivedAtMs >= packetAt &&
-                (endToneAt < packetAt || System.currentTimeMillis() - endToneAt >= AcousticControlToneCodec.RX_GUARD_MS)
-        } else {
-            System.currentTimeMillis() - packetAt >= ROGER_BEEP_DISABLED_GUARD_MS
-        }
+        if (!AcousticTurnBoundaryPolicy.hasCompletionSignal(
+                packetAt, lastPeerEndToneReceivedAtMs, lastPeerRogerAudioDetectedAtMs
+            )
+        ) return false
+        return AcousticTurnBoundaryPolicy.guardRemainingMs(
+            packetAt, lastPeerEndToneReceivedAtMs, lastPeerRogerAudioDetectedAtMs,
+            System.currentTimeMillis(), AcousticControlToneCodec.RX_GUARD_MS
+        ) == 0L
     }
 
     private suspend fun awaitPeerTurnBoundary() {
         while (true) {
             val packetAt = lastPeerPacketReceivedAtMs
             if (packetAt <= 0L) return
-            val requiresRogerBeep = lastPeerPacketRequiresRogerBeep
-            if (requiresRogerBeep) {
-                val deadline = packetAt + ROGER_BEEP_WAIT_TIMEOUT_MS
-                while (lastPeerRogerBeepReceivedAtMs < packetAt &&
-                    lastPeerPacketReceivedAtMs == packetAt &&
-                    System.currentTimeMillis() < deadline
-                ) delay(20L)
-                if (lastPeerPacketReceivedAtMs != packetAt) continue
-                if (lastPeerRogerBeepReceivedAtMs < packetAt) {
-                    val waitedMs = (System.currentTimeMillis() - packetAt).coerceAtLeast(0L)
-                    events.emit(AdapterEvent.Diagnostic("audio_dmt_turn_boundary_timeout", mapOf(
-                        "reason" to "roger_beep_not_detected",
-                        "waitedMs" to waitedMs.toString(),
-                        "timeoutMs" to ROGER_BEEP_WAIT_TIMEOUT_MS.toString()
-                    )))
-                    markConnectionLost("roger_beep_not_detected")
-                    throw IllegalStateException("Acoustic Roger Beep was not detected")
-                }
-                val endToneAt = lastPeerEndToneReceivedAtMs
-                if (endToneAt >= packetAt) {
-                    val guardRemaining = AcousticControlToneCodec.RX_GUARD_MS -
-                        (System.currentTimeMillis() - endToneAt)
-                    if (guardRemaining > 0L) delay(guardRemaining)
-                    if (lastPeerPacketReceivedAtMs != packetAt) continue
-                    events.emit(AdapterEvent.Diagnostic("audio_dmt_control_tone_rx_guard_completed", mapOf(
-                        "command" to AcousticControlTone.END.name,
-                        "guardMs" to AcousticControlToneCodec.RX_GUARD_MS.toString()
-                    )))
-                }
-            } else {
-                val remaining = ROGER_BEEP_DISABLED_GUARD_MS - (System.currentTimeMillis() - packetAt)
-                if (remaining > 0L) delay(remaining)
-                if (lastPeerPacketReceivedAtMs != packetAt) continue
+            val deadline = packetAt + ROGER_BEEP_WAIT_TIMEOUT_MS
+            while (!AcousticTurnBoundaryPolicy.hasCompletionSignal(
+                    packetAt, lastPeerEndToneReceivedAtMs, lastPeerRogerAudioDetectedAtMs
+                ) &&
+                lastPeerPacketReceivedAtMs == packetAt &&
+                System.currentTimeMillis() < deadline
+            ) delay(20L)
+            if (lastPeerPacketReceivedAtMs != packetAt) continue
+            if (!AcousticTurnBoundaryPolicy.hasCompletionSignal(
+                    packetAt, lastPeerEndToneReceivedAtMs, lastPeerRogerAudioDetectedAtMs
+                )
+            ) {
+                val waitedMs = (System.currentTimeMillis() - packetAt).coerceAtLeast(0L)
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_turn_boundary_timeout", mapOf(
+                    "reason" to "turn_signal_not_detected",
+                    "waitedMs" to waitedMs.toString(),
+                    "timeoutMs" to ROGER_BEEP_WAIT_TIMEOUT_MS.toString(),
+                    "endToneAtMs" to lastPeerEndToneReceivedAtMs.toString(),
+                    "rogerAudioAtMs" to lastPeerRogerAudioDetectedAtMs.toString()
+                )))
+                markConnectionLost("turn_signal_not_detected")
+                throw IllegalStateException("Acoustic turn completion signal was not detected")
             }
+            val latestSignalAt = AcousticTurnBoundaryPolicy.latestCompletionSignalAt(
+                packetAt, lastPeerEndToneReceivedAtMs, lastPeerRogerAudioDetectedAtMs
+            )
+            val guardRemaining = AcousticTurnBoundaryPolicy.guardRemainingMs(
+                packetAt, lastPeerEndToneReceivedAtMs, lastPeerRogerAudioDetectedAtMs,
+                System.currentTimeMillis(), AcousticControlToneCodec.RX_GUARD_MS
+            )
+            if (guardRemaining > 0L) delay(guardRemaining)
+            if (lastPeerPacketReceivedAtMs != packetAt) continue
+            events.emit(AdapterEvent.Diagnostic("audio_dmt_turn_boundary_signal_completed", mapOf(
+                "signalAtMs" to latestSignalAt.toString(),
+                "endToneAtMs" to lastPeerEndToneReceivedAtMs.toString(),
+                "rogerAudioAtMs" to lastPeerRogerAudioDetectedAtMs.toString(),
+                "digitalRogerMarkerOptional" to "true",
+                "guardMs" to AcousticControlToneCodec.RX_GUARD_MS.toString()
+            )))
             // Before authenticated TDD binding, the peer has no POLL/grant gate.
             // Give its AudioRecord time to restart after its speaker finishes.
             if (tddPeerNodeId == null) {
