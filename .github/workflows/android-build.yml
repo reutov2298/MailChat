@@ -39,6 +39,7 @@ jobs:
         uses: android-actions/setup-android@v4
 
       - name: Restore permanent signing key
+        if: github.event_name != 'pull_request' || github.head_ref == 'feature/ut-acoustic-16-high-frequency-beacon-20261221'
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
@@ -60,6 +61,7 @@ jobs:
       # DMT, acoustic protocol and UT tests are already included in the full unit suite.
 
       - name: Build signed MC test APK
+        if: github.event_name != 'pull_request' || github.head_ref == 'feature/ut-acoustic-16-high-frequency-beacon-20261221'
         env:
           GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -68,6 +70,7 @@ jobs:
         run: gradle assembleDebug
 
       - name: Verify APK identity and signature
+        if: github.event_name != 'pull_request' || github.head_ref == 'feature/ut-acoustic-16-high-frequency-beacon-20261221'
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
