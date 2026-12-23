@@ -106,6 +106,29 @@ class DmtOfdmCodecTest {
     }
 
     @Test
+    fun softFecWeightsClearObservationsAboveTwoWeakWrongVotes() {
+        val original = listOf(true, false, true, false)
+        val bits = listOf(
+            true, false, false,
+            false, true, true,
+            true, false, true,
+            false, false, true
+        )
+        val weights = listOf(
+            0.95, 0.10, 0.12,
+            0.90, 0.08, 0.11,
+            0.5, 0.5, 0.5,
+            0.5, 0.5, 0.5
+        )
+        assertEquals(original, DmtOfdmCodec.decodeRepeatedSoftBits(bits, weights, original.size))
+    }
+
+    @Test
+    fun softFecRejectsIncompleteReliabilityVector() {
+        assertNull(DmtOfdmCodec.decodeRepeatedSoftBits(listOf(true, false, true), listOf(0.9, 0.8), 1))
+    }
+
+    @Test
     fun truncatedAndUnframedSignalsAreRejected() {
         val encoded = DmtOfdmCodec.modulate("HELLO".toByteArray())
         assertNull(DmtOfdmCodec.demodulate(encoded.copyOf(encoded.size / 2)))
