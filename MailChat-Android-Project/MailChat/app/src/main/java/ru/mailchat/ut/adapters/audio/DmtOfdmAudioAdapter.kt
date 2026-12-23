@@ -751,7 +751,7 @@ class DmtOfdmAudioAdapter(
                 val frameId = activeFrameId ?: "CHANNEL-SURVEY"
                 val resumeReceiver = pauseReceiverForTransmission()
                 try {
-                    val settings = currentSettings()
+                    val settings = settingsProvider().normalized()
                     val autoGain = if (settings.automaticTuning) autoGainController.transmitGain else 1.0
                     val amplitude = (settings.transmitVolumePercent / 100.0 * autoGain).coerceIn(0.05, 1.0)
                     val payload = AcousticChannelSurveyCodec.encode(message)
@@ -1019,23 +1019,7 @@ class DmtOfdmAudioAdapter(
         }
     }
 
-    fun applyNegotiatedProfile(sessionId: String, settings: AudioAdapterSettings): Boolean {
-        if (sessionId.isBlank()) return false
-        negotiatedSessionId = sessionId
-        negotiatedSettings = settings.normalized()
-        events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_profile_negotiated", mapOf("sessionId" to sessionId)))
-        return true
-    }
-
-    fun clearNegotiatedProfile(sessionId: String) {
-        if (negotiatedSessionId == sessionId) {
-            negotiatedSessionId = null
-            negotiatedSettings = null
-            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_profile_cleared", mapOf("sessionId" to sessionId)))
-        }
-    }
-
-    private fun currentSettings() = (negotiatedSettings ?: settingsProvider()).normalized()
+    private fun settingsProvider().normalized() = settingsProvider().normalized()
 
     override suspend fun initialize(context: AdapterContext) {
         appContext = context.applicationContext.applicationContext
@@ -4778,7 +4762,7 @@ class DmtOfdmAudioAdapter(
 
     private suspend fun transmit(packet: ByteArray) {
         require(packet.size <= DmtOfdmCodec.MAX_PAYLOAD_BYTES)
-        val settings = currentSettings()
+        val settings = settingsProvider().normalized()
         val autoGain = if (settings.automaticTuning) autoGainController.transmitGain else 1.0
         val amplitude = (settings.transmitVolumePercent / 100.0 * autoGain).coerceIn(0.05, 1.0)
         val packetType = AcousticTurnMarkerCodec.unwrap(packet)?.type
@@ -4928,7 +4912,7 @@ class DmtOfdmAudioAdapter(
     }
 
     private suspend fun transmitControlTone(tone: AcousticControlTone, frameId: String) {
-        val settings = currentSettings()
+        val settings = settingsProvider().normalized()
         val autoGain = if (settings.automaticTuning) autoGainController.transmitGain else 1.0
         val amplitude = (settings.transmitVolumePercent / 100.0 * autoGain).coerceIn(0.05, 1.0)
         events.emit(AdapterEvent.Diagnostic("audio_dmt_control_tone_tx_started", mapOf(
@@ -4951,7 +4935,7 @@ class DmtOfdmAudioAdapter(
     }
 
     private suspend fun transmitRogerBeep(frameId: String) {
-        val settings = currentSettings()
+        val settings = settingsProvider().normalized()
         val autoGain = if (settings.automaticTuning) autoGainController.transmitGain else 1.0
         val amplitude = (settings.transmitVolumePercent / 100.0 * autoGain).coerceIn(0.05, 1.0)
         events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_audio_started", mapOf(
