@@ -1248,7 +1248,7 @@ class DmtOfdmAudioAdapter(
 
     override suspend fun onIncomingPersisted(endpoint: AdapterEndpoint, frame: UtFrame) {
         bindTddPeer(frame.senderNodeId, source = "authenticated_inbound_frame")
-        val message = AcousticHandshakeMessageCodec.decode(frame.payload, frame.senderNodeId, frame.recipientNodeId)
+        val message = AcousticKeepaliveCodec.decode(frame.payload, frame.senderNodeId, frame.recipientNodeId)
             ?: return
         if (message.recipientNodeId != localNodeId || message.senderNodeId != frame.senderNodeId) return
         if (settingsProvider().automaticTuning && message.receiveLevelDbfsX10 > -1200) {
@@ -1260,10 +1260,10 @@ class DmtOfdmAudioAdapter(
             )))
         }
         when (message.type) {
-            AcousticHandshakeMessage.Type.KEEPALIVE -> {
+            AcousticKeepaliveMessage.Type.KEEPALIVE -> {
                 reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CONNECTED, "KEEPALIVE", authenticated = true)
             }
-            AcousticHandshakeMessage.Type.KEEPALIVE_ACK -> {
+            AcousticKeepaliveMessage.Type.KEEPALIVE_ACK -> {
                 reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CONNECTED, "KEEPALIVE_ACK", authenticated = true)
             }
         }
