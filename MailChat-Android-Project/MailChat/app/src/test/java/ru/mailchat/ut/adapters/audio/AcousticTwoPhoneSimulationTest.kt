@@ -8,7 +8,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -399,17 +398,23 @@ class AcousticTwoPhoneSimulationTest {
             val phoneB = Phone(identityB.nodeId, adapterB, channelB, observedB, collectorB)
 
             stage = "start receiver A"
-            val startup = scope.launch {
-                adapterA.startReceiving()
-                delay(2_000L) // let A's first beacon finish before B joins the half-duplex medium
-                stage = "start receiver B"
-                adapterB.startReceiving()
-            }
+            adapterA.startReceiving()
+            stage = "wait for phone A's first completed callsign"
+            nextMatching(channelA, {
+                it is AdapterEvent.Diagnostic && it.code == "audio_dmt_callsign_transmitted"
+            }, 20_000L)
+
+            // Start B only after A has completed its first physical beacon and
+            // returned to RX. A fixed delay was unsafe: the configured beacon
+            // interval is 15–16 seconds, so both phones could otherwise beacon
+            // at almost the same time and collide on the half-duplex medium.
+            stage = "start receiver B after A beacon"
+            adapterB.startReceiving()
+
             stage = "wait phone A CONNECTED"
-            nextMatching(channelA, ::connectedEvent, 360_000L)
+            nextMatching(channelA, ::connectedEvent, 120_000L)
             stage = "wait phone B CONNECTED"
-            nextMatching(channelB, ::connectedEvent, 360_000L)
-            startup.join()
+            nextMatching(channelB, ::connectedEvent, 120_000L)
             stage = "assert full lifecycle A"
             assertFullLifecycle("A", observedA)
             stage = "assert full lifecycle B"
