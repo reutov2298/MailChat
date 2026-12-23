@@ -202,7 +202,7 @@ class TransferCoordinator(
                     TransportErrorCode.TEMPORARY,
                     "Maximum UT attempts reached"
                 )
-                if (record.selectedAdapterId in maxAttemptsByAdapter) {
+                if (record.selectedAdapterId?.let(maxAttemptsByAdapter::containsKey) == true) {
                     val failed = record.copy(
                         state = TransferState.FAILED,
                         updatedAtMs = now,
