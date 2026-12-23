@@ -3,6 +3,7 @@ package ru.mailchat.ut.adapters.audio
 import android.content.Context
 import android.content.ContextWrapper
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -486,8 +487,8 @@ class AcousticTwoPhoneSimulationTest {
         try {
             adapterA.initialize(AdapterContext(context))
             adapterB.initialize(AdapterContext(context))
-            val collectorA = scope.launch { adapterA.observeEvents().collect { observedA += it; channelA.send(it) } }
-            val collectorB = scope.launch { adapterB.observeEvents().collect { observedB += it; channelB.send(it) } }
+            val collectorA = scope.launch(start = CoroutineStart.UNDISPATCHED) { adapterA.observeEvents().collect { observedA += it; channelA.send(it) } }
+            val collectorB = scope.launch(start = CoroutineStart.UNDISPATCHED) { adapterB.observeEvents().collect { observedB += it; channelB.send(it) } }
             val phoneA = Phone(identityA.nodeId, adapterA, channelA, observedA, collectorA)
             val phoneB = Phone(identityB.nodeId, adapterB, channelB, observedB, collectorB)
 
