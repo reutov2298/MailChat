@@ -99,6 +99,28 @@ class DmtOfdmCodecTest {
     }
 
     @Test
+    fun preambleDetectionSurvivesModerateEchoGainAndNoise() {
+        val payload = "PILOT-SYNC-ROBUSTNESS".toByteArray()
+        val encoded = DmtOfdmCodec.modulate(payload)
+        val delayedEchoSamples = 24 // 0.5 ms, within the 64-sample cyclic prefix.
+        val received = ShortArray(encoded.size) { index ->
+            val direct = encoded[index] * 0.55
+            val echo = if (index >= delayedEchoSamples) {
+                encoded[index - delayedEchoSamples] * 0.18
+            } else {
+                0.0
+            }
+            val noise = Random(20261224L + index).nextInt(-100, 101)
+            (direct + echo + noise).toInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
+        val result = DmtOfdmCodec.demodulateWithDiagnostics(received)
+        assertArrayEquals(payload, result.payload)
+        assertNotNull(result.preambleOffsetSamples)
+        assertNotNull(result.preambleCorrelation)
+    }
+
+    @Test
     fun repeatedBitFecCorrectsOneErrorInEachTriplet() {
         val original = listOf(true, false, true, true, false)
         val damaged = original.flatMap { bit -> listOf(bit, !bit, bit) }
