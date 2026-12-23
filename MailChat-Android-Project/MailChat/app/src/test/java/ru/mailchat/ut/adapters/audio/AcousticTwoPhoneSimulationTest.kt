@@ -1,0 +1,468 @@
+package ru.mailchat.ut.adapters.audio
+
+import android.content.Context
+import android.content.ContextWrapper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import ru.mailchat.ut.api.AdapterContext
+import ru.mailchat.ut.api.AdapterEndpoint
+import ru.mailchat.ut.api.AdapterEvent
+import ru.mailchat.ut.api.AdapterAcknowledgementLevel
+import ru.mailchat.ut.api.TransferId
+import ru.mailchat.ut.api.UtFrame
+import java.security.KeyFactory
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.Signature
+import java.security.spec.X509EncodedKeySpec
+import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import javax.crypto.KeyAgreement
+
+/**
+ * End-to-end two-phone simulation. Both sides run the production DMT adapter;
+ * only the Android PCM hardware boundary is replaced by a deterministic
+ * point-to-point sample pipe. This exercises the real discovery, rendezvous,
+ * survey, training, identity/key exchange, validation, UT framing and Roger
+ * receipt path without relying on a host microphone/speaker.
+ */
+class AcousticTwoPhoneSimulationTest {
+    private class SimulationContext : ContextWrapper(null) {
+        override fun getApplicationContext(): Context = this
+    }
+
+    private class VirtualPcmBus {
+        private val inbound = ConcurrentHashMap<String, LinkedBlockingQueue<ShortArray>>()
+        private val transmitting = linkedSetOf<String>()
+        @Volatile var collisionCount: Int = 0
+            private set
+        @Volatile var maxConcurrentTransmitters: Int = 0
+            private set
+
+        fun queue(nodeId: String) = inbound.computeIfAbsent(nodeId) { LinkedBlockingQueue() }
+
+        @Synchronized
+        fun beginTransmission(nodeId: String) {
+            transmitting += nodeId
+            maxConcurrentTransmitters = maxOf(maxConcurrentTransmitters, transmitting.size)
+            if (transmitting.size > 1) collisionCount += 1
+        }
+
+        @Synchronized
+        fun deliver(from: String, to: String, samples: ShortArray) {
+            require(from != to)
+            if (transmitting.any { it != from }) {
+                collisionCount += 1
+                return // half-duplex collision: the receiving phone gets no valid PCM
+            }
+            queue(to).put(samples.copyOf())
+        }
+
+        @Synchronized
+        fun endTransmission(nodeId: String) {
+            transmitting.remove(nodeId)
+        }
+    }
+
+    private class VirtualAudioIo(
+        private val localNodeId: String,
+        private val peerNodeId: String,
+        private val bus: VirtualPcmBus
+    ) : AcousticAudioIo {
+        override fun hasRecordPermission(context: Context) = true
+        override fun minInputBufferSize(sampleRate: Int) = 8_192
+        override fun minOutputBufferSize(sampleRate: Int) = 8_192
+        override fun outputDiagnostics(context: Context, output: AcousticAudioOutput) = emptyMap<String, String>()
+
+        override fun createInput(
+            context: Context,
+            sampleRate: Int,
+            bufferBytes: Int
+        ): AcousticAudioInput = VirtualInput(bus.queue(localNodeId), sampleRate)
+
+        override fun createOutput(
+            context: Context,
+            sampleRate: Int,
+            bufferBytes: Int
+        ): AcousticAudioOutput = VirtualOutput(localNodeId, peerNodeId, sampleRate, bus)
+
+        private class VirtualInput(
+            private val queue: LinkedBlockingQueue<ShortArray>,
+            override val sampleRate: Int
+        ) : AcousticAudioInput {
+            @Volatile private var recording = false
+            private var pending: ShortArray? = null
+            private var pendingOffset = 0
+            override val initialized = true
+            override val isRecording: Boolean get() = recording
+
+            override fun startRecording() { recording = true }
+
+            override fun read(buffer: ShortArray, offset: Int, size: Int): Int {
+                var copied = 0
+                while (copied < size && recording) {
+                    if (pending == null || pendingOffset >= pending!!.size) {
+                        pending = try {
+                            queue.poll(100, TimeUnit.MILLISECONDS)
+                        } catch (_: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            return copied
+                        }
+                        pendingOffset = 0
+                        if (pending == null || pending!!.isEmpty()) continue
+                    }
+                    val current = pending ?: continue
+                    val count = minOf(size - copied, current.size - pendingOffset)
+                    current.copyInto(buffer, offset + copied, pendingOffset, pendingOffset + count)
+                    copied += count
+                    pendingOffset += count
+                }
+                return copied
+            }
+
+            override fun stop() { recording = false }
+            override fun release() { recording = false }
+        }
+
+        private class VirtualOutput(
+            private val from: String,
+            private val to: String,
+            override val sampleRate: Int,
+            private val bus: VirtualPcmBus
+        ) : AcousticAudioOutput {
+            override val initialized = true
+            @Volatile private var playing = false
+            @Volatile private var head = 0
+            override val isPlaying: Boolean get() = playing
+            override val playbackHeadPosition: Int get() = head
+            override val routedDeviceName: String? = "virtual-pcm:$to"
+
+            override fun setVolume(volume: Float) = Unit
+            override fun play() { playing = true; bus.beginTransmission(from) }
+            override fun write(buffer: ShortArray, offset: Int, size: Int): Int {
+                if (!playing) return -1
+                // AudioTrack.write() is asynchronous with respect to playback.
+                // Pace virtual PCM at the real sample rate so the peer cannot
+                // decode a complete frame and answer before this transmitter's
+                // samples have physically elapsed on the simulated half-duplex
+                // medium. Deliver each chunk only after its airtime has passed.
+                val airtimeMs = (size.toLong() * 1_000L / sampleRate).coerceAtLeast(1L)
+                try {
+                    Thread.sleep(airtimeMs)
+                } catch (interrupted: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return -1
+                }
+                if (!playing) return -1
+                bus.deliver(from, to, buffer.copyOfRange(offset, offset + size))
+                head += size
+                return size
+            }
+            override fun pause() { playing = false; bus.endTransmission(from) }
+            override fun flush() = Unit
+            override fun stop() { playing = false; bus.endTransmission(from) }
+            override fun release() { playing = false; bus.endTransmission(from) }
+        }
+    }
+
+    private data class Phone(
+        val nodeId: String,
+        val adapter: DmtOfdmAudioAdapter,
+        val events: Channel<AdapterEvent>,
+        val observed: MutableList<AdapterEvent>,
+        val collector: kotlinx.coroutines.Job
+    )
+
+    private fun identity(email: String): AcousticLocalIdentity {
+        val ed = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
+        val x = KeyPairGenerator.getInstance("X25519").generateKeyPair()
+        val edPublic = Base64.getEncoder().encodeToString(ed.public.encoded)
+        val xPublic = Base64.getEncoder().encodeToString(x.public.encoded)
+        return AcousticLocalIdentity(
+            email = email,
+            nodeId = AcousticCallsignCodec.nodeId(edPublic),
+            ed25519PublicKey = edPublic,
+            x25519PublicKey = xPublic,
+            sign = { payload -> sign(ed, payload) },
+            verify = { encodedKey, payload, signature ->
+                verifyEd25519(encodedKey, payload, signature)
+            },
+            deriveSharedSecret = { encodedKey -> deriveX25519(x, encodedKey) },
+            validateX25519PublicKey = { encodedKey ->
+                runCatching {
+                    KeyFactory.getInstance("X25519").generatePublic(
+                        X509EncodedKeySpec(Base64.getDecoder().decode(encodedKey))
+                    )
+                }.isSuccess
+            },
+            trustedPeerEd25519PublicKey = { null },
+            trustedPeerX25519PublicKey = { null },
+            trustedPeerIdentityForNodeId = { null },
+            pinPeerKeysAfterConfirmation = { _, _, _ -> true },
+            ensurePeerChat = { true }
+        )
+    }
+
+    private fun sign(pair: KeyPair, payload: ByteArray): String {
+        val signer = Signature.getInstance("Ed25519")
+        signer.initSign(pair.private)
+        signer.update(payload)
+        return Base64.getEncoder().encodeToString(signer.sign())
+    }
+
+    private fun verifyEd25519(encodedKey: String, payload: ByteArray, encodedSignature: String): Boolean =
+        runCatching {
+            val publicKey = KeyFactory.getInstance("Ed25519").generatePublic(
+                X509EncodedKeySpec(Base64.getDecoder().decode(encodedKey))
+            )
+            val verifier = Signature.getInstance("Ed25519")
+            verifier.initVerify(publicKey)
+            verifier.update(payload)
+            verifier.verify(Base64.getDecoder().decode(encodedSignature))
+        }.getOrDefault(false)
+
+    private fun deriveX25519(pair: KeyPair, encodedKey: String): ByteArray {
+        val peerKey = KeyFactory.getInstance("X25519").generatePublic(
+            X509EncodedKeySpec(Base64.getDecoder().decode(encodedKey))
+        )
+        return KeyAgreement.getInstance("X25519").run {
+            init(pair.private)
+            doPhase(peerKey, true)
+            generateSecret()
+        }
+    }
+
+    private suspend fun nextMatching(
+        channel: Channel<AdapterEvent>,
+        predicate: (AdapterEvent) -> Boolean,
+        timeoutMs: Long = 30_000L
+    ): AdapterEvent = withTimeout(timeoutMs) {
+        while (true) {
+            val event = channel.receive()
+            if (predicate(event)) return@withTimeout event
+        }
+        error("unreachable")
+    }
+
+    private fun connectedEvent(event: AdapterEvent): Boolean =
+        event is AdapterEvent.Diagnostic &&
+            event.code == "acoustic_state_changed" &&
+            event.attributes["state"] == AcousticProtocolV2StateMachine.State.CONNECTED.name
+
+    private fun assertFullLifecycle(phoneName: String, events: List<AdapterEvent>) {
+        val states = events.filterIsInstance<AdapterEvent.Diagnostic>()
+            .filter { it.code == "acoustic_state_changed" }
+            .mapNotNull { it.attributes["state"] }
+        val required = listOf(
+            AcousticProtocolV2StateMachine.State.DISCOVERY.name,
+            AcousticProtocolV2StateMachine.State.RENDEZVOUS.name,
+            AcousticProtocolV2StateMachine.State.CHANNEL_SURVEY.name,
+            AcousticProtocolV2StateMachine.State.CHANNEL_TRAINING.name,
+            AcousticProtocolV2StateMachine.State.IDENTIFICATION.name,
+            AcousticProtocolV2StateMachine.State.KEY_ESTABLISHMENT.name,
+            AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION.name,
+            AcousticProtocolV2StateMachine.State.CONNECTED.name
+        )
+        var matched = 0
+        states.forEach { state ->
+            if (matched < required.size && state == required[matched]) matched += 1
+        }
+        assertEquals(
+            "phone $phoneName did not traverse full Acoustic v2 lifecycle; states=$states",
+            required.size,
+            matched
+        )
+    }
+
+    private suspend fun sendAndVerify(
+        sender: Phone,
+        receiver: Phone,
+        senderName: String,
+        receiverName: String,
+        sequence: Int,
+        setStage: (String) -> Unit
+    ): String {
+        val text = "SIM-$senderName-to-$receiverName-$sequence"
+        setStage("$senderName->$receiverName #$sequence: encode/send")
+        val payload = text.toByteArray(Charsets.UTF_8)
+        val frameId = "two-phone-$senderName-$receiverName-$sequence"
+        val now = System.currentTimeMillis()
+        val frame = UtFrame(
+            protocolVersion = 1,
+            transferId = TransferId("two-phone-transfer-$senderName-$receiverName-$sequence"),
+            frameId = frameId,
+            senderNodeId = sender.nodeId,
+            recipientNodeId = receiver.nodeId,
+            createdAtMs = now,
+            expiresAtMs = now + 300_000L,
+            chunkIndex = 0,
+            chunkCount = 1,
+            payload = payload,
+            presentationText = text
+        )
+        val endpoint = AdapterEndpoint(DmtOfdmAudioAdapter.ADAPTER_ID, receiver.nodeId, receiver.nodeId)
+        val sent = sender.adapter.send(endpoint, frame)
+        check(sent is ru.mailchat.ut.api.AdapterSendResult.Accepted) {
+            "send rejected $frameId: $sent"
+        }
+
+        setStage("$senderName->$receiverName #$sequence: wait incoming frame")
+        val incoming = nextMatching(receiver.events, {
+            it is AdapterEvent.IncomingFrame && it.frame.frameId == frameId
+        }, 45_000L) as AdapterEvent.IncomingFrame
+        assertEquals(text, String(incoming.frame.payload, Charsets.UTF_8))
+        assertEquals(sender.nodeId, incoming.frame.senderNodeId)
+        assertEquals(receiver.nodeId, incoming.frame.recipientNodeId)
+
+        // Simulate the UT durable-Inbox boundary before asking the adapter for
+        // its normal peer receipt. The adapter binds the authenticated TDD peer.
+        setStage("$senderName->$receiverName #$sequence: persist incoming frame")
+        val consumed = receiver.adapter.onIncomingPersisted(incoming.endpoint, incoming.frame)
+        assertEquals(false, consumed)
+        val receiverEndpoint = AdapterEndpoint(DmtOfdmAudioAdapter.ADAPTER_ID, sender.nodeId, sender.nodeId)
+        assertTrue("peer receipt submission failed for $frameId",
+            receiver.adapter.sendReceipt(receiverEndpoint, frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
+
+        setStage("$senderName->$receiverName #$sequence: wait peer delivery receipt")
+        nextMatching(sender.events, {
+            it is AdapterEvent.ReceiptObserved && it.frameId == frameId &&
+                it.level == AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+        }, 45_000L)
+        return text
+    }
+
+    @Test
+    fun twoVirtualPhonesCompleteAcousticV2AndExchangeThreeMessagesEachInStrictTurns() = runBlocking {
+        val bus = VirtualPcmBus()
+        val context = SimulationContext()
+        val identityA = identity("phone-a@simulation.invalid")
+        val identityB = identity("phone-b@simulation.invalid")
+        // Use realistic discovery intervals instead of sub-second intervals shorter
+        // than the 474 ms callsign waveform. Different windows reduce repeated
+        // overlap while retaining independent, randomized discovery schedules.
+        val settingsA = AudioAdapterSettings(
+            enabled = true,
+            automaticTuning = true,
+            beaconIntervalFromSeconds = 15.0,
+            beaconIntervalToSeconds = 16.0,
+            rogerBeepEnabled = true
+        )
+        val settingsB = AudioAdapterSettings(
+            enabled = true,
+            automaticTuning = true,
+            beaconIntervalFromSeconds = 20.0,
+            beaconIntervalToSeconds = 21.0,
+            rogerBeepEnabled = true
+        )
+        val adapterA = DmtOfdmAudioAdapter(
+            localNodeId = identityA.nodeId,
+            settingsProvider = { settingsA },
+            discoveryBeaconProvider = { AcousticCallsignCodec.encode(identityA.ed25519PublicKey) },
+            localIdentityProvider = { identityA },
+            audioIo = VirtualAudioIo(identityA.nodeId, identityB.nodeId, bus)
+        )
+        val adapterB = DmtOfdmAudioAdapter(
+            localNodeId = identityB.nodeId,
+            settingsProvider = { settingsB },
+            discoveryBeaconProvider = { AcousticCallsignCodec.encode(identityB.ed25519PublicKey) },
+            localIdentityProvider = { identityB },
+            audioIo = VirtualAudioIo(identityB.nodeId, identityA.nodeId, bus)
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val observedA = java.util.Collections.synchronizedList(mutableListOf<AdapterEvent>())
+        val observedB = java.util.Collections.synchronizedList(mutableListOf<AdapterEvent>())
+        val channelA = Channel<AdapterEvent>(Channel.UNLIMITED)
+        val channelB = Channel<AdapterEvent>(Channel.UNLIMITED)
+        val report = mutableListOf<String>()
+        val startedAtMs = System.currentTimeMillis()
+        var stage = "adapter initialization"
+        try {
+            adapterA.initialize(AdapterContext(context))
+            adapterB.initialize(AdapterContext(context))
+            val collectorA = scope.launch { adapterA.observeEvents().collect { observedA += it; channelA.send(it) } }
+            val collectorB = scope.launch { adapterB.observeEvents().collect { observedB += it; channelB.send(it) } }
+            val phoneA = Phone(identityA.nodeId, adapterA, channelA, observedA, collectorA)
+            val phoneB = Phone(identityB.nodeId, adapterB, channelB, observedB, collectorB)
+
+            stage = "start receiver A"
+            val startup = scope.launch {
+                adapterA.startReceiving()
+                delay(2_000L) // let A's first beacon finish before B joins the half-duplex medium
+                stage = "start receiver B"
+                adapterB.startReceiving()
+            }
+            stage = "wait phone A CONNECTED"
+            nextMatching(channelA, ::connectedEvent, 360_000L)
+            stage = "wait phone B CONNECTED"
+            nextMatching(channelB, ::connectedEvent, 360_000L)
+            startup.join()
+            stage = "assert full lifecycle A"
+            assertFullLifecycle("A", observedA)
+            stage = "assert full lifecycle B"
+            assertFullLifecycle("B", observedB)
+            stage = "connection established"
+            report += "CONNECTION: both virtual phones reached CONNECTED; full lifecycle verified on A and B"
+            report += "PHONE A phases: " + observedA.filterIsInstance<AdapterEvent.Diagnostic>()
+                .filter { it.code == "acoustic_state_changed" }
+                .mapNotNull { it.attributes["state"] }.distinct().joinToString(" -> ")
+            report += "PHONE B phases: " + observedB.filterIsInstance<AdapterEvent.Diagnostic>()
+                .filter { it.code == "acoustic_state_changed" }
+                .mapNotNull { it.attributes["state"] }.distinct().joinToString(" -> ")
+
+            val successfulMessages = mutableListOf<String>()
+            repeat(3) { index ->
+                stage = "A->B #${index + 1}"
+                successfulMessages += sendAndVerify(phoneA, phoneB, "A", "B", index + 1) { stage = it }
+                stage = "B->A #${index + 1}"
+                successfulMessages += sendAndVerify(phoneB, phoneA, "B", "A", index + 1) { stage = it }
+            }
+            report += "MESSAGES: " + successfulMessages.joinToString(", ")
+            report += "DELIVERY RECEIPTS: 6/6"
+            report += "PCM COLLISIONS: ${bus.collisionCount}; peak simultaneous transmitters: ${bus.maxConcurrentTransmitters}"
+            report += "DURATION: ${System.currentTimeMillis() - startedAtMs} ms"
+            assertEquals("virtual half-duplex channel collision count", 0, bus.collisionCount)
+            assertTrue("more than one virtual phone transmitted at once", bus.maxConcurrentTransmitters <= 1)
+            report += "RESULT: PASS"
+            println("ACOUSTIC_TWO_PHONE_SIMULATION_REPORT\n" + report.joinToString("\n"))
+            assertEquals(6, successfulMessages.size)
+        } catch (error: Throwable) {
+            report += "FAILED STAGE: $stage"
+            report += "DURATION: ${System.currentTimeMillis() - startedAtMs} ms"
+            report += "PCM COLLISIONS: ${bus.collisionCount}; peak simultaneous transmitters: ${bus.maxConcurrentTransmitters}"
+            report += "RESULT: FAIL"
+            report += "ERROR: ${error.javaClass.simpleName}: ${error.message}"
+            report += "PHONE A last states: " + observedA.filterIsInstance<AdapterEvent.Diagnostic>()
+                .filter { it.code == "acoustic_state_changed" }.takeLast(12)
+                .joinToString(" | ") { it.attributes["state"] ?: "?" }
+            report += "PHONE B last states: " + observedB.filterIsInstance<AdapterEvent.Diagnostic>()
+                .filter { it.code == "acoustic_state_changed" }.takeLast(12)
+                .joinToString(" | ") { it.attributes["state"] ?: "?" }
+            report += "PHONE A recent diagnostics: " + observedA.filterIsInstance<AdapterEvent.Diagnostic>()
+                .takeLast(20).joinToString(" | ") { it.code + it.attributes.entries.joinToString(prefix = "[", postfix = "]") { e -> e.key + "=" + e.value } }
+            report += "PHONE B recent diagnostics: " + observedB.filterIsInstance<AdapterEvent.Diagnostic>()
+                .takeLast(20).joinToString(" | ") { it.code + it.attributes.entries.joinToString(prefix = "[", postfix = "]") { e -> e.key + "=" + e.value } }
+            println("ACOUSTIC_TWO_PHONE_SIMULATION_REPORT\n" + report.joinToString("\n"))
+            throw AssertionError("Two-phone simulation failed; machine-readable diagnostic follows:\n" + report.joinToString("\n"), error)
+        } finally {
+            runCatching { adapterA.shutdown() }
+            runCatching { adapterB.shutdown() }
+            scope.cancel()
+            channelA.close()
+            channelB.close()
+        }
+    }
+}
