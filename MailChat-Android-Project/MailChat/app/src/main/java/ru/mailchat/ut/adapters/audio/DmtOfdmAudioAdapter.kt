@@ -64,7 +64,8 @@ class DmtOfdmAudioAdapter(
     private val settingsProvider: () -> AudioAdapterSettings,
     private val discoveryBeaconProvider: (() -> ByteArray)? = null,
     private val localIdentityProvider: (() -> AcousticLocalIdentity)? = null,
-    private val audioIo: AcousticAudioIo = AndroidAcousticAudioIo
+    private val audioIo: AcousticAudioIo = AndroidAcousticAudioIo,
+    private val stopAfterSurveyHandoffForTest: Boolean = false
 ) : ru.mailchat.ut.api.UtTransportAdapter {
     override val descriptor = AdapterDescriptor(
         adapterId = ADAPTER_ID,
@@ -330,6 +331,13 @@ class DmtOfdmAudioAdapter(
                     "cryptography" to "none",
                     "trigger" to "rendezvous_completed"
                 )))
+                if (stopAfterSurveyHandoffForTest) {
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_channel_survey_test_gate_stopped", mapOf(
+                        "peerNodeId" to peerNodeId,
+                        "sessionId" to sessionId
+                    )))
+                    return@launch
+                }
                 runChannelSurvey(token, peerNodeId, sessionId, activeRole)
             } catch (cancelled: CancellationException) {
                 channelSurveyStatus = "cancelled"
