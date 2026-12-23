@@ -155,6 +155,19 @@ class AcousticTwoPhoneSimulationTest {
             override fun play() { playing = true; bus.beginTransmission(from) }
             override fun write(buffer: ShortArray, offset: Int, size: Int): Int {
                 if (!playing) return -1
+                // AudioTrack.write() is asynchronous with respect to playback.
+                // Pace virtual PCM at the real sample rate so the peer cannot
+                // decode a complete frame and answer before this transmitter's
+                // samples have physically elapsed on the simulated half-duplex
+                // medium. Deliver each chunk only after its airtime has passed.
+                val airtimeMs = (size.toLong() * 1_000L / sampleRate).coerceAtLeast(1L)
+                try {
+                    Thread.sleep(airtimeMs)
+                } catch (interrupted: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return -1
+                }
+                if (!playing) return -1
                 bus.deliver(from, to, buffer.copyOfRange(offset, offset + size))
                 head += size
                 return size
