@@ -2,13 +2,6 @@ package ru.mailchat.ut.adapters.audio
 
 import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
-import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioManager
-import android.media.AudioRecord
-import android.media.AudioTrack
-import android.media.MediaRecorder
 import android.os.Process
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -71,7 +64,8 @@ class DmtOfdmAudioAdapter(
     private val localNodeId: String,
     private val settingsProvider: () -> AudioAdapterSettings,
     private val discoveryBeaconProvider: (() -> ByteArray)? = null,
-    private val localIdentityProvider: (() -> AcousticLocalIdentity)? = null
+    private val localIdentityProvider: (() -> AcousticLocalIdentity)? = null,
+    private val audioIo: AcousticAudioIo = AndroidAcousticAudioIo
 ) : ru.mailchat.ut.api.UtTransportAdapter {
     override val descriptor = AdapterDescriptor(
         adapterId = ADAPTER_ID,
@@ -152,8 +146,8 @@ class DmtOfdmAudioAdapter(
     @Volatile private var channelTrainingFinalized = false
     private val autoGainController = AcousticAutoGainController()
     @Volatile private var lastReceiveLevelDbfs: Double? = null
-    @Volatile private var recording: AudioRecord? = null
-    @Volatile private var activeTrack: AudioTrack? = null
+    @Volatile private var recording: AcousticAudioInput? = null
+    @Volatile private var activeTrack: AcousticAudioOutput? = null
     @Volatile private var activeSendJob: Job? = null
     @Volatile private var activeFrameId: String? = null
     @Volatile private var monitoringEnabled = false
@@ -285,7 +279,7 @@ class DmtOfdmAudioAdapter(
                     "peerNodeId" to peerNodeId,
                     "sessionId" to sessionId,
                     "stage" to "after_tx_drain",
-                    "recordingState" to (recording?.recordingState?.toString() ?: "none"),
+                    "recordingState" to (recording?.isRecording?.toString() ?: "none"),
                     "receiverJobActive" to (receiverJob?.isActive == true).toString()
                 )))
                 events.emit(AdapterEvent.Diagnostic("acoustic_beacon_stopped", mapOf(
@@ -807,7 +801,7 @@ class DmtOfdmAudioAdapter(
             "receiverRunning" to isReceiverRunning().toString()
         )))
     }
-    fun isReceiverRunning(): Boolean = recording?.recordingState == AudioRecord.RECORDSTATE_RECORDING
+    fun isReceiverRunning(): Boolean = recording?.isRecording == true
 
     /**
      * Wait for the actual AudioRecord RX state after the final rendezvous/beacon TX
@@ -823,7 +817,7 @@ class DmtOfdmAudioAdapter(
             "sessionId" to sessionId,
             "receiverRequested" to receiverRequested.toString(),
             "receiverJobActive" to (receiverJob?.isActive == true).toString(),
-            "recordingState" to (recording?.recordingState?.toString() ?: "none"),
+            "recordingState" to (recording?.isRecording?.toString() ?: "none"),
             "timeoutMs" to "5000"
         )))
         if (!settingsProvider().enabled || !hasRecordPermission() || !receiverRequested) {
@@ -849,7 +843,7 @@ class DmtOfdmAudioAdapter(
                     "peerNodeId" to peerNodeId,
                     "sessionId" to sessionId,
                     "previousJobActive" to (receiverJob?.isActive == true).toString(),
-                    "previousRecordingState" to (recording?.recordingState?.toString() ?: "none")
+                    "previousRecordingState" to (recording?.isRecording?.toString() ?: "none")
                 )))
                 startReceiverLoopLocked()
             }
@@ -877,7 +871,7 @@ class DmtOfdmAudioAdapter(
                 "ready" to ready.toString(),
                 "receiverRequested" to receiverRequested.toString(),
                 "receiverJobActive" to (receiverJob?.isActive == true).toString(),
-                "recordingState" to (recording?.recordingState?.toString() ?: "none"),
+                "recordingState" to (recording?.isRecording?.toString() ?: "none"),
                 "reason" to if (ready) "none" else "audio_record_start_timeout"
             )
         ))
@@ -1126,7 +1120,7 @@ class DmtOfdmAudioAdapter(
             }
             events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_job_stale", mapOf(
                 "jobActive" to existingJob.isActive.toString(),
-                "recordingState" to (recording?.recordingState?.toString() ?: "none"),
+                "recordingState" to (recording?.isRecording?.toString() ?: "none"),
                 "reason" to "recording_not_started_within_timeout"
             )))
             stopDiscoveryBeacon("receiver_not_ready")
@@ -1172,7 +1166,7 @@ class DmtOfdmAudioAdapter(
                         "attempt" to attempt.toString(),
                         "maxAttempts" to RX_START_MAX_ATTEMPTS.toString(),
                         "receiverJobActive" to (receiverJob?.isActive == true).toString(),
-                        "recordingState" to (recording?.recordingState?.toString() ?: "none"),
+                        "recordingState" to (recording?.isRecording?.toString() ?: "none"),
                         "reason" to if (ready) "none" else "audio_record_not_recording"
                     )
                 ))
@@ -1227,7 +1221,7 @@ class DmtOfdmAudioAdapter(
             "reason" to reason,
             "receiverRequested" to receiverRequested.toString(),
             "jobActive" to (job?.isActive == true).toString(),
-            "recordingState" to (input?.recordingState?.toString() ?: "none")
+            "recordingState" to (input?.isRecording?.toString() ?: "none")
         )))
         runCatching { input?.stop() }
         job?.cancelAndJoin()
@@ -1253,7 +1247,7 @@ class DmtOfdmAudioAdapter(
                     "receiverRequested" to receiverRequested.toString(),
                     "previousJobActive" to wasActive.toString(),
                     "receiverJobActive" to (receiverJob?.isActive == true).toString(),
-                    "recordingState" to (recording?.recordingState?.toString() ?: "none")
+                    "recordingState" to (recording?.isRecording?.toString() ?: "none")
                 )))
             } else {
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_resume_skipped", mapOf(
@@ -1277,7 +1271,7 @@ class DmtOfdmAudioAdapter(
                 return@withLock
             }
             val wasActive = receiverJob?.isActive == true
-            val wasRecording = recording?.recordingState == AudioRecord.RECORDSTATE_RECORDING
+            val wasRecording = recording?.isRecording == true
             if (!wasActive || !wasRecording) startReceiverLoopLocked()
             events.emit(AdapterEvent.Diagnostic("audio_dmt_identity_rx_armed", mapOf(
                 "peerNodeId" to peerNodeId,
@@ -1285,7 +1279,7 @@ class DmtOfdmAudioAdapter(
                 "previousJobActive" to wasActive.toString(),
                 "previousRecording" to wasRecording.toString(),
                 "receiverJobActive" to (receiverJob?.isActive == true).toString(),
-                "recordingState" to (recording?.recordingState?.toString() ?: "none")
+                "recordingState" to (recording?.isRecording?.toString() ?: "none")
             )))
         }
     }
@@ -1843,16 +1837,13 @@ class DmtOfdmAudioAdapter(
             events.emit(AdapterEvent.AvailabilityChanged(getStatus()))
             return@withContext
         }
-        val minimum = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val minimum = audioIo.minInputBufferSize(SAMPLE_RATE)
         if (minimum <= 0) {
             events.emit(AdapterEvent.Diagnostic("audio_dmt_input_unavailable", mapOf("minBufferBytes" to minimum.toString())))
             return@withContext
         }
         val bufferBytes = max(minimum, READ_BLOCK_SAMPLES * 8)
-        val input = AudioRecord(
-            MediaRecorder.AudioSource.MIC, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT, bufferBytes
-        )
+        val input = audioIo.createInput(context, SAMPLE_RATE, bufferBytes)
         recording = input
         val decoder = DmtOfdmStreamDecoder(
             autoGain = autoGainController,
@@ -1878,7 +1869,7 @@ class DmtOfdmAudioAdapter(
             energyThresholdProvider = { if (channelSurveyActive) 60.0 else 180.0 }
         )
         try {
-            if (input.state != AudioRecord.STATE_INITIALIZED) {
+            if (!input.initialized) {
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_input_unavailable", mapOf("state" to input.state.toString())))
                 return@withContext
             }
@@ -1889,7 +1880,7 @@ class DmtOfdmAudioAdapter(
                 return@withContext
             }
             input.startRecording()
-            if (input.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+            if (!input.isRecording) {
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_start_failed"))
                 return@withContext
             }
@@ -1910,7 +1901,7 @@ class DmtOfdmAudioAdapter(
             var observedCompletedFrames = 0L
             var observedBufferOverflows = 0L
             while (currentCoroutineContext().isActive && !receiverStopping) {
-                val count = input.read(block, 0, block.size, AudioRecord.READ_BLOCKING)
+                val count = input.read(block, 0, block.size)
                 if (count < 0) throw IllegalStateException("AudioRecord read failed: $count")
                 if (count == 0) continue
                 autoGainController.setEnabled(settingsProvider().automaticTuning)
@@ -2149,7 +2140,7 @@ class DmtOfdmAudioAdapter(
                 "reason" to "receiver_not_ready",
                 "receiverRequested" to receiverRequested.toString(),
                 "receiverJobActive" to (receiverJob?.isActive == true).toString(),
-                "recordingState" to (recording?.recordingState?.toString() ?: "none")
+                "recordingState" to (recording?.isRecording?.toString() ?: "none")
             )))
             return
         }
@@ -2180,7 +2171,7 @@ class DmtOfdmAudioAdapter(
                     events.emit(AdapterEvent.Diagnostic("acoustic_discovery_stopped_rx_not_ready", mapOf(
                         "receiverRequested" to receiverRequested.toString(),
                         "receiverJobActive" to (receiverJob?.isActive == true).toString(),
-                        "recordingState" to (recording?.recordingState?.toString() ?: "none")
+                        "recordingState" to (recording?.isRecording?.toString() ?: "none")
                     )))
                     scheduleReceiverRecovery()
                     return@launch
@@ -4988,7 +4979,7 @@ class DmtOfdmAudioAdapter(
                     activeSendJob = sendJob
                     activeFrameId = frameId
                     val receiverWasActive = receiverJob?.isActive == true &&
-                        recording?.recordingState == AudioRecord.RECORDSTATE_RECORDING
+                        recording?.isRecording == true
                     val resumeReceiver = pauseReceiverForTransmission()
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_paused_for_tx", mapOf(
                         "frameId" to frameId,
@@ -5294,33 +5285,19 @@ class DmtOfdmAudioAdapter(
         withContext(Dispatchers.IO) {
             require(samples.isNotEmpty()) { "Audio output sample buffer is empty" }
             val context = appContext ?: throw IllegalStateException("Audio adapter is not initialized")
-            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            val minimum = AudioTrack.getMinBufferSize(
-                SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT
-            )
+            val minimum = audioIo.minOutputBufferSize(SAMPLE_RATE)
             require(minimum > 0) { "Audio output is unavailable: minBuffer=$minimum" }
-            val track = AudioTrack(
-                AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build(),
-                AudioFormat.Builder().setSampleRate(SAMPLE_RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build(),
-                max(minimum, minOf(SAMPLE_RATE / 4, samples.size)), AudioTrack.MODE_STREAM, AudioManager.AUDIO_SESSION_ID_GENERATE
-            )
+            val bufferBytes = max(minimum, minOf(SAMPLE_RATE / 4, samples.size))
+            val track = audioIo.createOutput(context, SAMPLE_RATE, bufferBytes)
             try {
-                require(track.state == AudioTrack.STATE_INITIALIZED) {
-                    "AudioTrack initialization failed: state=${track.state}"
-                }
+                require(track.initialized) { "AudioTrack initialization failed" }
                 require(track.sampleRate == SAMPLE_RATE) {
                     "AudioTrack sample rate mismatch: requested=$SAMPLE_RATE actual=${track.sampleRate}"
                 }
                 track.setVolume(1.0f)
                 activeTrack = track
                 track.play()
-                val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-                    .joinToString(";") { device -> "${device.productName}:type=${device.type}:id=${device.id}" }
-                val route = track.routedDevice?.let {
-                    "${it.productName}:type=${it.type}:id=${it.id}"
-                } ?: "not_yet_routed"
+                val outputInfo = audioIo.outputDiagnostics(context, track)
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_waveform_started", mapOf(
                     "payloadBytes" to payloadBytes.toString(),
                     "samples" to samples.size.toString(),
@@ -5330,24 +5307,15 @@ class DmtOfdmAudioAdapter(
                     "cyclicPrefix" to DmtOfdmCodec.CYCLIC_PREFIX_SAMPLES.toString(),
                     "subcarriers" to DmtOfdmCodec.SUBCARRIER_COUNT.toString(),
                     "modulation" to modulation,
-                    "streamVolume" to audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toString(),
-                    "streamMaxVolume" to audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).toString(),
-                    "routedDevice" to route,
-                    "availableOutputs" to outputs.take(1000),
-                    "bufferBytes" to max(minimum, minOf(SAMPLE_RATE / 4, samples.size)).toString()
-                )))
+                    "bufferBytes" to bufferBytes.toString()
+                ) + outputInfo))
                 var offset = 0
                 while (offset < samples.size) {
                     currentCoroutineContext().ensureActive()
-                    val count = track.write(
-                        samples, offset, minOf(2_048, samples.size - offset), AudioTrack.WRITE_BLOCKING
-                    )
+                    val count = track.write(samples, offset, minOf(2_048, samples.size - offset))
                     if (count <= 0) throw IllegalStateException("AudioTrack write failed: $count")
                     offset += count
                 }
-
-                // AudioTrack.write() only queues PCM. Wait until Android reports that every frame
-                // has actually passed through the output pipeline before stopping/releasing it.
                 val expectedFrames = samples.size
                 val playbackDeadline = System.nanoTime() +
                     ((samples.size * 1_000_000_000L / SAMPLE_RATE) + 3_000_000_000L)
@@ -5362,15 +5330,14 @@ class DmtOfdmAudioAdapter(
                         events.emit(AdapterEvent.Diagnostic("audio_dmt_playback_progress", mapOf(
                             "playbackHeadFrames" to playbackHead.toString(),
                             "expectedFrames" to expectedFrames.toString(),
-                            "playState" to track.playState.toString(),
-                            "state" to track.state.toString(),
-                            "bufferBytes" to max(minimum, minOf(SAMPLE_RATE / 4, samples.size)).toString(),
+                            "playState" to track.isPlaying.toString(),
+                            "bufferBytes" to bufferBytes.toString(),
                             "elapsedMs" to ((nowNs - playbackStartedNs) / 1_000_000L).toString()
                         )))
                         lastPlaybackDiagnosticNs = nowNs
                     }
                     if (nowNs > playbackDeadline) {
-                        val message = "AudioTrack playback timeout: head=$playbackHead expected=$expectedFrames playState=${track.playState} state=${track.state} bufferFrames=${max(minimum, minOf(SAMPLE_RATE / 4, samples.size))} samples=${samples.size}"
+                        val message = "AudioTrack playback timeout: head=$playbackHead expected=$expectedFrames playing=${track.isPlaying} bufferBytes=$bufferBytes samples=${samples.size}"
                         events.emit(AdapterEvent.Diagnostic("audio_dmt_playback_timeout", mapOf(
                             "message" to message,
                             "playbackHeadFrames" to playbackHead.toString(),
@@ -5384,12 +5351,12 @@ class DmtOfdmAudioAdapter(
                     "samplesWritten" to offset.toString(),
                     "playbackHeadFrames" to playbackHead.toString(),
                     "expectedFrames" to expectedFrames.toString(),
-                    "playState" to track.playState.toString(),
-                    "routedDevice" to (track.routedDevice?.productName?.toString() ?: "unknown")
+                    "playState" to track.isPlaying.toString(),
+                    "routedDevice" to (track.routedDeviceName ?: "unknown")
                 )))
             } finally {
                 if (activeTrack === track) activeTrack = null
-                runCatching { if (track.playState == AudioTrack.PLAYSTATE_PLAYING) track.stop() }
+                runCatching { if (track.isPlaying) track.stop() }
                 track.release()
             }
         }
@@ -5523,7 +5490,7 @@ class DmtOfdmAudioAdapter(
     }
 
     private fun hasRecordPermission(): Boolean =
-        appContext?.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        appContext?.let(audioIo::hasRecordPermission) == true
 
     private fun rejected(code: TransportErrorCode, message: String) =
         AdapterSendResult.Rejected(TransportError(code, message))
