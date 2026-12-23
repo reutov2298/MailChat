@@ -1,7 +1,8 @@
 # UT Acoustic Protocol v2 — спецификация первой версии
 
-**Статус:** утверждено для реализации  
-**Дата:** 2026-12-21  
+**Статус:** нормативная спецификация Acoustic v2; live code path включает CONNECTED и authenticated retraining. CI и физическая двусторонняя проверка остаются обязательными.  
+**Дата спецификации:** 2026-12-21  
+**Актуализация реализации:** 2026-12-23  
 **Область:** два Android-телефона, общий акустический полудуплексный канал  
 **Базовая ветка:** `fix/acoustic-tdd-handshake-build157`  
 **Рабочая ветка:** `feature/ut-acoustic-protocol-v2-20261221`
@@ -464,3 +465,16 @@ RESPONDER:
 ### 19.4. Проверка
 
 CI и loopback tests не заменяют физический тест. Для приёмки необходимы свежие логи обоих телефонов, сопоставленные по build, installationId и sessionId, и проверка коротких/длинных сообщений после фактического CONNECTED.
+
+## 20. Текущие инварианты реализации
+
+Этот раздел фиксирует архитектурные границы действующей реализации. Исторические этапы и сведения об удалённых экспериментах находятся в [архиве реализации](archive/UT_ACOUSTIC_IMPLEMENTATION_HISTORY.md).
+
+- Единственный источник состояния соединения — `AcousticProtocolV2StateMachine`. Параллельная legacy-машина `AcousticConnectionManager` удалена. UI monitor, discovery gating, retraining и восстановление должны использовать состояния v2.
+- Пассивное качество PHY проверяется `AcousticChannelHealthPolicy`; эта политика не управляет состояниями соединения и не создаёт вторую FSM.
+- Состояния протокола: DISCOVERY, RENDEZVOUS, CHANNEL_SURVEY, CHANNEL_TRAINING, IDENTIFICATION, KEY_ESTABLISHMENT, CHANNEL_VALIDATION, CONNECTED, RETRAINING, RECOVERY, DISCONNECTED.
+- KEEPALIVE/KEEPALIVE_ACK — только поддержание уже аутентифицированной сессии. Их подписанный UT control codec имеет wire version 3 и включает RX-level report в canonical signature. Это не bootstrap/first-contact handshake.
+- Retraining сохраняет закреплённую идентичность и session key, закрывает `AcousticV2SessionRegistry` data gate, использует подписанные RETRAIN_REQUEST/RETRAIN_ACCEPT и ограниченные повторы. После отказа или timeout выполняется RECOVERY/DISCOVERY.
+- Discovery использует DMT/OFDM callsign. Morse-кодеки и четырёхнотный greeting detector не являются частью текущего runtime.
+- Цифровой UT `ROGER` receipt и акустический Roger Beep — разные механизмы; ни один из них не заменяет PHY CRC, Ed25519 authentication или UT delivery semantics.
+- Ни один пункт этой спецификации не считается физически подтверждённым только по результатам unit tests или успешной сборки APK. Для приёмки нужны свежие логи обоих телефонов и проверка обычного MC сообщения после CONNECTED.
