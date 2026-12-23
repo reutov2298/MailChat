@@ -609,6 +609,18 @@ class AcousticTwoPhoneSimulationTest {
             assertSurveyBoundaryReset("B", observedB)
             assertSurveyWaitsForPeerTurnBoundary("A", observedA)
             assertSurveyWaitsForPeerTurnBoundary("B", observedB)
+            stage = "verify digital Roger marker is routed during channel survey"
+            val surveyRogerRoutes = (observedA + observedB).filterIsInstance<AdapterEvent.Diagnostic>()
+                .count { it.code == "audio_dmt_channel_survey_roger_beep_routed" }
+            val surveyRogerReceipts = (observedA + observedB).filterIsInstance<AdapterEvent.Diagnostic>()
+                .count {
+                    it.code == "audio_dmt_roger_beep_received" &&
+                        it.attributes["protocolState"] == "CHANNEL_SURVEY"
+                }
+            assertTrue(
+                "at least one digital Roger marker must be routed and handled during CHANNEL_SURVEY; routes=$surveyRogerRoutes received=$surveyRogerReceipts",
+                surveyRogerRoutes >= 1 && surveyRogerReceipts >= 1
+            )
             stage = "wait for both phones to return to RX after CONNECTED"
             withTimeout(5_000L) {
                 while (!bus.isIdle()) delay(10L)
