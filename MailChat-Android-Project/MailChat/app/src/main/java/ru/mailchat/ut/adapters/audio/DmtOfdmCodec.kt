@@ -92,7 +92,7 @@ object DmtOfdmCodec {
         val maxDataPhaseErrorRadians: Double? = null
     )
 
-    private data class PreambleDetection(val offsetSamples: Int, val correlation: Double)
+    private data class PreambleDetection(val offsetSamples: Int, val correlation: Double, val accepted: Boolean)
     private data class PilotMetrics(
         val estimatedCfoHz: Double,
         val phaseDeltaRadians: Double,
@@ -173,7 +173,14 @@ object DmtOfdmCodec {
     ): DemodulationResult {
         val carrierBins = carrierBins(firstBin)
         val preamble = findPreambleDetailed(samples, carrierBins)
-            ?: return DemodulationResult(null, "preamble_not_found")
+            ?: return DemodulationResult(null, "preamble_not_found", preambleCorrelation = 0.0)
+        if (!preamble.accepted) {
+            return DemodulationResult(
+                null, "preamble_not_found",
+                preambleOffsetSamples = preamble.offsetSamples,
+                preambleCorrelation = preamble.correlation
+            )
+        }
         val start = preamble.offsetSamples
         val firstPilot = readSymbol(samples, start)
             ?: return DemodulationResult(
@@ -250,7 +257,8 @@ object DmtOfdmCodec {
     /** Measures the channel from a captured DMT preamble for monitor/diagnostics. */
     fun analyzeChannel(samples: ShortArray, firstBin: Int = FIRST_BIN): ChannelEstimate? {
         val carrierBins = carrierBins(firstBin)
-        val start = findPreambleDetailed(samples, carrierBins)?.offsetSamples ?: return null
+        val start = findPreambleDetailed(samples, carrierBins)
+            ?.takeIf { it.accepted }?.offsetSamples ?: return null
         val a = readSymbol(samples, start) ?: return null
         val b = readSymbol(samples, start + SYMBOL_SAMPLES) ?: return null
         val channel = estimateComplexChannel(a, b, carrierBins)
@@ -340,7 +348,7 @@ object DmtOfdmCodec {
             }
             offset += 2
         }
-        if (bestOffset < 0 || bestScore < SYNC_THRESHOLD) return null
+        if (bestOffset < 0) return null
 
         // Refine the coarse two-sample scan to single-sample timing resolution.
         val from = max(0, bestOffset - 2)
@@ -356,7 +364,9 @@ object DmtOfdmCodec {
                 bestOffset = candidate
             }
         }
-        return PreambleDetection(bestOffset, bestScore)
+        // Preserve the best rejected candidate too: a low correlation score
+        // is valuable evidence when diagnosing preamble_not_found on real devices.
+        return PreambleDetection(bestOffset, bestScore, bestScore >= SYNC_THRESHOLD)
     }
 
     private fun estimatePilotMetrics(first: DoubleArray, second: DoubleArray, carrierBins: IntArray = bins): PilotMetrics {
