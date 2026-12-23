@@ -618,21 +618,24 @@ class AcousticTwoPhoneSimulationTest {
                         }
                     }
                     if (it is AdapterEvent.IncomingFrame) {
-                        phoneA.inboundFrames[it.frame.frameId] = IncomingFrameSnapshot(it.endpoint, it.frame)
-                        phoneA.inboundResults[it.frame.frameId] = runCatching {
-                            phoneA.runtime.handleIncomingFrame(it.endpoint.adapterId, it.endpoint, it.frame)
-                        }.getOrElse { error ->
-                            AdapterEvent.Diagnostic(
-                                "simulation_ut_inbound_failed",
-                                mapOf("frameId" to it.frame.frameId, "error" to error.javaClass.simpleName)
-                            ).let { diagnostic ->
-                                phoneA.observed += diagnostic
+                        observedA += it
+                        scope.launch {
+                            phoneA.inboundFrames[it.frame.frameId] = IncomingFrameSnapshot(it.endpoint, it.frame)
+                            phoneA.inboundResults[it.frame.frameId] = runCatching {
+                                phoneA.runtime.handleIncomingFrame(it.endpoint.adapterId, it.endpoint, it.frame)
+                            }.getOrElse { error ->
+                                phoneA.observed += AdapterEvent.Diagnostic(
+                                    "simulation_ut_inbound_failed",
+                                    mapOf("frameId" to it.frame.frameId, "error" to error.javaClass.simpleName)
+                                )
+                                InboundResult.Incomplete
                             }
-                            InboundResult.Incomplete
+                            channelA.send(it)
                         }
+                    } else {
+                        observedA += it
+                        channelA.send(it)
                     }
-                    observedA += it
-                    channelA.send(it)
                 }
             }
             val collectorB = scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -648,21 +651,24 @@ class AcousticTwoPhoneSimulationTest {
                         }
                     }
                     if (it is AdapterEvent.IncomingFrame) {
-                        phoneB.inboundFrames[it.frame.frameId] = IncomingFrameSnapshot(it.endpoint, it.frame)
-                        phoneB.inboundResults[it.frame.frameId] = runCatching {
-                            phoneB.runtime.handleIncomingFrame(it.endpoint.adapterId, it.endpoint, it.frame)
-                        }.getOrElse { error ->
-                            AdapterEvent.Diagnostic(
-                                "simulation_ut_inbound_failed",
-                                mapOf("frameId" to it.frame.frameId, "error" to error.javaClass.simpleName)
-                            ).let { diagnostic ->
-                                phoneB.observed += diagnostic
+                        observedB += it
+                        scope.launch {
+                            phoneB.inboundFrames[it.frame.frameId] = IncomingFrameSnapshot(it.endpoint, it.frame)
+                            phoneB.inboundResults[it.frame.frameId] = runCatching {
+                                phoneB.runtime.handleIncomingFrame(it.endpoint.adapterId, it.endpoint, it.frame)
+                            }.getOrElse { error ->
+                                phoneB.observed += AdapterEvent.Diagnostic(
+                                    "simulation_ut_inbound_failed",
+                                    mapOf("frameId" to it.frame.frameId, "error" to error.javaClass.simpleName)
+                                )
+                                InboundResult.Incomplete
                             }
-                            InboundResult.Incomplete
+                            channelB.send(it)
                         }
+                    } else {
+                        observedB += it
+                        channelB.send(it)
                     }
-                    observedB += it
-                    channelB.send(it)
                 }
             }
             val storageA = temporaryFolder.newFolder("phone-a")
