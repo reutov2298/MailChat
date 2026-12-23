@@ -917,8 +917,10 @@ class DmtOfdmAudioAdapter(
             repeat(RETRAIN_REQUEST_MAX_ATTEMPTS) { attempt ->
                 if (retrainingRequestAccepted) return@launch
                 val latest = protocolV2.snapshot()
-                if (latest.state != AcousticProtocolV2StateMachine.State.RETRAINING ||
-                    latest.peerNodeId != peerNodeId || latest.sessionId != sessionId
+                if (latest.state !in setOf(
+                        AcousticProtocolV2StateMachine.State.CONNECTED,
+                        AcousticProtocolV2StateMachine.State.RETRAINING
+                    ) || latest.peerNodeId != peerNodeId || latest.sessionId != sessionId
                 ) return@launch
                 try {
                     sendIdentityMessage(request)
