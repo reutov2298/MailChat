@@ -4805,6 +4805,15 @@ class DmtOfdmAudioAdapter(
                     )))
                     return
                 }
+                // The roles are independent of INITIATOR/RESPONDER. If the
+                // RESPONDER is MASTER, CHANNEL_READY is its authenticated
+                // peer response to the outstanding poll just as FINAL_ACK is
+                // when the INITIATOR is MASTER.
+                if (localNodeId < peerNodeId) {
+                    tddPollTracker.awaitingSequence()?.let { sequence ->
+                        scheduleTddResponseCompletion(peerNodeId, sequence, "IDENTITY_CHANNEL_READY")
+                    }
+                }
                 if (!completeIdentityStage(peerNodeId, sessionId, "CHANNEL_READY")) return
                 reportPeerProtocolState(AcousticProtocolV2StateMachine.State.CONNECTED, "CHANNEL_READY", authenticated = true)
                 if (protocolV2.snapshot().state == AcousticProtocolV2StateMachine.State.CHANNEL_VALIDATION) {
