@@ -5791,7 +5791,22 @@ class DmtOfdmAudioAdapter(
             "durationMs" to AcousticRogerBeepSignal.DURATION_MS.toString()
         )))
         try {
-            transmit(encodeRogerBeepPacket())
+            // The marker is short and may be truncated by real AudioRecord startup,
+            // routing or acoustic path jitter. Send a second independent PHY frame;
+            // the peer-turn guard keeps the receiver silent until the whole burst drains.
+            repeat(AcousticTddTiming.ROGER_MARKER_COPIES) { copyIndex ->
+                if (copyIndex > 0) delay(AcousticTddTiming.ROGER_MARKER_INTER_COPY_GAP_MS)
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_marker_tx_started", mapOf(
+                    "frameId" to frameId,
+                    "copy" to (copyIndex + 1).toString(),
+                    "copies" to AcousticTddTiming.ROGER_MARKER_COPIES.toString()
+                )))
+                transmit(encodeRogerBeepPacket())
+                events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_marker_tx_completed", mapOf(
+                    "frameId" to frameId,
+                    "copy" to (copyIndex + 1).toString()
+                )))
+            }
         } catch (cancelled: CancellationException) {
             events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_marker_failed", mapOf(
                 "frameId" to frameId,
@@ -5807,7 +5822,8 @@ class DmtOfdmAudioAdapter(
         }
         events.emit(AdapterEvent.Diagnostic("audio_dmt_roger_beep_sent", mapOf(
             "frameId" to frameId,
-            "audioCueCompleted" to "true"
+            "audioCueCompleted" to "true",
+            "markerCopies" to AcousticTddTiming.ROGER_MARKER_COPIES.toString()
         )))
     }
 
