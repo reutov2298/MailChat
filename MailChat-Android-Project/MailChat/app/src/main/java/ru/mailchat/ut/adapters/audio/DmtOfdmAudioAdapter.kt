@@ -5224,8 +5224,11 @@ class DmtOfdmAudioAdapter(
                 ) delay(20L)
                 if (lastPeerPacketReceivedAtMs != packetAt) continue
                 if (lastPeerRogerBeepReceivedAtMs < packetAt) {
+                    val waitedMs = (System.currentTimeMillis() - packetAt).coerceAtLeast(0L)
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_turn_boundary_timeout", mapOf(
-                        "reason" to "roger_beep_not_detected", "waitedMs" to ROGER_BEEP_WAIT_TIMEOUT_MS.toString()
+                        "reason" to "roger_beep_not_detected",
+                        "waitedMs" to waitedMs.toString(),
+                        "timeoutMs" to ROGER_BEEP_WAIT_TIMEOUT_MS.toString()
                     )))
                     markConnectionLost("roger_beep_not_detected")
                     throw IllegalStateException("Acoustic Roger Beep was not detected")
@@ -5609,7 +5612,7 @@ class DmtOfdmAudioAdapter(
         private const val DISCOVERY_INITIAL_DELAY_MS = 0L
         private const val DISCOVERY_INITIAL_JITTER_MS = 350L
         private const val ROGER_BEEP_DISABLED_GUARD_MS = 300L
-        private const val ROGER_BEEP_WAIT_TIMEOUT_MS = 2_500L
+        private const val ROGER_BEEP_WAIT_TIMEOUT_MS = 5_000L
         private const val DMT_STREAM_TRAILING_QUIET_GUARD_MS = 100L
         private const val CHANNEL_SURVEY_READY_RESPONSE_TIMEOUT_MS = 5_000L
         private const val DISCOVERY_BEACON_TTL_MS = 60_000L
