@@ -2484,20 +2484,30 @@ class DmtOfdmAudioAdapter(
                     boundaryRogerAtMs >= boundaryPacketAtMs &&
                     boundaryEndToneAtMs >= boundaryPacketAtMs
                 ) {
-                    // The Roger marker has arrived. If END was detected less than the
-                    // required RX guard ago, defer this already-decoded POLL instead
-                    // of misclassifying the guard interval as a missing Roger Beep.
-                    val guardRemainingMs = AcousticControlToneCodec.RX_GUARD_MS -
-                        (System.currentTimeMillis() - boundaryEndToneAtMs)
-                    if (guardRemainingMs > 0L) {
-                        events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_waiting_rx_guard", mapOf(
-                            "sequence" to acceptedPoll.sequence.toString(),
-                            "guardRemainingMs" to guardRemainingMs.toString()
-                        )))
-                        delay(guardRemainingMs)
+                    // END can be detected more than once while the receiver is
+                    // finishing a control-tone sequence. A later END restarts the
+                    // RX guard, so wait against the newest timestamp until the
+                    // boundary is genuinely clear instead of checking only once.
+                    while (!boundaryReady &&
+                        lastPeerPacketReceivedAtMs == boundaryPacketAtMs &&
+                        lastPeerPacketRequiresRogerBeep &&
+                        lastPeerRogerBeepReceivedAtMs >= boundaryPacketAtMs &&
+                        lastPeerEndToneReceivedAtMs >= boundaryPacketAtMs
+                    ) {
+                        val latestEndToneAtMs = lastPeerEndToneReceivedAtMs
+                        val guardRemainingMs = AcousticControlToneCodec.RX_GUARD_MS -
+                            (System.currentTimeMillis() - latestEndToneAtMs)
+                        if (guardRemainingMs > 0L) {
+                            events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_waiting_rx_guard", mapOf(
+                                "sequence" to acceptedPoll.sequence.toString(),
+                                "guardRemainingMs" to guardRemainingMs.toString(),
+                                "endToneAtMs" to latestEndToneAtMs.toString()
+                            )))
+                            delay(guardRemainingMs)
+                        }
+                        boundaryReady = lastPeerPacketReceivedAtMs == boundaryPacketAtMs &&
+                            peerTurnBoundaryReady()
                     }
-                    boundaryReady = lastPeerPacketReceivedAtMs == boundaryPacketAtMs &&
-                        peerTurnBoundaryReady()
                 }
                 if (!boundaryReady) {
                     val boundaryNowMs = System.currentTimeMillis()
