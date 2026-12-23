@@ -53,7 +53,7 @@ jobs:
           echo "MC_KEYSTORE_PATH=$RUNNER_TEMP/mc-release.jks" >> "$GITHUB_ENV"
 
       - name: Run mandatory two-phone acoustic simulation before APK validation
-        if: (github.event_name == 'workflow_dispatch') || (github.event_name == 'push') || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'test/ut-acoustic-fast-feedback-'))
+        if: (github.event_name == 'workflow_dispatch') || (github.event_name == 'push') || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'test/ut-acoustic-fast-feedback-')) || (github.event_name == 'pull_request' && github.head_ref == 'test/ut-acoustic-fast-feedback-20261223')
         timeout-minutes: 8
         env:
           GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
@@ -62,7 +62,7 @@ jobs:
           --tests "ru.mailchat.ut.adapters.audio.AcousticTwoPhoneSimulationTest"
 
       - name: Run full unit test suite
-        if: (github.event_name == 'workflow_dispatch') || (github.event_name == 'push') || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'test/ut-acoustic-fast-feedback-'))
+        if: (github.event_name == 'workflow_dispatch') || (github.event_name == 'push') || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'test/ut-acoustic-fast-feedback-')) || (github.event_name == 'pull_request' && github.head_ref == 'test/ut-acoustic-fast-feedback-20261223')
         timeout-minutes: 10
         env:
           GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
