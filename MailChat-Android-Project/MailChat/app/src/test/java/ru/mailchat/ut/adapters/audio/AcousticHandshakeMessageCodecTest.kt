@@ -7,12 +7,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Base64
 
-class AcousticHandshakeMessageCodecTest {
+class AcousticKeepaliveCodecTest {
     private val sender = "ed25519:" + "11".repeat(32)
     private val recipient = "ed25519:" + "22".repeat(32)
 
-    private fun sample() = AcousticHandshakeMessage(
-        type = AcousticHandshakeMessage.Type.KEEPALIVE,
+    private fun sample() = AcousticKeepaliveMessage(
+        type = AcousticKeepaliveMessage.Type.KEEPALIVE,
         sessionId = "123e4567-e89b-12d3-a456-426614174000",
         senderNodeId = sender,
         recipientNodeId = recipient,
@@ -25,9 +25,9 @@ class AcousticHandshakeMessageCodecTest {
     @Test
     fun keepaliveMessageRoundTripsSignedFields() {
         val original = sample()
-        val encoded = AcousticHandshakeMessageCodec.encode(original)
-        assertTrue(AcousticHandshakeMessageCodec.isMessage(encoded))
-        assertEquals(original, AcousticHandshakeMessageCodec.decode(encoded, sender, recipient))
+        val encoded = AcousticKeepaliveCodec.encode(original)
+        assertTrue(AcousticKeepaliveCodec.isMessage(encoded))
+        assertEquals(original, AcousticKeepaliveCodec.decode(encoded, sender, recipient))
         assertTrue(encoded.size < 200)
     }
 
@@ -36,11 +36,11 @@ class AcousticHandshakeMessageCodecTest {
         val unsigned = sample().copy(signature = Base64.getEncoder().encodeToString(ByteArray(64)))
         val signed = unsigned.copy(signature = Base64.getEncoder().encodeToString(ByteArray(64) { 7 }))
         assertArrayEquals(
-            AcousticHandshakeMessageCodec.canonicalBytes(unsigned),
-            AcousticHandshakeMessageCodec.canonicalBytes(signed)
+            AcousticKeepaliveCodec.canonicalBytes(unsigned),
+            AcousticKeepaliveCodec.canonicalBytes(signed)
         )
-        assertEquals(signed, AcousticHandshakeMessageCodec.decode(
-            AcousticHandshakeMessageCodec.encode(signed), sender, recipient
+        assertEquals(signed, AcousticKeepaliveCodec.decode(
+            AcousticKeepaliveCodec.encode(signed), sender, recipient
         ))
     }
 
@@ -48,12 +48,12 @@ class AcousticHandshakeMessageCodecTest {
     @Test
     fun keepaliveControlFramesRoundTripWithSequence() {
         listOf(
-            AcousticHandshakeMessage.Type.KEEPALIVE,
-            AcousticHandshakeMessage.Type.KEEPALIVE_ACK
+            AcousticKeepaliveMessage.Type.KEEPALIVE,
+            AcousticKeepaliveMessage.Type.KEEPALIVE_ACK
         ).forEach { type ->
             val original = sample().copy(type = type, sequence = 17)
-            val decoded = AcousticHandshakeMessageCodec.decode(
-                AcousticHandshakeMessageCodec.encode(original), sender, recipient
+            val decoded = AcousticKeepaliveCodec.decode(
+                AcousticKeepaliveCodec.encode(original), sender, recipient
             )
             assertEquals(original, decoded)
         }
@@ -61,8 +61,8 @@ class AcousticHandshakeMessageCodecTest {
 
     @Test
     fun malformedAndTruncatedMessagesAreRejected() {
-        val encoded = AcousticHandshakeMessageCodec.encode(sample())
-        assertNull(AcousticHandshakeMessageCodec.decode(encoded.copyOf(encoded.size - 1), sender, recipient))
-        assertNull(AcousticHandshakeMessageCodec.decode(byteArrayOf(1, 2, 3, 4), sender, recipient))
+        val encoded = AcousticKeepaliveCodec.encode(sample())
+        assertNull(AcousticKeepaliveCodec.decode(encoded.copyOf(encoded.size - 1), sender, recipient))
+        assertNull(AcousticKeepaliveCodec.decode(byteArrayOf(1, 2, 3, 4), sender, recipient))
     }
 }
