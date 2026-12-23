@@ -17,13 +17,6 @@ class AcousticHandshakeMessageCodecTest {
         senderNodeId = sender,
         recipientNodeId = recipient,
         sequence = 17,
-        automaticTuning = true,
-        text = "Контроль акустического канала",
-        frequencyHz = 1_300,
-        dotDurationMs = 80,
-        interPulseGapUnits = 1,
-        interByteGapUnits = 3,
-        endOfFrameGapUnits = 8,
         receiveLevelDbfsX10 = -425,
         senderPublicKey = Base64.getEncoder().encodeToString(ByteArray(44) { 1 }),
         signature = Base64.getEncoder().encodeToString(ByteArray(64) { 2 })
@@ -58,15 +51,7 @@ class AcousticHandshakeMessageCodecTest {
             AcousticHandshakeMessage.Type.KEEPALIVE,
             AcousticHandshakeMessage.Type.KEEPALIVE_ACK
         ).forEach { type ->
-            val original = sample().copy(
-                type = type,
-                sequence = 17,
-                text = if (type == AcousticHandshakeMessage.Type.KEEPALIVE) {
-                    "Контроль акустического канала"
-                } else {
-                    "Акустический канал активен"
-                }
-            )
+            val original = sample().copy(type = type, sequence = 17)
             val decoded = AcousticHandshakeMessageCodec.decode(
                 AcousticHandshakeMessageCodec.encode(original), sender, recipient
             )
