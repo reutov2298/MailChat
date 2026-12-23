@@ -839,7 +839,7 @@ MC формирует прикладное сообщение и передаё�
 
 ## UT-ACOUSTIC-25 — сквозная эмуляция через реальный UT Inbox
 
-**Статус:** реализация в отдельной тестовой ветке; ожидает обязательного CI.
+**Статус:** CI PASS на коммите 8c5ad37 (fast workflow 51364799597, Android workflow 51364799605). Физическая проверка на двух телефонах остаётся обязательной.
 
 - Двухтелефонная акустическая эмуляция не должна вручную имитировать сохранение и самостоятельно вызывать onIncomingPersisted()/sendReceipt(). Каждый виртуальный телефон использует настоящий UtRuntime, UtInboundProcessor, FileUtInboxStore и FileDeduplicationStore.
 - Каждый принятый IncomingFrame передаётся в UtRuntime.handleIncomingFrame(). Runtime проверяет адрес/идентичность отправителя, собирает transfer, выполняет аутентификацию и только после durable commit вызывает callback адаптера и отправляет PEER_UT_RECEIVED.
