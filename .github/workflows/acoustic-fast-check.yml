@@ -1,0 +1,56 @@
+name: UT Acoustic Fast Feedback
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "MailChat-Android-Project/MailChat/app/src/main/java/ru/mailchat/ut/adapters/audio/**"
+      - "MailChat-Android-Project/MailChat/app/src/test/java/ru/mailchat/ut/adapters/audio/**"
+      - ".github/workflows/acoustic-fast-check.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ut-acoustic-fast-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  acoustic-two-phone:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    defaults:
+      run:
+        working-directory: MailChat-Android-Project/MailChat
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Run only the two-phone acoustic simulation
+        timeout-minutes: 5
+        run: >
+          gradle testDebugUnitTest
+          --tests "ru.mailchat.ut.adapters.audio.AcousticTwoPhoneSimulationTest"
+
+      - name: Publish focused test result summary
+        if: always()
+        run: |
+          REPORT="app/build/test-results/testDebugUnitTest"
+          if [ -d "$REPORT" ]; then
+            grep -hE '<testsuite ' "$REPORT"/*.xml | sed -E 's/.*name="([^"]+)".*tests="([^"]+)".*failures="([^"]+)".*/suite=\1 tests=\2 failures=\3/' >> "$GITHUB_STEP_SUMMARY" || true
+          fi
+          echo "This job runs the two-phone simulation only. The full unit suite and signed APK gate remain in android-build.yml." >> "$GITHUB_STEP_SUMMARY"
