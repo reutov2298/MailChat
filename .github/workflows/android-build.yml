@@ -77,7 +77,7 @@ jobs:
             --tests "ru.mailchat.ut.adapters.audio.AcousticSpectrumScaleTest" \
             --tests "ru.mailchat.ut.adapters.audio.AcousticTddTimingTest" \
             --tests "ru.mailchat.ut.adapters.audio.AcousticAutoGainControllerTest" \
-            --tests "ru.mailchat.ut.adapters.audio.AcousticHandshakeMessageCodecTest" \
+            --tests "ru.mailchat.ut.adapters.audio.AcousticKeepaliveCodecTest" \
             --tests "ru.mailchat.ut.adapters.audio.AcousticProtocolV2StateMachineTest" \
             --tests "ru.mailchat.ut.adapters.audio.AcousticChannelHealthPolicyTest" \
             --tests "ru.mailchat.ut.adapters.audio.AcousticIdentityTranscriptTest" \
