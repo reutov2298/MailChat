@@ -3144,14 +3144,8 @@ class DmtOfdmAudioAdapter(
     }
 
     private fun toTrainingMetrics(estimate: DmtOfdmCodec.ChannelEstimate): AcousticTrainingCodec.Metrics {
-        // A noiseless digital/virtual PCM path can legitimately estimate +Infinity dB.
-        // Training wire format is finite and bounded, so saturate before encoding.
-        val finiteSnrDb = when {
-            estimate.estimatedSnrDb.isNaN() -> 0.0
-            estimate.estimatedSnrDb == Double.POSITIVE_INFINITY -> 300.0
-            estimate.estimatedSnrDb == Double.NEGATIVE_INFINITY -> -300.0
-            else -> estimate.estimatedSnrDb.coerceIn(-300.0, 300.0)
-        }
+        // Keep noiseless/high-SNR channel estimates inside the finite wire range.
+        val finiteSnrDb = AcousticTrainingCodec.boundedSnrDb(estimate.estimatedSnrDb)
         return AcousticTrainingCodec.quantize(
             AcousticTrainingCodec.Metrics(
                 activeSubcarriers = estimate.activeSubcarriers,
