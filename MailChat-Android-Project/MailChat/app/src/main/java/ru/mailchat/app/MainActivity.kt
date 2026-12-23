@@ -1008,7 +1008,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun startAcousticFirstContactOffer(peerEmail: String) {
+    private fun startAcousticDiscovery(peerEmail: String) {
         acousticKeepaliveJob?.cancel()
         acousticKeepaliveJob = null
         acousticFirstContactRetryJob?.cancel()
@@ -1202,7 +1202,7 @@ class MainActivity : ComponentActivity() {
                     }
                     // A local pin does not prove that the peer has pinned us. Always
                     // complete a signed KEY_OFFER/KEY_ACK round-trip before normal HELLO.
-                    startAcousticFirstContactOffer(message.senderEmail)
+                    startAcousticDiscovery(message.senderEmail)
                 }
             } else {
                 logger.info("ACOUSTIC_DISCOVERY_BEACON_RX peer=${message.senderEmail} role=${if (localIsInitiator) "initiator" else "responder_wait"}")
@@ -1315,7 +1315,7 @@ class MainActivity : ComponentActivity() {
                 acousticUiStatus = "Ключи обменены и закреплены. Собеседник добавлен. Запускаем акустический чат."
                 appendAcousticMonitorEvent("↓ KEY_ACK · TOFU принят, ключи закреплены")
                 logger.info("ACOUSTIC_FIRST_CONTACT_TOFU_ACCEPTED peer=${message.senderEmail} node=${message.senderNodeId}")
-                startAcousticHelloSender(message.senderEmail)
+                startAcousticDiscovery(message.senderEmail)
             }
             AcousticFirstContactMessageCodec.Type.KEY_CONFIRM -> {
                 runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
@@ -1373,7 +1373,7 @@ class MainActivity : ComponentActivity() {
         acousticUiStatus = "Ключи подтверждены обеими сторонами. Запускаем акустический чат."
         acousticUiStage = "completed"
         if (acousticFirstContactInitiator) {
-            startAcousticHelloSender(peer)
+            startAcousticDiscovery(peer)
         } else {
             acousticUiStage = "waiting_peer_hello"
             acousticUiStatus = "Ключи подтверждены. Ожидаем HELLO от инициатора."
@@ -1568,41 +1568,6 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
-    private fun testAcousticAudioOutput() {
-        acousticReceiverStatus = "Проверяем выход звука: воспроизводим тестовый тон 1 кГц…"
-        if (acousticUiSessionId.isNotBlank()) acousticUiStatus = acousticReceiverStatus
-        logger.info("ACOUSTIC_OUTPUT_TEST_REQUEST")
-        lifecycleScope.launch {
-            val runtime = try {
-                (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                logger.error("ACOUSTIC_OUTPUT_TEST_FAILED runtime=${error.javaClass.simpleName}: ${error.message}")
-                null
-            }
-            val adapter = runtime?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
-            if (adapter == null) {
-                acousticReceiverStatus = "Аудиоадаптер UT не запущен."
-                if (acousticUiSessionId.isNotBlank()) acousticUiStatus = acousticReceiverStatus
-                logger.error("ACOUSTIC_OUTPUT_TEST_FAILED reason=adapter_not_registered")
-                return@launch
-            }
-            try {
-                adapter.playAudioOutputTest()
-                acousticReceiverStatus = "Тестовый тон отправлен в аудиовыход. Слышен ли короткий сигнал?"
-                if (acousticUiSessionId.isNotBlank()) acousticUiStatus = acousticReceiverStatus
-                logger.info("ACOUSTIC_OUTPUT_TEST_FINISHED result=playback_head_completed")
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                acousticReceiverStatus = "Ошибка аудиовыхода: ${error.javaClass.simpleName}: ${error.message.orEmpty()}"
-                if (acousticUiSessionId.isNotBlank()) acousticUiStatus = acousticReceiverStatus
-                logger.error("ACOUSTIC_OUTPUT_TEST_FAILED type=${error.javaClass.simpleName} message=${error.message}")
-            }
-        }
-    }
-
     private fun setAcousticMonitorSampling(enabled: Boolean, source: String) {
         lifecycleScope.launch {
             val runtime = try {
@@ -1671,7 +1636,7 @@ class MainActivity : ComponentActivity() {
                 return@launch
             }
             adapter.setSignalMonitoringEnabled(true)
-            adapter.startHelloTestReceiver()
+            adapter.startReceiving()
             delay(300L)
             if (adapter.isReceiverRunning()) {
                 logger.info("AUDIO_LISTENER_READY receiverJob=active peer=$peerEmail")
@@ -1684,11 +1649,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun startAcousticHelloSender(peerEmail: String) {
-        startAcousticFirstContactOffer(peerEmail)
-    }
-
-    private fun stopAcousticHelloTest() {
+    private fun stopAcousticSession() {
         acousticFirstContactRetryJob?.cancel()
         acousticFirstContactRetryJob = null
         acousticKeepaliveJob?.cancel()
@@ -1709,31 +1670,17 @@ class MainActivity : ComponentActivity() {
                     "ACOUSTIC_TX_CANCEL_RESULT transferId=${transferId.value} result=${result ?: "unavailable"} source=monitor_button"
                 )
             }
-            val helloTestCancelled = runCatching { adapter?.cancel("HELLO-TEST") }.getOrNull() ?: false
             val forcedStop = runCatching { adapter?.cancelActiveTransmission("monitor_button") }.getOrNull() ?: false
-            adapter?.stopHelloTestMode()
             if (sessionId.isNotBlank()) adapter?.clearNegotiatedProfile(sessionId)
 
             acousticActiveTransferIds.clear()
             acousticCompletionTransferIds.clear()
             logger.info(
                 "ACOUSTIC_TX_STOPPED source=monitor_button trackedTransfers=${transferIds.size} " +
-                    "helloTestCancelled=$helloTestCancelled forcedStop=$forcedStop " +
+                    "forcedStop=$forcedStop " +
                     "receiverStillRunning=${adapter?.isReceiverRunning() == true}"
             )
-            logger.info("ACOUSTIC_HELLO_TEST_DISARMED")
         }
-    }
-
-    private fun startAcousticHandshake(peerEmail: String) {
-        // Opening the monitor is listen-only. Transmission is started only by an explicit
-        // action inside AcousticMonitorCard ("Передать HELLO").
-        logger.info("ACOUSTIC_MONITOR_OPEN source=chat_button peer=$peerEmail mode=listen_only")
-        startAcousticListener(peerEmail)
-    }
-
-    private fun cancelAcousticHandshake() {
-        stopAcousticHelloTest()
     }
 
     private fun dismissAcousticMonitor() {
@@ -2103,56 +2050,56 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             when (diagnostic.code) {
-                                "audio_morse_receiver_started" -> {
+                                "audio_dmt_receiver_started" -> {
                                     acousticReceiverRunning = true
                                     if (acousticUiSessionId.isBlank()) acousticUiStage = "listening"
                                     acousticReceiverStartedAt = System.currentTimeMillis()
                                     acousticReceiverStatus = "Микрофон активен. Ожидаем входящий сигнал."
                                     acousticReceiverEvents = (acousticReceiverEvents + "Приёмник запущен").takeLast(300)
                                 }
-                                "audio_morse_receiver_stopped" -> {
+                                "audio_dmt_receiver_stopped" -> {
                                     acousticReceiverRunning = false
                                     acousticReceiverStatus = "Приёмник остановлен."
                                     acousticReceiverEvents = (acousticReceiverEvents + "Приёмник остановлен").takeLast(300)
                                 }
-                                "audio_morse_receiver_paused_for_tx" -> {
+                                "audio_dmt_receiver_paused_for_tx" -> {
                                     acousticReceiverStatus = "Микрофон приостановлен на время локальной передачи."
                                     acousticReceiverEvents = (acousticReceiverEvents + "TX: микрофон приостановлен").takeLast(300)
                                 }
-                                "audio_morse_receiver_resumed_after_tx" -> {
+                                "audio_dmt_receiver_resumed_after_tx" -> {
                                     // This means start was requested, not that AudioRecord is recording.
                                     acousticReceiverStatus = if (acousticReceiverRunning)
                                         "Передача завершена. Микрофон снова слушает."
                                     else "Передача завершена. Микрофон запускается…"
                                     acousticReceiverEvents = (acousticReceiverEvents + "RX: запуск микрофона").takeLast(300)
                                 }
-                                "audio_morse_carrier_acquired" -> {
+                                "audio_dmt_carrier_acquired" -> {
                                     acousticReceiverStatus = "Обнаружен звуковой сигнал."
                                     acousticReceiverEvents = (acousticReceiverEvents + ("Несущая " + (diagnostic.attributes["frequencyHz"] ?: "?") + " Гц")).takeLast(300)
                                 }
-                                "audio_morse_packet_decoded" -> {
+                                "audio_dmt_packet_decoded" -> {
                                     acousticReceiverStatus = "Кадр декодирован. Передаём его в UT."
                                     acousticReceiverEvents = (acousticReceiverEvents + ("Кадр декодирован: " + (diagnostic.attributes["packetBytes"] ?: "?") + " Б")).takeLast(300)
                                 }
-                                "audio_morse_packet_decode_failed" -> {
+                                "audio_dmt_packet_decode_failed" -> {
                                     acousticReceiverStatus = "Сигнал обнаружен, но кадр не прошёл синхронизацию/CRC."
                                     acousticReceiverEvents = (acousticReceiverEvents + "Ошибка декодирования").takeLast(300)
                                 }
-                                "audio_morse_hello_receiver_armed", "audio_dmt_hello_receiver_armed" -> {
+                                "audio_dmt_hello_receiver_armed", "audio_dmt_hello_receiver_armed" -> {
                                     acousticReceiverStatus = "Ожидаем HELLO по DMT/OFDM."
                                     acousticReceiverEvents = (acousticReceiverEvents + "Режим DMT/OFDM включён").takeLast(300)
                                 }
-                                "audio_morse_hello_letter_decoded" -> {
+                                "audio_dmt_hello_letter_decoded" -> {
                                     val letter = diagnostic.attributes["letter"] ?: "?"
                                     acousticReceiverStatus = "Распознана буква: $letter"
                                     acousticReceiverEvents = (acousticReceiverEvents + "Морзе: $letter").takeLast(300)
                                 }
-                                "audio_morse_hello_decoded", "audio_dmt_hello_decoded" -> {
+                                "audio_dmt_hello_decoded", "audio_dmt_hello_decoded" -> {
                                     val decoded = diagnostic.attributes["text"] ?: "?"
                                     acousticReceiverStatus = "Декодировано: $decoded"
                                     acousticReceiverEvents = (acousticReceiverEvents + "✓ Получено $decoded").takeLast(300)
                                 }
-                                "audio_morse_hello_unexpected_text" -> {
+                                "audio_dmt_hello_unexpected_text" -> {
                                     val decoded = diagnostic.attributes["text"] ?: "?"
                                     acousticReceiverStatus = "Получен неожиданный текст: $decoded"
                                     acousticReceiverEvents = (acousticReceiverEvents + "Ошибка: $decoded вместо HELLO").takeLast(300)
@@ -2174,36 +2121,36 @@ class MainActivity : ComponentActivity() {
                                 "acoustic_connected" -> "Акустический канал установлен"
                                 "acoustic_connection_failed" -> "Ошибка связи: ${diagnostic.attributes["reason"] ?: "причина не указана"}"
                                 "audio_dmt_discovery_restarted" -> "Восстанавливаю связь · слушаю эфир"
-                                "audio_morse_receiver_started" -> "Приём: микрофон активен"
-                                "audio_morse_carrier_acquired" -> "Приём: обнаружен звуковой сигнал"
-                                "audio_morse_carrier_frequency_detected" -> "Автонастройка: частота ${diagnostic.attributes["frequencyHz"] ?: "?"} Гц"
-                                "audio_morse_gap_observed" -> {
+                                "audio_dmt_receiver_started" -> "Приём: микрофон активен"
+                                "audio_dmt_carrier_acquired" -> "Приём: обнаружен звуковой сигнал"
+                                "audio_dmt_carrier_frequency_detected" -> "Автонастройка: частота ${diagnostic.attributes["frequencyHz"] ?: "?"} Гц"
+                                "audio_dmt_gap_observed" -> {
                                     val kind = diagnostic.attributes["gapKind"]
                                     val pulseCount = diagnostic.attributes["pulses"]?.toIntOrNull() ?: 0
                                     if (kind == "frame" || kind == "byte" && pulseCount % 64 == 0) {
                                         "Приём: пауза ${diagnostic.attributes["gapMs"] ?: "?"} мс ($kind)"
                                     } else null
                                 }
-                                "audio_morse_waveform_started" -> "Передача: начата последовательность импульсов"
+                                "audio_dmt_waveform_started" -> "Передача: начата последовательность импульсов"
                                 "audio_dmt_waveform_started" -> "DMT/OFDM: начата передача кадра ${diagnostic.attributes["payloadBytes"] ?: "?"} Б"
-                                "audio_morse_transmit_progress" -> "Передача: импульсов ${diagnostic.attributes["pulses"] ?: "…"}"
-                                "audio_morse_receive_progress" -> {
+                                "audio_dmt_transmit_progress" -> "Передача: импульсов ${diagnostic.attributes["pulses"] ?: "…"}"
+                                "audio_dmt_receive_progress" -> {
                                     val pulses = diagnostic.attributes["pulses"]?.toIntOrNull() ?: 0
                                     if (pulses % 256 == 0) "Приём: распознано импульсов $pulses" else null
                                 }
-                                "audio_morse_packet_decoded" -> "Приём: пакет декодирован (${diagnostic.attributes["packetBytes"] ?: "?"} Б)"
-                                "audio_morse_packet_decode_failed" -> "Приём: ошибка синхронизации/CRC"
-                                "audio_morse_hello_transmit_started" -> "DMT/OFDM: передача HELLO начата"
-                                "audio_morse_hello_transmit_completed" -> "DMT/OFDM: HELLO передано"
-                                "audio_morse_hello_decoded" -> "DMT/OFDM: декодировано ${diagnostic.attributes["text"] ?: "?"}"
-                                "audio_morse_hello_unexpected_text" -> "DMT/OFDM: принято ${diagnostic.attributes["text"] ?: "?"}, ожидалось HELLO"
-                                "audio_morse_waveform_completed" -> "Передача: звуковая последовательность завершена"
+                                "audio_dmt_packet_decoded" -> "Приём: пакет декодирован (${diagnostic.attributes["packetBytes"] ?: "?"} Б)"
+                                "audio_dmt_packet_decode_failed" -> "Приём: ошибка синхронизации/CRC"
+                                "audio_dmt_hello_transmit_started" -> "DMT/OFDM: передача HELLO начата"
+                                "audio_dmt_hello_transmit_completed" -> "DMT/OFDM: HELLO передано"
+                                "audio_dmt_hello_decoded" -> "DMT/OFDM: декодировано ${diagnostic.attributes["text"] ?: "?"}"
+                                "audio_dmt_hello_unexpected_text" -> "DMT/OFDM: принято ${diagnostic.attributes["text"] ?: "?"}, ожидалось HELLO"
+                                "audio_dmt_waveform_completed" -> "Передача: звуковая последовательность завершена"
                                 "audio_dmt_waveform_completed" -> "DMT/OFDM: аудиокадр передан"
                                 "audio_dmt_frame_received" -> "DMT/OFDM: UT-кадр принят (${diagnostic.attributes["bytes"] ?: "?"} Б)"
                                 "audio_dmt_channel_trained" -> "Обучение канала: ${diagnostic.attributes["activeSubcarriers"] ?: "?"}/${diagnostic.attributes["totalSubcarriers"] ?: "?"} поднесущих · SNR ${diagnostic.attributes["estimatedSnrDb"] ?: "?"} дБ"
                                 "audio_dmt_packet_rejected" -> "DMT/OFDM: кадр отклонён (${diagnostic.attributes["reason"] ?: "ошибка"})"
                                 "audio_dmt_transmit_cancelled" -> "DMT/OFDM: передача отменена"
-                                "audio_morse_receiver_failed" -> "Приёмник: ошибка"
+                                "audio_dmt_receiver_failed" -> "Приёмник: ошибка"
                                 else -> null
                             }
                             if (summary != null) {
@@ -3826,9 +3773,8 @@ class MainActivity : ComponentActivity() {
                                 setAcousticMonitorSampling(true, "reopen_existing_session")
                             } else startAcousticListener(selectedChat.email)
                         },
-                        onOutputTest = { testAcousticAudioOutput() },
-                        onStart = { startAcousticHelloSender(selectedChat.email) },
-                        onCancel = { stopAcousticHelloTest() },
+                        onStart = { startAcousticDiscovery(selectedChat.email) },
+                        onCancel = { stopAcousticSession() },
                         onConfirmFirstContact = { confirmAcousticFirstContact() },
                         onResetPeerTrust = { pendingAcousticTrustResetPeer = selectedChat.email },
                         onDismiss = {
@@ -5494,7 +5440,6 @@ class MainActivity : ComponentActivity() {
         fullscreen: Boolean = false,
         onExitFullscreen: () -> Unit = {},
         onListen: () -> Unit,
-        onOutputTest: () -> Unit,
         onStart: () -> Unit,
         onCancel: () -> Unit,
         onConfirmFirstContact: () -> Unit,
@@ -5514,7 +5459,7 @@ class MainActivity : ComponentActivity() {
                     localModemState = localModemState, peerModemState = peerModemState,
                     audioEnabled = audioEnabled, onAudioEnabledChange = onAudioEnabledChange,
                     fullscreen = true, onExitFullscreen = { expanded = false; collapsed = true },
-                    onListen = onListen, onOutputTest = onOutputTest, onStart = onStart,
+                    onListen = onListen, onStart = onStart,
                     onCancel = onCancel, onConfirmFirstContact = onConfirmFirstContact,
                     onResetPeerTrust = onResetPeerTrust,
                     onDismiss = onDismiss, modifier = Modifier.fillMaxSize()
