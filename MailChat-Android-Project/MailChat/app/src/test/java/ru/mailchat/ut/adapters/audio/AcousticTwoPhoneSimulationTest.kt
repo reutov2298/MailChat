@@ -431,7 +431,11 @@ class AcousticTwoPhoneSimulationTest {
         event is AdapterEvent.Diagnostic &&
             event.code == "audio_dmt_channel_survey_peer_turn_boundary_completed"
 
-    private fun assertFirstFourStages(phoneName: String, events: List<AdapterEvent>) {
+    private fun assertFirstFourStages(
+        phoneName: String,
+        events: List<AdapterEvent>,
+        expectRogerBeep: Boolean
+    ) {
         val diagnostics = events.filterIsInstance<AdapterEvent.Diagnostic>()
         val states = diagnostics.filter { it.code == "acoustic_state_changed" }
             .mapNotNull { it.attributes["state"] }
@@ -474,6 +478,21 @@ class AcousticTwoPhoneSimulationTest {
                 (it.code == "audio_dmt_control_tone_rx_detected" && it.attributes["command"] == "END") ||
                     it.code == "audio_dmt_roger_beep_audio_detected"
             }
+        )
+        assertEquals(
+            "phone $phoneName emitted unexpected Roger Beep frames",
+            expectRogerBeep,
+            diagnostics.any { it.code == "audio_dmt_roger_beep_sent" }
+        )
+        assertEquals(
+            "phone $phoneName started the survey boundary more than once",
+            1,
+            diagnostics.count { it.code == "audio_dmt_channel_survey_peer_turn_boundary_wait_started" }
+        )
+        assertEquals(
+            "phone $phoneName completed the survey boundary an unexpected number of times",
+            1,
+            diagnostics.count { it.code == "audio_dmt_channel_survey_peer_turn_boundary_completed" }
         )
     }
 
@@ -797,8 +816,8 @@ class AcousticTwoPhoneSimulationTest {
             stage = "wait phone B completes first four stages"
             nextMatching(channelB, ::surveyBoundaryCompleted, 45_000L)
             stage = "assert first four stages on A and B"
-            assertFirstFourStages("A", observedA)
-            assertFirstFourStages("B", observedB)
+            assertFirstFourStages("A", observedA, expectRogerBeep = true)
+            assertFirstFourStages("B", observedB, expectRogerBeep = false)
             withTimeout(5_000L) {
                 while (!bus.isIdle()) delay(10L)
             }
