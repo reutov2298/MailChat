@@ -255,9 +255,11 @@ class AcousticTwoPhoneSimulationTest {
         receiver: Phone,
         senderName: String,
         receiverName: String,
-        sequence: Int
+        sequence: Int,
+        setStage: (String) -> Unit
     ): String {
         val text = "SIM-$senderName-to-$receiverName-$sequence"
+        setStage("$senderName->$receiverName #$sequence: encode/send")
         val payload = text.toByteArray(Charsets.UTF_8)
         val frameId = "two-phone-$senderName-$receiverName-$sequence"
         val now = System.currentTimeMillis()
@@ -280,6 +282,7 @@ class AcousticTwoPhoneSimulationTest {
             "send rejected $frameId: $sent"
         }
 
+        setStage("$senderName->$receiverName #$sequence: wait incoming frame")
         val incoming = nextMatching(receiver.events, {
             it is AdapterEvent.IncomingFrame && it.frame.frameId == frameId
         }, 45_000L) as AdapterEvent.IncomingFrame
@@ -289,12 +292,14 @@ class AcousticTwoPhoneSimulationTest {
 
         // Simulate the UT durable-Inbox boundary before asking the adapter for
         // its normal peer receipt. The adapter binds the authenticated TDD peer.
+        setStage("$senderName->$receiverName #$sequence: persist incoming frame")
         val consumed = receiver.adapter.onIncomingPersisted(incoming.endpoint, incoming.frame)
         assertEquals(false, consumed)
         val receiverEndpoint = AdapterEndpoint(DmtOfdmAudioAdapter.ADAPTER_ID, sender.nodeId, sender.nodeId)
         assertTrue("peer receipt submission failed for $frameId",
             receiver.adapter.sendReceipt(receiverEndpoint, frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
 
+        setStage("$senderName->$receiverName #$sequence: wait peer delivery receipt")
         nextMatching(sender.events, {
             it is AdapterEvent.ReceiptObserved && it.frameId == frameId &&
                 it.level == AdapterAcknowledgementLevel.PEER_UT_RECEIVED
@@ -344,6 +349,8 @@ class AcousticTwoPhoneSimulationTest {
         val channelA = Channel<AdapterEvent>(Channel.UNLIMITED)
         val channelB = Channel<AdapterEvent>(Channel.UNLIMITED)
         val report = mutableListOf<String>()
+        val startedAtMs = System.currentTimeMillis()
+        var stage = "adapter initialization"
         try {
             adapterA.initialize(AdapterContext(context))
             adapterB.initialize(AdapterContext(context))
@@ -352,15 +359,19 @@ class AcousticTwoPhoneSimulationTest {
             val phoneA = Phone(identityA.nodeId, adapterA, channelA, observedA, collectorA)
             val phoneB = Phone(identityB.nodeId, adapterB, channelB, observedB, collectorB)
 
-            kotlinx.coroutines.coroutineScope {
-                launch {
-                    adapterA.startReceiving()
-                    delay(2_000L) // let A's first beacon finish before B joins the half-duplex medium
-                    adapterB.startReceiving()
-                }
+            stage = "start receiver A"
+            val startup = scope.launch {
+                adapterA.startReceiving()
+                delay(2_000L) // let A's first beacon finish before B joins the half-duplex medium
+                stage = "start receiver B"
+                adapterB.startReceiving()
             }
+            stage = "wait phone A CONNECTED"
             nextMatching(channelA, ::connectedEvent, 360_000L)
+            stage = "wait phone B CONNECTED"
             nextMatching(channelB, ::connectedEvent, 360_000L)
+            startup.join()
+            stage = "connection established"
             report += "CONNECTION: both virtual phones reached CONNECTED"
             report += "PHONE A phases: " + observedA.filterIsInstance<AdapterEvent.Diagnostic>()
                 .filter { it.code == "acoustic_state_changed" }
@@ -371,18 +382,23 @@ class AcousticTwoPhoneSimulationTest {
 
             val successfulMessages = mutableListOf<String>()
             repeat(3) { index ->
-                successfulMessages += sendAndVerify(phoneA, phoneB, "A", "B", index + 1)
-                successfulMessages += sendAndVerify(phoneB, phoneA, "B", "A", index + 1)
+                stage = "A->B #${index + 1}"
+                successfulMessages += sendAndVerify(phoneA, phoneB, "A", "B", index + 1) { stage = it }
+                stage = "B->A #${index + 1}"
+                successfulMessages += sendAndVerify(phoneB, phoneA, "B", "A", index + 1) { stage = it }
             }
             report += "MESSAGES: " + successfulMessages.joinToString(", ")
             report += "DELIVERY RECEIPTS: 6/6"
             report += "PCM COLLISIONS: ${bus.collisionCount}; peak simultaneous transmitters: ${bus.maxConcurrentTransmitters}"
+            report += "DURATION: ${System.currentTimeMillis() - startedAtMs} ms"
             assertEquals("virtual half-duplex channel collision count", 0, bus.collisionCount)
             assertTrue("more than one virtual phone transmitted at once", bus.maxConcurrentTransmitters <= 1)
             report += "RESULT: PASS"
             println("ACOUSTIC_TWO_PHONE_SIMULATION_REPORT\n" + report.joinToString("\n"))
             assertEquals(6, successfulMessages.size)
         } catch (error: Throwable) {
+            report += "FAILED STAGE: $stage"
+            report += "DURATION: ${System.currentTimeMillis() - startedAtMs} ms"
             report += "PCM COLLISIONS: ${bus.collisionCount}; peak simultaneous transmitters: ${bus.maxConcurrentTransmitters}"
             report += "RESULT: FAIL"
             report += "ERROR: ${error.javaClass.simpleName}: ${error.message}"
@@ -392,8 +408,12 @@ class AcousticTwoPhoneSimulationTest {
             report += "PHONE B last states: " + observedB.filterIsInstance<AdapterEvent.Diagnostic>()
                 .filter { it.code == "acoustic_state_changed" }.takeLast(12)
                 .joinToString(" | ") { it.attributes["state"] ?: "?" }
+            report += "PHONE A recent diagnostics: " + observedA.filterIsInstance<AdapterEvent.Diagnostic>()
+                .takeLast(20).joinToString(" | ") { it.code + it.attributes.entries.joinToString(prefix = "[", postfix = "]") { e -> e.key + "=" + e.value } }
+            report += "PHONE B recent diagnostics: " + observedB.filterIsInstance<AdapterEvent.Diagnostic>()
+                .takeLast(20).joinToString(" | ") { it.code + it.attributes.entries.joinToString(prefix = "[", postfix = "]") { e -> e.key + "=" + e.value } }
             println("ACOUSTIC_TWO_PHONE_SIMULATION_REPORT\n" + report.joinToString("\n"))
-            throw error
+            throw AssertionError("Two-phone simulation failed at stage '$stage' after ${System.currentTimeMillis() - startedAtMs} ms", error)
         } finally {
             runCatching { adapterA.shutdown() }
             runCatching { adapterB.shutdown() }
