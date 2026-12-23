@@ -192,6 +192,18 @@ internal class AcousticProtocolV2StateMachine(
     }
 
     @Synchronized
+    fun disconnect(): Snapshot = transition(
+        State.DISCONNECTED,
+        peerNodeId = null,
+        role = null,
+        sessionId = null,
+        localToPeerTraining = null,
+        peerToLocalTraining = null,
+        identityVerified = false,
+        keysEstablished = false
+    )
+
+    @Synchronized
     fun connectionLost(): Snapshot {
         require(current.state != State.DISCONNECTED)
         return transition(
