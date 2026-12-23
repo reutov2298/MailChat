@@ -1693,7 +1693,7 @@ class MainActivity : ComponentActivity() {
             logger.info("ACOUSTIC_CHAT_SESSION_PERSISTED session=$acousticUiSessionId peer=$acousticUiPeerEmail stage=$acousticUiStage")
             return
         }
-        cancelAcousticHandshake()
+        stopAcousticSession()
         acousticUiSessionId = ""
         acousticUiPeerEmail = ""
         acousticUiPeerNodeId = ""
