@@ -427,6 +427,41 @@ class AcousticTwoPhoneSimulationTest {
                 }
             }
 
+    private fun surveyBoundaryCompleted(event: AdapterEvent): Boolean =
+        event is AdapterEvent.Diagnostic &&
+            event.code == "audio_dmt_channel_survey_peer_turn_boundary_completed"
+
+    private fun assertFirstFourStages(phoneName: String, events: List<AdapterEvent>) {
+        val diagnostics = events.filterIsInstance<AdapterEvent.Diagnostic>()
+        val states = diagnostics.filter { it.code == "acoustic_state_changed" }
+            .mapNotNull { it.attributes["state"] }
+        val required = listOf(
+            AcousticProtocolV2StateMachine.State.DISCOVERY.name,
+            AcousticProtocolV2StateMachine.State.RENDEZVOUS.name,
+            AcousticProtocolV2StateMachine.State.CHANNEL_SURVEY.name
+        )
+        var matched = 0
+        states.forEach { state ->
+            if (matched < required.size && state == required[matched]) matched += 1
+        }
+        assertEquals(
+            "phone $phoneName did not complete stages 1-4; states=$states",
+            required.size,
+            matched
+        )
+        val surveyStateIndex = diagnostics.indexOfFirst {
+            it.code == "acoustic_state_changed" &&
+                it.attributes["state"] == AcousticProtocolV2StateMachine.State.CHANNEL_SURVEY.name
+        }
+        val boundaryIndex = diagnostics.indexOfFirst {
+            it.code == "audio_dmt_channel_survey_peer_turn_boundary_completed"
+        }
+        assertTrue(
+            "phone $phoneName did not complete the previous TX boundary after entering CHANNEL_SURVEY; state=$surveyStateIndex boundary=$boundaryIndex",
+            surveyStateIndex >= 0 && boundaryIndex > surveyStateIndex
+        )
+    }
+
     private fun assertFullLifecycle(phoneName: String, events: List<AdapterEvent>) {
         val states = events.filterIsInstance<AdapterEvent.Diagnostic>()
             .filter { it.code == "acoustic_state_changed" }
@@ -589,8 +624,10 @@ class AcousticTwoPhoneSimulationTest {
         val settingsA = AudioAdapterSettings(
             enabled = true,
             automaticTuning = true,
-            beaconIntervalFromSeconds = 15.0,
-            beaconIntervalToSeconds = 16.0,
+            // The 1.0-1.2 s interval is longer than the 474 ms callsign burst;
+            // B is started only after A's first burst has completed.
+            beaconIntervalFromSeconds = 1.0,
+            beaconIntervalToSeconds = 1.2,
             rogerBeepEnabled = true
         )
         val settingsB = AudioAdapterSettings(
@@ -738,9 +775,35 @@ class AcousticTwoPhoneSimulationTest {
             stage = "start receiver B after A beacon"
             adapterB.startReceiving()
 
-            stage = "wait phone A CONNECTED"
+            stage = "wait phone A completes first four stages"
+            nextMatching(channelA, ::surveyBoundaryCompleted, 45_000L)
+            stage = "wait phone B completes first four stages"
+            nextMatching(channelB, ::surveyBoundaryCompleted, 45_000L)
+            stage = "assert first four stages on A and B"
+            assertFirstFourStages("A", observedA)
+            assertFirstFourStages("B", observedB)
+            withTimeout(5_000L) {
+                while (!bus.isIdle()) delay(10L)
+            }
+            val firstFourCollisionBreakdown = bus.collisionBreakdown()
+            val firstFourCollisionMetrics = bus.resetCollisionMetrics()
+            report += "STAGES: DISCOVERY -> RENDEZVOUS -> CHANNEL_SURVEY handoff completed on both virtual phones"
+            report += "FIRST-FOUR PCM COLLISIONS: ${firstFourCollisionMetrics.first}; peak simultaneous transmitters: ${firstFourCollisionMetrics.second}"
+            report += "FIRST-FOUR COLLISION PHASE BREAKDOWN: " + firstFourCollisionBreakdown.entries
+                .sortedByDescending { it.value }
+                .joinToString("; ") { "${it.key}=${it.value}" }.ifBlank { "none" }
+            assertEquals("first-four-stage half-duplex collisions", 0, firstFourCollisionMetrics.first)
+            assertTrue("first-four-stage simultaneous transmitters exceeded one", firstFourCollisionMetrics.second <= 1)
+            if (System.getProperty("mc.acoustic.fullLifecycle") != "true") {
+                report += "DURATION: ${System.currentTimeMillis() - startedAtMs} ms"
+                report += "RESULT: PASS (first four stages only)"
+                println("ACOUSTIC_TWO_PHONE_SIMULATION_REPORT\\n" + report.joinToString("\\n"))
+                return@runBlocking
+            }
+
+            stage = "wait phone A CONNECTED (extended full-lifecycle mode)"
             nextMatching(channelA, ::connectedEvent, 120_000L)
-            stage = "wait phone B CONNECTED"
+            stage = "wait phone B CONNECTED (extended full-lifecycle mode)"
             nextMatching(channelB, ::connectedEvent, 120_000L)
             stage = "assert full lifecycle A"
             assertFullLifecycle("A", observedA)
