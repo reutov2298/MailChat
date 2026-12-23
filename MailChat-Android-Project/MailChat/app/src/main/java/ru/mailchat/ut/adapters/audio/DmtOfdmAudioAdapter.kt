@@ -312,6 +312,14 @@ class DmtOfdmAudioAdapter(
                 )))
             } finally {
                 val finalStatus = channelSurveyStatus
+                if (finalStatus == "completed") {
+                    // Channel-survey frames use their own READY/START/PROBE/DONE
+                    // exchange and deliberately bypass the ordinary packet/Roger
+                    // marker path. Do not carry a pre-survey packet boundary into
+                    // the first training PROBE: it may otherwise wait forever for
+                    // a Roger marker that belongs to a frame before the survey.
+                    resetPeerTurnBoundaryAfterChannelSurvey(peerNodeId, sessionId)
+                }
                 channelSurveyActive = false
                 channelSurveyJob = null
                 channelSurveyCurrentTestId = ""
@@ -5174,6 +5182,18 @@ class DmtOfdmAudioAdapter(
                     }
             }
         }
+    }
+
+    private fun resetPeerTurnBoundaryAfterChannelSurvey(peerNodeId: String, sessionId: String) {
+        lastPeerPacketReceivedAtMs = 0L
+        lastPeerRogerBeepReceivedAtMs = 0L
+        lastPeerEndToneReceivedAtMs = 0L
+        lastPeerPacketRequiresRogerBeep = false
+        events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_peer_turn_boundary_reset", mapOf(
+            "reason" to "channel_survey_completed",
+            "peerNodeId" to peerNodeId,
+            "sessionId" to sessionId
+        )))
     }
 
     private fun peerTurnBoundaryReady(): Boolean {
