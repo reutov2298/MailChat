@@ -135,6 +135,24 @@ class AcousticProtocolV2StateMachineTest {
         }.isFailure)
     }
 
+    @Test fun explicitDisconnectClearsPeerSessionAndSecurityState() {
+        val machine = AcousticProtocolV2StateMachine()
+        toTraining(machine)
+        trainingReady(machine)
+        machine.identityVerified(b, session)
+        machine.keysEstablished(b, session)
+        machine.channelValidated(b, session)
+
+        val disconnected = machine.disconnect()
+        assertEquals(AcousticProtocolV2StateMachine.State.DISCONNECTED, disconnected.state)
+        assertEquals(null, disconnected.peerNodeId)
+        assertEquals(null, disconnected.sessionId)
+        assertFalse(disconnected.identityVerified)
+        assertFalse(disconnected.keysEstablished)
+        assertEquals(null, disconnected.localToPeerTraining)
+        assertEquals(null, disconnected.peerToLocalTraining)
+    }
+
     @Test fun connectionLossReturnsToDiscoveryOnlyThroughRecovery() {
         val machine = AcousticProtocolV2StateMachine()
         toTraining(machine)
