@@ -3,6 +3,7 @@ package ru.mailchat.ut.adapters.audio
 import kotlin.math.PI
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * Baofeng UV-5R classic Roger Beep:
@@ -21,6 +22,55 @@ internal object AcousticRogerBeepSignal {
     const val DURATION_MS = FIRST_DURATION_MS + SECOND_DURATION_MS
     const val FADE_MS = 5
     const val DEFAULT_AMPLITUDE = 0.72
+    const val DETECTION_WINDOW_MS = 120
+    const val MIN_DETECTION_RMS = 180.0
+    const val MIN_DETECTION_DOMINANCE = 5.0
+
+    enum class Component(val frequencyHz: Int) {
+        FIRST(FIRST_FREQUENCY_HZ),
+        SECOND(SECOND_FREQUENCY_HZ)
+    }
+
+    /**
+     * Detects either independently usable Roger component in a rolling PCM window.
+     * A 120 ms window fits inside both the 136 ms and 202 ms tones.
+     */
+    fun detectComponent(
+        samples: ShortArray,
+        sampleRate: Int,
+        minRms: Double = MIN_DETECTION_RMS,
+        minDominance: Double = MIN_DETECTION_DOMINANCE
+    ): Component? {
+        val windowSize = sampleRate * DETECTION_WINDOW_MS / 1_000
+        if (sampleRate < 12_000 || samples.size < windowSize || windowSize <= 0) return null
+        val window = samples.copyOfRange(samples.size - windowSize, samples.size)
+        var total = 0.0
+        for (sample in window) total += sample.toDouble() * sample
+        val rms = sqrt(total / window.size)
+        if (rms < minRms) return null
+        val energies = Component.entries.map { component ->
+            goertzel(window, sampleRate, component.frequencyHz)
+        }
+        val bestIndex = energies.indices.maxByOrNull { energies[it] } ?: return null
+        val best = energies[bestIndex]
+        val second = energies.indices.filter { it != bestIndex }.maxOf { energies[it] }
+        if (best <= 0.0 || best / second.coerceAtLeast(1e-12) < minDominance) return null
+        return Component.entries[bestIndex]
+    }
+
+    private fun goertzel(samples: ShortArray, sampleRate: Int, frequencyHz: Int): Double {
+        val omega = 2.0 * PI * frequencyHz / sampleRate
+        val coefficient = 2.0 * kotlin.math.cos(omega)
+        var previous = 0.0
+        var previous2 = 0.0
+        for (sample in samples) {
+            val current = sample.toDouble() + coefficient * previous - previous2
+            previous2 = previous
+            previous = current
+        }
+        return previous2 * previous2 + previous * previous -
+            coefficient * previous * previous2
+    }
 
     fun generate(
         sampleRate: Int,
