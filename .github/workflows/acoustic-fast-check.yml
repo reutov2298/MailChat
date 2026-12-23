@@ -47,6 +47,7 @@ jobs:
         run: >
           gradle testDebugUnitTest
           --tests "ru.mailchat.ut.adapters.audio.AcousticTwoPhoneSimulationTest"
+          --tests "ru.mailchat.ut.adapters.audio.AcousticTddAdmissionGateTest"
           --tests "ru.mailchat.ut.UtRoutingAndDispatchTest"
 
       - name: Publish focused test result summary
