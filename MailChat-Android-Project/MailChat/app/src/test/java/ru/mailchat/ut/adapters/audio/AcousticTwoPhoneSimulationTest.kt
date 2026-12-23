@@ -661,10 +661,10 @@ class AcousticTwoPhoneSimulationTest {
         val settingsA = AudioAdapterSettings(
             enabled = true,
             automaticTuning = true,
-            // The 1.0-1.2 s interval is longer than the 474 ms callsign burst;
-            // B is started only after A's first burst has completed.
-            beaconIntervalFromSeconds = 1.0,
-            beaconIntervalToSeconds = 1.2,
+            // Keep the next beacon outside the rendezvous arbitration window:
+            // 3.0-3.2 s exceeds the 650 ms tie-break plus a callsign/request turn.
+            beaconIntervalFromSeconds = 3.0,
+            beaconIntervalToSeconds = 3.2,
             rogerBeepEnabled = true
         )
         val settingsB = AudioAdapterSettings(
