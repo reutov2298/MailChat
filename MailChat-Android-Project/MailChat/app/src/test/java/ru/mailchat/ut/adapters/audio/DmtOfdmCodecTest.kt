@@ -105,6 +105,7 @@ class DmtOfdmCodecTest {
         val payload = "PILOT-SYNC-ROBUSTNESS".toByteArray()
         val encoded = DmtOfdmCodec.modulate(payload)
         val delayedEchoSamples = 24 // 0.5 ms, within the 64-sample cyclic prefix.
+        val noiseGenerator = Random(20261224L)
         val received = ShortArray(encoded.size) { index ->
             val direct = encoded[index] * 0.55
             val echo = if (index >= delayedEchoSamples) {
@@ -112,8 +113,8 @@ class DmtOfdmCodecTest {
             } else {
                 0.0
             }
-            val noise = Random(20261224L + index).nextInt(-100, 101)
-            (direct + echo + noise).toInt()
+            val noiseSample = noiseGenerator.nextInt(-100, 101)
+            (direct + echo + noiseSample).toInt()
                 .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
         }
         val result = DmtOfdmCodec.demodulateWithDiagnostics(received)
