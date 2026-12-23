@@ -176,6 +176,7 @@ class DmtOfdmAudioAdapter(
     private val keepaliveAckedRequestTransferIds = mutableSetOf<String>()
     private var keepaliveLastAckAtMs = 0L
     private var keepaliveLastInboundSequence = 0L
+    private var keepaliveLastInboundTransferId: String? = null
 
     private data class ReceivedAudioPacket(
         val bytes: ByteArray,
@@ -1398,15 +1399,19 @@ class DmtOfdmAudioAdapter(
             when (message.type) {
                 AcousticKeepaliveMessage.Type.KEEPALIVE -> {
                     when (AcousticKeepaliveSequencePolicy.classifyInbound(
-                        keepaliveLastInboundSequence, message.sequence
+                        keepaliveLastInboundSequence,
+                        keepaliveLastInboundTransferId,
+                        message.sequence,
+                        message.transferId
                     )) {
                         AcousticKeepaliveSequencePolicy.InboundRequest.NEW -> {
                             keepaliveLastInboundSequence = message.sequence
+                            keepaliveLastInboundTransferId = message.transferId
                             accepted = true
                             sendAck = true
                         }
                         AcousticKeepaliveSequencePolicy.InboundRequest.DUPLICATE -> {
-                            // Idempotently re-ACK a retransmitted request without refreshing liveness.
+                            // Only the exact same signed request/Transfer ID is re-ACKed.
                             sendAck = true
                             rejection = "duplicate_request_reacked"
                         }
@@ -1513,6 +1518,7 @@ class DmtOfdmAudioAdapter(
         keepaliveAckedRequestTransferIds.clear()
         keepaliveLastAckAtMs = 0L
         keepaliveLastInboundSequence = 0L
+        keepaliveLastInboundTransferId = null
     }
 
     private fun resetKeepaliveSessionState() {

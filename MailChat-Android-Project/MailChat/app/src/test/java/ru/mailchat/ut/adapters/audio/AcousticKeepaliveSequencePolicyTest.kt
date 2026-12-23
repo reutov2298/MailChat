@@ -6,17 +6,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AcousticKeepaliveSequencePolicyTest {
-    @Test fun acceptsOnlyIncreasingRequestsAndAllowsIdempotentDuplicateAck() {
+    @Test fun acceptsIncreasingRequestsAndOnlyReacksExactTransferDuplicates() {
         assertEquals(AcousticKeepaliveSequencePolicy.InboundRequest.NEW,
-            AcousticKeepaliveSequencePolicy.classifyInbound(0L, 1L))
+            AcousticKeepaliveSequencePolicy.classifyInbound(0L, null, 1L, "keepalive-transfer-1"))
         assertEquals(AcousticKeepaliveSequencePolicy.InboundRequest.NEW,
-            AcousticKeepaliveSequencePolicy.classifyInbound(41L, 42L))
+            AcousticKeepaliveSequencePolicy.classifyInbound(41L, "keepalive-transfer-41", 42L, "keepalive-transfer-42"))
         assertEquals(AcousticKeepaliveSequencePolicy.InboundRequest.DUPLICATE,
-            AcousticKeepaliveSequencePolicy.classifyInbound(42L, 42L))
+            AcousticKeepaliveSequencePolicy.classifyInbound(42L, "keepalive-transfer-42", 42L, "keepalive-transfer-42"))
         assertEquals(AcousticKeepaliveSequencePolicy.InboundRequest.STALE,
-            AcousticKeepaliveSequencePolicy.classifyInbound(42L, 41L))
+            AcousticKeepaliveSequencePolicy.classifyInbound(42L, "keepalive-transfer-42", 42L, "different-transfer-42"))
         assertEquals(AcousticKeepaliveSequencePolicy.InboundRequest.STALE,
-            AcousticKeepaliveSequencePolicy.classifyInbound(42L, 0L))
+            AcousticKeepaliveSequencePolicy.classifyInbound(42L, "keepalive-transfer-42", 41L, "keepalive-transfer-41"))
+        assertEquals(AcousticKeepaliveSequencePolicy.InboundRequest.STALE,
+            AcousticKeepaliveSequencePolicy.classifyInbound(42L, "keepalive-transfer-42", 0L, "keepalive-transfer-0"))
     }
 
     @Test fun ackMustMatchBothOutstandingSequenceAndTransferId() {

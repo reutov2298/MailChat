@@ -4,10 +4,15 @@ package ru.mailchat.ut.adapters.audio
 internal object AcousticKeepaliveSequencePolicy {
     enum class InboundRequest { NEW, DUPLICATE, STALE }
 
-    fun classifyInbound(lastAccepted: Long, received: Long): InboundRequest = when {
-        received <= 0L -> InboundRequest.STALE
+    fun classifyInbound(
+        lastAccepted: Long,
+        lastAcceptedTransferId: String?,
+        received: Long,
+        receivedTransferId: String
+    ): InboundRequest = when {
+        received <= 0L || receivedTransferId.isBlank() -> InboundRequest.STALE
         received > lastAccepted -> InboundRequest.NEW
-        received == lastAccepted -> InboundRequest.DUPLICATE
+        received == lastAccepted && receivedTransferId == lastAcceptedTransferId -> InboundRequest.DUPLICATE
         else -> InboundRequest.STALE
     }
 
