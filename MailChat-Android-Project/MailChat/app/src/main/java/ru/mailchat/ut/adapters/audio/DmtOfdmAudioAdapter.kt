@@ -2571,7 +2571,7 @@ class DmtOfdmAudioAdapter(
                         val guardRemainingMs = AcousticTurnBoundaryPolicy.guardRemainingMs(
                             boundaryPacketAtMs, lastPeerEndToneReceivedAtMs,
                             lastPeerRogerAudioDetectedAtMs, System.currentTimeMillis(),
-                            AcousticControlToneCodec.RX_GUARD_MS
+                            AcousticControlToneCodec.RX_GUARD_MS.toLong()
                         )
                         if (guardRemainingMs > 0L) {
                             events.emit(AdapterEvent.Diagnostic("audio_dmt_tdd_poll_waiting_rx_guard", mapOf(
@@ -5458,7 +5458,7 @@ class DmtOfdmAudioAdapter(
         ) return false
         return AcousticTurnBoundaryPolicy.guardRemainingMs(
             packetAt, lastPeerEndToneReceivedAtMs, lastPeerRogerAudioDetectedAtMs,
-            System.currentTimeMillis(), AcousticControlToneCodec.RX_GUARD_MS
+            System.currentTimeMillis(), AcousticControlToneCodec.RX_GUARD_MS.toLong()
         ) == 0L
     }
 
@@ -5494,7 +5494,7 @@ class DmtOfdmAudioAdapter(
             )
             val guardRemaining = AcousticTurnBoundaryPolicy.guardRemainingMs(
                 packetAt, lastPeerEndToneReceivedAtMs, lastPeerRogerAudioDetectedAtMs,
-                System.currentTimeMillis(), AcousticControlToneCodec.RX_GUARD_MS
+                System.currentTimeMillis(), AcousticControlToneCodec.RX_GUARD_MS.toLong()
             )
             if (guardRemaining > 0L) delay(guardRemaining)
             if (lastPeerPacketReceivedAtMs != packetAt) continue
