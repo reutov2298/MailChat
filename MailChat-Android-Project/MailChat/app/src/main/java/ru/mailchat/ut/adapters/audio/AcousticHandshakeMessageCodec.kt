@@ -8,20 +8,13 @@ import java.nio.ByteBuffer
 import java.util.Base64
 import java.util.UUID
 
-/** MC-signed diagnostic control message carried opaquely by UT; never imported as chat. */
+/** MC-signed session keepalive carried opaquely by UT; never imported as chat. */
 data class AcousticHandshakeMessage(
     val type: Type,
     val sessionId: String,
     val senderNodeId: String,
     val recipientNodeId: String,
     val sequence: Int,
-    val automaticTuning: Boolean = true,
-    val text: String = "",
-    val frequencyHz: Int = AudioAdapterSettings.DEFAULT_FREQUENCY_HZ,
-    val dotDurationMs: Int = AudioAdapterSettings.DEFAULT_DOT_DURATION_MS,
-    val interPulseGapUnits: Int = AudioAdapterSettings.DEFAULT_INTER_PULSE_GAP_UNITS,
-    val interByteGapUnits: Int = AudioAdapterSettings.DEFAULT_INTER_BYTE_GAP_UNITS,
-    val endOfFrameGapUnits: Int = AudioAdapterSettings.DEFAULT_END_OF_FRAME_GAP_UNITS,
     /** Signed report of the received peer signal, in tenths of dBFS; -1200 means unavailable. */
     val receiveLevelDbfsX10: Int = -1200,
     val senderPublicKey: String = "",
@@ -30,13 +23,10 @@ data class AcousticHandshakeMessage(
     enum class Type { KEEPALIVE, KEEPALIVE_ACK }
 }
 
-/**
- * Compact signed control envelope. Sender/recipient IDs come from the enclosing
- * UT frame; the signature canonical form still binds both IDs and the MC key.
- */
+/** Compact signed control envelope for the active Acoustic v2 keepalive exchange. */
 object AcousticHandshakeMessageCodec {
     private const val MAGIC = 0x4D434155 // MCAU
-    private const val VERSION = 2
+    private const val VERSION = 3
     private const val SIGNATURE_BYTES = 64
     private const val MAX_BYTES = 512
 
@@ -50,13 +40,6 @@ object AcousticHandshakeMessageCodec {
             data.writeUTF(message.senderNodeId)
             data.writeUTF(message.recipientNodeId)
             data.writeInt(message.sequence)
-            data.writeBoolean(message.automaticTuning)
-            data.writeUTF(displayText(message.type))
-            data.writeInt(message.frequencyHz)
-            data.writeInt(message.dotDurationMs)
-            data.writeInt(message.interPulseGapUnits)
-            data.writeInt(message.interByteGapUnits)
-            data.writeInt(message.endOfFrameGapUnits)
             data.writeShort(message.receiveLevelDbfsX10)
             data.writeUTF(message.senderPublicKey)
         }
@@ -81,12 +64,6 @@ object AcousticHandshakeMessageCodec {
             data.writeLong(session.mostSignificantBits)
             data.writeLong(session.leastSignificantBits)
             data.writeByte(message.sequence)
-            data.writeBoolean(message.automaticTuning)
-            data.writeInt(message.frequencyHz)
-            data.writeInt(message.dotDurationMs)
-            data.writeByte(message.interPulseGapUnits)
-            data.writeByte(message.interByteGapUnits)
-            data.writeByte(message.endOfFrameGapUnits)
             data.writeShort(message.receiveLevelDbfsX10)
             data.writeUTF(message.senderPublicKey)
             data.write(signatureBytes)
@@ -113,12 +90,6 @@ object AcousticHandshakeMessageCodec {
                     ?: return null
                 val sessionId = UUID(data.readLong(), data.readLong()).toString()
                 val sequence = data.readUnsignedByte()
-                val automaticTuning = data.readBoolean()
-                val frequencyHz = data.readInt()
-                val dotDurationMs = data.readInt()
-                val interPulseGapUnits = data.readUnsignedByte()
-                val interByteGapUnits = data.readUnsignedByte()
-                val endOfFrameGapUnits = data.readUnsignedByte()
                 val receiveLevelDbfsX10 = data.readShort().toInt()
                 require(receiveLevelDbfsX10 in -1200..0)
                 val senderPublicKey = data.readUTF()
@@ -130,23 +101,11 @@ object AcousticHandshakeMessageCodec {
                     senderNodeId = senderNodeId,
                     recipientNodeId = recipientNodeId,
                     sequence = sequence,
-                    automaticTuning = automaticTuning,
-                    text = displayText(type),
-                    frequencyHz = frequencyHz,
-                    dotDurationMs = dotDurationMs,
-                    interPulseGapUnits = interPulseGapUnits,
-                    interByteGapUnits = interByteGapUnits,
-                    endOfFrameGapUnits = endOfFrameGapUnits,
                     receiveLevelDbfsX10 = receiveLevelDbfsX10,
                     senderPublicKey = senderPublicKey,
                     signature = signature
                 )
             }
         }.getOrNull()
-    }
-
-    private fun displayText(type: AcousticHandshakeMessage.Type): String = when (type) {
-        AcousticHandshakeMessage.Type.KEEPALIVE -> "Контроль акустического канала"
-        AcousticHandshakeMessage.Type.KEEPALIVE_ACK -> "Акустический канал активен"
     }
 }
