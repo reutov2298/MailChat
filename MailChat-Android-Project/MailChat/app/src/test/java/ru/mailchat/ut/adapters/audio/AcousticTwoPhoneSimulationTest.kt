@@ -46,10 +46,34 @@ class AcousticTwoPhoneSimulationTest {
 
     private class VirtualPcmBus {
         private val inbound = ConcurrentHashMap<String, LinkedBlockingQueue<ShortArray>>()
+        private val transmitting = linkedSetOf<String>()
+        @Volatile var collisionCount: Int = 0
+            private set
+        @Volatile var maxConcurrentTransmitters: Int = 0
+            private set
+
         fun queue(nodeId: String) = inbound.computeIfAbsent(nodeId) { LinkedBlockingQueue() }
+
+        @Synchronized
+        fun beginTransmission(nodeId: String) {
+            transmitting += nodeId
+            maxConcurrentTransmitters = maxOf(maxConcurrentTransmitters, transmitting.size)
+            if (transmitting.size > 1) collisionCount += 1
+        }
+
+        @Synchronized
         fun deliver(from: String, to: String, samples: ShortArray) {
             require(from != to)
+            if (transmitting.any { it != from }) {
+                collisionCount += 1
+                return // half-duplex collision: the receiving phone gets no valid PCM
+            }
             queue(to).put(samples.copyOf())
+        }
+
+        @Synchronized
+        fun endTransmission(nodeId: String) {
+            transmitting.remove(nodeId)
         }
     }
 
@@ -127,17 +151,17 @@ class AcousticTwoPhoneSimulationTest {
             override val routedDeviceName: String? = "virtual-pcm:$to"
 
             override fun setVolume(volume: Float) = Unit
-            override fun play() { playing = true }
+            override fun play() { playing = true; bus.beginTransmission(from) }
             override fun write(buffer: ShortArray, offset: Int, size: Int): Int {
                 if (!playing) return -1
                 bus.deliver(from, to, buffer.copyOfRange(offset, offset + size))
                 head += size
                 return size
             }
-            override fun pause() { playing = false }
+            override fun pause() { playing = false; bus.endTransmission(from) }
             override fun flush() = Unit
-            override fun stop() { playing = false }
-            override fun release() { playing = false }
+            override fun stop() { playing = false; bus.endTransmission(from) }
+            override fun release() { playing = false; bus.endTransmission(from) }
         }
     }
 
@@ -328,8 +352,11 @@ class AcousticTwoPhoneSimulationTest {
             val phoneB = Phone(identityB.nodeId, adapterB, channelB, observedB, collectorB)
 
             kotlinx.coroutines.coroutineScope {
-                launch { adapterA.startReceiving() }
-                launch { adapterB.startReceiving() }
+                launch {
+                    adapterA.startReceiving()
+                    delay(2_000L) // let A's first beacon finish before B joins the half-duplex medium
+                    adapterB.startReceiving()
+                }
             }
             nextMatching(channelA, ::connectedEvent, 360_000L)
             nextMatching(channelB, ::connectedEvent, 360_000L)
@@ -348,10 +375,14 @@ class AcousticTwoPhoneSimulationTest {
             }
             report += "MESSAGES: " + successfulMessages.joinToString(", ")
             report += "DELIVERY RECEIPTS: 6/6"
+            report += "PCM COLLISIONS: ${bus.collisionCount}; peak simultaneous transmitters: ${bus.maxConcurrentTransmitters}"
+            assertEquals("virtual half-duplex channel collision count", 0, bus.collisionCount)
+            assertTrue("more than one virtual phone transmitted at once", bus.maxConcurrentTransmitters <= 1)
             report += "RESULT: PASS"
             println("ACOUSTIC_TWO_PHONE_SIMULATION_REPORT\n" + report.joinToString("\n"))
             assertEquals(6, successfulMessages.size)
         } catch (error: Throwable) {
+            report += "PCM COLLISIONS: ${bus.collisionCount}; peak simultaneous transmitters: ${bus.maxConcurrentTransmitters}"
             report += "RESULT: FAIL"
             report += "ERROR: ${error.javaClass.simpleName}: ${error.message}"
             report += "PHONE A last states: " + observedA.filterIsInstance<AdapterEvent.Diagnostic>()
