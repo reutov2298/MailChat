@@ -1481,8 +1481,6 @@ class MainActivity : ComponentActivity() {
                                 appendAcousticMonitorEvent("RENDEZVOUS: устаревший/чужой ответ отклонён · ${diagnostic.attributes["reason"] ?: "unknown"}")
                             "audio_dmt_rendezvous_responder_expiry_armed" ->
                                 appendAcousticMonitorEvent("RENDEZVOUS: таймер ожидания CONFIRM · ${diagnostic.attributes["timeoutMs"] ?: "?"} мс")
-                            "audio_dmt_greeting_received" ->
-                                appendAcousticMonitorEvent("♪ Получено тональное приветствие · ${diagnostic.attributes["role"] ?: "unknown"}")
                             "audio_dmt_turn_started" ->
                                 appendAcousticMonitorEvent("TX: начало передачи кадра ${diagnostic.attributes["frameId"] ?: "?"}")
                             "audio_dmt_turn_ended" ->
@@ -1505,8 +1503,6 @@ class MainActivity : ComponentActivity() {
                                 appendAcousticMonitorEvent("ROGER: отправлено подтверждение ${diagnostic.attributes["frameId"] ?: "?"}")
                             "audio_dmt_roger_received" ->
                                 appendAcousticMonitorEvent("ROGER: подтверждение получено ${diagnostic.attributes["frameId"] ?: "?"}")
-                            "audio_dmt_greeting_response_sent" ->
-                                appendAcousticMonitorEvent("♫ Отправлен ответный тональный сигнал")
                             "audio_dmt_auto_gain_rx_measured" ->
                                 appendAcousticMonitorEvent(
                                     "RX AGC · ${diagnostic.attributes["rxLevelDbfs"] ?: "?"} dBFS · gain ${diagnostic.attributes["rxGain"] ?: "?"}"
