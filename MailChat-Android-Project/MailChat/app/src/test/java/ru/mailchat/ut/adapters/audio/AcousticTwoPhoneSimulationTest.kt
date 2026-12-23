@@ -584,8 +584,23 @@ class AcousticTwoPhoneSimulationTest {
                     resetIndex >= 0 && firstTrainingIndex > resetIndex
                 )
             }
+            fun assertSurveyWaitsForPeerTurnBoundary(phone: String, observed: List<AdapterEvent>) {
+                val diagnostics = observed.filterIsInstance<AdapterEvent.Diagnostic>()
+                val waitCompleted = diagnostics.indexOfFirst {
+                    it.code == "audio_dmt_channel_survey_peer_turn_boundary_completed"
+                }
+                val firstSurveyTx = diagnostics.indexOfFirst {
+                    it.code == "audio_dmt_channel_survey_tx"
+                }
+                assertTrue(
+                    "phone $phone must finish the previous peer TX turn before its first survey frame; boundary=$waitCompleted firstSurveyTx=$firstSurveyTx",
+                    waitCompleted >= 0 && firstSurveyTx > waitCompleted
+                )
+            }
             assertSurveyBoundaryReset("A", observedA)
             assertSurveyBoundaryReset("B", observedB)
+            assertSurveyWaitsForPeerTurnBoundary("A", observedA)
+            assertSurveyWaitsForPeerTurnBoundary("B", observedB)
             stage = "wait for both phones to return to RX after CONNECTED"
             withTimeout(5_000L) {
                 while (!bus.isIdle()) delay(10L)
@@ -598,6 +613,11 @@ class AcousticTwoPhoneSimulationTest {
             report += "PRE-CONNECT COLLISION PHASE BREAKDOWN: " + preConnectedCollisionBreakdown
                 .entries.sortedByDescending { it.value }
                 .joinToString("; ") { "${it.key}=${it.value}" }.ifBlank { "none" }
+            assertEquals("pre-CONNECTED half-duplex collisions", 0, preConnectedCollisionMetrics.first)
+            assertTrue(
+                "pre-CONNECTED simultaneous transmitters exceeded one",
+                preConnectedCollisionMetrics.second <= 1
+            )
             report += "PHONE A phases: " + observedA.filterIsInstance<AdapterEvent.Diagnostic>()
                 .filter { it.code == "acoustic_state_changed" }
                 .mapNotNull { it.attributes["state"] }.distinct().joinToString(" -> ")
