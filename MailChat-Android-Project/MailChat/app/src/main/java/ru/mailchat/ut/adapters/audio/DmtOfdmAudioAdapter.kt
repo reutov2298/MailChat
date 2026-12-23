@@ -5149,6 +5149,3 @@ class DmtOfdmAudioAdapter(
         private val ROGER_BEEP_MAGIC = "UT-ROGER-BEEP-v1".toByteArray(Charsets.US_ASCII)
     }
 }
-
-/** Preserve the app-facing adapter type while replacing the experimental Morse implementation. */
-typealias AcousticMorseAudioAdapter = DmtOfdmAudioAdapter
