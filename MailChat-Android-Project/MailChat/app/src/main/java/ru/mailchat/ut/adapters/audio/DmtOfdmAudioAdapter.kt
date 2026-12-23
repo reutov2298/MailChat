@@ -1831,7 +1831,7 @@ class DmtOfdmAudioAdapter(
     }
 
     private suspend fun receiveLoop() = withContext(Dispatchers.IO) {
-        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
         val context = appContext ?: return@withContext
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             events.emit(AdapterEvent.AvailabilityChanged(getStatus()))
