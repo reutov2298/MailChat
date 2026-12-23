@@ -72,7 +72,7 @@ class UtRuntimeTest {
     private data class Fixture(
         val runtime: UtRuntime,
         val adapter: FakeAdapter,
-        val inbox: FileUtInboxStore,
+        val inbox: UtInboxStore,
         val endpoint: AdapterEndpoint
     )
 
@@ -81,11 +81,12 @@ class UtRuntimeTest {
         dispatchScheduler: UtDispatchScheduler = NoOpUtDispatchScheduler,
         acknowledgementLevel: AdapterAcknowledgementLevel = AdapterAcknowledgementLevel.PEER_UT_RECEIVED,
         consumePersisted: Boolean = false,
-        receiptForConsumed: Boolean = true
+        receiptForConsumed: Boolean = true,
+        inboxOverride: UtInboxStore? = null
     ): Fixture {
         val root = temporaryFolder.newFolder()
         val outbox = FileUtOutboxStore(java.io.File(root, "outbox"))
-        val inbox = FileUtInboxStore(java.io.File(root, "inbox"))
+        val inbox: UtInboxStore = inboxOverride ?: FileUtInboxStore(java.io.File(root, "inbox"))
         val dedup = FileDeduplicationStore(java.io.File(root, "dedup"))
         val registry = UtAdapterRegistry()
         lateinit var adapter: FakeAdapter
@@ -127,6 +128,51 @@ class UtRuntimeTest {
         } finally {
             f.runtime.stop()
         }
+    }
+
+    private class FailOnceInboxStore(private val delegate: UtInboxStore) : UtInboxStore {
+        private var shouldFail = true
+        override fun persist(transfer: IncomingTransfer): InboxPersistResult {
+            if (shouldFail) {
+                shouldFail = false
+                throw java.io.IOException("simulated durable Inbox write failure")
+            }
+            return delegate.persist(transfer)
+        }
+        override fun get(senderNodeId: String, transferId: TransferId) =
+            delegate.get(senderNodeId, transferId)
+        override fun listPending(limit: Int) = delegate.listPending(limit)
+        override fun markDelivered(senderNodeId: String, transferId: TransferId) =
+            delegate.markDelivered(senderNodeId, transferId)
+        override fun countPending() = delegate.countPending()
+    }
+
+    @Test fun runtimeDoesNotReceiptUntilInboxWriteRetryCommitsDurably() = runBlocking {
+        val root = temporaryFolder.newFolder()
+        val durableInbox = FileUtInboxStore(java.io.File(root, "inbox"))
+        val failingInbox = FailOnceInboxStore(durableInbox)
+        val f = fixture(inboxOverride = failingInbox)
+        val parts = frames()
+
+        parts.dropLast(1).forEach { frame ->
+            assertEquals(InboundResult.Incomplete, f.runtime.handleIncomingFrame("adapter.test", f.endpoint, frame))
+        }
+        val failedCommit = f.runtime.handleIncomingFrame("adapter.test", f.endpoint, parts.last())
+        assertEquals("failed Inbox write must not be reported as a persisted transfer", InboundResult.Incomplete, failedCommit)
+        assertEquals("failed durable write must leave Inbox empty", 0, f.inbox.countPending())
+        assertTrue("UT must not send PEER_UT_RECEIVED after failed durable write", f.adapter.receipts.isEmpty())
+
+        var retryResult: InboundResult = InboundResult.Incomplete
+        parts.forEach { frame ->
+            retryResult = f.runtime.handleIncomingFrame("adapter.test", f.endpoint, frame)
+        }
+        assertTrue("retry should persist the complete transfer", retryResult is InboundResult.Persisted)
+        assertEquals("successful retry must create exactly one Inbox record", 1, f.inbox.countPending())
+        assertEquals("receipt must be emitted only after the successful retry", 1, f.adapter.receipts.size)
+        assertEquals(
+            "${parts.first().transferId.value}-0000",
+            f.adapter.receipts.single().first
+        )
     }
 
     @Test fun runtimeSendsPeerReceiptOnlyAfterCompleteInboxCommit() = runBlocking {
