@@ -120,7 +120,7 @@ import ru.mailchat.ut.api.TransferPriority
 import ru.mailchat.ut.api.TransferState
 import ru.mailchat.ut.adapters.p2p.IpP2pAdapter
 import ru.mailchat.ut.adapters.audio.AudioAdapterSettings
-import ru.mailchat.ut.adapters.audio.AcousticMorseAudioAdapter
+import ru.mailchat.ut.adapters.audio.DmtOfdmAudioAdapter
 import ru.mailchat.ut.adapters.audio.AudioAdapterSettingsStore
 import ru.mailchat.ut.adapters.audio.AcousticHandshakeMessage
 import ru.mailchat.ut.adapters.audio.AcousticHandshakeMessageCodec
@@ -670,11 +670,11 @@ class MainActivity : ComponentActivity() {
         val adapterSelection = UtAdapterSelectionStore(applicationContext, profileContext).load()
         val audioEnabled = AudioAdapterSettingsStore(applicationContext, profileContext).load().enabled
         val adapterId = when {
-            acousticSessionActive && audioEnabled -> AcousticMorseAudioAdapter.ADAPTER_ID
+            acousticSessionActive && audioEnabled -> DmtOfdmAudioAdapter.ADAPTER_ID
             acousticSessionActive -> throw IllegalStateException("Акустическая сессия активна, но аудиоадаптер выключен. Включите его и подключитесь заново.")
             p2pSessionActive && adapterSelection.p2pEnabled -> IpP2pAdapter.ADAPTER_ID
             adapterSelection.gmailEnabled -> GmailAdapter.ADAPTER_ID
-            audioEnabled -> AcousticMorseAudioAdapter.ADAPTER_ID
+            audioEnabled -> DmtOfdmAudioAdapter.ADAPTER_ID
             p2pSessionActive -> throw IllegalStateException("Адаптер P2P отключён в настройках UT, а другие адаптеры недоступны.")
             adapterSelection.p2pEnabled -> throw IllegalStateException("P2P включён, но прямое соединение с собеседником не установлено; Gmail и Audio отключены.")
             else -> throw IllegalStateException("Нет включённых транспортных адаптеров UT.")
@@ -763,7 +763,7 @@ class MainActivity : ComponentActivity() {
                 val transport = when (adapterId) {
                     McUtDeliveryStatePolicy.P2P_ADAPTER_ID -> "p2p"
                     McUtDeliveryStatePolicy.GMAIL_ADAPTER_ID -> "gmail"
-                    AcousticMorseAudioAdapter.ADAPTER_ID -> "audio"
+                    DmtOfdmAudioAdapter.ADAPTER_ID -> "audio"
                     else -> message.transport
                 }
                 val result = repo.applyDeliveryState(
@@ -905,8 +905,8 @@ class MainActivity : ComponentActivity() {
         if (message.type == AcousticHandshakeMessage.Type.HELLO_ACK) {
             acousticCompletionTransferIds[transferId] = message.sessionId
         }
-        val measuredReceiveLevel = (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID)
-            as? AcousticMorseAudioAdapter)?.lastReceiveLevelDbfsX10() ?: -1200
+        val measuredReceiveLevel = (runtime.adapter(DmtOfdmAudioAdapter.ADAPTER_ID)
+            as? DmtOfdmAudioAdapter)?.lastReceiveLevelDbfsX10() ?: -1200
         val unsignedMessage = message.copy(
             receiveLevelDbfsX10 = measuredReceiveLevel,
             senderPublicKey = identity.publicKey(),
@@ -922,7 +922,7 @@ class MainActivity : ComponentActivity() {
             expiresAtMs = System.currentTimeMillis() + 30 * 60_000L,
             priority = TransferPriority.URGENT,
             policy = DeliveryPolicy.SINGLE,
-            preferredAdapterId = AcousticMorseAudioAdapter.ADAPTER_ID
+            preferredAdapterId = DmtOfdmAudioAdapter.ADAPTER_ID
         )
         if (message.type == AcousticHandshakeMessage.Type.HELLO ||
             message.type == AcousticHandshakeMessage.Type.HELLO_ACK
@@ -947,7 +947,7 @@ class MainActivity : ComponentActivity() {
             val peerNodeId = McUtNodeIdentity.fromPublicKey(peerKey)
             val runtime = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
                 ?: return@launch
-            val adapter = runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+            val adapter = runtime.adapter(DmtOfdmAudioAdapter.ADAPTER_ID) as? DmtOfdmAudioAdapter
                 ?: return@launch
             delay(if (localNodeId < peerNodeId) 8_000L else 18_000L)
             while (isActive && adapter.activeProtocolSessionId() == sessionId) {
@@ -1003,7 +1003,7 @@ class MainActivity : ComponentActivity() {
         logger.info("ACOUSTIC_RETRAIN_REQUEST peer=" + peerEmail + " session=" + previousSessionId)
         lifecycleScope.launch {
             val runtime = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
-            val adapter = runtime?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+            val adapter = runtime?.adapter(DmtOfdmAudioAdapter.ADAPTER_ID) as? DmtOfdmAudioAdapter
             adapter?.restartDiscoveryAfterConnectionLoss("retrain_requested")
         }
     }
@@ -1036,7 +1036,7 @@ class MainActivity : ComponentActivity() {
             try {
                 val runtime = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
                     ?: throw IllegalStateException("UT Runtime недоступен")
-                val adapter = runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+                val adapter = runtime.adapter(DmtOfdmAudioAdapter.ADAPTER_ID) as? DmtOfdmAudioAdapter
                     ?: throw IllegalStateException("DMT/OFDM адаптер не зарегистрирован")
                 val settings = AudioAdapterSettingsStore(applicationContext, profileContext).load()
                 if (!settings.enabled) throw IllegalStateException("Акустический адаптер выключен в настройках UT")
@@ -1124,7 +1124,7 @@ class MainActivity : ComponentActivity() {
             expiresAtMs = System.currentTimeMillis() + 5 * 60_000L,
             priority = TransferPriority.URGENT,
             policy = DeliveryPolicy.SINGLE,
-            preferredAdapterId = AcousticMorseAudioAdapter.ADAPTER_ID
+            preferredAdapterId = DmtOfdmAudioAdapter.ADAPTER_ID
         ))
         logger.info("ACOUSTIC_FIRST_CONTACT_TX type=${signed.type.name} session=${signed.sessionId} transferId=${transferId.value}")
     }
@@ -1133,7 +1133,7 @@ class MainActivity : ComponentActivity() {
         runtime: UtRuntime,
         transfer: ru.mailchat.ut.api.IncomingTransfer
     ): Boolean {
-        if (transfer.adapterId != AcousticMorseAudioAdapter.ADAPTER_ID ||
+        if (transfer.adapterId != DmtOfdmAudioAdapter.ADAPTER_ID ||
             !AcousticFirstContactMessageCodec.isMessage(transfer.payload)
         ) return false
         val message = AcousticFirstContactMessageCodec.decode(transfer.payload)
@@ -1211,7 +1211,7 @@ class MainActivity : ComponentActivity() {
         }
         when (message.type) {
             AcousticFirstContactMessageCodec.Type.KEY_OFFER -> {
-                val audioAdapter = runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+                val audioAdapter = runtime.adapter(DmtOfdmAudioAdapter.ADAPTER_ID) as? DmtOfdmAudioAdapter
                 audioAdapter?.setSignalMonitoringEnabled(true)
                 if (audioAdapter != null && !audioAdapter.isReceiverRunning()) {
                     audioAdapter.startReceiving()
@@ -1384,7 +1384,7 @@ class MainActivity : ComponentActivity() {
         runtime: UtRuntime,
         transfer: ru.mailchat.ut.api.IncomingTransfer
     ): Boolean {
-        if (transfer.adapterId != AcousticMorseAudioAdapter.ADAPTER_ID ||
+        if (transfer.adapterId != DmtOfdmAudioAdapter.ADAPTER_ID ||
             !AcousticHandshakeMessageCodec.isMessage(transfer.payload)
         ) return false
         val localNodeId = McUtNodeIdentity.local(applicationContext, profileContext)
@@ -1446,7 +1446,7 @@ class MainActivity : ComponentActivity() {
             runOnUiThread { chats = repo.chats() }
         }
         val settingsStore = AudioAdapterSettingsStore(applicationContext, profileContext)
-        val adapter = runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+        val adapter = runtime.adapter(DmtOfdmAudioAdapter.ADAPTER_ID) as? DmtOfdmAudioAdapter
         adapter?.setSignalMonitoringEnabled(true)
         val negotiated = AcousticHandshakeProfileNegotiator.negotiate(
             local = settingsStore.load(),
@@ -1500,8 +1500,8 @@ class MainActivity : ComponentActivity() {
                 )
                 sendAcousticHandshakeTransfer(runtime, response)
                 startAcousticKeepalive(peerEmail, message.sessionId)
-                val modemState = (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID)
-                    as? AcousticMorseAudioAdapter)?.connectionSnapshot()?.state?.name
+                val modemState = (runtime.adapter(DmtOfdmAudioAdapter.ADAPTER_ID)
+                    as? DmtOfdmAudioAdapter)?.connectionSnapshot()?.state?.name
                 if (modemState == "SHOWTIME") {
                     acousticUiStage = "completed"
                     acousticUiStatus = "SHOWTIME: акустический канал обучен и поддерживается контрольными кадрами."
@@ -1515,7 +1515,7 @@ class MainActivity : ComponentActivity() {
                         acousticUiStage = "failed"
                         acousticUiStatus = "Тайм-аут ожидания подтверждения ответного приветствия."
                         appendAcousticMonitorEvent("× Тайм-аут ожидания UT ACK")
-                        (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter)
+                        (runtime.adapter(DmtOfdmAudioAdapter.ADAPTER_ID) as? DmtOfdmAudioAdapter)
                             ?.clearNegotiatedProfile(message.sessionId)
                     }
                 }
@@ -1523,8 +1523,8 @@ class MainActivity : ComponentActivity() {
             AcousticHandshakeMessage.Type.HELLO_ACK -> {
                 updateAcousticPeerModemState("Обучение · отправил HELLO_ACK", "HELLO_ACK")
                 if (acousticUiSessionId != message.sessionId) return true
-                val modemState = (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID)
-                    as? AcousticMorseAudioAdapter)?.connectionSnapshot()?.state?.name
+                val modemState = (runtime.adapter(DmtOfdmAudioAdapter.ADAPTER_ID)
+                    as? DmtOfdmAudioAdapter)?.connectionSnapshot()?.state?.name
                 acousticUiStage = if (modemState == "SHOWTIME") "completed" else "training"
                 acousticUiStatus = if (modemState == "SHOWTIME") {
                     "SHOWTIME: двустороннее рукопожатие и обучение завершены."
@@ -1578,7 +1578,7 @@ class MainActivity : ComponentActivity() {
                 logger.error("ACOUSTIC_MONITOR_SAMPLING_SETUP_FAILED source=" + source + " type=" + error.javaClass.simpleName)
                 null
             }
-            val adapter = runtime?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+            val adapter = runtime?.adapter(DmtOfdmAudioAdapter.ADAPTER_ID) as? DmtOfdmAudioAdapter
             if (adapter == null) {
                 logger.warn("ACOUSTIC_MONITOR_SAMPLING_UNAVAILABLE source=" + source + " enabled=" + enabled)
                 if (enabled) startUtIntegration()
@@ -1629,7 +1629,7 @@ class MainActivity : ComponentActivity() {
                 logger.error("AUDIO_LISTENER_START_REJECTED reason=runtime_start_failed type=${error.javaClass.simpleName}")
                 null
             }
-            val adapter = runtime?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+            val adapter = runtime?.adapter(DmtOfdmAudioAdapter.ADAPTER_ID) as? DmtOfdmAudioAdapter
             if (adapter == null) {
                 logger.warn("AUDIO_LISTENER_START_REJECTED reason=adapter_not_registered")
                 acousticReceiverStatus = "Акустический адаптер UT не запущен. Проверьте его включение."
@@ -1661,7 +1661,7 @@ class MainActivity : ComponentActivity() {
         acousticReceiverStatus = "Передача остановлена. Приёмник продолжает слушать."
         lifecycleScope.launch {
             val runtime = (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
-            val adapter = runtime?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+            val adapter = runtime?.adapter(DmtOfdmAudioAdapter.ADAPTER_ID) as? DmtOfdmAudioAdapter
 
             val transferIds = acousticActiveTransferIds.toList()
             transferIds.forEach { transferId ->
@@ -1727,7 +1727,7 @@ class MainActivity : ComponentActivity() {
                 null
             } ?: return@launch
 
-            val audioAdapter = runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter
+            val audioAdapter = runtime.adapter(DmtOfdmAudioAdapter.ADAPTER_ID) as? DmtOfdmAudioAdapter
             val inboxActive = utInboxJob?.isActive == true
             val eventsActive = utEventsJob?.isActive == true
             val diagnosticsActive = utDiagnosticsJob?.isActive == true
@@ -1777,7 +1777,7 @@ class MainActivity : ComponentActivity() {
                             val transport = when (transfer.adapterId) {
                                 GmailAdapter.ADAPTER_ID -> "gmail"
                                 IpP2pAdapter.ADAPTER_ID -> "p2p"
-                                AcousticMorseAudioAdapter.ADAPTER_ID -> "audio"
+                                DmtOfdmAudioAdapter.ADAPTER_ID -> "audio"
                                 else -> "ut"
                             }
                             if (parsed.messageType in setOf(
@@ -1861,7 +1861,7 @@ class MainActivity : ComponentActivity() {
             if (!diagnosticsActive) {
                 utDiagnosticsJob = launch {
                     runtime.diagnostics().collect { diagnostic ->
-                        if (diagnostic.adapterId == AcousticMorseAudioAdapter.ADAPTER_ID &&
+                        if (diagnostic.adapterId == DmtOfdmAudioAdapter.ADAPTER_ID &&
                             diagnostic.code == "audio_dmt_channel_trained"
                         ) {
                             val active = diagnostic.attributes["activeSubcarriers"]?.toIntOrNull() ?: 0
@@ -1882,7 +1882,7 @@ class MainActivity : ComponentActivity() {
                                 acousticPoorQualitySamples = 0
                                 val peer = acousticUiPeerEmail
                                 logger.warn("ACOUSTIC_CHANNEL_DEGRADED peer=${peer} active=${active}/${total} snrDb=${snr}; retraining")
-                                (runtime.adapter(AcousticMorseAudioAdapter.ADAPTER_ID) as? AcousticMorseAudioAdapter)
+                                (runtime.adapter(DmtOfdmAudioAdapter.ADAPTER_ID) as? DmtOfdmAudioAdapter)
                                     ?.markConnectionRetraining()
                                 requestAcousticRetraining(peer, acousticUiSessionId)
                             }
@@ -2036,7 +2036,7 @@ class MainActivity : ComponentActivity() {
                             "MC_UT_DIAGNOSTIC code=${diagnostic.code} adapter=${diagnostic.adapterId ?: "none"} " +
                                 "transferId=${diagnostic.transferId ?: "none"} detail=${diagnostic.detail ?: "none"} attributes={$attributes}"
                         )
-                        if (diagnostic.adapterId == AcousticMorseAudioAdapter.ADAPTER_ID) {
+                        if (diagnostic.adapterId == DmtOfdmAudioAdapter.ADAPTER_ID) {
                             if (diagnostic.code in setOf("audio_dmt_connection_state", "audio_dmt_channel_trained", "acoustic_state_changed")) {
                                 val nextState = diagnostic.attributes["state"]
                                     ?: diagnostic.attributes["connectionState"].orEmpty()
@@ -2164,7 +2164,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         if (diagnostic.code == "peer_receipt_observed" &&
-                            diagnostic.adapterId == AcousticMorseAudioAdapter.ADAPTER_ID &&
+                            diagnostic.adapterId == DmtOfdmAudioAdapter.ADAPTER_ID &&
                             acousticUiSessionId.isNotBlank()
                         ) {
                             acousticUiStatus = "UT подтвердил получение кадра собеседником"
@@ -2214,7 +2214,7 @@ class MainActivity : ComponentActivity() {
                         val transport = when (event.adapterId) {
                             McUtDeliveryStatePolicy.P2P_ADAPTER_ID -> "p2p"
                             McUtDeliveryStatePolicy.GMAIL_ADAPTER_ID -> "gmail"
-                            AcousticMorseAudioAdapter.ADAPTER_ID -> "audio"
+                            DmtOfdmAudioAdapter.ADAPTER_ID -> "audio"
                             else -> if (event.state == TransferState.FAILED || event.state == TransferState.EXPIRED) {
                                 target.second.transport.ifBlank { "ut" }
                             } else null
@@ -3747,7 +3747,7 @@ class MainActivity : ComponentActivity() {
                             if (!enabled) { acousticKeepaliveJob?.cancel(); acousticKeepaliveJob = null }
                             lifecycleScope.launch {
                                 val changed = (application as? McApplication)?.setUtAdapterEnabled(
-                                    AcousticMorseAudioAdapter.ADAPTER_ID, enabled, profileContext
+                                    DmtOfdmAudioAdapter.ADAPTER_ID, enabled, profileContext
                                 ) == true
                                 if (changed) {
                                     audioSettings = audioSettings.copy(enabled = enabled)
@@ -3960,7 +3960,7 @@ class MainActivity : ComponentActivity() {
                             }
                             lifecycleScope.launch {
                                 val changed = (application as? McApplication)?.setUtAdapterEnabled(
-                                    AcousticMorseAudioAdapter.ADAPTER_ID, enabled, profileContext
+                                    DmtOfdmAudioAdapter.ADAPTER_ID, enabled, profileContext
                                 ) == true
                                 if (changed) {
                                     audioSettings = audioSettings.copy(enabled = enabled)
@@ -5120,8 +5120,8 @@ class MainActivity : ComponentActivity() {
                                 acousticUiPeerNodeId = ""
                                 lifecycleScope.launch {
                                     (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
-                                        ?.adapter(AcousticMorseAudioAdapter.ADAPTER_ID)
-                                        ?.let { (it as? AcousticMorseAudioAdapter)?.markConnectionLost("peer_trust_reset") }
+                                        ?.adapter(DmtOfdmAudioAdapter.ADAPTER_ID)
+                                        ?.let { (it as? DmtOfdmAudioAdapter)?.markConnectionLost("peer_trust_reset") }
                                 }
                             }
                         }
