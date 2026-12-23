@@ -297,16 +297,14 @@ class AcousticTwoPhoneSimulationTest {
         val observedB = java.util.Collections.synchronizedList(mutableListOf<AdapterEvent>())
         val channelA = Channel<AdapterEvent>(Channel.UNLIMITED)
         val channelB = Channel<AdapterEvent>(Channel.UNLIMITED)
-        lateinit var phoneA: Phone
-        lateinit var phoneB: Phone
         val report = mutableListOf<String>()
         try {
             adapterA.initialize(AdapterContext(context))
             adapterB.initialize(AdapterContext(context))
             val collectorA = scope.launch { adapterA.observeEvents().collect { observedA += it; channelA.send(it) } }
             val collectorB = scope.launch { adapterB.observeEvents().collect { observedB += it; channelB.send(it) } }
-            phoneA = Phone(identityA.nodeId, adapterA, channelA, observedA, collectorA)
-            phoneB = Phone(identityB.nodeId, adapterB, channelB, observedB, collectorB)
+            val phoneA = Phone(identityA.nodeId, adapterA, channelA, observedA, collectorA)
+            val phoneB = Phone(identityB.nodeId, adapterB, channelB, observedB, collectorB)
 
             kotlinx.coroutines.coroutineScope {
                 launch { adapterA.startReceiving() }
