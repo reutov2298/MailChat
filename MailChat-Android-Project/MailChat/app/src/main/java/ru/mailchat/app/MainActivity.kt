@@ -122,8 +122,8 @@ import ru.mailchat.ut.adapters.p2p.IpP2pAdapter
 import ru.mailchat.ut.adapters.audio.AudioAdapterSettings
 import ru.mailchat.ut.adapters.audio.DmtOfdmAudioAdapter
 import ru.mailchat.ut.adapters.audio.AudioAdapterSettingsStore
-import ru.mailchat.ut.adapters.audio.AcousticHandshakeMessage
-import ru.mailchat.ut.adapters.audio.AcousticHandshakeMessageCodec
+import ru.mailchat.ut.adapters.audio.AcousticKeepaliveMessage
+import ru.mailchat.ut.adapters.audio.AcousticKeepaliveCodec
 import ru.mailchat.ut.adapters.audio.AcousticRendezvousPolicy
 import ru.mailchat.ut.adapters.audio.AcousticPeerTrustPolicy
 import ru.mailchat.ut.adapters.audio.AcousticSpectrumScale
@@ -875,12 +875,12 @@ class MainActivity : ComponentActivity() {
         else -> state.ifBlank { "Состояние неизвестно" }
     }
 
-    private suspend fun sendAcousticHandshakeTransfer(
+    private suspend fun sendAcousticKeepaliveTransfer(
         runtime: UtRuntime,
-        message: AcousticHandshakeMessage
+        message: AcousticKeepaliveMessage
     ): TransferId {
-        require(message.type == AcousticHandshakeMessage.Type.KEEPALIVE ||
-            message.type == AcousticHandshakeMessage.Type.KEEPALIVE_ACK
+        require(message.type == AcousticKeepaliveMessage.Type.KEEPALIVE ||
+            message.type == AcousticKeepaliveMessage.Type.KEEPALIVE_ACK
         ) { "Only authenticated Acoustic v2 keepalive frames are supported" }
         val transferId = TransferId(
             UUID.nameUUIDFromBytes(
@@ -895,12 +895,12 @@ class MainActivity : ComponentActivity() {
             signature = ""
         )
         val signedMessage = unsignedMessage.copy(
-            signature = McCrypto.sign(identity.keyPair(), AcousticHandshakeMessageCodec.canonicalBytes(unsignedMessage))
+            signature = McCrypto.sign(identity.keyPair(), AcousticKeepaliveCodec.canonicalBytes(unsignedMessage))
         )
         val transfer = OutboundTransfer(
             transferId = transferId,
             recipientNodeId = message.recipientNodeId,
-            payload = AcousticHandshakeMessageCodec.encode(signedMessage),
+            payload = AcousticKeepaliveCodec.encode(signedMessage),
             expiresAtMs = System.currentTimeMillis() + 30 * 60_000L,
             priority = TransferPriority.URGENT,
             policy = DeliveryPolicy.SINGLE,
@@ -945,15 +945,15 @@ class MainActivity : ComponentActivity() {
                     break
                 }
                 acousticKeepaliveSequence = sequence
-                val message = AcousticHandshakeMessage(
-                    type = AcousticHandshakeMessage.Type.KEEPALIVE,
+                val message = AcousticKeepaliveMessage(
+                    type = AcousticKeepaliveMessage.Type.KEEPALIVE,
                     sessionId = sessionId,
                     senderNodeId = localNodeId,
                     recipientNodeId = peerNodeId,
                     sequence = sequence,
                 )
                 try {
-                    sendAcousticHandshakeTransfer(runtime, message)
+                    sendAcousticKeepaliveTransfer(runtime, message)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
@@ -1079,15 +1079,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun handleAcousticHandshakeTransfer(
+    private suspend fun handleAcousticKeepaliveTransfer(
         runtime: UtRuntime,
         transfer: ru.mailchat.ut.api.IncomingTransfer
     ): Boolean {
         if (transfer.adapterId != DmtOfdmAudioAdapter.ADAPTER_ID ||
-            !AcousticHandshakeMessageCodec.isMessage(transfer.payload)
+            !AcousticKeepaliveCodec.isMessage(transfer.payload)
         ) return false
         val localNodeId = McUtNodeIdentity.local(applicationContext, profileContext)
-        val message = AcousticHandshakeMessageCodec.decode(transfer.payload, transfer.senderNodeId, localNodeId)
+        val message = AcousticKeepaliveCodec.decode(transfer.payload, transfer.senderNodeId, localNodeId)
         if (message == null) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
             logger.warn("AUDIO_HANDSHAKE_REJECTED reason=malformed transferId=${transfer.transferId}")
@@ -1115,7 +1115,7 @@ class MainActivity : ComponentActivity() {
             val publicKey = KeyFactory.getInstance("Ed25519", McCrypto.provider).generatePublic(
                 X509EncodedKeySpec(Base64.getDecoder().decode(peerPublicKey))
             )
-            McCrypto.verify(publicKey, AcousticHandshakeMessageCodec.canonicalBytes(message), message.signature)
+            McCrypto.verify(publicKey, AcousticKeepaliveCodec.canonicalBytes(message), message.signature)
         }.getOrDefault(false)
         if (!signatureValid) {
             runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
@@ -1142,12 +1142,12 @@ class MainActivity : ComponentActivity() {
                 "transferId=${transfer.transferId} senderNodeId=${message.senderNodeId}"
         )
         when (message.type) {
-            AcousticHandshakeMessage.Type.KEEPALIVE -> {
+            AcousticKeepaliveMessage.Type.KEEPALIVE -> {
                 updateAcousticPeerModemState("Контроль канала · отправил KEEPALIVE", "KEEPALIVE")
                 val peerKey = identity.trustedPeerPublicKey(peerEmail)
                 if (!peerKey.isNullOrBlank()) {
-                    sendAcousticHandshakeTransfer(runtime, AcousticHandshakeMessage(
-                        type = AcousticHandshakeMessage.Type.KEEPALIVE_ACK,
+                    sendAcousticKeepaliveTransfer(runtime, AcousticKeepaliveMessage(
+                        type = AcousticKeepaliveMessage.Type.KEEPALIVE_ACK,
                         sessionId = message.sessionId,
                         senderNodeId = localNodeId,
                         recipientNodeId = McUtNodeIdentity.fromPublicKey(peerKey),
@@ -1156,7 +1156,7 @@ class MainActivity : ComponentActivity() {
                     logger.info("ACOUSTIC_KEEPALIVE_ACK_SENT peer=$peerEmail session=${message.sessionId} seq=${message.sequence}")
                 }
             }
-            AcousticHandshakeMessage.Type.KEEPALIVE_ACK -> {
+            AcousticKeepaliveMessage.Type.KEEPALIVE_ACK -> {
                 updateAcousticPeerModemState("SHOWTIME · подтвердил KEEPALIVE", "KEEPALIVE_ACK")
                 acousticLastKeepaliveAckMs = System.currentTimeMillis()
                 acousticUiStatus = "Акустический канал активен. Контрольный обмен подтверждён."
@@ -1271,7 +1271,7 @@ class MainActivity : ComponentActivity() {
                 utInboxJob = launch {
                     runtime.incomingTransfers().collect { transfer ->
                         try {
-                            if (handleAcousticHandshakeTransfer(runtime, transfer)) return@collect
+                            if (handleAcousticKeepaliveTransfer(runtime, transfer)) return@collect
                             val (senderEmail, envelopePublicKey) =
                                 McUtApplicationCodec.senderIdentity(transfer.payload)
                             val pinned = identity.trustedPeerPublicKey(senderEmail)
