@@ -811,6 +811,8 @@ class AcousticTwoPhoneSimulationTest {
             stage = "start receiver B after A beacon"
             adapterB.startReceiving()
 
+            // Default gate intentionally stops at the first-four-stage CHANNEL_SURVEY handoff.
+            // Set mc.acoustic.fullLifecycle=true only for separate later-stage investigations.
             stage = "wait phone A completes first four stages"
             nextMatching(channelA, ::surveyBoundaryCompleted, 45_000L)
             stage = "wait phone B completes first four stages"
