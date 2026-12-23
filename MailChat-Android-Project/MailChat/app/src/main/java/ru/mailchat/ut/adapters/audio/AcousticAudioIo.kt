@@ -111,7 +111,7 @@ object AndroidAcousticAudioIo : AcousticAudioIo {
         override val routedDeviceName: String? get() = track.routedDevice?.let {
             "${it.productName}:type=${it.type}:id=${it.id}"
         }
-        override fun setVolume(volume: Float) = track.setVolume(volume)
+        override fun setVolume(volume: Float) { track.setVolume(volume) }
         override fun play() = track.play()
         override fun write(buffer: ShortArray, offset: Int, size: Int): Int =
             track.write(buffer, offset, size, AudioTrack.WRITE_BLOCKING)
