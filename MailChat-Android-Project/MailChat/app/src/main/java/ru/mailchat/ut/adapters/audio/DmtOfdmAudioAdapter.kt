@@ -1153,7 +1153,7 @@ class DmtOfdmAudioAdapter(
                     state = protocolV2.startDiscovery()
                 }
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_connection_state", mapOf("state" to state.state.name)))
-                receiverJob = activeScope.launch { receiveLoop() }
+                launchReceiverLoop(activeScope)
                 ready = withTimeoutOrNull(RX_READY_TIMEOUT_MS) {
                     while (receiverJob?.isActive == true && !AcousticReceiverReadinessPolicy.isReady(
                             receiverRequested, receiverJob?.isActive == true, isReceiverRunning()
@@ -1622,6 +1622,17 @@ class DmtOfdmAudioAdapter(
         return transferId
     }
 
+    override suspend fun shouldSendReceiptForConsumedTransfer(
+        endpoint: AdapterEndpoint,
+        frame: UtFrame
+    ): Boolean {
+        val message = AcousticKeepaliveCodec.decode(frame.payload, frame.senderNodeId, frame.recipientNodeId)
+            ?: return false
+        // KEEPALIVE is covered by the signed KEEPALIVE_ACK. A received KEEPALIVE_ACK
+        // has no ACK-of-ACK, so its own Outbox still needs a durable peer receipt.
+        return AcousticKeepaliveReceiptPolicy.shouldSendGenericReceipt(message.type)
+    }
+
     override suspend fun sendReceipt(
         endpoint: AdapterEndpoint,
         frameId: String,
@@ -1691,6 +1702,54 @@ class DmtOfdmAudioAdapter(
         scope?.cancel()
         scope = null
         appContext = null
+    }
+
+    private fun launchReceiverLoop(activeScope: CoroutineScope) {
+        receiverJob = activeScope.launch {
+            try {
+                receiveLoop()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_receiver_failed", mapOf(
+                    "reason" to error.javaClass.simpleName,
+                    "message" to (error.message ?: "").take(200)
+                )))
+            } finally {
+                if (!receiverStopping && receiverRequested && !receiverStartupInProgress) {
+                    scheduleReceiverRecovery()
+                }
+            }
+        }
+    }
+
+    /** Stops discovery immediately, then allows one bounded restart cycle. */
+    private fun scheduleReceiverRecovery() {
+        stopDiscoveryBeacon("receiver_loop_terminated")
+        if (receiverRecoveryScheduled) return
+        receiverRecoveryScheduled = true
+        val recoveryScope = scope
+        if (recoveryScope == null) {
+            receiverRecoveryScheduled = false
+            return
+        }
+        recoveryScope.launch {
+            try {
+                delay(RX_START_RETRY_DELAY_MS)
+                lifecycleMutex.withLock {
+                    if (receiverRequested && settingsProvider().enabled && !isReceiverRunning()) {
+                        runCatching { startReceiverLoopLocked() }.onFailure { error ->
+                            events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_receiver_recovery_exhausted", mapOf(
+                                "reason" to error.javaClass.simpleName,
+                                "message" to (error.message ?: "").take(200)
+                            )))
+                        }
+                    }
+                }
+            } finally {
+                receiverRecoveryScheduled = false
+            }
+        }
     }
 
     private suspend fun receiveLoop() = withContext(Dispatchers.IO) {
@@ -1983,37 +2042,10 @@ class DmtOfdmAudioAdapter(
             events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_failed", mapOf("reason" to error.javaClass.simpleName)))
             events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_failed", mapOf("reason" to error.javaClass.simpleName)))
         } finally {
-            val unexpectedTermination = !receiverStopping && receiverRequested && !receiverStartupInProgress
             runCatching { input.stop() }
             runCatching { input.release() }
             if (recording === input) recording = null
             events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_stopped"))
-            if (unexpectedTermination) {
-                stopDiscoveryBeacon("receiver_loop_terminated")
-                if (!receiverRecoveryScheduled) {
-                    receiverRecoveryScheduled = true
-                    val recoveryScope = scope
-                    if (recoveryScope != null) recoveryScope.launch {
-                        try {
-                            delay(RX_START_RETRY_DELAY_MS)
-                            lifecycleMutex.withLock {
-                                if (receiverRequested && settingsProvider().enabled && !isReceiverRunning()) {
-                                    runCatching { startReceiverLoopLocked() }.onFailure { error ->
-                                        events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_receiver_recovery_exhausted", mapOf(
-                                            "reason" to error.javaClass.simpleName,
-                                            "message" to (error.message ?: "").take(200)
-                                        )))
-                                    }
-                                }
-                            }
-                        } finally {
-                            receiverRecoveryScheduled = false
-                        }
-                    } else {
-                        receiverRecoveryScheduled = false
-                    }
-                }
-            }
         }
     }
 

@@ -423,10 +423,49 @@ class UtRuntime(
                 false
             }
             if (adapterConsumedTransfer) {
+                val canonicalControlFrame = frame.copy(
+                    frameId = "${result.transfer.transferId.value}-0000",
+                    chunkIndex = 0,
+                    chunkCount = 1,
+                    payload = result.transfer.payload
+                )
+                val shouldSendReceipt = try {
+                    adapter.shouldSendReceiptForConsumedTransfer(endpoint, canonicalControlFrame)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    runtimeDiagnostics.emit(UtRuntimeDiagnostic(
+                        "adapter_control_receipt_policy_failed", adapterId, frame.transferId,
+                        error.javaClass.simpleName
+                    ))
+                    false
+                }
+                if (shouldSendReceipt &&
+                    adapter.descriptor.capabilities.acknowledgementLevel == AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+                ) {
+                    val canonicalFrameId = canonicalControlFrame.frameId
+                    val receiptSent = try {
+                        adapter.sendReceipt(endpoint, canonicalFrameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        runtimeDiagnostics.emit(UtRuntimeDiagnostic(
+                            "peer_receipt_send_failed", adapterId, frame.transferId, error.javaClass.simpleName
+                        ))
+                        false
+                    }
+                    runtimeDiagnostics.emit(UtRuntimeDiagnostic(
+                        if (receiptSent) "peer_receipt_sent" else "peer_receipt_unsupported_or_failed",
+                        adapterId, frame.transferId,
+                        attributes = mapOf("consumedControlTransfer" to "true")
+                    ))
+                }
                 markIncomingDelivered(result.transfer.senderNodeId, result.transfer.transferId)
                 runtimeDiagnostics.emit(UtRuntimeDiagnostic(
                     "adapter_control_transfer_consumed", adapterId, frame.transferId,
-                    attributes = mapOf("genericPeerReceiptSuppressed" to "true")
+                    attributes = mapOf(
+                        "genericPeerReceiptSuppressed" to (!shouldSendReceipt).toString()
+                    )
                 ))
                 return result
             }

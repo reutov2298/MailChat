@@ -159,6 +159,12 @@ interface UtTransportAdapter {
      */
     suspend fun onIncomingPersisted(endpoint: AdapterEndpoint, frame: UtFrame): Boolean = false
 
+    /**
+     * For adapter-consumed control transfers, decide whether a generic peer receipt
+     * is still required. Defaults to true; a signed protocol ACK may replace it.
+     */
+    suspend fun shouldSendReceiptForConsumedTransfer(endpoint: AdapterEndpoint, frame: UtFrame): Boolean = true
+
     /** Sends a peer receipt only when this transport can genuinely provide one. */
     suspend fun sendReceipt(
         endpoint: AdapterEndpoint,
