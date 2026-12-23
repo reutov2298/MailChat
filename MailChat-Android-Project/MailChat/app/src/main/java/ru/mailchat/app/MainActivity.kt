@@ -1591,64 +1591,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun startAcousticListener(peerEmail: String) {
-        acousticPeerModemState = "Нет данных от собеседника"
-        acousticReceiverEvents = emptyList()
-        acousticMonitorVisible = true
-        if (acousticUiStage == "completed" && acousticUiSessionId.isNotBlank()) {
-            if (acousticUiPeerEmail.equals(peerEmail, true)) {
-                acousticUiStatus = "Акустический P2P-канал уже подключён. Можно отправлять сообщения прямо из чата."
-                return
-            }
-            acousticReceiverStatus = "Уже активен акустический канал с ${acousticUiPeerEmail}. Сначала завершите его."
-            return
-        }
-        acousticUiSessionId = ""
-        acousticUiPeerEmail = peerEmail
-        acousticUiStage = "starting_listener"
-        acousticReceiverStartedAt = System.currentTimeMillis()
-        logger.info("ACOUSTIC_LISTENER_START_REQUEST peer=$peerEmail")
-        val settings = AudioAdapterSettingsStore(applicationContext, profileContext).load()
-        if (!settings.enabled) {
-            logger.warn("AUDIO_LISTENER_START_REJECTED reason=adapter_disabled")
-            acousticReceiverStatus = "Акустический адаптер выключен в настройках UT."
-            return
-        }
-        if (!audioPermissionGranted) {
-            logger.warn("AUDIO_LISTENER_START_REJECTED reason=record_permission_missing")
-            acousticReceiverStatus = "Нужно разрешение на использование микрофона."
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 4103)
-            return
-        }
-        lifecycleScope.launch {
-            val runtime = try {
-                (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                logger.error("AUDIO_LISTENER_START_REJECTED reason=runtime_start_failed type=${error.javaClass.simpleName}")
-                null
-            }
-            val adapter = runtime?.adapter(DmtOfdmAudioAdapter.ADAPTER_ID) as? DmtOfdmAudioAdapter
-            if (adapter == null) {
-                logger.warn("AUDIO_LISTENER_START_REJECTED reason=adapter_not_registered")
-                acousticReceiverStatus = "Акустический адаптер UT не запущен. Проверьте его включение."
-                return@launch
-            }
-            adapter.setSignalMonitoringEnabled(true)
-            adapter.startReceiving()
-            delay(300L)
-            if (adapter.isReceiverRunning()) {
-                logger.info("AUDIO_LISTENER_READY receiverJob=active peer=$peerEmail")
-                acousticUiStage = "listening"
-                acousticReceiverStatus = "Приёмник запущен. Ожидаем акустический позывной."
-            } else {
-                logger.warn("AUDIO_LISTENER_NOT_READY reason=receiver_job_inactive")
-                acousticReceiverStatus = "UT не запустил микрофон. Проверьте разрешение и журнал."
-            }
-        }
-    }
-
     private fun stopAcousticSession() {
         acousticFirstContactRetryJob?.cancel()
         acousticFirstContactRetryJob = null
@@ -3712,14 +3654,6 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         },
-                        onListen = {
-                            acousticMonitorVisible = true
-                            if (acousticUiSessionId.isNotBlank() &&
-                                acousticUiStage !in setOf("idle", "failed", "cancelled")
-                            ) {
-                                setAcousticMonitorSampling(true, "reopen_existing_session")
-                            } else startAcousticListener(selectedChat.email)
-                        },
                         onStart = { startAcousticDiscovery(selectedChat.email) },
                         onCancel = { stopAcousticSession() },
                         onConfirmFirstContact = { confirmAcousticFirstContact() },
@@ -5386,7 +5320,6 @@ class MainActivity : ComponentActivity() {
         onAudioEnabledChange: (Boolean) -> Unit,
         fullscreen: Boolean = false,
         onExitFullscreen: () -> Unit = {},
-        onListen: () -> Unit,
         onStart: () -> Unit,
         onCancel: () -> Unit,
         onConfirmFirstContact: () -> Unit,
@@ -5406,7 +5339,7 @@ class MainActivity : ComponentActivity() {
                     localModemState = localModemState, peerModemState = peerModemState,
                     audioEnabled = audioEnabled, onAudioEnabledChange = onAudioEnabledChange,
                     fullscreen = true, onExitFullscreen = { expanded = false; collapsed = true },
-                    onListen = onListen, onStart = onStart,
+                    onStart = onStart,
                     onCancel = onCancel, onConfirmFirstContact = onConfirmFirstContact,
                     onResetPeerTrust = onResetPeerTrust,
                     onDismiss = onDismiss, modifier = Modifier.fillMaxSize()
