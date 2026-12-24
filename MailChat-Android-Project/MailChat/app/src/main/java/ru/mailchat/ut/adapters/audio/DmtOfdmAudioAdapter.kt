@@ -181,7 +181,8 @@ class DmtOfdmAudioAdapter(
 
     private data class ReceivedAudioPacket(
         val bytes: ByteArray,
-        val channelEstimate: DmtOfdmCodec.ChannelEstimate?
+        val channelEstimate: DmtOfdmCodec.ChannelEstimate?,
+        val frameStartedAtMs: Long
     )
 
     private data class ChannelSurveyInbound(
@@ -1130,7 +1131,7 @@ class DmtOfdmAudioAdapter(
                         "message" to (error.message ?: "").take(300)
                     )))
                 },
-                handler = { packet -> handlePacket(packet.bytes, packet.channelEstimate) }
+                handler = { packet -> handlePacket(packet.bytes, packet.channelEstimate, packet.frameStartedAtMs) }
             )
             events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_packet_dispatcher_started"))
         }
@@ -2242,7 +2243,7 @@ class DmtOfdmAudioAdapter(
                             val marked = AcousticTurnMarkerCodec.unwrap(decoded)
                             if (marked?.type == PACKET_ROGER_BEEP) {
                                 val queued = packetDispatcher?.offer(
-                                    ReceivedAudioPacket(decoded.copyOf(), decoder.lastChannelEstimate)
+                                    ReceivedAudioPacket(decoded.copyOf(), decoder.lastChannelEstimate, decoder.lastCompletedFrameStartedAtMs)
                                 ) == true
                                 events.tryEmit(AdapterEvent.Diagnostic(
                                     if (queued) "audio_dmt_channel_survey_roger_beep_routed"
@@ -2262,7 +2263,7 @@ class DmtOfdmAudioAdapter(
                         }
                     } else {
                         val queued = packetDispatcher?.offer(
-                            ReceivedAudioPacket(decoded.copyOf(), decoder.lastChannelEstimate)
+                            ReceivedAudioPacket(decoded.copyOf(), decoder.lastChannelEstimate, decoder.lastCompletedFrameStartedAtMs)
                         ) == true
                         if (!queued) {
                             events.tryEmit(AdapterEvent.Diagnostic("audio_dmt_packet_dispatch_rejected", mapOf(
@@ -2435,7 +2436,8 @@ class DmtOfdmAudioAdapter(
 
     private suspend fun handlePacket(
         packet: ByteArray,
-        channelEstimate: DmtOfdmCodec.ChannelEstimate? = null
+        channelEstimate: DmtOfdmCodec.ChannelEstimate? = null,
+        frameStartedAtMs: Long = System.currentTimeMillis()
     ) {
         val marked = AcousticTurnMarkerCodec.unwrap(packet)
         if (marked == null) {
@@ -2449,11 +2451,13 @@ class DmtOfdmAudioAdapter(
             "packetType" to marked.type.toString()
         )))
         if (marked.type !in setOf(PACKET_CALLSIGN, PACKET_ROGER_BEEP, PACKET_TDD_POLL)) {
-            lastPeerPacketReceivedAtMs = System.currentTimeMillis()
+            lastPeerPacketReceivedAtMs = frameStartedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
             lastPeerPacketRequiresRogerBeep = marked.rogerBeepRequired
             events.emit(AdapterEvent.Diagnostic("audio_dmt_peer_turn_end_observed", mapOf(
                 "rogerBeepRequired" to marked.rogerBeepRequired.toString(),
-                "packetType" to marked.type.toString()
+                "packetType" to marked.type.toString(),
+                "frameStartedAtMs" to lastPeerPacketReceivedAtMs.toString(),
+                "decodedAtMs" to System.currentTimeMillis().toString()
             )))
         }
         when (marked.type) {
