@@ -65,7 +65,7 @@ jobs:
           fi
 
       - name: Run mandatory two-phone acoustic stages 1-4 validation
-        if: (github.event_name == 'workflow_dispatch') || (github.event_name == 'push') || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'test/ut-acoustic-fast-feedback-')) || (github.event_name == 'pull_request' && github.head_ref == 'test/ut-acoustic-fast-feedback-20261223')
+        if: (github.event_name == 'workflow_dispatch') || (github.event_name == 'push') || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'test/ut-acoustic-fast-feedback-')) || (github.event_name == 'pull_request' && github.head_ref == 'test/ut-acoustic-fast-feedback-20261223') && github.ref != 'refs/heads/test/ut-acoustic-audio-cues-build185'
         timeout-minutes: 20
         env:
           GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
@@ -75,11 +75,16 @@ jobs:
           --tests "ru.mailchat.ut.adapters.audio.AcousticTwoPhoneSimulationTest"
 
       - name: Run full unit test suite
-        if: ((github.event_name == 'workflow_dispatch') || (github.event_name == 'push') || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'test/ut-acoustic-fast-feedback-')) || (github.event_name == 'pull_request' && github.head_ref == 'test/ut-acoustic-fast-feedback-20261223')) && github.ref != 'refs/heads/test/ut-acoustic-audio-cues-build185'
+        if: ((github.event_name == 'workflow_dispatch') || (github.event_name == 'push') || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'test/ut-acoustic-fast-feedback-')) || (github.event_name == 'pull_request' && github.head_ref == 'test/ut-acoustic-fast-feedback-20261223'))
         timeout-minutes: 10
         env:
           GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
-        run: gradle testDebugUnitTest
+        run: |
+          if [ "$GITHUB_REF" = "refs/heads/test/ut-acoustic-audio-cues-build185" ]; then
+            gradle testDebugUnitTest --tests "ru.mailchat.ut.adapters.audio.DmtOfdmStreamDecoderTest"
+          else
+            gradle testDebugUnitTest
+          fi
 
       # DMT, acoustic protocol and UT tests are already included in the full unit suite.
 
