@@ -65,7 +65,7 @@ jobs:
           fi
 
       - name: Run mandatory two-phone acoustic stages 1-4 validation
-        if: (github.event_name == 'workflow_dispatch') || (github.event_name == 'push') || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'test/ut-acoustic-fast-feedback-')) || (github.event_name == 'pull_request' && github.head_ref == 'test/ut-acoustic-fast-feedback-20261223') && github.ref != 'refs/heads/test/ut-acoustic-audio-cues-build185'
+        if: ((github.event_name == 'workflow_dispatch') || (github.event_name == 'push') || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'test/ut-acoustic-fast-feedback-')) || (github.event_name == 'pull_request' && github.head_ref == 'test/ut-acoustic-fast-feedback-20261223')) && github.ref != 'refs/heads/test/ut-acoustic-audio-cues-build185'
         timeout-minutes: 20
         env:
           GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
