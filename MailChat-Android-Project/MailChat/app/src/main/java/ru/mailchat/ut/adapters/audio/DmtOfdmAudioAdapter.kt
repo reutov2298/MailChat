@@ -2118,7 +2118,34 @@ class DmtOfdmAudioAdapter(
                     val protocol = protocolV2.snapshot()
                     fun metric(value: Double?): String =
                         value?.let { "%.5f".format(java.util.Locale.US, it) } ?: "unknown"
+                    val rxFrameId = "RX-${decoder.completedFrames}-${decoder.lastCompletedFrameStartedAtMs}"
+                    val subcarrierStatus = (0 until DmtOfdmCodec.SUBCARRIER_COUNT).map { index ->
+                        when {
+                            decoder.lastSubcarrierDecodeSucceeded ->
+                                if (index in decoder.lastDiagnosticSubcarrierIndices) "used" else "skipped"
+                            index in decoder.lastDiagnosticSubcarrierIndices -> "candidate"
+                            else -> "not_decoded"
+                        }
+                    }
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_subcarrier_frame_metrics", mapOf(
+                        "frameId" to rxFrameId,
+                        "subcarrierNumbers" to (1..DmtOfdmCodec.SUBCARRIER_COUNT).joinToString(","),
+                        "qualityMetric" to "normalized_channel_gain_to_median",
+                        "quality" to (decoder.lastSubcarrierQuality.takeIf {
+                            it.size == DmtOfdmCodec.SUBCARRIER_COUNT
+                        }?.joinToString(",") { "%.6f".format(java.util.Locale.US, it) } ?: "unavailable"),
+                        "channelGains" to (estimate?.gains?.joinToString(",") {
+                            "%.6f".format(java.util.Locale.US, it)
+                        } ?: "unavailable"),
+                        "status" to subcarrierStatus.joinToString(","),
+                        "decodeResult" to if (decoded != null) "success" else "failure",
+                        "firstBin" to (decoder.lastDecodedFirstBin?.toString() ?: "unknown"),
+                        "peerNodeId" to (protocol.peerNodeId ?: "none"),
+                        "sessionId" to (protocol.sessionId ?: "none"),
+                        "protocolState" to protocol.state.name
+                    )))
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_frame_decode_result", mapOf(
+                        "frameId" to rxFrameId,
                         "result" to if (decoded != null) "success" else "failure",
                         "reason" to (decoder.lastDecodeFailureReason ?: "none"),
                         "captureSamples" to decoder.lastFrameSampleCount.toString(),
