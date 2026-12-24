@@ -52,6 +52,18 @@ jobs:
           chmod 600 "$RUNNER_TEMP/mc-release.jks"
           echo "MC_KEYSTORE_PATH=$RUNNER_TEMP/mc-release.jks" >> "$GITHUB_ENV"
 
+      - name: Withdraw build 187 candidate that passed only the shortened gate
+        if: github.ref == 'refs/heads/test/ut-acoustic-audio-cues-build185' && github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="mc-v1.2.54-build187-test"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+            echo "Withdrawn unqualified build 187 candidate before full lifecycle gate."
+          fi
+
       - name: Run mandatory full two-phone acoustic lifecycle and 12-message exchange before APK validation
         if: (github.event_name == 'workflow_dispatch') || (github.event_name == 'push') || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'test/ut-acoustic-fast-feedback-')) || (github.event_name == 'pull_request' && github.head_ref == 'test/ut-acoustic-fast-feedback-20261223')
         timeout-minutes: 20
