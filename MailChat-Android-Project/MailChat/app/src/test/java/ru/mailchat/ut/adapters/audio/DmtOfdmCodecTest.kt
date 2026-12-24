@@ -173,6 +173,22 @@ class DmtOfdmCodecTest {
     }
 
     @Test
+    fun softFecRecoversWhenTwoCopiesAreErased() {
+        val original = List(64) { it % 3 == 0 }
+        val bits = original.flatMap { bit -> listOf(!bit, !bit, bit) }
+        val weights = original.flatMap { listOf(0.0, 0.0, 1.0) }
+        assertEquals(original, DmtOfdmCodec.decodeRepeatedSoftBits(bits, weights, original.size))
+    }
+
+    @Test
+    fun softFecRecoversWhenOneCopyIsErasedAndAnotherIsWeaklyWrong() {
+        val original = List(64) { it % 2 == 0 }
+        val bits = original.flatMap { bit -> listOf(bit, !bit, !bit) }
+        val weights = original.flatMap { listOf(0.9, 0.1, 0.0) }
+        assertEquals(original, DmtOfdmCodec.decodeRepeatedSoftBits(bits, weights, original.size))
+    }
+
+    @Test
     fun softFecRejectsIncompleteReliabilityVector() {
         assertNull(DmtOfdmCodec.decodeRepeatedSoftBits(listOf(true, false, true), listOf(0.9, 0.8), 1))
     }
