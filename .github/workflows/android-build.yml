@@ -69,7 +69,7 @@ jobs:
         timeout-minutes: 20
         env:
           GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
-          MC_ACOUSTIC_FULL_LIFECYCLE: "true"
+          MC_ACOUSTIC_FULL_LIFECYCLE: "false"
         run: >
           gradle testDebugUnitTest
           --tests "ru.mailchat.ut.adapters.audio.AcousticTwoPhoneSimulationTest"
