@@ -75,6 +75,8 @@ class DmtOfdmStreamDecoderTest {
         assertTrue(decoder.lastPilotPhaseSpreadRadians != null)
         assertTrue(decoder.lastFrameClippedSamples == 0)
         assertTrue(decoder.lastFrameRmsDbfs != null)
+        assertTrue("completed PCM frame must retain its start timestamp", decoder.lastCompletedFrameStartedAtMs > 0L)
+        assertTrue("frame start cannot be in the future", decoder.lastCompletedFrameStartedAtMs <= System.currentTimeMillis())
     }
 
     @Test fun reportsCaptureBufferOverflowInsteadOfSilentlyDroppingFrame() {
