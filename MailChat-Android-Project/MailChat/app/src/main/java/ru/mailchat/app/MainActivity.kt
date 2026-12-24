@@ -1176,7 +1176,8 @@ class MainActivity : ComponentActivity() {
                         } catch (error: Exception) {
                             // Keep the durable Inbox item pending. It is replayed on the next
                             // collector start; MC acceptance is never acknowledged on failure.
-                            logger.error("MC_UT_INCOMING_REJECTED transferId=${transfer.transferId} type=${error.javaClass.simpleName}")
+                            val origin = error.stackTrace.firstOrNull()?.let { "${it.className}.${it.methodName}:${it.lineNumber}" } ?: "unknown"
+                            logger.error("MC_UT_INCOMING_REJECTED transferId=${transfer.transferId} type=${error.javaClass.simpleName} origin=$origin")
                         }
                     }
                 }
