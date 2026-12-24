@@ -2151,7 +2151,7 @@ class DmtOfdmAudioAdapter(
                         "captureSamples" to decoder.lastFrameSampleCount.toString(),
                         "captureDurationMs" to (decoder.lastFrameSampleCount * 1_000L / SAMPLE_RATE).toString(),
                         "profileCandidates" to decoder.lastDecodeProfileCount.toString(),
-                        "selectedSubcarriers" to activeDmtProfile.indices.size.toString(),
+                        "selectedSubcarriers" to decoder.lastDiagnosticSubcarrierIndices.size.toString(),
                         "decodedPayloadBytes" to (decoder.lastDecodedPayloadBytes?.toString() ?: "none"),
                         "payloadLength" to (decoder.lastDecodePayloadLength?.toString() ?: "unknown"),
                         "availableSymbols" to decoder.lastDecodeAvailableSymbols.toString(),
