@@ -442,7 +442,8 @@ class AcousticTwoPhoneSimulationTest {
     private fun assertFirstFourStages(
         phoneName: String,
         events: List<AdapterEvent>,
-        expectRogerBeep: Boolean
+        expectRogerBeep: Boolean,
+        fullLifecycle: Boolean
     ) {
         val diagnostics = events.filterIsInstance<AdapterEvent.Diagnostic>()
         val states = diagnostics.filter { it.code == "acoustic_state_changed" }
@@ -508,17 +509,19 @@ class AcousticTwoPhoneSimulationTest {
             diagnostics.count { it.code == "audio_dmt_channel_survey_started" }
         )
         assertEquals(
-            "phone $phoneName did not stop at the test handoff gate exactly once",
-            1,
+            "phone $phoneName stopped at the test handoff gate unexpectedly",
+            if (fullLifecycle) 0 else 1,
             diagnostics.count { it.code == "audio_dmt_channel_survey_test_gate_stopped" }
         )
-        assertEquals(
-            "phone $phoneName started a stage-5 survey exchange",
-            0,
-            diagnostics.count { it.code == "audio_dmt_channel_survey_tx" } +
-                diagnostics.count { it.code == "audio_dmt_channel_survey_waiting_peer" } +
-                diagnostics.count { it.code == "audio_dmt_channel_survey_phase_started" }
-        )
+        if (!fullLifecycle) {
+            assertEquals(
+                "phone $phoneName started a stage-5 survey exchange in first-four-stage mode",
+                0,
+                diagnostics.count { it.code == "audio_dmt_channel_survey_tx" } +
+                    diagnostics.count { it.code == "audio_dmt_channel_survey_waiting_peer" } +
+                    diagnostics.count { it.code == "audio_dmt_channel_survey_phase_started" }
+            )
+        }
     }
 
     private fun assertFullLifecycle(phoneName: String, events: List<AdapterEvent>) {
@@ -850,8 +853,8 @@ class AcousticTwoPhoneSimulationTest {
             nextMatching(channelB, ::surveyStartedEvent, 5_000L)
             if (!fullLifecycle) nextMatching(channelB, ::surveyTestGateStoppedEvent, 5_000L)
             stage = "assert first four stages on A and B"
-            assertFirstFourStages("A", observedA, expectRogerBeep = true)
-            assertFirstFourStages("B", observedB, expectRogerBeep = false)
+            assertFirstFourStages("A", observedA, expectRogerBeep = true, fullLifecycle = fullLifecycle)
+            assertFirstFourStages("B", observedB, expectRogerBeep = false, fullLifecycle = fullLifecycle)
             withTimeout(5_000L) {
                 while (!bus.isIdle()) delay(10L)
             }
