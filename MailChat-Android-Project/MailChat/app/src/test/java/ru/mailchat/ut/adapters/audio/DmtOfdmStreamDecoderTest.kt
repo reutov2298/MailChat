@@ -47,6 +47,8 @@ class DmtOfdmStreamDecoderTest {
         assertTrue(decoder.lastFrameSampleCount > 0)
         assertTrue("all 32 carriers must have a quality value", decoder.lastSubcarrierQuality.size == 32)
         assertTrue("selected profile must be retained", decoder.lastDiagnosticSubcarrierIndices == negotiated.indices)
+        assertTrue("attempted profile must be retained", decoder.lastAttemptedSubcarrierIndices == negotiated.indices)
+        assertTrue("channel estimate must cover all 32 physical carriers", decoder.lastChannelEstimate?.gains?.size == 32)
         assertTrue("successful frame must mark profile carriers as used", decoder.lastSubcarrierDecodeSucceeded)
         assertTrue("quality values must be finite", decoder.lastSubcarrierQuality.all { it.isFinite() && it >= 0.0 })
         assertTrue(decoder.lastDecodePayloadLength == marked.size)
