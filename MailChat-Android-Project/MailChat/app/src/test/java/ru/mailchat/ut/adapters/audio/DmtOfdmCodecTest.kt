@@ -7,6 +7,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.random.Random
+import kotlin.math.PI
+import kotlin.math.sin
 
 class DmtOfdmCodecTest {
     @Test
@@ -99,10 +101,80 @@ class DmtOfdmCodecTest {
     }
 
     @Test
+    fun preambleDetectionSurvivesModerateEchoGainAndNoise() {
+        val payload = "PILOT-SYNC-ROBUSTNESS".toByteArray()
+        val encoded = DmtOfdmCodec.modulate(payload)
+        val delayedEchoSamples = 24 // 0.5 ms, within the 64-sample cyclic prefix.
+        val noiseGenerator = Random(20261224L)
+        val received = ShortArray(encoded.size) { index ->
+            val direct = encoded[index] * 0.55
+            val echo = if (index >= delayedEchoSamples) {
+                encoded[index - delayedEchoSamples] * 0.18
+            } else {
+                0.0
+            }
+            val noiseSample = noiseGenerator.nextInt(-100, 101)
+            (direct + echo + noiseSample).toInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
+        val result = DmtOfdmCodec.demodulateWithDiagnostics(received)
+        assertArrayEquals(payload, result.payload)
+        assertNotNull(result.preambleOffsetSamples)
+        assertNotNull(result.preambleCorrelation)
+    }
+
+    @Test
+    fun preambleDetectorRejectsEndAndRogerPureTones() {
+        for (frequencyHz in listOf(4_100.0, 1_123.0, 865.0, 5_750.0)) {
+            val tone = ShortArray(16_000) { index ->
+                (sin(2.0 * PI * frequencyHz * index / DmtOfdmCodec.SAMPLE_RATE) * 20_000.0).toInt().toShort()
+            }
+            val result = DmtOfdmCodec.demodulateWithDiagnostics(tone)
+            assertEquals(
+                "single $frequencyHz Hz control tone must not look like a DMT preamble",
+                "preamble_not_found",
+                result.failureReason
+            )
+            assertNotNull(result.preambleCorrelation)
+            if (frequencyHz == 5_750.0) {
+                assertTrue(
+                    "broadband pilot occupancy must reject a narrow tone even when correlation reaches threshold",
+                    result.preambleCorrelation!! >= 0.22
+                )
+            } else {
+                assertTrue(result.preambleCorrelation!! < 0.22)
+            }
+        }
+    }
+
+    @Test
     fun repeatedBitFecCorrectsOneErrorInEachTriplet() {
         val original = listOf(true, false, true, true, false)
         val damaged = original.flatMap { bit -> listOf(bit, !bit, bit) }
         assertEquals(original, DmtOfdmCodec.decodeRepeatedBits(damaged, original.size))
+    }
+
+    @Test
+    fun softFecWeightsClearObservationsAboveTwoWeakWrongVotes() {
+        val original = listOf(true, false, true, false)
+        val bits = listOf(
+            true, false, false,
+            false, true, true,
+            true, false, true,
+            false, false, true
+        )
+        val weights = listOf(
+            0.95, 0.10, 0.12,
+            0.90, 0.08, 0.11,
+            0.5, 0.5, 0.5,
+            0.5, 0.5, 0.5
+        )
+        assertEquals(original, DmtOfdmCodec.decodeRepeatedSoftBits(bits, weights, original.size))
+    }
+
+    @Test
+    fun softFecRejectsIncompleteReliabilityVector() {
+        assertNull(DmtOfdmCodec.decodeRepeatedSoftBits(listOf(true, false, true), listOf(0.9, 0.8), 1))
     }
 
     @Test
