@@ -1028,6 +1028,7 @@ class AcousticTwoPhoneSimulationTest {
             report += "FAILED STAGE: $stage"
             report += "DURATION: ${System.currentTimeMillis() - startedAtMs} ms"
             report += "PCM COLLISIONS: ${bus.collisionCount}; peak simultaneous transmitters: ${bus.maxConcurrentTransmitters}"
+            report += "COLLISION PHASE BREAKDOWN: " + bus.collisionBreakdown().entries.joinToString(" | ") { "${it.key}=${it.value}" }
             report += "RESULT: FAIL"
             report += "ERROR: ${error.javaClass.simpleName}: ${error.message}"
             report += "PHONE A last states: " + observedA.filterIsInstance<AdapterEvent.Diagnostic>()
