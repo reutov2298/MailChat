@@ -2123,7 +2123,7 @@ class DmtOfdmAudioAdapter(
                         when {
                             decoder.lastSubcarrierDecodeSucceeded ->
                                 if (index in decoder.lastDiagnosticSubcarrierIndices) "used" else "skipped"
-                            index in decoder.lastDiagnosticSubcarrierIndices -> "candidate"
+                            index in decoder.lastAttemptedSubcarrierIndices -> "candidate"
                             else -> "not_decoded"
                         }
                     }
@@ -2138,6 +2138,7 @@ class DmtOfdmAudioAdapter(
                             "%.6f".format(java.util.Locale.US, it)
                         } ?: "unavailable"),
                         "status" to subcarrierStatus.joinToString(","),
+                        "attemptedSubcarriers" to decoder.lastAttemptedSubcarrierIndices.size.toString(),
                         "decodeResult" to if (decoded != null) "success" else "failure",
                         "firstBin" to (decoder.lastDecodedFirstBin?.toString() ?: "unknown"),
                         "peerNodeId" to (protocol.peerNodeId ?: "none"),
