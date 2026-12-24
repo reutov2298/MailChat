@@ -42,6 +42,10 @@ class DmtOfdmStreamDecoder(
         private set
     @Volatile var completedFrames: Long = 0L
         private set
+    /** Start time of the most recently completed PCM frame, before trailing-quiet decode latency. */
+    @Volatile var lastCompletedFrameStartedAtMs: Long = 0L
+        private set
+    private var frameStartedAtMs = 0L
     @Volatile var lastDecodeFailureReason: String? = null
         private set
     @Volatile var lastFrameSampleCount: Int = 0
@@ -103,6 +107,7 @@ class DmtOfdmStreamDecoder(
                 return null
             }
             signalSeen = true
+            frameStartedAtMs = System.currentTimeMillis()
             quietSamples = 0
             frameGain = autoGain.receiveGain
             frameInputEnergy = 0.0
@@ -138,6 +143,7 @@ class DmtOfdmStreamDecoder(
         } else -120.0
         lastFrameRmsDbfs = dbfs.coerceIn(-120.0, 0.0)
         lastFrameClippedSamples = frameClippedSamples
+        lastCompletedFrameStartedAtMs = frameStartedAtMs
         completedFrames++
         lastFrameSampleCount = captured.size
         val profiles = profileCandidatesProvider().distinct().ifEmpty {
@@ -211,6 +217,7 @@ class DmtOfdmStreamDecoder(
         lastFrameReceiveGain = 1.0
         lastDecodeFailureReason = null
         lastFrameSampleCount = 0
+        lastCompletedFrameStartedAtMs = 0L
         lastDecodeProfileCount = 0
         lastDecodedPayloadBytes = null
         lastDecodePayloadLength = null
@@ -236,6 +243,7 @@ class DmtOfdmStreamDecoder(
         quietSamples = 0
         frameInputEnergy = 0.0
         frameInputSamples = 0L
+        frameStartedAtMs = 0L
     }
 
     private fun rememberQuiet(chunk: ShortArray, length: Int) {
