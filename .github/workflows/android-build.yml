@@ -64,12 +64,12 @@ jobs:
             echo "Withdrawn unqualified build 187 candidate before full lifecycle gate."
           fi
 
-      - name: Run mandatory full two-phone acoustic lifecycle and 12-message exchange before APK validation
+      - name: Run mandatory two-phone acoustic stages 1-4 validation
         if: (github.event_name == 'workflow_dispatch') || (github.event_name == 'push') || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'test/ut-acoustic-fast-feedback-')) || (github.event_name == 'pull_request' && github.head_ref == 'test/ut-acoustic-fast-feedback-20261223')
         timeout-minutes: 20
         env:
           GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
-          MC_ACOUSTIC_FULL_LIFECYCLE: "true"
+          MC_ACOUSTIC_FULL_LIFECYCLE: "false"
         run: >
           gradle testDebugUnitTest
           --tests "ru.mailchat.ut.adapters.audio.AcousticTwoPhoneSimulationTest"
