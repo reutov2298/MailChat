@@ -61,6 +61,7 @@ class AcousticTwoPhoneSimulationTest {
         private val inbound = ConcurrentHashMap<String, LinkedBlockingQueue<ShortArray>>()
         private val transmitting = linkedSetOf<String>()
         private val phases = ConcurrentHashMap<String, String>()
+        private val activeFrames = ConcurrentHashMap<String, String>()
         private val collisionsByPhase = linkedMapOf<String, Int>()
         @Volatile var collisionCount: Int = 0
             private set
@@ -74,11 +75,16 @@ class AcousticTwoPhoneSimulationTest {
             phases[nodeId] = phase
         }
 
+        @Synchronized
+        fun setActiveFrame(nodeId: String, frameId: String) {
+            activeFrames[nodeId] = frameId
+        }
+
         private fun recordCollision() {
             val involved = transmitting.toList().sorted()
             if (involved.size >= 2) {
                 val key = involved.joinToString(" + ") { nodeId ->
-                    "${nodeId.takeLast(8)}:${phases[nodeId] ?: "UNKNOWN"}"
+                    "${nodeId.takeLast(8)}:${phases[nodeId] ?: "UNKNOWN"}:${activeFrames[nodeId] ?: "NO_FRAME"}"
                 }
                 collisionsByPhase[key] = (collisionsByPhase[key] ?: 0) + 1
             }
@@ -127,6 +133,7 @@ class AcousticTwoPhoneSimulationTest {
         @Synchronized
         fun endTransmission(nodeId: String) {
             transmitting.remove(nodeId)
+            activeFrames.remove(nodeId)
         }
     }
 
@@ -739,6 +746,8 @@ class AcousticTwoPhoneSimulationTest {
                         when (it.code) {
                             "acoustic_state_changed" ->
                                 bus.setPhase(identityA.nodeId, it.attributes["state"] ?: "UNKNOWN")
+                            "audio_dmt_turn_started", "audio_dmt_control_tone_tx_started" ->
+                                it.attributes["frameId"]?.let { frameId -> bus.setActiveFrame(identityA.nodeId, frameId) }
                             "acoustic_peer_state_observed", "acoustic_peer_state_confirmed" -> {
                                 val peer = it.attributes["peerNodeId"]
                                 if (!peer.isNullOrBlank()) bus.setPhase(peer, it.attributes["state"] ?: "UNKNOWN")
@@ -783,6 +792,8 @@ class AcousticTwoPhoneSimulationTest {
                         when (it.code) {
                             "acoustic_state_changed" ->
                                 bus.setPhase(identityB.nodeId, it.attributes["state"] ?: "UNKNOWN")
+                            "audio_dmt_turn_started", "audio_dmt_control_tone_tx_started" ->
+                                it.attributes["frameId"]?.let { frameId -> bus.setActiveFrame(identityB.nodeId, frameId) }
                             "acoustic_peer_state_observed", "acoustic_peer_state_confirmed" -> {
                                 val peer = it.attributes["peerNodeId"]
                                 if (!peer.isNullOrBlank()) bus.setPhase(peer, it.attributes["state"] ?: "UNKNOWN")
