@@ -179,6 +179,7 @@ class DmtOfdmStreamDecoder(
                 if (decoded != null) {
                     decodedFirstBin = firstBin
                     selectedResult = result
+                    diagnosticProfileIndices = profile.indices
                     diagnosticDecodeSucceeded = true
                     break@decodeCandidates
                 }
