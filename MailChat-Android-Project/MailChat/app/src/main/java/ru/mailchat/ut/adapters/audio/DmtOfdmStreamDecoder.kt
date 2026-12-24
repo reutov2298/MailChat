@@ -36,8 +36,11 @@ class DmtOfdmStreamDecoder(
         private set
     @Volatile var lastDecodedFirstBin: Int? = null
         private set
-    /** Zero-based carrier indices considered by the winning/last decode candidate. */
+    /** Zero-based carrier indices actually used by the successful decode profile. */
     @Volatile var lastDiagnosticSubcarrierIndices: List<Int> = emptyList()
+        private set
+    /** Union of carrier indices tried across all profile candidates for this frame. */
+    @Volatile var lastAttemptedSubcarrierIndices: List<Int> = emptyList()
         private set
     /** Per-carrier channel-gain quality, normalized to the frame median gain. */
     @Volatile var lastSubcarrierQuality: List<Double> = emptyList()
@@ -166,10 +169,11 @@ class DmtOfdmStreamDecoder(
         var lastFailure: DmtOfdmCodec.DemodulationResult? = null
         var selectedResult: DmtOfdmCodec.DemodulationResult? = null
         var diagnosticProfileIndices = emptyList<Int>()
+        val attemptedProfileIndices = linkedSetOf<Int>()
         var diagnosticDecodeSucceeded = false
         decodeCandidates@ for (firstBin in firstBins) {
             for (profile in profiles) {
-                diagnosticProfileIndices = profile.indices
+                attemptedProfileIndices.addAll(profile.indices)
                 val result = DmtOfdmCodec.demodulateWithDiagnostics(captured, profile, firstBin)
                 decoded = result.payload
                 if (decoded != null) {
@@ -198,7 +202,8 @@ class DmtOfdmStreamDecoder(
         lastChannelEstimate = measuredChannel?.second
             ?: DmtOfdmCodec.analyzeChannel(captured, DmtOfdmCodec.BEACON_FIRST_BIN)
             ?: DmtOfdmCodec.analyzeChannel(captured, DmtOfdmCodec.DEFAULT_FIRST_BIN)
-        lastDiagnosticSubcarrierIndices = diagnosticProfileIndices
+        lastDiagnosticSubcarrierIndices = if (diagnosticDecodeSucceeded) diagnosticProfileIndices else emptyList()
+        lastAttemptedSubcarrierIndices = attemptedProfileIndices.toList().sorted()
         lastSubcarrierDecodeSucceeded = diagnosticDecodeSucceeded
         lastSubcarrierQuality = lastChannelEstimate?.let { channel ->
             channel.gains.map { gain ->
@@ -233,6 +238,7 @@ class DmtOfdmStreamDecoder(
         lastChannelEstimate = null
         lastDecodedFirstBin = null
         lastDiagnosticSubcarrierIndices = emptyList()
+        lastAttemptedSubcarrierIndices = emptyList()
         lastSubcarrierQuality = emptyList()
         lastSubcarrierDecodeSucceeded = false
         lastFrameRmsDbfs = null
