@@ -676,6 +676,8 @@ class AcousticTwoPhoneSimulationTest {
 
     @Test
     fun twoVirtualPhonesCompleteAcousticV2AndExchangeSixMessagesEachWithoutFixedSendOrder() = runBlocking {
+        val fullLifecycle = System.getProperty("mc.acoustic.fullLifecycle") == "true" ||
+            System.getenv("MC_ACOUSTIC_FULL_LIFECYCLE") == "true"
         val bus = VirtualPcmBus()
         val context = SimulationContext()
         val identityA = identity("phone-a@simulation.invalid")
@@ -705,7 +707,7 @@ class AcousticTwoPhoneSimulationTest {
             discoveryBeaconProvider = { AcousticCallsignCodec.encode(identityA.ed25519PublicKey) },
             localIdentityProvider = { identityA },
             audioIo = VirtualAudioIo(identityA.nodeId, identityB.nodeId, bus),
-            stopAfterSurveyHandoffForTest = true
+            stopAfterSurveyHandoffForTest = !fullLifecycle
         )
         val adapterB = DmtOfdmAudioAdapter(
             localNodeId = identityB.nodeId,
@@ -713,7 +715,7 @@ class AcousticTwoPhoneSimulationTest {
             discoveryBeaconProvider = { AcousticCallsignCodec.encode(identityB.ed25519PublicKey) },
             localIdentityProvider = { identityB },
             audioIo = VirtualAudioIo(identityB.nodeId, identityA.nodeId, bus),
-            stopAfterSurveyHandoffForTest = true
+            stopAfterSurveyHandoffForTest = !fullLifecycle
         )
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val observedA = CopyOnWriteArrayList<AdapterEvent>()
@@ -842,11 +844,11 @@ class AcousticTwoPhoneSimulationTest {
             stage = "wait phone A completes first four stages"
             nextMatching(channelA, ::surveyBoundaryCompleted, 45_000L)
             nextMatching(channelA, ::surveyStartedEvent, 5_000L)
-            nextMatching(channelA, ::surveyTestGateStoppedEvent, 5_000L)
+            if (!fullLifecycle) nextMatching(channelA, ::surveyTestGateStoppedEvent, 5_000L)
             stage = "wait phone B completes first four stages"
             nextMatching(channelB, ::surveyBoundaryCompleted, 45_000L)
             nextMatching(channelB, ::surveyStartedEvent, 5_000L)
-            nextMatching(channelB, ::surveyTestGateStoppedEvent, 5_000L)
+            if (!fullLifecycle) nextMatching(channelB, ::surveyTestGateStoppedEvent, 5_000L)
             stage = "assert first four stages on A and B"
             assertFirstFourStages("A", observedA, expectRogerBeep = true)
             assertFirstFourStages("B", observedB, expectRogerBeep = false)
@@ -862,7 +864,7 @@ class AcousticTwoPhoneSimulationTest {
                 .joinToString("; ") { "${it.key}=${it.value}" }.ifBlank { "none" }
             assertEquals("first-four-stage half-duplex collisions", 0, firstFourCollisionMetrics.first)
             assertTrue("first-four-stage simultaneous transmitters exceeded one", firstFourCollisionMetrics.second <= 1)
-            if (System.getProperty("mc.acoustic.fullLifecycle") != "true") {
+            if (!fullLifecycle) {
                 report += "DURATION: ${System.currentTimeMillis() - startedAtMs} ms"
                 report += "RESULT: PASS (first four stages only)"
                 println("ACOUSTIC_TWO_PHONE_SIMULATION_REPORT\\n" + report.joinToString("\\n"))
