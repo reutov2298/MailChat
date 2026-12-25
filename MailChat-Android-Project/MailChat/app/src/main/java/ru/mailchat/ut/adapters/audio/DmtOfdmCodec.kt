@@ -75,6 +75,22 @@ object DmtOfdmCodec {
 
     val DEFAULT_PROFILE = SubcarrierProfile((0 until SUBCARRIER_COUNT).toList())
 
+    data class CarrierSymbolMetric(
+        val carrierIndex: Int,
+        val fftBin: Int,
+        val receivedMagnitude: Double,
+        val channelGain: Double,
+        val normalizedGain: Double,
+        val phaseErrorRadians: Double?,
+        val status: String
+    )
+
+    data class SymbolMetrics(
+        val symbolIndex: Int,
+        val offsetSamples: Int,
+        val carriers: List<CarrierSymbolMetric>
+    )
+
     data class DemodulationResult(
         val payload: ByteArray?,
         val failureReason: String?,
@@ -89,7 +105,8 @@ object DmtOfdmCodec {
         val pilotGainDeltaDb: Double? = null,
         val firstDataPhaseErrorRadians: Double? = null,
         val lastDataPhaseErrorRadians: Double? = null,
-        val maxDataPhaseErrorRadians: Double? = null
+        val maxDataPhaseErrorRadians: Double? = null,
+        val symbolMetrics: List<SymbolMetrics> = emptyList()
     )
 
     private data class PreambleDetection(val offsetSamples: Int, val correlation: Double, val accepted: Boolean)
@@ -102,7 +119,8 @@ object DmtOfdmCodec {
     private data class SymbolDemodulation(
         val bits: BooleanArray,
         val reliabilities: DoubleArray,
-        val commonPhaseErrorRadians: Double
+        val commonPhaseErrorRadians: Double,
+        val carriers: List<CarrierSymbolMetric>
     )
 
     /** Modulates an opaque byte payload into a framed DMT/OFDM PCM16 waveform. */
@@ -201,22 +219,25 @@ object DmtOfdmCodec {
         var firstDataPhaseError: Double? = null
         var lastDataPhaseError: Double? = null
         var maxDataPhaseError = 0.0
+        val symbolMetrics = ArrayList<SymbolMetrics>(availableSymbols)
         fun failure(reason: String, payloadLength: Int? = null): DemodulationResult =
             DemodulationResult(
                 null, reason, payloadLength, availableSymbols, requiredDataSymbols,
                 start, preamble.correlation, pilotMetrics.estimatedCfoHz,
                 pilotMetrics.phaseDeltaRadians, pilotMetrics.phaseSpreadRadians,
                 pilotMetrics.gainDeltaDb, firstDataPhaseError, lastDataPhaseError,
-                maxDataPhaseError
+                maxDataPhaseError, symbolMetrics.toList()
             )
         if (availableSymbols <= 0) return failure("data_symbols_missing")
 
         val encodedBits = ArrayList<Boolean>(availableSymbols * SUBCARRIER_COUNT * 2)
         val encodedReliabilities = ArrayList<Double>(availableSymbols * SUBCARRIER_COUNT * 2)
         repeat(availableSymbols) { symbolIndex ->
-            val symbol = readSymbol(samples, dataStart + symbolIndex * SYMBOL_SAMPLES)
+            val symbolOffset = dataStart + symbolIndex * SYMBOL_SAMPLES
+            val symbol = readSymbol(samples, symbolOffset)
                 ?: return failure("data_symbol_incomplete")
             val demodulated = demodulateSymbol(symbol, channel, profile, carrierBins)
+            symbolMetrics += SymbolMetrics(symbolIndex, symbolOffset, demodulated.carriers)
             encodedBits.addAll(demodulated.bits.asList())
             encodedReliabilities.addAll(demodulated.reliabilities.asList())
             if (firstDataPhaseError == null) firstDataPhaseError = demodulated.commonPhaseErrorRadians
@@ -250,7 +271,7 @@ object DmtOfdmCodec {
             start, preamble.correlation, pilotMetrics.estimatedCfoHz,
             pilotMetrics.phaseDeltaRadians, pilotMetrics.phaseSpreadRadians,
             pilotMetrics.gainDeltaDb, firstDataPhaseError, lastDataPhaseError,
-            maxDataPhaseError
+            maxDataPhaseError, symbolMetrics.toList()
         )
     }
 
@@ -486,6 +507,12 @@ object DmtOfdmCodec {
         val reliabilities = DoubleArray(profile.indices.size * 2)
         var phaseCos = 0.0
         var phaseSin = 0.0
+        val magnitudes = DoubleArray(SUBCARRIER_COUNT)
+        val phaseErrors = arrayOfNulls<Double>(SUBCARRIER_COUNT)
+        for (carrierIndex in 0 until SUBCARRIER_COUNT) {
+            val bin = carrierBins[carrierIndex]
+            magnitudes[carrierIndex] = hypot(spectrum.first[bin], spectrum.second[bin])
+        }
         for (i in profile.indices.indices) {
             val carrierIndex = profile.indices[i]
             val bin = carrierBins[carrierIndex]
@@ -502,10 +529,25 @@ object DmtOfdmCodec {
             val actualPhase = atan2(equalized.second, equalized.first)
             val idealPhase = atan2(if (quadrature) 1.0 else -1.0, if (inPhase) 1.0 else -1.0)
             val error = wrapPhase(actualPhase - idealPhase)
+            phaseErrors[carrierIndex] = error
             phaseCos += kotlin.math.cos(error)
             phaseSin += kotlin.math.sin(error)
         }
-        return SymbolDemodulation(bits, reliabilities, atan2(phaseSin, phaseCos))
+        val used = profile.indices.toSet()
+        val medianMagnitude = used.map { magnitudes[it] }.sorted()[used.size / 2].coerceAtLeast(1e-12)
+        val carrierMetrics = (0 until SUBCARRIER_COUNT).map { carrierIndex ->
+            val h = channel[carrierIndex]
+            CarrierSymbolMetric(
+                carrierIndex = carrierIndex,
+                fftBin = carrierBins[carrierIndex],
+                receivedMagnitude = magnitudes[carrierIndex],
+                channelGain = hypot(h.first, h.second),
+                normalizedGain = magnitudes[carrierIndex] / medianMagnitude,
+                phaseErrorRadians = phaseErrors[carrierIndex],
+                status = if (carrierIndex in used) "used" else "skipped"
+            )
+        }
+        return SymbolDemodulation(bits, reliabilities, atan2(phaseSin, phaseCos), carrierMetrics)
     }
 
     private fun buildOfdmSymbol(
