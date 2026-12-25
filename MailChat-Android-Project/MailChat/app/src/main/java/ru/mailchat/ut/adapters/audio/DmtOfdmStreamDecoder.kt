@@ -44,6 +44,10 @@ class DmtOfdmStreamDecoder(
         private set
     @Volatile var lastDecodeFailureReason: String? = null
         private set
+    @Volatile var lastSymbolMetrics: List<DmtOfdmCodec.SymbolMetrics> = emptyList()
+        private set
+    @Volatile var lastDecodedProfileIndices: List<Int> = emptyList()
+        private set
     @Volatile var lastFrameSampleCount: Int = 0
         private set
     @Volatile var lastDecodeProfileCount: Int = 0
@@ -151,6 +155,7 @@ class DmtOfdmStreamDecoder(
         var decodedFirstBin: Int? = null
         var lastFailure: DmtOfdmCodec.DemodulationResult? = null
         var selectedResult: DmtOfdmCodec.DemodulationResult? = null
+        var selectedProfile: DmtOfdmCodec.SubcarrierProfile? = null
         decodeCandidates@ for (firstBin in firstBins) {
             for (profile in profiles) {
                 val result = DmtOfdmCodec.demodulateWithDiagnostics(captured, profile, firstBin)
@@ -158,10 +163,12 @@ class DmtOfdmStreamDecoder(
                 if (decoded != null) {
                     decodedFirstBin = firstBin
                     selectedResult = result
+                    selectedProfile = profile
                     break@decodeCandidates
                 }
                 if (result.failureReason != "preamble_not_found" || lastFailure == null) {
                     lastFailure = result
+                    selectedProfile = profile
                 }
             }
         }
@@ -182,6 +189,8 @@ class DmtOfdmStreamDecoder(
             ?: DmtOfdmCodec.analyzeChannel(captured, DmtOfdmCodec.DEFAULT_FIRST_BIN)
         if (lastChannelEstimate != null) autoGain.observeReceiveLevel(lastFrameRmsDbfs!!)
         selectedResult = selectedResult ?: lastFailure
+        lastSymbolMetrics = selectedResult?.symbolMetrics.orEmpty()
+        lastDecodedProfileIndices = selectedProfile?.indices.orEmpty()
         lastDecodeFailureReason = if (decoded == null) selectedResult?.failureReason else null
         lastDecodedPayloadBytes = decoded?.size
         lastDecodePayloadLength = selectedResult?.payloadLength
@@ -210,6 +219,8 @@ class DmtOfdmStreamDecoder(
         lastFrameRmsDbfs = null
         lastFrameReceiveGain = 1.0
         lastDecodeFailureReason = null
+        lastSymbolMetrics = emptyList()
+        lastDecodedProfileIndices = emptyList()
         lastFrameSampleCount = 0
         lastDecodeProfileCount = 0
         lastDecodedPayloadBytes = null
