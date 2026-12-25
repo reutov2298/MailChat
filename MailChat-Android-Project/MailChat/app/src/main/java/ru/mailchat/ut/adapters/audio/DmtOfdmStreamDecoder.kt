@@ -47,6 +47,9 @@ class DmtOfdmStreamDecoder(
         private set
     @Volatile var lastSubcarrierDecodeSucceeded: Boolean = false
         private set
+    /** Complete 32-carrier measurements for every decoded data symbol, including failed frames. */
+    @Volatile var lastSymbolMetrics: List<DmtOfdmCodec.SymbolMetrics> = emptyList()
+        private set
     @Volatile var lastFrameRmsDbfs: Double? = null
         private set
     @Volatile var lastFrameReceiveGain: Double = 1.0
@@ -213,6 +216,7 @@ class DmtOfdmStreamDecoder(
         } ?: emptyList()
         if (lastChannelEstimate != null) autoGain.observeReceiveLevel(lastFrameRmsDbfs!!)
         selectedResult = selectedResult ?: lastFailure
+        lastSymbolMetrics = selectedResult?.symbolMetrics.orEmpty()
         lastDecodeFailureReason = if (decoded == null) selectedResult?.failureReason else null
         lastDecodedPayloadBytes = decoded?.size
         lastDecodePayloadLength = selectedResult?.payloadLength
@@ -242,6 +246,7 @@ class DmtOfdmStreamDecoder(
         lastAttemptedSubcarrierIndices = emptyList()
         lastSubcarrierQuality = emptyList()
         lastSubcarrierDecodeSucceeded = false
+        lastSymbolMetrics = emptyList()
         lastFrameRmsDbfs = null
         lastFrameReceiveGain = 1.0
         lastDecodeFailureReason = null
