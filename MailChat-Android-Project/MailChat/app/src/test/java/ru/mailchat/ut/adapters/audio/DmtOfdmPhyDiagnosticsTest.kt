@@ -31,6 +31,53 @@ class DmtOfdmPhyDiagnosticsTest {
         assertNotNull(result.maxDataPhaseErrorRadians)
         assertNotNull(result.requiredDataSymbols)
         assertTrue(result.availableSymbols >= result.requiredDataSymbols!!)
+        assertEquals(result.availableSymbols, result.symbolMetrics.size)
+        result.symbolMetrics.forEachIndexed { symbolIndex, symbol ->
+            assertEquals(symbolIndex, symbol.symbolIndex)
+            assertEquals(32, symbol.carriers.size)
+            assertEquals(
+                result.preambleOffsetSamples!! + 2 * DmtOfdmCodec.SYMBOL_SAMPLES +
+                    symbolIndex * DmtOfdmCodec.SYMBOL_SAMPLES,
+                symbol.offsetSamples
+            )
+            symbol.carriers.forEachIndexed { carrierIndex, carrier ->
+                assertEquals(carrierIndex, carrier.carrierIndex)
+                assertEquals(16 + carrierIndex * 2, carrier.fftBin)
+                assertEquals("used", carrier.status)
+                assertTrue(carrier.receivedMagnitude.isFinite())
+                assertTrue(carrier.channelGain.isFinite())
+                assertTrue(carrier.normalizedGain.isFinite())
+                assertTrue(carrier.normalizedGain >= 0.0)
+                assertNotNull(carrier.phaseErrorRadians)
+                assertTrue(carrier.phaseErrorRadians!!.isFinite())
+            }
+        }
+    }
+
+    @Test
+    fun recordsUsedAndSkippedCarriersForReducedProfile() {
+        val profile = DmtOfdmCodec.SubcarrierProfile((16 until 32).toList())
+        val payload = "CARRIER-HISTORY".toByteArray(Charsets.US_ASCII)
+        val result = DmtOfdmCodec.demodulateWithDiagnostics(
+            DmtOfdmCodec.modulate(payload, profile = profile),
+            profile = profile
+        )
+
+        assertArrayEquals(payload, result.payload)
+        assertTrue(result.symbolMetrics.isNotEmpty())
+        result.symbolMetrics.forEach { symbol ->
+            assertEquals(32, symbol.carriers.size)
+            assertEquals(16, symbol.carriers.count { it.status == "used" })
+            assertEquals(16, symbol.carriers.count { it.status == "skipped" })
+            symbol.carriers.forEach { carrier ->
+                if (carrier.status == "used") {
+                    assertNotNull(carrier.phaseErrorRadians)
+                } else {
+                    assertEquals(null, carrier.phaseErrorRadians)
+                }
+                assertTrue(carrier.normalizedGain.isFinite())
+            }
+        }
     }
 
     @Test
