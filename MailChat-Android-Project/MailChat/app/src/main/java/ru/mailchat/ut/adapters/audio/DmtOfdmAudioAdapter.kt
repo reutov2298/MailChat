@@ -1966,6 +1966,7 @@ class DmtOfdmAudioAdapter(
             },
             energyThresholdProvider = { if (channelSurveyActive) 60.0 else 180.0 }
         )
+        val receiveSessionStartedAtMs = System.currentTimeMillis()
         try {
             if (!input.initialized) {
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_input_unavailable", mapOf("initialized" to input.initialized.toString())))
@@ -2107,6 +2108,60 @@ class DmtOfdmAudioAdapter(
                         )))
                     }
                     val protocol = protocolV2.snapshot()
+                    val frameCompletedAtMs = System.currentTimeMillis()
+                    val frameDurationMs = decoder.lastFrameSampleCount * 1_000L / SAMPLE_RATE
+                    val frameStartedAtMs = frameCompletedAtMs - frameDurationMs
+                    val frameIndex = decoder.completedFrames
+                    val diagnosticFrameId = "rx-$frameCompletedAtMs-$frameIndex"
+                    val diagnosticSessionId = protocol.sessionId ?: "rx-$receiveSessionStartedAtMs"
+                    val selectedIndices = decoder.lastDecodedProfileIndices.toSet()
+                    val symbolHistory = decoder.lastSymbolMetrics
+                    symbolHistory.forEach { symbol ->
+                        val encodedCarriers = symbol.carriers.joinToString(";") { carrier ->
+                            val phase = carrier.phaseErrorRadians?.let {
+                                "%.5f".format(java.util.Locale.US, it)
+                            } ?: "na"
+                            listOf(
+                                carrier.carrierIndex.toString(),
+                                carrier.fftBin.toString(),
+                                carrier.status,
+                                "%.5f".format(java.util.Locale.US, carrier.receivedMagnitude),
+                                "%.5f".format(java.util.Locale.US, carrier.normalizedGain),
+                                phase
+                            ).joinToString(":")
+                        }
+                        events.emit(AdapterEvent.Diagnostic("audio_dmt_subcarrier_symbol_metrics", mapOf(
+                            "frameId" to diagnosticFrameId,
+                            "frameIndex" to frameIndex.toString(),
+                            "sessionId" to diagnosticSessionId,
+                            "frameStartedAtMs" to frameStartedAtMs.toString(),
+                            "frameCompletedAtMs" to frameCompletedAtMs.toString(),
+                            "elapsedSessionMs" to (frameCompletedAtMs - receiveSessionStartedAtMs).toString(),
+                            "direction" to "RX",
+                            "firstBin" to (decoder.lastDecodedFirstBin?.toString() ?: "unknown"),
+                            "symbolIndex" to symbol.symbolIndex.toString(),
+                            "symbolOffsetSamples" to symbol.offsetSamples.toString(),
+                            "totalSubcarriers" to symbol.carriers.size.toString(),
+                            "usedSubcarriers" to symbol.carriers.count { it.status == "used" }.toString(),
+                            "skippedSubcarriers" to symbol.carriers.count { it.status == "skipped" }.toString(),
+                            "carrierMetrics" to encodedCarriers
+                        )))
+                    }
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_subcarrier_frame_summary", mapOf(
+                        "frameId" to diagnosticFrameId,
+                        "frameIndex" to frameIndex.toString(),
+                        "sessionId" to diagnosticSessionId,
+                        "frameStartedAtMs" to frameStartedAtMs.toString(),
+                        "frameCompletedAtMs" to frameCompletedAtMs.toString(),
+                        "elapsedSessionMs" to (frameCompletedAtMs - receiveSessionStartedAtMs).toString(),
+                        "direction" to "RX",
+                        "result" to if (decoded != null) "success" else "failure",
+                        "failureReason" to (decoder.lastDecodeFailureReason ?: "none"),
+                        "firstBin" to (decoder.lastDecodedFirstBin?.toString() ?: "unknown"),
+                        "usedSubcarriers" to selectedIndices.size.toString(),
+                        "skippedSubcarriers" to (DmtOfdmCodec.SUBCARRIER_COUNT - selectedIndices.size).toString(),
+                        "symbolCount" to symbolHistory.size.toString()
+                    )))
                     fun metric(value: Double?): String =
                         value?.let { "%.5f".format(java.util.Locale.US, it) } ?: "unknown"
                     events.emit(AdapterEvent.Diagnostic("audio_dmt_frame_decode_result", mapOf(
