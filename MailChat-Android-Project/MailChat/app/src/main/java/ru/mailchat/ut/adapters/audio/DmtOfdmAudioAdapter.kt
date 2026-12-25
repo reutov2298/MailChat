@@ -1991,6 +1991,7 @@ class DmtOfdmAudioAdapter(
                 events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_start_failed"))
                 return@withContext
             }
+            val receiveSessionStartedAtMs = System.currentTimeMillis()
             events.emit(AdapterEvent.Diagnostic("audio_dmt_receiver_started", mapOf(
                 "sampleRate" to SAMPLE_RATE.toString(), "blockSamples" to READ_BLOCK_SAMPLES.toString(),
                 "bufferBytes" to bufferBytes.toString(), "modem" to "DMT_OFDM",
@@ -2119,6 +2120,64 @@ class DmtOfdmAudioAdapter(
                     fun metric(value: Double?): String =
                         value?.let { "%.5f".format(java.util.Locale.US, it) } ?: "unknown"
                     val rxFrameId = "RX-${decoder.completedFrames}-${decoder.lastCompletedFrameStartedAtMs}"
+                    val frameCompletedAtMs = System.currentTimeMillis()
+                    val frameStartedAtMs = decoder.lastCompletedFrameStartedAtMs
+                    val diagnosticSessionId = protocol.sessionId ?: "RXSESSION-$receiveSessionStartedAtMs"
+                    val symbolHistory = decoder.lastSymbolMetrics
+                    symbolHistory.forEach { symbol ->
+                        val carrierRows = symbol.carriers.joinToString(";") { carrier ->
+                            val status = when {
+                                decoder.lastSubcarrierDecodeSucceeded -> carrier.status
+                                carrier.carrierIndex in decoder.lastAttemptedSubcarrierIndices -> "candidate"
+                                else -> "not_decoded"
+                            }
+                            val phase = carrier.phaseErrorRadians?.let {
+                                "%.5f".format(java.util.Locale.US, it)
+                            } ?: "na"
+                            listOf(
+                                carrier.carrierIndex + 1,
+                                carrier.fftBin,
+                                status,
+                                "%.6f".format(java.util.Locale.US, carrier.receivedMagnitude),
+                                "%.6f".format(java.util.Locale.US, carrier.channelGain),
+                                "%.6f".format(java.util.Locale.US, carrier.normalizedGain),
+                                phase
+                            ).joinToString(":")
+                        }
+                        events.emit(AdapterEvent.Diagnostic("audio_dmt_subcarrier_symbol_metrics", mapOf(
+                            "frameId" to rxFrameId,
+                            "frameIndex" to decoder.completedFrames.toString(),
+                            "sessionId" to diagnosticSessionId,
+                            "frameStartedAtMs" to frameStartedAtMs.toString(),
+                            "frameCompletedAtMs" to frameCompletedAtMs.toString(),
+                            "elapsedSessionMs" to (frameCompletedAtMs - receiveSessionStartedAtMs).toString(),
+                            "direction" to "RX",
+                            "firstBin" to (decoder.lastDecodedFirstBin?.toString() ?: "unknown"),
+                            "symbolIndex" to symbol.symbolIndex.toString(),
+                            "symbolOffsetSamples" to symbol.offsetSamples.toString(),
+                            "totalSubcarriers" to symbol.carriers.size.toString(),
+                            "usedSubcarriers" to symbol.carriers.count { it.status == "used" && decoder.lastSubcarrierDecodeSucceeded }.toString(),
+                            "skippedSubcarriers" to symbol.carriers.count { it.status == "skipped" && decoder.lastSubcarrierDecodeSucceeded }.toString(),
+                            "candidateSubcarriers" to if (decoder.lastSubcarrierDecodeSucceeded) "0" else decoder.lastAttemptedSubcarrierIndices.size.toString(),
+                            "carrierMetrics" to carrierRows
+                        )))
+                    }
+                    events.emit(AdapterEvent.Diagnostic("audio_dmt_subcarrier_frame_summary", mapOf(
+                        "frameId" to rxFrameId,
+                        "frameIndex" to decoder.completedFrames.toString(),
+                        "sessionId" to diagnosticSessionId,
+                        "frameStartedAtMs" to frameStartedAtMs.toString(),
+                        "frameCompletedAtMs" to frameCompletedAtMs.toString(),
+                        "elapsedSessionMs" to (frameCompletedAtMs - receiveSessionStartedAtMs).toString(),
+                        "direction" to "RX",
+                        "result" to if (decoded != null) "success" else "failure",
+                        "failureReason" to (decoder.lastDecodeFailureReason ?: "none"),
+                        "firstBin" to (decoder.lastDecodedFirstBin?.toString() ?: "unknown"),
+                        "symbolCount" to symbolHistory.size.toString(),
+                        "totalSubcarriers" to DmtOfdmCodec.SUBCARRIER_COUNT.toString(),
+                        "usedSubcarriers" to decoder.lastDiagnosticSubcarrierIndices.size.toString(),
+                        "candidateSubcarriers" to decoder.lastAttemptedSubcarrierIndices.size.toString()
+                    )))
                     val subcarrierStatus = (0 until DmtOfdmCodec.SUBCARRIER_COUNT).map { index ->
                         when {
                             decoder.lastSubcarrierDecodeSucceeded ->
