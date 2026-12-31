@@ -14,7 +14,7 @@ class UtAdapterRegistry {
 
     fun register(adapter: UtTransportAdapter) {
         val descriptor = adapter.descriptor
-        validateDescriptor(descriptor)
+        validateDescriptor(adapter)
 
         synchronized(lock) {
             check(!adapters.containsKey(descriptor.adapterId)) {
@@ -44,7 +44,8 @@ class UtAdapterRegistry {
         adapters.size
     }
 
-    private fun validateDescriptor(descriptor: ru.mailchat.ut.api.AdapterDescriptor) {
+    private fun validateDescriptor(adapter: UtTransportAdapter) {
+        val descriptor = adapter.descriptor
         require(descriptor.adapterId.matches(Regex("[a-z0-9][a-z0-9._-]{1,63}"))) {
             "Invalid UT adapter ID"
         }
@@ -59,6 +60,12 @@ class UtAdapterRegistry {
         }
         require(descriptor.capabilities.canSend || descriptor.capabilities.canReceive) {
             "Adapter must support sending or receiving"
+        }
+        require(
+            (descriptor.family == ru.mailchat.ut.api.TransportFamily.SMS) ==
+                (adapter is ru.mailchat.ut.api.SmsTransportAdapter)
+        ) {
+            "SMS family adapters must implement SmsTransportAdapter, and SMS profiles cannot be attached to another family"
         }
     }
 }

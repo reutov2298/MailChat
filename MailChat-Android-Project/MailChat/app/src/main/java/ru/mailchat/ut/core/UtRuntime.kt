@@ -123,6 +123,20 @@ class UtRuntime(
                                         runtimeDiagnostics.emit(
                                             UtRuntimeDiagnostic("adapter_availability_changed", adapterId)
                                         )
+                                    is AdapterEvent.SendProgress ->
+                                        runtimeDiagnostics.emit(
+                                            UtRuntimeDiagnostic(
+                                                code = "adapter_send_progress",
+                                                adapterId = adapterId,
+                                                transferId = transferIdFromReceiptFrame(event.frameId),
+                                                detail = event.error?.code?.name,
+                                                attributes = mapOf(
+                                                    "frameId" to event.frameId,
+                                                    "stage" to event.stage.name,
+                                                    "timestampMs" to event.timestampMs.toString()
+                                                )
+                                            )
+                                        )
                                     is AdapterEvent.Diagnostic -> {
                                         // Only non-secret correlation fields are allowed into diagnostics.
                                         val safeKeys = setOf("transferId", "frameId", "sessionId", "chunkIndex", "chunkCount", "bytes", "result", "reason", "level", "frequencyHz", "sampleRate", "blockSamples", "bufferBytes", "recordingState", "state", "pulses", "totalPulses", "packetBytes", "dotMs", "minBufferBytes", "durationMs", "pulseKind", "dotMs", "dotEstimateMs", "endSilenceMs", "interPulseGapUnits", "interByteGapUnits", "endOfFrameGapUnits", "direction", "stage", "text", "sequence", "peerNodeId", "gapMs", "gapKind", "activeSubcarriers", "totalSubcarriers", "estimatedSnrDb", "medianGain", "connectionState", "expiresAtMs", "attempt", "turnDelayMs", "senderNodeId", "captureSamples", "captureDurationMs", "profileCandidates", "selectedSubcarriers", "decodedPayloadBytes", "frameRmsDbfs", "protocolState", "activeSessionId", "activePeerNodeId", "localNodeId", "messageType", "messageSessionId", "messageSenderNodeId", "messageRecipientNodeId", "failedChecks", "sessionMatches", "senderMatchesExpectedPeer", "recipientMatchesLocal", "stateAllowed", "receivedSessionId", "expectedSessionId", "receivedSenderNodeId", "expectedPeerNodeId", "receivedRecipientNodeId", "expectedLocalNodeId", "allowedStates", "payloadLength", "availableSymbols", "bufferOverflowCount", "bufferedSamples", "bufferedDurationMs", "maxBufferedMs", "preambleOffsetSamples", "requiredSymbols", "preambleCorrelation", "estimatedCfoHz", "pilotPhaseDeltaRadians", "pilotPhaseSpreadRadians", "pilotGainDeltaDb", "firstDataPhaseErrorRadians", "lastDataPhaseErrorRadians", "maxDataPhaseErrorRadians", "clippedSamples", "testId", "window", "firstBin", "firstFrequencyHz", "lastFrequencyHz", "subcarrierGains", "receiveGain", "transmitAmplitude", "decodedFirstBin", "failureReason", "cryptography", "symbolIndex", "symbolOffsetSamples", "carrierMetrics", "channelGain", "normalizedGain", "receivedMagnitude", "phaseErrorRadians", "fftBin", "frameIndex", "frameStartedAtMs", "frameCompletedAtMs", "elapsedSessionMs", "usedSubcarriers", "skippedSubcarriers", "candidateSubcarriers", "symbolCount", "totalSubcarriers", "role", "peerToken", "localToken", "windows")
