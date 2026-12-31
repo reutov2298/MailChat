@@ -52,6 +52,10 @@ class McDiagnostics(context: Context) {
         .build()
     internal var testToken: String? = null
     internal var testInstallationId: String? = null
+    internal var testLastSuccessfulUploadAt: Long = 0L
+    private var testQueueFiles: Int = -1
+    private var testQueueBytes: Long = -1L
+    private var testQueueProgressAt: Long = 0L
 
     private fun token(): String? = testToken ?: prefs.getString("github_token", null)
 
@@ -67,30 +71,34 @@ class McDiagnostics(context: Context) {
 
     fun isConnected(): Boolean = !token().isNullOrBlank()
 
-    fun lastSuccessfulUploadAt(): Long = prefs.getLong(KEY_LAST_UPLOAD_AT, 0L)
+    fun lastSuccessfulUploadAt(): Long =
+        if (testToken != null) testLastSuccessfulUploadAt else prefs.getLong(KEY_LAST_UPLOAD_AT, 0L)
 
     fun recordSuccessfulUpload() {
-        prefs.edit().putLong(KEY_LAST_UPLOAD_AT, System.currentTimeMillis()).apply()
+        val now = System.currentTimeMillis()
+        if (testToken != null) testLastSuccessfulUploadAt = now
+        else prefs.edit().putLong(KEY_LAST_UPLOAD_AT, now).apply()
     }
 
     /** Returns how long a non-empty queue has remained without measurable progress. */
     fun recordQueueObservation(fileCount: Int, totalBytes: Long, now: Long = System.currentTimeMillis()): Long {
-        val previousFiles = prefs.getInt(KEY_QUEUE_FILES, -1)
-        val previousBytes = prefs.getLong(KEY_QUEUE_BYTES, -1L)
-        val previousProgressAt = prefs.getLong(KEY_QUEUE_PROGRESS_AT, 0L)
+        val previousFiles = if (testToken != null) testQueueFiles else prefs.getInt(KEY_QUEUE_FILES, -1)
+        val previousBytes = if (testToken != null) testQueueBytes else prefs.getLong(KEY_QUEUE_BYTES, -1L)
+        val previousProgressAt = if (testToken != null) testQueueProgressAt else prefs.getLong(KEY_QUEUE_PROGRESS_AT, 0L)
         val progressAt = DiagnosticsQueueProgressPolicy.nextProgressAt(
-            previousFiles,
-            previousBytes,
-            previousProgressAt,
-            fileCount,
-            totalBytes,
-            now
+            previousFiles, previousBytes, previousProgressAt, fileCount, totalBytes, now
         )
-        prefs.edit()
-            .putInt(KEY_QUEUE_FILES, fileCount)
-            .putLong(KEY_QUEUE_BYTES, totalBytes)
-            .putLong(KEY_QUEUE_PROGRESS_AT, progressAt)
-            .apply()
+        if (testToken != null) {
+            testQueueFiles = fileCount
+            testQueueBytes = totalBytes
+            testQueueProgressAt = progressAt
+        } else {
+            prefs.edit()
+                .putInt(KEY_QUEUE_FILES, fileCount)
+                .putLong(KEY_QUEUE_BYTES, totalBytes)
+                .putLong(KEY_QUEUE_PROGRESS_AT, progressAt)
+                .apply()
+        }
         return DiagnosticsQueueProgressPolicy.stalledAgeMs(fileCount, progressAt, now)
     }
 
