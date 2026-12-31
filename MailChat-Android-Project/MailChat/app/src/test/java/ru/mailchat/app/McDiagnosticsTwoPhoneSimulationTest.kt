@@ -2,7 +2,6 @@ package ru.mailchat.app
 
 import android.content.Context
 import android.content.ContextWrapper
-import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
