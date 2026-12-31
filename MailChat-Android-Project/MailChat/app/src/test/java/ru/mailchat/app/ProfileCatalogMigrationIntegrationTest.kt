@@ -55,7 +55,7 @@ class ProfileCatalogMigrationIntegrationTest {
         assertNull(McIdentityStoragePolicy.masterKeyAlias(owner))
         assertEquals("mc_auth", McAuthStoragePolicy.preferencesName(owner))
         assertNull(McAuthStoragePolicy.masterKeyAlias(owner))
-        assertEquals("mc_local", McRepositoryStoragePolicy.preferencesName(owner))
+        assertEquals("mc_local", McProfileStoragePolicy.preferencesName(owner))
         assertEquals("mc_p2p_sessions", McP2PSessionStoragePolicy.preferencesName(owner))
 
         val secondLaunch = ProfileManager(SharedPreferencesProfileStore(context)).ensureActiveProfile()
@@ -76,7 +76,7 @@ class ProfileCatalogMigrationIntegrationTest {
         val second = manager.createProfile("Второй профиль")
 
         val secondAuthName = McAuthStoragePolicy.preferencesName(second)
-        val secondLocalName = McRepositoryStoragePolicy.preferencesName(second)
+        val secondLocalName = McProfileStoragePolicy.preferencesName(second)
         val secondSessionsName = McP2PSessionStoragePolicy.preferencesName(second)
 
         assertFalse(second.usesLegacyIdentityStorage)
