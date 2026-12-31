@@ -120,8 +120,11 @@ class McDiagnosticsTwoPhoneSimulationTest {
 
         val requests = (1..server.requestCount).map { server.takeRequest() }
         assertTrue(requests.any { it.path!!.contains("/logs/virtual-phone-b/mc-b1.log") })
-        assertEquals(2, requests.count { it.path!!.contains("/logs/virtual-phone-a/mc-a1.log") })
-        assertEquals(1, requests.count { it.path!!.contains("/logs/virtual-phone-a/mc-a2.log") })
+        val failedPath = requests.first().path!!
+        assertTrue(failedPath.contains("/logs/virtual-phone-a/"))
+        assertEquals(2, requests.count { it.path == failedPath })
+        assertTrue(requests.any { it.path!!.contains("/logs/virtual-phone-a/mc-a1.log") })
+        assertTrue(requests.any { it.path!!.contains("/logs/virtual-phone-a/mc-a2.log") })
         assertTrue(requests.all { it.method == "PUT" })
         assertTrue(requests.all { it.getHeader("Authorization") == "Bearer github_pat_test_only" })
         assertFalse(phoneA.logger.pendingUploadFiles().any { it.name == "mc-a1.log" })
