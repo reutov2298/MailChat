@@ -97,31 +97,31 @@ class McDiagnosticsTwoPhoneSimulationTest {
         // Phone A's first real Worker upload fails. No ACK/delete is allowed.
         server.enqueue(MockResponse().setResponseCode(503).setBody("{\"message\":\"temporary outage\"}"))
         assertEquals("Retry", runWorker(phoneA).javaClass.simpleName)
-        assertEquals(2, phoneA.logger.pendingUploadFiles().size)
-        assertEquals(1, phoneB.logger.pendingUploadFiles().size)
+        assertTrue(phoneA.logger.pendingUploadFiles().any { it.name == "mc-a1.log" })
+        assertTrue(phoneA.logger.pendingUploadFiles().any { it.name == "mc-a2.log" })
         assertTrue(phoneA.logger.pendingUploadFiles().all { it.exists() })
         assertEquals(1, server.requestCount)
 
-        // Phone B can drain its own queue while A is offline/failing.
-        server.enqueue(MockResponse().setResponseCode(201).setBody("{\"content\":{\"html_url\":\"https://github.test/b1\"}}"))
-        assertEquals("Success", runWorker(phoneB).javaClass.simpleName)
-        assertEquals(0, phoneB.logger.pendingUploadFiles().size)
-        assertEquals(2, phoneA.logger.pendingUploadFiles().size)
-
-        // Network recovery: A retries the same stable paths and drains both files.
-        repeat(2) {
-            server.enqueue(MockResponse().setResponseCode(201).setBody("{\"content\":{\"html_url\":\"https://github.test/a\"}}"))
+        // Worker-generated status logs are also queued, so leave enough successful responses
+        // for both virtual phones' complete snapshots.
+        repeat(10) {
+            server.enqueue(MockResponse().setResponseCode(201).setBody("{\"content\":{\"html_url\":\"https://github.test/accepted\"}}"))
         }
+
+        // Phone B can drain its own queue while A is offline/failing.
+        assertEquals("Success", runWorker(phoneB).javaClass.simpleName)
+        assertFalse(phoneB.logger.pendingUploadFiles().any { it.name == "mc-b1.log" })
+        assertTrue(phoneA.logger.pendingUploadFiles().any { it.name == "mc-a1.log" })
+
+        // Network recovery: A retries the same stable paths and drains its complete snapshot.
         assertEquals("Success", runWorker(phoneA).javaClass.simpleName)
         assertEquals(0, phoneA.logger.pendingUploadFiles().size)
         assertEquals(0, phoneB.logger.pendingUploadFiles().size)
-        assertEquals(4, server.requestCount)
 
-        val requests = (1..4).map { server.takeRequest() }
-        assertTrue(requests[0].path!!.contains("/logs/virtual-phone-a/mc-a1.log"))
-        assertTrue(requests[1].path!!.contains("/logs/virtual-phone-b/mc-b1.log"))
-        assertTrue(requests[2].path!!.contains("/logs/virtual-phone-a/mc-a1.log"))
-        assertTrue(requests[3].path!!.contains("/logs/virtual-phone-a/mc-a2.log"))
+        val requests = (1..server.requestCount).map { server.takeRequest() }
+        assertTrue(requests.any { it.path!!.contains("/logs/virtual-phone-b/mc-b1.log") })
+        assertEquals(2, requests.count { it.path!!.contains("/logs/virtual-phone-a/mc-a1.log") })
+        assertEquals(1, requests.count { it.path!!.contains("/logs/virtual-phone-a/mc-a2.log") })
         assertTrue(requests.all { it.method == "PUT" })
         assertTrue(requests.all { it.getHeader("Authorization") == "Bearer github_pat_test_only" })
         assertFalse(phoneA.logger.pendingUploadFiles().any { it.name == "mc-a1.log" })
