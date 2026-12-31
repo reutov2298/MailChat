@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "versionName": "1.1.97",
-  "versionCode": 130,
+  "versionName": "1.2.58",
+  "versionCode": 191,
   "added": [
     "Application-level diagnostics scheduler recovery, independent of UT runtime and UI navigation.",
     "Explicit diagnostics worker state and categorized upload failure events.",
