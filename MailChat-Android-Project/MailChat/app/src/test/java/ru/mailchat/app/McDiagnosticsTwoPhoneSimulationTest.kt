@@ -85,6 +85,25 @@ class McDiagnosticsTwoPhoneSimulationTest {
     }
 
     @Test
+    fun disabledDiagnosticsPreservesQueueAndDoesNotCallGitHub() = runBlocking {
+        server.start()
+        val phone = phone("virtual-phone-disabled", "phone-disabled")
+        enqueue(phone, "mc-disabled.log", "must remain local")
+        val diagnostics = McDiagnostics(phone.context).apply {
+            apiBaseUrl = server.url("/").toString().trimEnd('/')
+            testInstallationId = phone.id
+        }
+        McDiagnosticsUploadWorker.diagnosticsFactory = { diagnostics }
+
+        assertEquals("DISABLED", diagnostics.mode())
+        assertFalse(diagnostics.isConnected())
+        assertEquals("Success", runWorker(phone).javaClass.simpleName)
+        assertEquals(0, server.requestCount)
+        assertEquals(1, phone.logger.pendingUploadFiles().size)
+        assertTrue(phone.logger.pendingUploadFiles().single().readText().contains("must remain local"))
+    }
+
+    @Test
     fun productionWorkerRetriesHttpFailureAndDrainsTwoIndependentPhoneQueues() = runBlocking {
         server.start()
         val phoneA = phone("virtual-phone-a", "phone-a")
