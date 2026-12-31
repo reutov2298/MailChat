@@ -70,6 +70,11 @@ dependencies {
 // Keep the complete failure message from the two-phone acoustic simulation in
 // GitHub Actions logs (including failed stage, per-phone states and diagnostics).
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    if (providers.gradleProperty("mc.skipAcousticSimulation").orNull == "true") {
+        filter {
+            excludeTestsMatching("ru.mailchat.ut.adapters.audio.AcousticTwoPhoneSimulationTest")
+        }
+    }
     testLogging {
         events("failed")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
