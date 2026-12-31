@@ -147,38 +147,6 @@ jobs:
              '.versionName == $versionName and .versionCode == $versionCode and (.sha256 | length == 64)' \
              app/build/outputs/apk/debug/mc-update.json
 
-      - name: Publish APK and update manifest to private test release
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test/ut-acoustic-audio-cues-build185' || github.ref == 'refs/heads/test/ut-acoustic-carrier-history-build190')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          VERSION_NAME="$(jq -r .versionName "$GITHUB_WORKSPACE/release-notes/current.json")"
-          VERSION_CODE="$(jq -r .versionCode "$GITHUB_WORKSPACE/release-notes/current.json")"
-          TAG="mc-v${VERSION_NAME}-build${VERSION_CODE}-test"
-          APK="app/build/outputs/apk/debug/app-debug.apk"
-          MANIFEST="app/build/outputs/apk/debug/mc-update.json"
-          NOTES_FILE="$GITHUB_WORKSPACE/release-notes/current.json"
-          NOTES="$(jq -r '["MC Android test build " + .versionName + " (build " + (.versionCode|tostring) + ")", "", "Добавлено:"] + [.added[] | "- " + .] + ["", "Исправлено:"] + [.fixed[] | "- " + .] + ["", "Изменено:"] + [.changed[] | "- " + .] | join("\n")' "$NOTES_FILE")"
-          NOTES="$NOTES
-
-          Branch: ${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}
-          Commit: $GITHUB_SHA
-          SHA-256: $(jq -r .sha256 "$MANIFEST")"
-
-          # Keep the release tag pinned to the exact commit used for this APK.
-          git tag -f "$TAG" "$GITHUB_SHA"
-          git push origin "refs/tags/$TAG" --force
-
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK" "$MANIFEST#mc-update.json" --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "MC ${VERSION_NAME} build${VERSION_CODE} (TEST)" --notes "$NOTES"
-          else
-            gh release create "$TAG" "$APK" "$MANIFEST#mc-update.json" --repo "$GITHUB_REPOSITORY" \
-              --title "MC ${VERSION_NAME} build${VERSION_CODE} (TEST)" --notes "$NOTES" --prerelease
-          fi
-
-
       - name: Publish APK and update manifest to public releases repository
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
