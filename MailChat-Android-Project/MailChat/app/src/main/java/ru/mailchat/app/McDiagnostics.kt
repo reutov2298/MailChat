@@ -46,12 +46,18 @@ class McDiagnostics(context: Context) {
         )
     }
 
-    private val client = OkHttpClient.Builder()
+    internal var apiBaseUrl: String = "https://api.github.com"
+    internal var httpClient: OkHttpClient = OkHttpClient.Builder()
         .callTimeout(30, TimeUnit.SECONDS)
         .build()
+    internal var testToken: String? = null
+    internal var testInstallationId: String? = null
+
+    private fun token(): String? = testToken ?: prefs.getString("github_token", null)
 
     val installationId: String
         get() {
+            testInstallationId?.let { return it }
             val existing = prefs.getString("installation_id", null)
             if (!existing.isNullOrBlank()) return existing
             val created = UUID.randomUUID().toString().replace("-", "").take(12)
@@ -59,7 +65,7 @@ class McDiagnostics(context: Context) {
             return created
         }
 
-    fun isConnected(): Boolean = !prefs.getString("github_token", null).isNullOrBlank()
+    fun isConnected(): Boolean = !token().isNullOrBlank()
 
     fun lastSuccessfulUploadAt(): Long = prefs.getLong(KEY_LAST_UPLOAD_AT, 0L)
 
@@ -94,13 +100,13 @@ class McDiagnostics(context: Context) {
             "Введите GitHub Personal Access Token"
         }
         val request = Request.Builder()
-            .url("https://api.github.com/repos/$REPOSITORY")
+            .url("$apiBaseUrl/repos/$REPOSITORY")
             .header("Authorization", "Bearer $token")
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
             .get()
             .build()
-        client.newCall(request).execute().use { response ->
+        httpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 throw IOException("GitHub HTTP ${response.code}: проверьте токен и доступ к приватному репозиторию")
             }
@@ -147,7 +153,7 @@ class McDiagnostics(context: Context) {
         versionCode: Int,
         queueFileName: String = "manual-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(8)}.log"
     ): String = withContext(Dispatchers.IO) {
-        val token = prefs.getString("github_token", null)
+        val token = token()
             ?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("Сначала подключите GitHub в настройках")
 
@@ -168,14 +174,14 @@ class McDiagnostics(context: Context) {
             if (!expectedSha.isNullOrBlank()) payloadJson.put("sha", expectedSha)
             val payload = payloadJson.toString()
             val request = Request.Builder()
-                .url("https://api.github.com/repos/$REPOSITORY/contents/$filePath")
+                .url("$apiBaseUrl/repos/$REPOSITORY/contents/$filePath")
                 .header("Authorization", "Bearer $token")
                 .header("Accept", "application/vnd.github+json")
                 .header("X-GitHub-Api-Version", "2022-11-28")
                 .put(payload.toRequestBody("application/vnd.github+json; charset=utf-8".toMediaType()))
                 .build()
 
-            client.newCall(request).execute().use { response ->
+            httpClient.newCall(request).execute().use { response ->
                 val responseText = response.body?.string().orEmpty()
                 if (response.isSuccessful) {
                     val htmlUrl = runCatching {
@@ -227,13 +233,13 @@ class McDiagnostics(context: Context) {
 
     private fun readExistingFile(token: String, filePath: String): ExistingRemoteFile? {
         val request = Request.Builder()
-            .url("https://api.github.com/repos/$REPOSITORY/contents/$filePath")
+            .url("$apiBaseUrl/repos/$REPOSITORY/contents/$filePath")
             .header("Authorization", "Bearer $token")
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
             .get()
             .build()
-        client.newCall(request).execute().use { response ->
+        httpClient.newCall(request).execute().use { response ->
             if (response.code == 404) return null
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
