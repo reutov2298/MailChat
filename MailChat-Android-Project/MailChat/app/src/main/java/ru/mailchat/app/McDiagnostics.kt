@@ -30,6 +30,10 @@ class McDiagnostics(context: Context) {
         private const val KEY_QUEUE_FILES = "queue_observed_files"
         private const val KEY_QUEUE_BYTES = "queue_observed_bytes"
         private const val KEY_QUEUE_PROGRESS_AT = "queue_last_progress_at"
+        private const val KEY_MODE = "diagnostics_mode"
+        private const val MODE_BUILT_IN = "BUILT_IN"
+        private const val MODE_CUSTOM = "CUSTOM"
+        private const val MODE_DISABLED = "DISABLED"
     }
 
     private val appContext = context.applicationContext
@@ -57,7 +61,44 @@ class McDiagnostics(context: Context) {
     private var testQueueBytes: Long = -1L
     private var testQueueProgressAt: Long = 0L
 
-    private fun token(): String? = testToken ?: prefs.getString("github_token", null)
+    private fun storedMode(): String {
+        if (testToken != null) return MODE_CUSTOM
+        val saved = prefs.getString(KEY_MODE, null)
+        if (saved != null) return saved
+        // Preserve credentials from installations upgraded from the manual-token UI.
+        val legacyToken = prefs.getString("github_token", null)
+        val migrated = if (!legacyToken.isNullOrBlank()) MODE_CUSTOM
+            else if (BuildConfig.DIAGNOSTICS_GITHUB_TOKEN.isNotBlank()) MODE_BUILT_IN
+            else MODE_DISABLED
+        prefs.edit().putString(KEY_MODE, migrated).apply()
+        return migrated
+    }
+
+    fun mode(): String = storedMode()
+
+    private fun token(): String? {
+        testToken?.let { return it }
+        return when (storedMode()) {
+            MODE_BUILT_IN -> BuildConfig.DIAGNOSTICS_GITHUB_TOKEN.takeIf { it.isNotBlank() }
+            MODE_CUSTOM -> prefs.getString("github_token", null)
+            else -> null
+        }
+    }
+
+    fun useBuiltIn() {
+        prefs.edit().putString(KEY_MODE, MODE_BUILT_IN).apply()
+        McDiagnosticsScheduler.enable(appContext)
+    }
+
+    fun disable() {
+        prefs.edit().putString(KEY_MODE, MODE_DISABLED).apply()
+        McDiagnosticsScheduler.disable(appContext)
+    }
+
+    fun useCustomMode() {
+        prefs.edit().putString(KEY_MODE, MODE_CUSTOM).apply()
+        McDiagnosticsScheduler.enable(appContext)
+    }
 
     val installationId: String
         get() {
@@ -119,7 +160,8 @@ class McDiagnostics(context: Context) {
                 throw IOException("GitHub HTTP ${response.code}: проверьте токен и доступ к приватному репозиторию")
             }
         }
-        prefs.edit().putString("github_token", token).apply()
+        prefs.edit().putString("github_token", token).putString(KEY_MODE, MODE_CUSTOM).apply()
+        McDiagnosticsScheduler.enable(appContext)
         McDiagnosticsScheduler.scheduleImmediate(appContext)
     }
 
@@ -147,7 +189,8 @@ class McDiagnostics(context: Context) {
     }
 
     fun disconnect() {
-        prefs.edit().remove("github_token").apply()
+        prefs.edit().remove("github_token").putString(KEY_MODE, MODE_DISABLED).apply()
+        McDiagnosticsScheduler.disable(appContext)
     }
 
     /**
