@@ -23,6 +23,12 @@ object McDiagnosticsScheduler {
     /** Called from Application.onCreate, before any optional subsystem can return early. */
     fun ensureOnApplicationStart(context: Context) {
         val appContext = context.applicationContext
+        val diagnostics = McDiagnostics(appContext)
+        if (!diagnostics.isConnected()) {
+            disable(appContext)
+            McLogger(appContext).info("DIAGNOSTICS_SCHEDULER_DISABLED mode=${diagnostics.mode()}")
+            return
+        }
         val logger = McLogger(appContext)
         schedule(appContext)
         val pending = logger.pendingUploadFiles()
@@ -42,7 +48,19 @@ object McDiagnosticsScheduler {
         }
     }
 
+    fun enable(context: Context) {
+        if (!McDiagnostics(context.applicationContext).isConnected()) return
+        schedule(context)
+    }
+
+    fun disable(context: Context) {
+        val wm = WorkManager.getInstance(context.applicationContext)
+        wm.cancelUniqueWork(IMMEDIATE_WORK)
+        wm.cancelUniqueWork(PERIODIC_WORK)
+    }
+
     fun schedule(context: Context) {
+        if (!McDiagnostics(context.applicationContext).isConnected()) return
         val request = PeriodicWorkRequestBuilder<McDiagnosticsUploadWorker>(
             15, TimeUnit.MINUTES
         )
@@ -61,6 +79,7 @@ object McDiagnosticsScheduler {
     }
 
     fun scheduleImmediate(context: Context, delaySeconds: Long = 0L) {
+        if (!McDiagnostics(context.applicationContext).isConnected()) return
         val request = OneTimeWorkRequestBuilder<McDiagnosticsUploadWorker>()
             .setConstraints(networkConstraints())
             .setInitialDelay(delaySeconds.coerceAtLeast(0L), TimeUnit.SECONDS)
