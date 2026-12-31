@@ -138,21 +138,6 @@ class McLogger(context: Context) {
         expected.isNotBlank() && expected == sha256(file.readBytes())
     }
 
-    /** Never deletes an unacknowledged queue file. Returns true only after absence is verified. */
-    fun deletePendingUpload(file: File): Boolean = synchronized(fileLock) {
-        if (!isQueueFile(file)) return@synchronized false
-        val marker = acknowledgementFile(file)
-        if (!file.exists()) {
-            if (marker.exists()) marker.delete()
-            return@synchronized !file.exists()
-        }
-        if (!isPendingUploadAcknowledged(file)) return@synchronized false
-        val deleted = file.delete()
-        val absent = !file.exists()
-        if (absent && marker.exists()) marker.delete()
-        deleted && absent || absent
-    }
-
     private fun isQueueFile(file: File): Boolean = runCatching {
         file.parentFile?.canonicalFile == pendingDir.canonicalFile &&
             file.extension.equals("log", ignoreCase = true)
