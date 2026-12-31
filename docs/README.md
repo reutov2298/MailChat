@@ -17,6 +17,13 @@
 
 ## Исследование транспортов
 - [Требования к поиску и оценке транспортов](transports/discovery-requirements.md)
+- [SMS как транспорт и сигнальный канал](transports/sms.md)
+- [Автономная mesh-сеть UT](transports/mesh-network.md)
+- [Почта Mail.ru как кандидат UT](transports/mailru-mail.md)
+- [Яндекс Почта как кандидат UT](transports/yandex-mail.md)
+- [Telegraph как кандидат UT](transports/telegraph.md)
+- [Комментарии YouTube как кандидат UT](transports/youtube-comments.md)
+- [Комментарии Drom.ru как кандидат UT](transports/drom-comments.md)
 - [Реализация Gmail и прямого P2P адаптеров v1](transports/gmail-p2p-adapters-v1.md)
 - [Интеграция MC ↔ UT v1](architecture/mc-ut-integration-v1.md)
 - [Шифрование MC, UT-пакеты и MIME-представление Gmail](architecture/mc-encryption-ut-gmail-envelope.md)
