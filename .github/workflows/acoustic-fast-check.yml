@@ -18,8 +18,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  acoustic-two-phone:
-    name: Acoustic two-phone simulation (repeat ${{ matrix.repeat }})
+  ut-focused-checks:
+    name: UT focused checks (repeat ${{ matrix.repeat }})
     strategy:
       fail-fast: false
       matrix:
@@ -47,11 +47,10 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Run focused acoustic and UT tests
+      - name: Run focused UT unit tests
         timeout-minutes: 7
         run: >
           gradle testDebugUnitTest
-          --tests "ru.mailchat.ut.adapters.audio.AcousticTwoPhoneSimulationTest"
           --tests "ru.mailchat.ut.adapters.audio.AcousticTddAdmissionGateTest"
           --tests "ru.mailchat.ut.UtRoutingAndDispatchTest"
           --tests "ru.mailchat.ut.core.TransferCoordinatorRetryTest"
@@ -88,4 +87,4 @@ jobs:
                           print(value)
           PY
           fi
-          echo "Focused acoustic/UT tests only. The signed APK workflow separately requires the two-phone simulation and the complete testDebugUnitTest suite." | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Focused UT unit tests only. The two-phone acoustic simulation is temporarily paused by user decision; the Android APK workflow runs the remaining full unit suite." | tee -a "$GITHUB_STEP_SUMMARY"
