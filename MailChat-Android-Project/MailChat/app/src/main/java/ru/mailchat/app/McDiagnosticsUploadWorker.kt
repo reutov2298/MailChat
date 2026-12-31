@@ -16,6 +16,10 @@ class McDiagnosticsUploadWorker(
     companion object {
         // Both periodic and immediate WorkManager requests share this process-wide lock.
         private val uploadMutex = Mutex()
+
+        /** Test seam; production always falls back to the real encrypted-preferences client. */
+        @Volatile
+        internal var diagnosticsFactory: ((Context) -> McDiagnostics)? = null
     }
 
     override suspend fun doWork(): Result {
@@ -33,7 +37,7 @@ class McDiagnosticsUploadWorker(
     }
 
     private suspend fun uploadQueue(): Result {
-        val diagnostics = McDiagnostics(applicationContext)
+        val diagnostics = diagnosticsFactory?.invoke(applicationContext) ?: McDiagnostics(applicationContext)
         val logger = McLogger(applicationContext)
         val startedAt = System.currentTimeMillis()
         val uploadConnected = diagnostics.isConnected()
