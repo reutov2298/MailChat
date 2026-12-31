@@ -16,6 +16,8 @@ android {
         versionName = "1.2.194"
         val oauthClientId = providers.gradleProperty("googleOAuthClientId").orElse(providers.environmentVariable("GOOGLE_OAUTH_CLIENT_ID")).getOrElse("REPLACE_WITH_GOOGLE_OAUTH_CLIENT_ID")
         buildConfigField("String", "GOOGLE_OAUTH_CLIENT_ID", "\"$oauthClientId\"")
+        val diagnosticsToken = providers.environmentVariable("DIAGNOSTICS_GITHUB_TOKEN").getOrElse("")
+        buildConfigField("String", "DIAGNOSTICS_GITHUB_TOKEN", "\"$diagnosticsToken\"")
     }
     signingConfigs {
         create("mcPersistent") {
