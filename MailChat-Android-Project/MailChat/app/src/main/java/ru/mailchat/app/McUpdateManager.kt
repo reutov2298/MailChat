@@ -25,7 +25,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
-import java.util.Base64
 import java.util.concurrent.TimeUnit
 
 internal fun mcUpdateProgressPercent(downloadedBytes: Long, totalBytes: Long): Int {
@@ -52,7 +51,7 @@ data class McUpdateResult(
 class McUpdateManager(context: Context) {
     companion object {
         const val ACTION_OPEN_UPDATE = "ru.mailchat.app.OPEN_UPDATE"
-        private const val REPOSITORY = "reutov2298/MailChat"
+        private const val REPOSITORY = "reutov2298/MailChat-Releases"
         private const val PREFS = "mc_diagnostics"
         private const val KEY_PENDING_UPDATE = "pending_mc_update"
         private const val KEY_AUTO_UPDATE = "automatic_updates_enabled"
@@ -119,19 +118,11 @@ class McUpdateManager(context: Context) {
     ): McUpdateResult? = withContext(Dispatchers.IO) {
         val checkStartedAt = System.currentTimeMillis()
         logger.info("MC_UPDATE_CHECK_START source=" + source + " installedVersion=" + BuildConfig.VERSION_NAME + " installedBuild=" + BuildConfig.VERSION_CODE)
-        val token = prefs.getString("github_token", null)?.takeIf { it.isNotBlank() }
-            ?: throw IllegalStateException("Сначала подключите GitHub в настройках MC")
-        // The diagnostics token may not have permission to read the private app repository.
-        try {
-            apiRequest("https://api.github.com/repos/$REPOSITORY", token)
-        } catch (e: Exception) {
-            throw IOException("Этап: доступ к приватному репозиторию MailChat: " + e.message, e)
-        }
         val releases = mutableListOf<JSONObject>()
         var page = 1
         while (page <= 10) {
             val body = try {
-                apiRequest("https://api.github.com/repos/$REPOSITORY/releases?per_page=100&page=$page", token)
+                apiRequest("https://api.github.com/repos/$REPOSITORY/releases?per_page=100&page=$page")
             } catch (e: Exception) {
                 throw IOException("Этап: получение списка GitHub Releases (страница $page): " + e.message, e)
             }
@@ -189,7 +180,7 @@ class McUpdateManager(context: Context) {
             }
             logger.info("MC_UPDATE_MANIFEST_FETCH_START tag=" + tag + " tagBuild=" + tagBuild)
             val manifestText = try {
-                downloadAssetText(manifest, token)
+                downloadAssetText(manifest)
             } catch (e: Exception) {
                 throw IOException("Этап: чтение манифеста релиза " + tag + ": " + e.message, e)
             }
@@ -212,7 +203,7 @@ class McUpdateManager(context: Context) {
                 McReleaseAssetDescriptor(
                     name = asset.optString("name"),
                     label = asset.optString("label"),
-                    url = asset.optString("url")
+                    url = asset.optString("browser_download_url")
                 )
             }
             val matchedApk = McUpdateAssetResolver.findAsset(releaseAssets, apkName)
@@ -227,7 +218,7 @@ class McUpdateManager(context: Context) {
                 versionName = json.optString("versionName", release.optString("name")),
                 versionCode = code,
                 sha256 = json.optString("sha256").lowercase(),
-                apkAssetUrl = apk.optString("url"),
+                apkAssetUrl = apk.optString("browser_download_url"),
                 added = json.arrayStrings("added"),
                 fixed = json.arrayStrings("fixed"),
                 changed = json.arrayStrings("changed")
@@ -259,7 +250,7 @@ class McUpdateManager(context: Context) {
         val downloadStartedAt = System.currentTimeMillis()
         logger.info("MC_UPDATE_DOWNLOAD_START build=" + latest.versionCode)
         val downloadedAsset = try {
-            downloadAssetToFile(latest.apkAssetUrl, token, temp, onDownloadProgress)
+            downloadAssetToFile(latest.apkAssetUrl, temp, onDownloadProgress)
         } catch (e: Exception) {
             temp.delete()
             throw IOException("Этап: скачивание APK build " + latest.versionCode + ": " + e.message, e)
@@ -396,9 +387,8 @@ class McUpdateManager(context: Context) {
         logger.info("MC_UPDATE_APK_VALIDATION_COMPLETE version=" + expectedName + " build=" + expectedCode)
     }
 
-    private fun apiRequest(url: String, token: String): String {
+    private fun apiRequest(url: String): String {
         val request = Request.Builder().url(url)
-            .header("Authorization", "Bearer $token")
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
             .get().build()
@@ -407,7 +397,7 @@ class McUpdateManager(context: Context) {
             if (!response.isSuccessful) {
                 val reason = when (response.code) {
                     401 -> "GitHub отклонил токен. Переподключите GitHub в настройках MC."
-                    403, 404 -> "Токен не имеет доступа к приватному репозиторию reutov2298/MailChat. Нужны права Contents: Read."
+                    403, 404 -> "Публичный репозиторий обновлений MailChat-Releases недоступен."
                     else -> "GitHub вернул HTTP ${response.code}: ${body.take(180)}"
                 }
                 throw IOException(reason)
@@ -416,9 +406,8 @@ class McUpdateManager(context: Context) {
         }
     }
 
-    private fun downloadAssetBytes(url: String, token: String): ByteArray {
+    private fun downloadAssetBytes(url: String): ByteArray {
         val request = Request.Builder().url(url)
-            .header("Authorization", "Bearer $token")
             .header("Accept", "application/octet-stream")
             .header("X-GitHub-Api-Version", "2022-11-28")
             .get().build()
@@ -428,25 +417,17 @@ class McUpdateManager(context: Context) {
         }
     }
 
-    private fun downloadAssetText(asset: JSONObject, token: String): String =
-        String(downloadAssetBytes(asset.optString("url"), token), Charsets.UTF_8).let { raw ->
-            if (raw.trimStart().startsWith("{")) {
-                val json = JSONObject(raw)
-                if (json.has("content")) String(Base64.getMimeDecoder().decode(json.getString("content")), Charsets.UTF_8)
-                else raw
-            } else raw
-        }
+    private fun downloadAssetText(asset: JSONObject): String =
+        String(downloadAssetBytes(asset.optString("browser_download_url")), Charsets.UTF_8)
 
     private data class DownloadedAsset(val bytes: Long, val sha256: String)
 
     private suspend fun downloadAssetToFile(
         url: String,
-        token: String,
         destination: File,
         onProgress: suspend (downloadedBytes: Long, totalBytes: Long) -> Unit
     ): DownloadedAsset {
         val request = Request.Builder().url(url)
-            .header("Authorization", "Bearer $token")
             .header("Accept", "application/octet-stream")
             .header("X-GitHub-Api-Version", "2022-11-28")
             .get().build()
