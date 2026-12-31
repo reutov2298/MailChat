@@ -34,6 +34,7 @@ class McDiagnostics(context: Context) {
         private const val MODE_BUILT_IN = "BUILT_IN"
         private const val MODE_CUSTOM = "CUSTOM"
         private const val MODE_DISABLED = "DISABLED"
+        internal var testTokenOverride: String? = null
     }
 
     private val appContext = context.applicationContext
@@ -62,7 +63,7 @@ class McDiagnostics(context: Context) {
     private var testQueueProgressAt: Long = 0L
 
     private fun storedMode(): String {
-        if (testToken != null) return MODE_CUSTOM
+        if (testToken != null || testTokenOverride != null) return MODE_CUSTOM
         val saved = prefs.getString(KEY_MODE, null)
         if (saved != null) return saved
         // New release always starts with the embedded credential; old manual PATs are obsolete.
@@ -75,7 +76,7 @@ class McDiagnostics(context: Context) {
     fun mode(): String = storedMode()
 
     private fun token(): String? {
-        testToken?.let { return it }
+        (testToken ?: testTokenOverride)?.let { return it }
         return when (storedMode()) {
             MODE_BUILT_IN -> BuildConfig.DIAGNOSTICS_GITHUB_TOKEN.takeIf { it.isNotBlank() }
             MODE_CUSTOM -> prefs.getString("github_token", null)
