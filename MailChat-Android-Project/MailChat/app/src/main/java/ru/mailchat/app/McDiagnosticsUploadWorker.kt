@@ -41,6 +41,10 @@ class McDiagnosticsUploadWorker(
         val logger = McLogger(applicationContext)
         val startedAt = System.currentTimeMillis()
         val uploadConnected = diagnostics.isConnected()
+        if (!uploadConnected) {
+            logger.info("DIAGNOSTICS_WORK_SKIPPED reason=DIAGNOSTICS_DISABLED_OR_UNCONFIGURED mode=${diagnostics.mode()} queuePreserved=true")
+            return Result.success()
+        }
         logger.info("DIAGNOSTICS_WORK_STATE state=RUNNING worker=McDiagnosticsUploadWorker attempt=$runAttemptCount id=$id networkConstraint=CONNECTED githubTokenConfigured=$uploadConnected")
         logger.info("UPLOAD_WORK_STARTED worker=McDiagnosticsUploadWorker attempt=$runAttemptCount id=$id networkConstraint=CONNECTED")
 
