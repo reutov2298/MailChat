@@ -1,5 +1,6 @@
 package ru.mailchat.app
 
+import android.app.Application
 import androidx.work.Configuration
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
@@ -12,9 +13,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class)
 class DiagnosticsUploadPolicyTest {
     @Test
     fun batchIsBoundedAndPreservesOldestFirstOrder() {
