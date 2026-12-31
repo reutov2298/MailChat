@@ -396,7 +396,7 @@ class McUpdateManager(context: Context) {
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 val reason = when (response.code) {
-                    401 -> "GitHub отклонил токен. Переподключите GitHub в настройках MC."
+                    401 -> "GitHub API отклонил запрос к публичному репозиторию обновлений."
                     403, 404 -> "Публичный репозиторий обновлений MailChat-Releases недоступен."
                     else -> "GitHub вернул HTTP ${response.code}: ${body.take(180)}"
                 }
