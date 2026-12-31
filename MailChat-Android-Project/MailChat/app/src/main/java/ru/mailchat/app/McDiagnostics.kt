@@ -65,12 +65,10 @@ class McDiagnostics(context: Context) {
         if (testToken != null) return MODE_CUSTOM
         val saved = prefs.getString(KEY_MODE, null)
         if (saved != null) return saved
-        // Preserve credentials from installations upgraded from the manual-token UI.
-        val legacyToken = prefs.getString("github_token", null)
-        val migrated = if (!legacyToken.isNullOrBlank()) MODE_CUSTOM
-            else if (BuildConfig.DIAGNOSTICS_GITHUB_TOKEN.isNotBlank()) MODE_BUILT_IN
+        // New release always starts with the embedded credential; old manual PATs are obsolete.
+        val migrated = if (BuildConfig.DIAGNOSTICS_GITHUB_TOKEN.isNotBlank()) MODE_BUILT_IN
             else MODE_DISABLED
-        prefs.edit().putString(KEY_MODE, migrated).apply()
+        prefs.edit().remove("github_token").putString(KEY_MODE, migrated).apply()
         return migrated
     }
 
