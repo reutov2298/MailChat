@@ -96,7 +96,7 @@ class McDiagnosticsTwoPhoneSimulationTest {
 
         // Phone A's first real Worker upload fails. No ACK/delete is allowed.
         server.enqueue(MockResponse().setResponseCode(503).setBody("{\"message\":\"temporary outage\"}"))
-        assertEquals(ListenableWorker.Result.retry(), runWorker(phoneA))
+        assertEquals("Retry", runWorker(phoneA).javaClass.simpleName)
         assertEquals(2, phoneA.logger.pendingUploadFiles().size)
         assertEquals(1, phoneB.logger.pendingUploadFiles().size)
         assertTrue(phoneA.logger.pendingUploadFiles().all { it.exists() })
@@ -104,7 +104,7 @@ class McDiagnosticsTwoPhoneSimulationTest {
 
         // Phone B can drain its own queue while A is offline/failing.
         server.enqueue(MockResponse().setResponseCode(201).setBody("{\"content\":{\"html_url\":\"https://github.test/b1\"}}"))
-        assertEquals(ListenableWorker.Result.success(), runWorker(phoneB))
+        assertEquals("Success", runWorker(phoneB).javaClass.simpleName)
         assertEquals(0, phoneB.logger.pendingUploadFiles().size)
         assertEquals(2, phoneA.logger.pendingUploadFiles().size)
 
@@ -112,7 +112,7 @@ class McDiagnosticsTwoPhoneSimulationTest {
         repeat(2) {
             server.enqueue(MockResponse().setResponseCode(201).setBody("{\"content\":{\"html_url\":\"https://github.test/a\"}}"))
         }
-        assertEquals(ListenableWorker.Result.success(), runWorker(phoneA))
+        assertEquals("Success", runWorker(phoneA).javaClass.simpleName)
         assertEquals(0, phoneA.logger.pendingUploadFiles().size)
         assertEquals(0, phoneB.logger.pendingUploadFiles().size)
         assertEquals(4, server.requestCount)
