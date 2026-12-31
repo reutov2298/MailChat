@@ -2762,6 +2762,7 @@ class MainActivity : ComponentActivity() {
         var logSize by remember { mutableLongStateOf(logger.sizeBytes()) }
         var githubTokenInput by remember { mutableStateOf("") }
         var diagnosticsStatus by remember { mutableStateOf("") }
+        var diagnosticsMode by remember { mutableStateOf(diagnostics.mode()) }
         var uploadingLogs by remember { mutableStateOf(false) }
         var connectingGithub by remember { mutableStateOf(false) }
         var automaticUpdates by remember { mutableStateOf(updateManager.automaticEnabled()) }
@@ -3434,58 +3435,133 @@ class MainActivity : ComponentActivity() {
                                     Button(onClick = { logs = true; logText = logger.read(); logSize = logger.sizeBytes() }) { Text("Открыть журнал") }
                                     HorizontalDivider()
                                     Text("Диагностика GitHub", fontWeight = FontWeight.Bold)
-                                    Text(if (diagnostics.isConnected()) "GitHub подключён для этой установки" else "GitHub не подключён")
+                                    val diagnosticsConnected = diagnostics.isConnected()
+                                    Text(
+                                        when (diagnosticsMode) {
+                                            "BUILT_IN" -> "Режим: встроенный токен приложения"
+                                            "CUSTOM" -> if (diagnosticsConnected) "Режим: ваш GitHub PAT подключён" else "Режим: свой GitHub PAT не подключён"
+                                            else -> "Режим: диагностика отключена"
+                                        }
+                                    )
                                     Text("ID установки: ${diagnostics.installationId}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     Text(
-                                        if (diagnostics.isConnected()) {
-                                            "Автоотправка включена: ошибки — сразу, обычные логи — примерно раз в 15 минут; после обновления и перезапуска."
+                                        if (diagnosticsConnected) {
+                                            "Автоотправка включена: ошибки — сразу, обычные логи — примерно раз в 15 минут. Очередь хранится локально до подтверждённой отправки."
                                         } else {
-                                            "Автоотправка начнётся после подключения диагностики."
+                                            "Отправка остановлена. Накопленные журналы остаются на устройстве."
                                         },
                                         fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    if (diagnostics.isConnected()) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                diagnostics.disconnect()
-                                                diagnosticsStatus = "GitHub отключён на этой установке"
-                                            },
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) { Text("Отключить GitHub") }
-                                    } else {
-                                        OutlinedTextField(
-                                            value = githubTokenInput,
-                                            onValueChange = { githubTokenInput = it.trim() },
-                                            label = { Text("GitHub Personal Access Token") },
-                                            visualTransformation = PasswordVisualTransformation(),
-                                            singleLine = true,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        Button(
-                                            onClick = {
-                                                lifecycleScope.launch {
-                                                    connectingGithub = true
-                                                    diagnosticsStatus = "Проверяем доступ к MailChat-Diagnostics..."
-                                                    try {
-                                                        diagnostics.connect(githubTokenInput)
-                                                        githubTokenInput = ""
-                                                        diagnosticsStatus = "GitHub подключён. Токен сохранён зашифрованно для этой установки."
-                                                        logger.info("GitHub diagnostics connected")
-                                                    } catch (e: Exception) {
-                                                        diagnosticsStatus = e.message ?: "Не удалось подключить GitHub"
-                                                    } finally {
-                                                        connectingGithub = false
-                                                    }
-                                                }
-                                            },
-                                            enabled = githubTokenInput.isNotBlank() && !connectingGithub,
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) { Text(if (connectingGithub) "Проверка..." else "Подключить GitHub") }
+                                    when (diagnosticsMode) {
+                                        "BUILT_IN" -> {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    diagnostics.useCustomMode()
+                                                    diagnosticsMode = diagnostics.mode()
+                                                    diagnosticsStatus = "Введите свой GitHub PAT"
+                                                },
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) { Text("Использовать свой токен") }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    diagnostics.disable()
+                                                    diagnosticsMode = diagnostics.mode()
+                                                    diagnosticsStatus = "Диагностика отключена; очередь сохранена"
+                                                },
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) { Text("Отключить диагностику") }
+                                        }
+                                        "CUSTOM" -> {
+                                            if (diagnosticsConnected) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        diagnostics.useBuiltIn()
+                                                        diagnosticsMode = diagnostics.mode()
+                                                        diagnosticsStatus = "Встроенная диагностика включена"
+                                                    },
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) { Text("Вернуться к встроенному токену") }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        diagnostics.disable()
+                                                        diagnosticsMode = diagnostics.mode()
+                                                        diagnosticsStatus = "Диагностика отключена; очередь сохранена"
+                                                    },
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) { Text("Отключить диагностику") }
+                                            } else {
+                                                OutlinedTextField(
+                                                    value = githubTokenInput,
+                                                    onValueChange = { githubTokenInput = it.trim() },
+                                                    label = { Text("GitHub Personal Access Token") },
+                                                    visualTransformation = PasswordVisualTransformation(),
+                                                    singleLine = true,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                                Button(
+                                                    onClick = {
+                                                        lifecycleScope.launch {
+                                                            connectingGithub = true
+                                                            diagnosticsStatus = "Проверяем доступ к MailChat-Diagnostics..."
+                                                            try {
+                                                                diagnostics.connect(githubTokenInput)
+                                                                githubTokenInput = ""
+                                                                diagnosticsMode = diagnostics.mode()
+                                                                diagnosticsStatus = "Ваш токен подключён и сохранён зашифрованно на этой установке."
+                                                                logger.info("GitHub diagnostics connected")
+                                                            } catch (e: Exception) {
+                                                                diagnosticsStatus = e.message ?: "Не удалось подключить GitHub"
+                                                            } finally {
+                                                                connectingGithub = false
+                                                            }
+                                                        }
+                                                    },
+                                                    enabled = githubTokenInput.isNotBlank() && !connectingGithub,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) { Text(if (connectingGithub) "Проверка..." else "Подключить свой токен") }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        diagnostics.disable()
+                                                        diagnosticsMode = diagnostics.mode()
+                                                        diagnosticsStatus = "Диагностика отключена; очередь сохранена"
+                                                    },
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) { Text("Отключить диагностику") }
+                                            }
+                                        }
+                                        else -> {
+                                            Button(
+                                                onClick = {
+                                                    diagnostics.useBuiltIn()
+                                                    diagnosticsMode = diagnostics.mode()
+                                                    diagnosticsStatus = "Встроенная диагностика включена"
+                                                },
+                                                modifier = Modifier.fillMaxWidth(),
+                                                enabled = BuildConfig.DIAGNOSTICS_GITHUB_TOKEN.isNotBlank()
+                                            ) { Text("Включить встроенную диагностику") }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    diagnostics.useCustomMode()
+                                                    diagnosticsMode = diagnostics.mode()
+                                                },
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) { Text("Подключить свой токен") }
+                                            if (diagnosticsMode == "CUSTOM") {
+                                                OutlinedTextField(
+                                                    value = githubTokenInput,
+                                                    onValueChange = { githubTokenInput = it.trim() },
+                                                    label = { Text("GitHub Personal Access Token") },
+                                                    visualTransformation = PasswordVisualTransformation(),
+                                                    singleLine = true,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                            }
+                                        }
                                     }
                                     if (diagnosticsStatus.isNotBlank()) Text(diagnosticsStatus, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     Text(
-                                        "Токен с правом Contents: Read and write для MailChat-Diagnostics. Для обновлений дополнительно нужен Contents: Read к приватному репозиторию reutov2298/MailChat.",
+                                        "Свой токен должен иметь Contents: Read and write только для MailChat-Diagnostics. Встроенный токен общий для всех установок приложения.",
                                         fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
