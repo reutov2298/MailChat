@@ -60,5 +60,11 @@ class UtAdapterRegistry {
         require(descriptor.capabilities.canSend || descriptor.capabilities.canReceive) {
             "Adapter must support sending or receiving"
         }
+        require(
+            (descriptor.family == ru.mailchat.ut.api.TransportFamily.SMS) ==
+                (adapter is ru.mailchat.ut.api.SmsTransportAdapter)
+        ) {
+            "SMS family adapters must implement SmsTransportAdapter, and SMS profiles cannot be attached to another family"
+        }
     }
 }
