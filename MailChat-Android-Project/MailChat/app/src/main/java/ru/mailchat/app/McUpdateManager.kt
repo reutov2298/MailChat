@@ -211,14 +211,12 @@ class McUpdateManager(context: Context) {
                     "Этап: поиск APK. В релизе build $code не найден asset '$apkName'. " +
                         "Проверены имя файла и подпись asset."
                 )
-            val apk = (0 until assets.length()).map { assets.getJSONObject(it) }
-                .firstOrNull { it.optString("url") == matchedApk.url }
-                ?: throw IOException("Этап: получение APK. GitHub не вернул URL для asset '$apkName'.")
             McUpdateManifest(
                 versionName = json.optString("versionName", release.optString("name")),
                 versionCode = code,
                 sha256 = json.optString("sha256").lowercase(),
-                apkAssetUrl = apk.optString("browser_download_url"),
+                // McReleaseAssetDescriptor.url is populated from browser_download_url.
+                apkAssetUrl = matchedApk.url,
                 added = json.arrayStrings("added"),
                 fixed = json.arrayStrings("fixed"),
                 changed = json.arrayStrings("changed")
