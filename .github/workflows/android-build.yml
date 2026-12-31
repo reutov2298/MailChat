@@ -38,6 +38,16 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
+      - name: Verify diagnostics upload secret for main builds
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          DIAGNOSTICS_GITHUB_TOKEN: ${{ secrets.DIAGNOSTICS_GITHUB_TOKEN }}
+        run: |
+          test -n "$DIAGNOSTICS_GITHUB_TOKEN" || {
+            echo "Missing Actions secret DIAGNOSTICS_GITHUB_TOKEN. Add a fine-grained PAT scoped only to MailChat-Diagnostics with Contents: Read and write."
+            exit 1
+          }
+
       - name: Restore permanent signing key
         if: (github.event_name != 'pull_request' || github.head_ref == 'feature/ut-acoustic-16-high-frequency-beacon-20261221')
         env:
@@ -82,6 +92,7 @@ jobs:
         if: (github.event_name != 'pull_request' || github.head_ref == 'feature/ut-acoustic-16-high-frequency-beacon-20261221')
         env:
           GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
+          DIAGNOSTICS_GITHUB_TOKEN: ${{ secrets.DIAGNOSTICS_GITHUB_TOKEN }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
