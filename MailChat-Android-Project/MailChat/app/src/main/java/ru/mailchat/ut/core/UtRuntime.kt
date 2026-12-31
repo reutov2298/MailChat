@@ -34,9 +34,11 @@ import ru.mailchat.ut.api.UtFrame
 private data class IncomingTransferKey(val senderNodeId: String, val transferId: TransferId)
 
 fun interface UtInboundAuthenticator {
-    suspend fun authenticate(
+    /** Called exactly once with the fully reassembled payload and consistent frame metadata. */
+    fun authenticate(
         adapterId: String,
         endpoint: AdapterEndpoint,
+        transfer: IncomingTransfer,
         frame: UtFrame
     ): Boolean
 }
@@ -123,7 +125,7 @@ class UtRuntime(
                                         )
                                     is AdapterEvent.Diagnostic -> {
                                         // Only non-secret correlation fields are allowed into diagnostics.
-                                        val safeKeys = setOf("transferId", "frameId", "sessionId", "chunkIndex", "chunkCount", "bytes", "result", "reason", "level", "frequencyHz", "sampleRate", "blockSamples", "bufferBytes", "recordingState", "state", "pulses", "totalPulses", "packetBytes", "dotMs", "minBufferBytes", "durationMs", "pulseKind")
+                                        val safeKeys = setOf("transferId", "frameId", "sessionId", "chunkIndex", "chunkCount", "bytes", "result", "reason", "level", "frequencyHz", "sampleRate", "blockSamples", "bufferBytes", "recordingState", "state", "pulses", "totalPulses", "packetBytes", "dotMs", "minBufferBytes", "durationMs", "pulseKind", "dotMs", "dotEstimateMs", "endSilenceMs", "interPulseGapUnits", "interByteGapUnits", "endOfFrameGapUnits", "direction", "stage", "text", "sequence", "peerNodeId", "gapMs", "gapKind", "activeSubcarriers", "totalSubcarriers", "estimatedSnrDb", "medianGain", "connectionState", "expiresAtMs", "attempt", "turnDelayMs", "senderNodeId", "captureSamples", "captureDurationMs", "profileCandidates", "selectedSubcarriers", "decodedPayloadBytes", "frameRmsDbfs", "protocolState", "activeSessionId", "activePeerNodeId", "localNodeId", "messageType", "messageSessionId", "messageSenderNodeId", "messageRecipientNodeId", "failedChecks", "sessionMatches", "senderMatchesExpectedPeer", "recipientMatchesLocal", "stateAllowed", "receivedSessionId", "expectedSessionId", "receivedSenderNodeId", "expectedPeerNodeId", "receivedRecipientNodeId", "expectedLocalNodeId", "allowedStates", "payloadLength", "availableSymbols", "bufferOverflowCount", "bufferedSamples", "bufferedDurationMs", "maxBufferedMs", "preambleOffsetSamples", "requiredSymbols", "preambleCorrelation", "estimatedCfoHz", "pilotPhaseDeltaRadians", "pilotPhaseSpreadRadians", "pilotGainDeltaDb", "firstDataPhaseErrorRadians", "lastDataPhaseErrorRadians", "maxDataPhaseErrorRadians", "clippedSamples", "testId", "window", "firstBin", "firstFrequencyHz", "lastFrequencyHz", "subcarrierGains", "receiveGain", "transmitAmplitude", "decodedFirstBin", "failureReason", "cryptography", "symbolIndex", "symbolOffsetSamples", "carrierMetrics", "channelGain", "normalizedGain", "receivedMagnitude", "phaseErrorRadians", "fftBin", "frameIndex", "frameStartedAtMs", "frameCompletedAtMs", "elapsedSessionMs", "usedSubcarriers", "skippedSubcarriers", "candidateSubcarriers", "symbolCount", "totalSubcarriers", "role", "peerToken", "localToken", "windows")
                                         runtimeDiagnostics.emit(
                                             UtRuntimeDiagnostic(
                                                 event.code, adapterId,
@@ -350,20 +352,22 @@ class UtRuntime(
             return reject("adapter_endpoint_mismatch", adapterId, frame.transferId)
         }
 
-        val authenticated = try {
-            authenticator.authenticate(adapterId, endpoint, frame)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            runtimeDiagnostics.emit(
-                UtRuntimeDiagnostic("sender_authentication_error", adapterId, frame.transferId, error.javaClass.simpleName)
-            )
-            false
-        }
-        if (!authenticated) return reject("sender_authentication_rejected", adapterId, frame.transferId)
-
+        var authenticationError: String? = null
         val result = try {
-            withContext(Dispatchers.IO) { inboundProcessor.accept(frame, adapterId) }
+            withContext(Dispatchers.IO) {
+                inboundProcessor.accept(
+                    frame,
+                    adapterId,
+                    adapter.acceptedRecipientNodeIds()
+                ) { completeTransfer, completeFrame ->
+                    try {
+                        authenticator.authenticate(adapterId, endpoint, completeTransfer, completeFrame)
+                    } catch (error: Exception) {
+                        authenticationError = error.javaClass.simpleName
+                        false
+                    }
+                }
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -373,20 +377,97 @@ class UtRuntime(
             return InboundResult.Incomplete
         }
 
+        when (result) {
+            InboundResult.Incomplete -> {
+                runtimeDiagnostics.emit(UtRuntimeDiagnostic(
+                    "auth_waiting_for_reassembly", adapterId, frame.transferId,
+                    attributes = mapOf("chunkIndex" to frame.chunkIndex.toString(), "chunkCount" to frame.chunkCount.toString())
+                ))
+                return result
+            }
+            InboundResult.AuthenticationRejected -> {
+                runtimeDiagnostics.emit(UtRuntimeDiagnostic(
+                    if (authenticationError == null) "auth_rejected" else "sender_authentication_error",
+                    adapterId, frame.transferId, authenticationError
+                ))
+                return result
+            }
+            InboundResult.DuplicateWithoutInboxRecord -> return result
+            is InboundResult.Persisted -> runtimeDiagnostics.emit(
+                UtRuntimeDiagnostic("auth_success", adapterId, frame.transferId)
+            )
+        }
+
         if (result is InboundResult.Persisted) {
             runtimeDiagnostics.emit(
                 UtRuntimeDiagnostic("inbox_committed", adapterId, frame.transferId, attributes = mapOf("durable" to "true"))
             )
             // Notify the adapter only after the durable UT Inbox commit. Gmail's
             // adapter uses SERVICE_ACCEPTED and deliberately does not send a peer receipt.
-            try {
-                adapter.onIncomingPersisted(endpoint, frame)
+            val adapterConsumedTransfer = try {
+                adapter.onIncomingPersisted(
+                    endpoint,
+                    frame.copy(
+                        frameId = "${result.transfer.transferId.value}-0000",
+                        chunkIndex = 0,
+                        chunkCount = 1,
+                        payload = result.transfer.payload
+                    )
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 runtimeDiagnostics.emit(
                     UtRuntimeDiagnostic("adapter_incoming_persisted_callback_failed", adapterId, frame.transferId, error.javaClass.simpleName)
                 )
+                false
+            }
+            if (adapterConsumedTransfer) {
+                val canonicalControlFrame = frame.copy(
+                    frameId = "${result.transfer.transferId.value}-0000",
+                    chunkIndex = 0,
+                    chunkCount = 1,
+                    payload = result.transfer.payload
+                )
+                val shouldSendReceipt = try {
+                    adapter.shouldSendReceiptForConsumedTransfer(endpoint, canonicalControlFrame)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    runtimeDiagnostics.emit(UtRuntimeDiagnostic(
+                        "adapter_control_receipt_policy_failed", adapterId, frame.transferId,
+                        error.javaClass.simpleName
+                    ))
+                    false
+                }
+                if (shouldSendReceipt &&
+                    adapter.descriptor.capabilities.acknowledgementLevel == AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+                ) {
+                    val canonicalFrameId = canonicalControlFrame.frameId
+                    val receiptSent = try {
+                        adapter.sendReceipt(endpoint, canonicalFrameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        runtimeDiagnostics.emit(UtRuntimeDiagnostic(
+                            "peer_receipt_send_failed", adapterId, frame.transferId, error.javaClass.simpleName
+                        ))
+                        false
+                    }
+                    runtimeDiagnostics.emit(UtRuntimeDiagnostic(
+                        if (receiptSent) "peer_receipt_sent" else "peer_receipt_unsupported_or_failed",
+                        adapterId, frame.transferId,
+                        attributes = mapOf("consumedControlTransfer" to "true")
+                    ))
+                }
+                markIncomingDelivered(result.transfer.senderNodeId, result.transfer.transferId)
+                runtimeDiagnostics.emit(UtRuntimeDiagnostic(
+                    "adapter_control_transfer_consumed", adapterId, frame.transferId,
+                    attributes = mapOf(
+                        "genericPeerReceiptSuppressed" to (!shouldSendReceipt).toString()
+                    )
+                ))
+                return result
             }
             // Re-emission is intentional: MC ingestion must be idempotent and can
             // recover after a process death between Inbox commit and MC commit.

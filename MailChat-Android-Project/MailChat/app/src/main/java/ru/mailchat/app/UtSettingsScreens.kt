@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.Mail
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -25,6 +26,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import ru.mailchat.ut.adapters.audio.AudioAdapterSettings
 
@@ -103,32 +106,65 @@ internal fun AudioAdapterSettingsScreen(
     onRequestMicrophonePermission: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val beaconFromTextState = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(String.format(java.util.Locale.US, "%.2f", settings.beaconIntervalFromSeconds)) }
+    val beaconToTextState = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(String.format(java.util.Locale.US, "%.2f", settings.beaconIntervalToSeconds)) }
     Column(
         modifier = modifier.padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("Акустический канал: динамик → микрофон", fontWeight = FontWeight.SemiBold)
         Text(
-            "Первый режим — классическая азбука Морзе на одной частоте. Точка и тире отличаются только длительностью сигнала.",
+            "Используется цифровой DMT/OFDM-модем: 32 параллельные QPSK-поднесущие, FFT 512, циклический префикс 64 отсчёта, PCM mono 48 кГц.",
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Text("Частота несущего сигнала", fontWeight = FontWeight.Medium)
-        Text("${settings.frequencyHz} Гц", color = MaterialTheme.colorScheme.primary)
-        Slider(
-            value = settings.frequencyHz.toFloat(),
-            onValueChange = { onSettingsChange(settings.copy(frequencyHz = it.toInt())) },
-            valueRange = AudioAdapterSettings.MIN_FREQUENCY_HZ.toFloat()..AudioAdapterSettings.MAX_FREQUENCY_HZ.toFloat(),
-            steps = 59
+        Text(
+            "Перед каждым кадром передаётся известная обучающая преамбула. Приёмник оценивает отклик канала и использует его для демодуляции. Параметры Морзе и частота одной несущей больше не применяются.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall
         )
         HorizontalDivider()
-        Text("Длительность точки", fontWeight = FontWeight.Medium)
-        Text("${settings.dotDurationMs} мс  ·  тире = ${settings.dotDurationMs * 3} мс", color = MaterialTheme.colorScheme.primary)
-        Slider(
-            value = settings.dotDurationMs.toFloat(),
-            onValueChange = { onSettingsChange(settings.copy(dotDurationMs = it.toInt())) },
-            valueRange = AudioAdapterSettings.MIN_DOT_DURATION_MS.toFloat()..AudioAdapterSettings.MAX_DOT_DURATION_MS.toFloat(),
-            steps = 26
-        )
+        Text("Интервал маяка", fontWeight = FontWeight.Medium)
+        Text("Случайная пауза между позывными. Значения указываются в секундах.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = beaconFromTextState.value,
+                onValueChange = { raw: String ->
+                    beaconFromTextState.value = raw.filter { it.isDigit() || it == '.' || it == ',' }.replace(',', '.').take(5)
+                    beaconFromTextState.value.toDoubleOrNull()?.takeIf { it in AudioAdapterSettings.MIN_BEACON_INTERVAL_SECONDS..AudioAdapterSettings.MAX_BEACON_INTERVAL_SECONDS }?.let { value ->
+                        val adjustedTo = maxOf(settings.beaconIntervalToSeconds, value)
+                        if (adjustedTo != settings.beaconIntervalToSeconds) {
+                            beaconToTextState.value = String.format(java.util.Locale.US, "%.2f", adjustedTo)
+                        }
+                        onSettingsChange(settings.copy(beaconIntervalFromSeconds = value, beaconIntervalToSeconds = adjustedTo))
+                    }
+                },
+                label = { Text("От, сек.") }, modifier = Modifier.weight(1f), singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+            )
+            OutlinedTextField(
+                value = beaconToTextState.value,
+                onValueChange = { raw: String ->
+                    beaconToTextState.value = raw.filter { it.isDigit() || it == '.' || it == ',' }.replace(',', '.').take(5)
+                    beaconToTextState.value.toDoubleOrNull()?.takeIf { it in AudioAdapterSettings.MIN_BEACON_INTERVAL_SECONDS..AudioAdapterSettings.MAX_BEACON_INTERVAL_SECONDS }?.let { value ->
+                        val adjustedTo = maxOf(settings.beaconIntervalFromSeconds, value)
+                        if (adjustedTo != value) {
+                            beaconToTextState.value = String.format(java.util.Locale.US, "%.2f", adjustedTo)
+                        }
+                        onSettingsChange(settings.copy(beaconIntervalToSeconds = adjustedTo))
+                    }
+                },
+                label = { Text("До, сек.") }, modifier = Modifier.weight(1f), singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+            )
+        }
+        Text("По умолчанию: от 15 до 20 секунд. Допустимый диапазон: 0,1–60 секунд; поддерживаются доли секунды. «До» не может быть меньше «От».", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = settings.rogerBeepEnabled, onCheckedChange = { onSettingsChange(settings.copy(rogerBeepEnabled = it)) })
+            Column(Modifier.weight(1f)) {
+                Text("Передавать Roger Beep", fontWeight = FontWeight.Medium)
+                Text("После каждого кадра, кроме маяка. При выключении используется пауза 300 мс.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
+        }
         HorizontalDivider()
         Text("Громкость передачи", fontWeight = FontWeight.Medium)
         Text("${settings.transmitVolumePercent}%", color = MaterialTheme.colorScheme.primary)
@@ -138,27 +174,6 @@ internal fun AudioAdapterSettingsScreen(
             valueRange = AudioAdapterSettings.MIN_VOLUME_PERCENT.toFloat()..AudioAdapterSettings.MAX_VOLUME_PERCENT.toFloat(),
             steps = 17
         )
-        HorizontalDivider()
-        Text("Порог чувствительности приёма", fontWeight = FontWeight.Medium)
-        Text("${settings.receiveThreshold}", color = MaterialTheme.colorScheme.primary)
-        Slider(
-            value = settings.receiveThreshold.toFloat(),
-            onValueChange = { onSettingsChange(settings.copy(receiveThreshold = it.toInt())) },
-            valueRange = AudioAdapterSettings.MIN_RECEIVE_THRESHOLD.toFloat()..AudioAdapterSettings.MAX_RECEIVE_THRESHOLD.toFloat(),
-            steps = 28
-        )
-        HorizontalDivider()
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Автоматический подбор", fontWeight = FontWeight.Medium)
-                Text(
-                    "Автосогласование частоты и скорости будет включено на следующем этапе.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-            Switch(checked = false, onCheckedChange = {}, enabled = false)
-        }
         HorizontalDivider()
         if (hasMicrophonePermission) {
             Text("Разрешение микрофона предоставлено", color = MaterialTheme.colorScheme.primary)

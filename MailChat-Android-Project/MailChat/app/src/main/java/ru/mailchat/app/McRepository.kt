@@ -601,6 +601,19 @@ class McRepository(
         return true
     }
 
+    /** Creates the ordinary MC conversation for a peer discovered by an authenticated UT handshake. */
+    fun ensureChat(email: String): Boolean = synchronized(syncLock) {
+        val normalized = email.trim().lowercase(java.util.Locale.ROOT)
+        require(normalized.length in 3..254 && '@' in normalized) { "Invalid MC peer address" }
+        val current = chats().toMutableList()
+        if (current.any { it.email.equals(normalized, true) }) return@synchronized true
+        current.add(McChat(normalized))
+        save(current)
+        cancelChatDeletion(normalized)
+        restoreChat(normalized)
+        true
+    }
+
     fun restoreChat(email: String) {
         val set = prefs.getStringSet("deleted_chats", emptySet())?.toMutableSet() ?: mutableSetOf()
         set.remove(email.trim().lowercase())

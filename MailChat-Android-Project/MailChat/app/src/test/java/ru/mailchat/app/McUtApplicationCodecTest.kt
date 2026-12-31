@@ -2,6 +2,8 @@ package ru.mailchat.app
 
 import com.google.gson.JsonParser
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.security.KeyPairGenerator
@@ -36,6 +38,25 @@ class McUtApplicationCodecTest {
         senderName = "Sender",
         senderAvatarUrl = "https://example.com/avatar.png"
     ) { bytes -> McCrypto.sign(pair, bytes) }
+
+    @Test
+    fun acousticEnvelopeIdentityMustMatchTrustedNodeIdEmailAndPinnedKey() {
+        val payload = encode(message("acoustic identity binding"))
+        val nodeId = McUtNodeIdentity.fromPublicKey(publicKey)
+        assertTrue(McUtAcousticEnvelopeIdentityPolicy.matches(payload, nodeId, sender, publicKey))
+        assertFalse(McUtAcousticEnvelopeIdentityPolicy.matches(payload, nodeId, "other@example.com", publicKey))
+        val other = KeyPairGenerator.getInstance("Ed25519", McCrypto.provider).generateKeyPair()
+        val otherPublicKey = Base64.getEncoder().encodeToString(other.public.encoded)
+        assertFalse(McUtAcousticEnvelopeIdentityPolicy.matches(payload, nodeId, sender, otherPublicKey))
+        assertFalse(McUtAcousticEnvelopeIdentityPolicy.matches(
+            payload, McUtNodeIdentity.fromPublicKey(otherPublicKey), sender, publicKey
+        ))
+        assertFalse(McUtAcousticEnvelopeIdentityPolicy.matches(byteArrayOf(1, 2, 3), nodeId, sender, publicKey))
+        assertTrue(McUtAcousticEnvelopeIdentityPolicy.encryptionKeyMatches("", null))
+        assertTrue(McUtAcousticEnvelopeIdentityPolicy.encryptionKeyMatches("x25519-pinned", "x25519-pinned"))
+        assertFalse(McUtAcousticEnvelopeIdentityPolicy.encryptionKeyMatches("x25519-new", "x25519-pinned"))
+        assertFalse(McUtAcousticEnvelopeIdentityPolicy.encryptionKeyMatches("x25519-new", null))
+    }
 
     @Test
     fun signedEnvelopeRoundTripsWithoutChangingApplicationFields() {

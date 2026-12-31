@@ -65,7 +65,9 @@ class TransferCoordinator(
     private val retryBaseDelayMs: Long = 1_000L,
     private val retryMaxDelayMs: Long = 60_000L,
     private val acknowledgementTimeoutMs: Long = 15_000L,
-    private val fragmenter: FrameFragmenter = FrameFragmenter()
+    private val fragmenter: FrameFragmenter = FrameFragmenter(),
+    /** Adapter-specific total send-attempt limits; unspecified adapters use maxAttempts. */
+    private val maxAttemptsByAdapter: Map<String, Int> = emptyMap()
 ) {
     companion object {
     private const val PROTOCOL_VERSION = 1
@@ -82,6 +84,14 @@ class TransferCoordinator(
         require(retryBaseDelayMs > 0L)
         require(retryMaxDelayMs >= retryBaseDelayMs)
         require(acknowledgementTimeoutMs > 0L)
+        require(maxAttemptsByAdapter.all { (adapterId, attempts) ->
+            adapterId.isNotBlank() && attempts > 0
+        })
+    }
+
+    private fun maxAttemptsFor(record: StoredTransfer): Int {
+        val adapterId = record.selectedAdapterId ?: record.acceptedAdapterIds.lastOrNull()
+        return adapterId?.let(maxAttemptsByAdapter::get) ?: maxAttempts
     }
 
     fun events(): Flow<TransferEvent> = eventFlow
@@ -186,11 +196,26 @@ class TransferCoordinator(
                     )
                 )
             }
-            if (record.attemptCount >= maxAttempts) {
+            val attemptLimit = maxAttemptsFor(record)
+            if (record.attemptCount >= attemptLimit) {
                 val error = record.lastError ?: TransportError(
                     TransportErrorCode.TEMPORARY,
                     "Maximum UT attempts reached"
                 )
+                if (record.selectedAdapterId?.let(maxAttemptsByAdapter::containsKey) == true) {
+                    val failed = record.copy(
+                        state = TransferState.FAILED,
+                        updatedAtMs = now,
+                        nextAttemptAtMs = null,
+                        lastError = TransportError(
+                            TransportErrorCode.TEMPORARY,
+                            "Peer receipt was not received after $attemptLimit attempts"
+                        )
+                    )
+                    check(outbox.update(failed)) { "UT Outbox transfer disappeared after final adapter acknowledgement timeout" }
+                    emitState(failed, "No peer receipt after $attemptLimit total attempts")
+                    return@withLock DispatchOutcome.Failed(transferId, failed.lastError!!)
+                }
                 if (record.acceptedAdapterIds.isNotEmpty()) {
                     val retryAt = minOf(record.request.expiresAtMs, now + acknowledgementTimeoutMs)
                     if (retryAt <= now) {
@@ -280,10 +305,10 @@ class TransferCoordinator(
 
             for (candidate in candidates) {
                 if (record.request.expiresAtMs <= nowMs()) break
-                if (record.attemptCount >= maxAttempts) break
-
                 val adapter = candidate.adapter
                 val adapterId = adapter.descriptor.adapterId
+                val candidateAttemptLimit = maxAttemptsByAdapter[adapterId] ?: maxAttempts
+                if (record.attemptCount >= candidateAttemptLimit) break
                 val frames = try {
                     fragmenter.fragment(
                         record.request,
@@ -437,28 +462,32 @@ class TransferCoordinator(
 
     suspend fun cancel(transferId: TransferId): Boolean =
         withContext(Dispatchers.IO) {
-            lockFor(transferId).withLock {
-            val record = outbox.get(transferId) ?: return@withLock false
-            if (record.state.isTerminal()) return@withLock false
-
+            // dispatch() holds this transfer lock while waiting for adapter.send().
+            // Interrupt the adapter first, otherwise cancellation deadlocks behind TX.
+            val snapshot = outbox.get(transferId) ?: return@withContext false
+            if (snapshot.state.isTerminal()) return@withContext false
             val frameId = frameIdFor(transferId)
-            val adapterIds = (record.acceptedAdapterIds + listOfNotNull(record.selectedAdapterId)).distinct()
+            val adapterIds = (snapshot.acceptedAdapterIds + listOfNotNull(snapshot.selectedAdapterId)).distinct()
             adapterIds.forEach { adapterId ->
                 try {
                     registry.get(adapterId)?.cancel(frameId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (_: Exception) {
-                    // Cancellation of a remote/provider operation is best-effort.
+                    // Adapter cancellation is best-effort; durable state is still cancelled below.
                 }
             }
-
-            val updated = record.copy(
-                state = TransferState.CANCELLED,
-                updatedAtMs = nowMs(),
-                nextAttemptAtMs = null
-            )
-            if (!outbox.update(updated)) return@withLock false
-            emitState(updated, "Cancelled")
-            true
+            lockFor(transferId).withLock {
+                val record = outbox.get(transferId) ?: return@withLock false
+                if (record.state.isTerminal()) return@withLock record.state == TransferState.CANCELLED
+                val updated = record.copy(
+                    state = TransferState.CANCELLED,
+                    updatedAtMs = nowMs(),
+                    nextAttemptAtMs = null
+                )
+                if (!outbox.update(updated)) return@withLock false
+                emitState(updated, "Cancelled")
+                true
             }
         }
 
@@ -526,7 +555,7 @@ class TransferCoordinator(
             )
         }
 
-        if (!isRetryable(error.code) || record.attemptCount >= maxAttempts) {
+        if (!isRetryable(error.code) || record.attemptCount >= maxAttemptsFor(record)) {
             val failed = record.copy(
                 state = TransferState.FAILED,
                 updatedAtMs = nowMs(),

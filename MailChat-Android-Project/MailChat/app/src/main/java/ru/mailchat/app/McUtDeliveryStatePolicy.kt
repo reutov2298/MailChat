@@ -6,7 +6,7 @@ import ru.mailchat.ut.api.TransferState
 object McUtDeliveryStatePolicy {
     const val GMAIL_ADAPTER_ID = "gmail"
     const val P2P_ADAPTER_ID = "p2p.ip"
-    const val AUDIO_ADAPTER_ID = "audio.acoustic.morse.single"
+    const val AUDIO_ADAPTER_ID = "audio.acoustic.dmt.ofdm"
 
     fun toDeliveryState(state: TransferState, adapterId: String?): DeliveryState? =
         when (state) {

@@ -13,8 +13,8 @@ class AcousticUtFrameCodecTest {
         protocolVersion = 1,
         transferId = TransferId("12345678-1234-1234-1234-123456789abc"),
         frameId = "12345678-1234-1234-1234-123456789abc-0000",
-        senderNodeId = "android-sender-device",
-        recipientNodeId = "android-recipient-device",
+        senderNodeId = "ed25519:" + "11".repeat(32),
+        recipientNodeId = "ed25519:" + "22".repeat(32),
         createdAtMs = 1_700_000_000_000L,
         expiresAtMs = 1_700_086_400_000L,
         chunkIndex = 0,
@@ -37,6 +37,16 @@ class AcousticUtFrameCodecTest {
         assertEquals(original.chunkIndex, decoded.chunkIndex)
         assertEquals(original.chunkCount, decoded.chunkCount)
         assertArrayEquals(original.payload, decoded.payload)
+    }
+
+    @Test
+    fun addressRoutedFirstContactRecipientRoundTrips() {
+        val original = frame(byteArrayOf(7, 8, 9)).copy(
+            recipientNodeId = "mail:" + "33".repeat(32)
+        )
+        val decoded = AcousticUtFrameCodec.decode(AcousticUtFrameCodec.encode(original))
+        assertEquals(original.senderNodeId, decoded.senderNodeId)
+        assertEquals(original.recipientNodeId, decoded.recipientNodeId)
     }
 
     @Test
