@@ -156,23 +156,28 @@ class DiagnosticsUploadPolicyTest {
         val queuedLog = File(pending, "startup-recovery.log")
         queuedLog.writeText("pending diagnostic payload")
 
-        McDiagnosticsScheduler.ensureOnApplicationStart(context)
-        McDiagnosticsScheduler.ensureOnApplicationStart(context)
+        McDiagnostics.testTokenOverride = "unit-test-diagnostics-token"
+        try {
+            McDiagnosticsScheduler.ensureOnApplicationStart(context)
+            McDiagnosticsScheduler.ensureOnApplicationStart(context)
 
-        val workManager = WorkManager.getInstance(context)
-        val periodic = workManager
-            .getWorkInfosForUniqueWork(McDiagnosticsScheduler.PERIODIC_WORK)
-            .get()
-        assertEquals(1, periodic.size)
-        assertEquals(WorkInfo.State.ENQUEUED, periodic.single().state)
+            val workManager = WorkManager.getInstance(context)
+            val periodic = workManager
+                .getWorkInfosForUniqueWork(McDiagnosticsScheduler.PERIODIC_WORK)
+                .get()
+            assertEquals(1, periodic.size)
+            assertEquals(WorkInfo.State.ENQUEUED, periodic.single().state)
 
-        val immediate = workManager
-            .getWorkInfosForUniqueWork(McDiagnosticsScheduler.IMMEDIATE_WORK)
-            .get()
-        assertEquals(1, immediate.size)
-        assertTrue(immediate.single().state == WorkInfo.State.ENQUEUED ||
-            immediate.single().state == WorkInfo.State.SUCCEEDED)
-        queuedLog.delete()
+            val immediate = workManager
+                .getWorkInfosForUniqueWork(McDiagnosticsScheduler.IMMEDIATE_WORK)
+                .get()
+            assertEquals(1, immediate.size)
+            assertTrue(immediate.single().state == WorkInfo.State.ENQUEUED ||
+                immediate.single().state == WorkInfo.State.SUCCEEDED)
+        } finally {
+            McDiagnostics.testTokenOverride = null
+            queuedLog.delete()
+        }
     }
 
 }
