@@ -1953,6 +1953,18 @@ class MainActivity : ComponentActivity() {
         logger.info("P2P_DATA_CHANNEL_READY session=$sessionId peer=$peer endpoint=$endpoint backups=${backupEndpoints.size}")
     }
 
+    /** Allows the first signed handshake offer to establish the peer's real UDP source endpoint. */
+    private fun configureProvisionalP2PDataChannel(sessionId: String, peer: String, peerPublicKey: String) {
+        if (p2pDiagnostics.hasConfiguredDirectDataChannel(sessionId)) return
+        val own = accountEmail.ifBlank { repo.myEmail() }.trim().lowercase(Locale.ROOT)
+        require(identity.trustedPeerPublicKey(peer) == peerPublicKey) { "P2P peer key is no longer pinned" }
+        p2pDiagnostics.configureDirectDataChannel(
+            sessionId, own, peer, canonicalP2PChatId(own, peer), peerPublicKey,
+            InetSocketAddress(0), identity.keyPair()
+        ) { frame -> persistIncomingP2PFrame(frame) }
+        logger.info("P2P_PROVISIONAL_DATA_CHANNEL_READY session=$sessionId peer=$peer awaitingSignedUdpOffer=true")
+    }
+
     private suspend fun persistIncomingP2PFrame(verified: McP2PFrameCodec.VerifiedFrame): Boolean {
         val frame = verified.frame
         if (frame.kind == "handshake_offer") {
