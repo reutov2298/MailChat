@@ -1052,8 +1052,16 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             if (completed.success) {
                 emit(sessionId, "P2P_TRANSPORT_CANDIDATE_VERIFIED", role, installationId,
                     completed.method, completed.endpoint, result = "candidate_available")
+                // A verified UDP path is enough to start the authenticated data-channel
+                // handshake. Do not make connection establishment wait for unrelated
+                // advertised candidates that may sit behind restrictive NATs/firewalls.
+                if (McP2PTransportSelectionPolicy.shouldCancelRemaining(true)) {
+                    pendingUdp.forEach { pending -> if (!pending.isCompleted) pending.cancel() }
+                    break
+                }
             }
         }
+        pendingUdp.forEach { pending -> if (!pending.isCompleted) pending.cancel() }
         completedUdp.close()
         // TCP remains diagnostic-only until the data adapter supports it. Avoid
         // delaying a working UDP session; probe TCP only when no UDP candidate works.
