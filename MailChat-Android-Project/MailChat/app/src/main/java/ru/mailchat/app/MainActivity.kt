@@ -779,6 +779,26 @@ class MainActivity : ComponentActivity() {
                 presentationText = if (!encryptionEnabled && messageTypeForPresentation(message)) message.text else null
             )
         )
+        if (!p2pSignal.isNullOrBlank()) {
+            val peerKey = peerEmail.trim().lowercase(Locale.ROOT)
+            val signalJson = JSONObject(p2pSignal)
+            val queuedResponseAt = signalJson.optLong("queuedResponseAt", -1L)
+            if (queuedResponseAt >= 0L) {
+                val currentResponse = pendingP2PInBandResponses[peerKey]
+                if (!currentResponse.isNullOrBlank() &&
+                    JSONObject(currentResponse).optLong("createdAt", -2L) == queuedResponseAt
+                ) {
+                    pendingP2PInBandResponses.remove(peerKey, currentResponse)
+                }
+            }
+            val includedControls = signalJson.optJSONArray("controls")?.toString()
+            if (!includedControls.isNullOrBlank()) {
+                val currentControls = pendingP2PInBandControls[peerKey]
+                if (currentControls == includedControls) {
+                    pendingP2PInBandControls.remove(peerKey, currentControls)
+                }
+            }
+        }
         val dispatched = runtime.transferSnapshot(submittedTransferId)
         if (p2pDataChannelReady && dispatched?.selectedAdapterId == GmailAdapter.ADAPTER_ID &&
             dispatched.state == TransferState.COMPLETED
@@ -1731,15 +1751,16 @@ class MainActivity : ComponentActivity() {
             .put("createdAt", System.currentTimeMillis())
             .put("report", report)
             .put("candidates", candidates)
-        val response = pendingP2PInBandResponses.remove(peer)
+        val response = pendingP2PInBandResponses[peer]
         val signal = if (!response.isNullOrBlank()) {
             JSONObject(response)
+                .put("queuedResponseAt", JSONObject(response).optLong("createdAt"))
                 .put("createdAt", System.currentTimeMillis())
                 .put("report", report)
                 .put("candidates", candidates)
                 .put("request", request)
         } else request
-        pendingP2PInBandControls.remove(peer)?.let { controls ->
+        pendingP2PInBandControls[peer]?.let { controls ->
             signal.put("controls", JSONArray(controls))
         }
         logger.info("P2P_INBAND_SIGNAL_PREPARED peer=$peer session=${signal.optString("sessionId")} kind=${signal.optString("kind")} connected=$connected candidates=$candidates")
