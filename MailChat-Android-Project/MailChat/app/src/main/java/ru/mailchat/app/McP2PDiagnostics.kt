@@ -238,6 +238,9 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
 
     fun localSocketReport(): String = lastLocalSocketReport
 
+    /** Latest advertised network candidates; null until listeners have been prepared. */
+    internal fun currentCandidates(): Candidates? = candidates
+
     /**
      * Enables signed application frames on the already-bound diagnostic UDP listener.
      * The peer key must come from the authenticated MC identity/signalling path;
