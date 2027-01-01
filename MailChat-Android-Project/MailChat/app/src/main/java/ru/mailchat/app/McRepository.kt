@@ -254,16 +254,13 @@ class McRepository(
         val finalizedKey = mailboxKey("ut_finalized_transfers")
         val finalized = prefs.getStringSet(finalizedKey, emptySet())?.toMutableSet() ?: mutableSetOf()
         finalized.add("${senderNodeId.trim()}|${transferId.trim()}")
-        // Bound this idempotency ledger while retaining ample replay protection.
-        val boundedFinalized = finalized.toList().takeLast(2048).toSet()
-
         val editor = prefs.edit()
             .putString(mailboxKey("mc_label_id"), mcLabelId)
             .putStringSet("processed", processed)
             .putStringSet(pendingKey, pending)
             .putString(retryKey, retryState.toString())
             .putStringSet(deferredKey, deferred)
-            .putStringSet(finalizedKey, boundedFinalized)
+            .putStringSet(finalizedKey, finalized)
         check(editor.commit()) { "Не удалось атомарно завершить Gmail UT transfer" }
     }
 
