@@ -56,6 +56,8 @@ class GmailTwoPhoneSimulationTest {
             return mails.removeAt(index)
         }
 
+        fun sentCount(): Int = mails.size
+
         override fun profile(token: String) = GmailTransport.Profile("virtual@example.com", "history-1")
         override fun ownProfile(token: String) = GmailTransport.OwnProfile("Virtual phone", null)
         override fun ensureMcLabel(token: String) = "MC_LABEL"
@@ -116,7 +118,8 @@ class GmailTwoPhoneSimulationTest {
         mailbox: VirtualMailbox,
         text: String,
         sequence: Long,
-        messageType: String = "text"
+        messageType: String = "text",
+        p2pSignal: String? = null
     ) {
         val nowMs = System.currentTimeMillis()
         val messageId = UUID.randomUUID().toString()
@@ -140,7 +143,8 @@ class GmailTwoPhoneSimulationTest {
             senderId = "android-virtual-" + sender.email.substringBefore("@"),
             senderName = sender.email.substringBefore("@"),
             senderAvatarUrl = "",
-            messageTypeOverride = messageType.takeUnless { it == "text" }
+            messageTypeOverride = messageType.takeUnless { it == "text" },
+            p2pSignal = p2pSignal
         ) { bytes -> McCrypto.sign(sender.keys, bytes) }
         val transferId = McUtApplicationCodec.transferIdFor(message, messageType.takeUnless { it == "text" })
         val frame = UtFrame(
@@ -184,13 +188,14 @@ class GmailTwoPhoneSimulationTest {
         assertEquals(sender.email, imported.sender)
         assertEquals(receiver.email, imported.recipient)
         assertEquals(messageType, imported.messageType)
+        assertEquals(p2pSignal.orEmpty(), imported.p2pSignal)
 
         assertTrue(receiver.adapter.markIncomingPersisted(sender.nodeId, transferId))
         assertTrue(receiver.adapter.awaitDurablePersistence(sender.nodeId, transferId))
     }
 
     @Test
-    fun twoVirtualPhonesExchangeSignedP2pSignallingThroughGmailUt() = runBlocking {
+    fun twoVirtualPhonesPiggybackSignedP2pSignallingOnOrdinaryGmailMessages() = runBlocking {
         val generator = KeyPairGenerator.getInstance("Ed25519", McCrypto.provider)
         val keysA = generator.generateKeyPair()
         val keysB = generator.generateKeyPair()
@@ -202,10 +207,19 @@ class GmailTwoPhoneSimulationTest {
         val phoneA = phone("phone-a@example.com", keysA, "phone-b@example.com", nodeB, mailbox)
         val phoneB = phone("phone-b@example.com", keysB, "phone-a@example.com", nodeA, mailbox)
 
-        val request = """{"kind":"request","sessionId":"virtual-session-a","createdAt":1}"""
-        val response = """{"kind":"response","sessionId":"virtual-session-a","createdAt":2}"""
-        exchange(phoneA, phoneB, mailbox, request, 1L, "p2p_report_request")
-        exchange(phoneB, phoneA, mailbox, response, 1L, "p2p_report_response")
+        val request = """{"kind":"request","sessionId":"virtual-session-a","createdAt":1,"candidates":{"ipv4":"192.0.2.1","udp4":41001}}"""
+        val response = """{"kind":"response","sessionId":"virtual-session-a","createdAt":2,"candidates":{"ipv4":"192.0.2.2","udp4":41002}}"""
+        exchange(
+            phoneA, phoneB, mailbox, "Обычное сообщение A → B", 1L,
+            p2pSignal = request
+        )
+        exchange(
+            phoneB, phoneA, mailbox, "Обычный ответ B → A", 1L,
+            p2pSignal = response
+        )
+        // Exactly two user messages produce exactly two Gmail emails.
+        // No extra report-request/report-response emails are allowed.
+        assertEquals(0, mailbox.sentCount())
 
         phoneA.adapter.shutdown()
         phoneB.adapter.shutdown()
