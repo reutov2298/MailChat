@@ -88,6 +88,7 @@ class McDiagnosticsUploadWorker(
                 return Result.success()
             }
             var completedFiles = 0
+            var failedDeletions = 0
 
             for (file in filesToProcess) {
                 if (isStopped) {
@@ -147,6 +148,7 @@ class McDiagnosticsUploadWorker(
                     }
                     completedFiles++
                 } else {
+                    failedDeletions++
                     val exists = file.exists()
                     logger.warn(
                         "DIAGNOSTICS_FILE_DELETE_FAILED file=${file.name} exists=$exists " +
@@ -193,13 +195,19 @@ class McDiagnosticsUploadWorker(
                 logger.pendingUploadFiles().none { logger.isPendingUploadAcknowledged(it) }) {
                 logger.warn("DIAGNOSTICS_UPLOAD_SKIPPED reason=GITHUB_TOKEN_NOT_CONFIGURED pendingFiles=$remainingFiles")
                 Result.success()
-            } else if (remainingFiles > 0) {
+            } else if (DiagnosticsUploadPolicy.shouldContinueBatch(remainingFiles, failedDeletions)) {
                 logger.info(
                     "DIAGNOSTICS_QUEUE_CONTINUATION_SCHEDULED remainingFiles=$remainingFiles " +
                         "nextBatchDelaySeconds=${McDiagnosticsScheduler.CONTINUATION_DELAY_SECONDS}"
                 )
                 McDiagnosticsScheduler.scheduleContinuation(applicationContext)
                 Result.success()
+            } else if (remainingFiles > 0) {
+                logger.warn(
+                    "DIAGNOSTICS_UPLOAD_RETRY reason=LOCAL_DELETE_FAILED " +
+                        "failedDeletions=$failedDeletions remainingFiles=$remainingFiles"
+                )
+                Result.retry()
             } else {
                 val lastSuccess = diagnostics.lastSuccessfulUploadAt()
                 if (lastSuccess > 0L && System.currentTimeMillis() - lastSuccess > 2 * 60 * 60 * 1000L) {
