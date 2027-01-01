@@ -2281,13 +2281,17 @@ class MainActivity : ComponentActivity() {
         if (udpSuccessful.isNotEmpty()) {
             val pinned = identity.trustedPeerPublicKey(parsed.sender)
                 ?: throw IllegalStateException("Ключ инициатора не закреплён")
-            udpSuccessful.forEachIndexed { index, candidate ->
-                val endpoint = udpEndpointFor(candidate.method, requestCandidates) ?: return@forEachIndexed
+            val responderPaths = udpSuccessful.mapNotNull { candidate ->
+                val endpoint = udpEndpointFor(candidate.method, requestCandidates) ?: return@mapNotNull null
                 val pathSessionId = p2pPathSessionId(sessionId, candidate.method, candidates, requestCandidates)
-                val path = P2PPeerPath(pathSessionId, parsed.sender.trim().lowercase(), endpoint, candidate.method, sessionId, index == 0)
+                Triple(candidate, endpoint, pathSessionId)
+            }.sortedBy { it.third }
+            responderPaths.forEachIndexed { index, (candidate, endpoint, pathSessionId) ->
+                val path = P2PPeerPath(pathSessionId, parsed.sender.trim().lowercase(), endpoint,
+                    candidate.method, sessionId, index == 0)
+                configureP2PDataChannel(pathSessionId, parsed.sender, endpoint, pinned, sessionId, path.isPrimary)
                 p2pPeerPaths[pathSessionId] = path
                 if (p2pPeerPath == null) p2pPeerPath = path
-                configureP2PDataChannel(pathSessionId, parsed.sender, endpoint, pinned, sessionId, path.isPrimary)
                 logger.info("P2P_STANDBY_PATH_READY logicalSession=$sessionId pathSession=$pathSessionId peer=${parsed.sender} transport=${candidate.method} endpoint=$endpoint primary=${path.isPrimary}")
             }
         }
