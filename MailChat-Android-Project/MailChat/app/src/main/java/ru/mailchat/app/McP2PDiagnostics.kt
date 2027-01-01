@@ -400,7 +400,9 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         val channel = directDataChannels[sessionId] ?: return@withContext false
         if (kind == "ack") return@withContext false
         val handshakeKind = kind == "handshake_offer" || kind == "handshake_response"
-        if (channel.authenticated == handshakeKind) {
+        if ((!handshakeKind && !channel.authenticated) ||
+            (kind == "handshake_offer" && channel.authenticated)
+        ) {
             trace("P2P_DATA_SEND_REJECTED reason=frame_kind_not_allowed_for_auth_state kind=$kind authenticated=${channel.authenticated}")
             return@withContext false
         }
@@ -444,13 +446,13 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     }
                     if (socket == null) continue
                     var allFragmentsSent = true
-                    datagrams.forEachIndexed { index, datagram ->
+                    for ((index, datagram) in datagrams.withIndex()) {
                         try {
                             socket.send(DatagramPacket(datagram, datagram.size, endpoint))
                         } catch (sendError: Exception) {
                             allFragmentsSent = false
                             trace("P2P_DATA_FRAGMENT_SEND_FAILED messageId=$messageId fragment=${index + 1}/${datagrams.size} endpoint=$endpoint reason=${sendError.javaClass.simpleName} detail=${sendError.message?.take(160)}")
-                            return@forEachIndexed
+                            break
                         }
                     }
                     if (!allFragmentsSent) continue
@@ -1077,11 +1079,16 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     ): List<ProbeResult> = withContext(Dispatchers.IO) {
         val startedAt = System.nanoTime()
         val results = mutableListOf<ProbeResult>()
-        // UDP is attempted first so both endpoints punch their NAT mappings while
-        // their bound listener sockets are still active; TCP follows as a separate path.
+        val localIpv4UdpAvailable = peer.ipv4.takeIf { it.isNotBlank() }
+            ?.let { runCatching { InetAddress.getByName(it) }.getOrNull() }
+            ?.let { udpSocketFor(it) != null } == true
+        val localIpv6UdpAvailable = peer.ipv6.takeIf { it.isNotBlank() }
+            ?.let { runCatching { InetAddress.getByName(it) }.getOrNull() as? Inet6Address }
+            ?.let { udpSocketFor(it) != null } == true
+        // UDP is attempted only when this phone also has a listener bound for that family.
         val endpoints = buildList {
-            if (peer.ipv4.isNotBlank() && peer.udp4 > 0) add(Triple("IPv4/UDP", peer.ipv4, peer.udp4))
-            if (peer.ipv6.isNotBlank() && peer.udp6 > 0) add(Triple("IPv6/UDP", peer.ipv6, peer.udp6))
+            if (peer.ipv4.isNotBlank() && peer.udp4 > 0 && localIpv4UdpAvailable) add(Triple("IPv4/UDP", peer.ipv4, peer.udp4))
+            if (peer.ipv6.isNotBlank() && peer.udp6 > 0 && localIpv6UdpAvailable) add(Triple("IPv6/UDP", peer.ipv6, peer.udp6))
             if (peer.ipv4.isNotBlank() && peer.tcp4 > 0) add(Triple("IPv4/TCP", peer.ipv4, peer.tcp4))
             if (peer.ipv6.isNotBlank() && peer.tcp6 > 0) add(Triple("IPv6/TCP", peer.ipv6, peer.tcp6))
         }
