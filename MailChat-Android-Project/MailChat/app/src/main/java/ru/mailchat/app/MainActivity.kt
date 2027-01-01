@@ -1806,7 +1806,7 @@ class MainActivity : ComponentActivity() {
                 .getOrElse { JSONArray() }
             val duplicate = (0 until queued.length()).any { index ->
                 val item = queued.optJSONObject(index)
-                item?.optString("type") == type && item.optString("payload") == payload
+                item != null && item.optString("type") == type && item.optString("payload") == payload
             }
             if (!duplicate) {
                 queued.put(JSONObject().put("type", type).put("payload", payload))
