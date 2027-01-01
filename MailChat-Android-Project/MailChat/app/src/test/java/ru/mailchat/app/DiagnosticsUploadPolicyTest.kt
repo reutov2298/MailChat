@@ -33,6 +33,11 @@ class DiagnosticsUploadPolicyTest {
     }
 
     @Test
+    fun queueContinuationUsesShortBoundedDelay() {
+        assertEquals(1L, McDiagnosticsScheduler.CONTINUATION_DELAY_SECONDS)
+    }
+
+    @Test
     fun remotePathIsStableForSameQueueFile() {
         val first = DiagnosticsUploadPolicy.remotePath("38c169a9cc0e", "mc-1234-abcd.log")
         val retry = DiagnosticsUploadPolicy.remotePath("38c169a9cc0e", "mc-1234-abcd.log")
