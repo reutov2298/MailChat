@@ -532,7 +532,13 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     return@withContext existing
                 }
 
-                closeListeners()
+                if (directDataChannels.isEmpty()) {
+                    closeListeners()
+                } else {
+                    // Preserve the authenticated primary socket while binding fresh candidates
+                    // for the next ordinary message and potential recovery path.
+                    trace("P2P_LISTENER_REFRESH_PRESERVING_ACTIVE_CHANNEL session=" + sessionId)
+                }
                 activeNetwork = snapshot.androidNetwork
                 candidateFingerprint = fingerprint
 
@@ -935,27 +941,20 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             val completed = completedUdp.receive()
             remainingUdp--
             results += completed
-            if (McP2PTransportSelectionPolicy.shouldCancelRemaining(completed.success)) {
-                emit(sessionId, "P2P_TRANSPORT_SELECTED", role, installationId,
-                    completed.method, completed.endpoint, result = "verified_direct")
-                pendingUdp.filter { !it.isCompleted }.forEach { loser ->
-                    loser.cancel()
-                    emit(sessionId, "P2P_TRANSPORT_CANCELLED", role, installationId,
-                        result = "cancelled", errorReason = "A verified direct candidate was selected")
-                }
-                break
+            if (completed.success) {
+                emit(sessionId, "P2P_TRANSPORT_CANDIDATE_VERIFIED", role, installationId,
+                    completed.method, completed.endpoint, result = "candidate_verified_for_recovery")
             }
         }
         completedUdp.close()
-        if (results.none { it.success }) {
-            for ((method, host, port) in tcpEndpoints) {
-                val tcpResult = probeTcp(sessionId, role, installationId, method, host, port)
-                results += tcpResult
-                if (tcpResult.success) {
-                    emit(sessionId, "P2P_TRANSPORT_SELECTED", role, installationId,
-                        tcpResult.method, tcpResult.endpoint, result = "verified_direct")
-                    break
-                }
+        // Probe every advertised TCP candidate as well. A verified path is a recovery
+        // candidate only; the authenticated primary channel remains selected separately.
+        for ((method, host, port) in tcpEndpoints) {
+            val tcpResult = probeTcp(sessionId, role, installationId, method, host, port)
+            results += tcpResult
+            if (tcpResult.success) {
+                emit(sessionId, "P2P_TRANSPORT_CANDIDATE_VERIFIED", role, installationId,
+                    tcpResult.method, tcpResult.endpoint, result = "candidate_verified_for_recovery")
             }
         }
         val successful = results.filter { it.success }
