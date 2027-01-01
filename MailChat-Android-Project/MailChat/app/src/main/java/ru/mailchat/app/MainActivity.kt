@@ -1154,6 +1154,11 @@ class MainActivity : ComponentActivity() {
                             )
                             if (parsed.p2pSignal.isNotBlank()) {
                                 val signal = JSONObject(parsed.p2pSignal)
+                                signal.optJSONObject("request")?.let { request ->
+                                    handleP2PControlEvent(parsed.copy(
+                                        messageType = "p2p_report_request", text = request.toString()
+                                    ))
+                                }
                                 when (signal.optString("kind")) {
                                     "request" -> handleP2PControlEvent(parsed.copy(
                                         messageType = "p2p_report_request", text = parsed.p2pSignal
@@ -1599,7 +1604,7 @@ class MainActivity : ComponentActivity() {
             logger.info("FAST_POLL_STARTED reason=P2P_INBAND_REQUEST session=$sessionId reset=$wasFastPolling durationSeconds=180 firstIntervalSeconds=5")
             restartAutoSyncLoop()
             McSyncScheduler.scheduleNext(applicationContext, profileContext, replace = true)
-        } else if (p2pLocalCandidates == null) {
+        } else if (!connected && p2pLocalCandidates == null) {
             p2pLocalCandidates = p2pDiagnostics.startListeners(
                 snapshot, sessionId, p2pUiRole.ifBlank { "initiator" }, diagnostics.installationId
             )
@@ -1607,20 +1612,20 @@ class MainActivity : ComponentActivity() {
 
         val report = snapshot.toReport() + "\n\n" + p2pDiagnostics.localSocketReport()
         val candidates = p2pLocalCandidates?.toJson() ?: JSONObject()
+        val request = JSONObject()
+            .put("kind", "request")
+            .put("sessionId", sessionId)
+            .put("createdAt", System.currentTimeMillis())
+            .put("report", report)
+            .put("candidates", candidates)
         val response = pendingP2PInBandResponses.remove(peer)
         val signal = if (!response.isNullOrBlank()) {
             JSONObject(response)
                 .put("createdAt", System.currentTimeMillis())
                 .put("report", report)
                 .put("candidates", candidates)
-        } else {
-            JSONObject()
-                .put("kind", "request")
-                .put("sessionId", sessionId)
-                .put("createdAt", System.currentTimeMillis())
-                .put("report", report)
-                .put("candidates", candidates)
-        }
+                .put("request", request)
+        } else request
         logger.info("P2P_INBAND_SIGNAL_PREPARED peer=$peer session=${signal.optString("sessionId")} kind=${signal.optString("kind")} connected=$connected candidates=$candidates")
         return signal.toString()
     }
