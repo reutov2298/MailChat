@@ -1,7 +1,7 @@
 package ru.mailchat.app
 
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.yield
 
 internal data class IncomingUtProcessingResult<T>(
@@ -19,7 +19,7 @@ internal suspend fun <T> processIncomingUtMessageBeforeSignal(
     processSignal: suspend () -> Unit,
     finalize: suspend () -> Boolean,
     acknowledge: suspend () -> Unit
-): IncomingUtProcessingResult<T> = coroutineScope {
+): IncomingUtProcessingResult<T> = supervisorScope {
     val imported = importAndPublish()
     val signalJob = async {
         // Give the main/UI dispatcher a chance to render the published message
