@@ -284,7 +284,7 @@ class P2pTwoPhoneSimulationTest {
                 chunkCount = 1,
                 payload = payload
             )
-            val incoming = kotlinx.coroutines.async(kotlinx.coroutines.coroutineScope { this }) {
+            val incoming = async(start = CoroutineStart.UNDISPATCHED) {
                 withTimeout(3_000L) {
                     adapterB.observeEvents().first { it is AdapterEvent.IncomingFrame } as AdapterEvent.IncomingFrame
                 }
@@ -296,7 +296,7 @@ class P2pTwoPhoneSimulationTest {
             val decoded = McUtApplicationCodec.decode(received.frame.payload, "phone-b@example.com", publicA)
             assertEquals(message.text, decoded.text)
 
-            val receipt = kotlinx.coroutines.async(kotlinx.coroutines.coroutineScope { this }) {
+            val receipt = async(start = CoroutineStart.UNDISPATCHED) {
                 withTimeout(3_000L) {
                     adapterA.observeEvents().first {
                         it is AdapterEvent.ReceiptObserved && it.frameId == frame.frameId
