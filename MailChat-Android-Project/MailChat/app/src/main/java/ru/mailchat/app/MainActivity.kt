@@ -3034,7 +3034,7 @@ class MainActivity : ComponentActivity() {
                 }, actions = {
                     if (!settings && profileSettingsTarget == null && !profileManagement && !logs && !chatAppearanceSettings && !networkSettings && !utSettings && !gmailAdapterSettingsPage && !audioAdapterSettingsPage && selected == null) {
                         IconButton(onClick = { settings = true }) { Icon(Icons.Default.Settings, "Настройки") }
-                    } else if (!settings && !logs && !networkSettings && !utSettings && !gmailAdapterSettingsPage && !audioAdapterSettingsPage && selectedChat != null) {
+                    } else if (!settings && !profileManagement && profileSettingsTarget == null && !profileGmailSettingsPage && !logs && !networkSettings && !utSettings && !gmailAdapterSettingsPage && !audioAdapterSettingsPage && selectedChat != null) {
                         IconButton(onClick = {
                             contactName = if (selectedChat.nameManuallySet) selectedChat.title else selectedChat.senderName.orEmpty()
                             editContactProfile = true
