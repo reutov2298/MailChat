@@ -190,3 +190,13 @@ internal object McP2PSessionClaimPolicy {
         else -> true
     }
 }
+
+
+/** Deterministic arbitration when both peers initiate P2P at nearly the same time. */
+internal object McP2PSessionCollisionPolicy {
+    fun shouldKeepLocalInitiator(localEmail: String, remoteEmail: String): Boolean {
+        val local = localEmail.trim().lowercase()
+        val remote = remoteEmail.trim().lowercase()
+        return local.isNotBlank() && remote.isNotBlank() && local < remote
+    }
+}
