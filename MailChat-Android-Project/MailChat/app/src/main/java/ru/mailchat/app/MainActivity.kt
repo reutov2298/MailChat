@@ -1849,6 +1849,7 @@ class MainActivity : ComponentActivity() {
             p2pUiStatus = "P2P: прямое соединение установлено. Личность собеседника подтверждена Ed25519."
             persistP2PUiState()
             logger.info("P2P_HANDSHAKE_SUCCEEDED transport=UDP role=responder session=" + sessionId + " peer=" + frame.sender)
+            startP2PIdleDisconnectMonitor(sessionId, frame.sender)
             return true
         }
         if (frame.kind == "handshake_response") {
@@ -1871,6 +1872,7 @@ class MainActivity : ComponentActivity() {
             p2pUiStatus = "P2P: прямое соединение установлено. Личность собеседника подтверждена Ed25519."
             persistP2PUiState()
             logger.info("P2P_HANDSHAKE_SUCCEEDED transport=UDP role=initiator session=" + sessionId + " peer=" + frame.sender)
+            startP2PIdleDisconnectMonitor(sessionId, frame.sender)
             return true
         }
         return synchronized(p2pIncomingMessageLock) {
@@ -2002,6 +2004,7 @@ class MainActivity : ComponentActivity() {
             p2pUiStatus = "P2P-канал аутентифицирован ключами Ed25519. Текст передаётся открыто."
             persistP2PUiState()
             logger.info("P2P_HANDSHAKE_SUCCEEDED role=responder session=" + sessionId + " peer=" + parsed.sender)
+            startP2PIdleDisconnectMonitor(sessionId, parsed.sender)
         } catch (e: Exception) {
             p2pDiagnostics.clearDirectDataChannel(sessionId)
             throw e
@@ -2029,6 +2032,7 @@ class MainActivity : ComponentActivity() {
             p2pUiStatus = "P2P-канал аутентифицирован ключами Ed25519. Текст передаётся открыто."
             persistP2PUiState()
             logger.info("P2P_HANDSHAKE_SUCCEEDED role=initiator session=" + sessionId + " peer=" + parsed.sender)
+            startP2PIdleDisconnectMonitor(sessionId, parsed.sender)
         } catch (e: Exception) {
             p2pDiagnostics.clearDirectDataChannel(sessionId)
             throw e
