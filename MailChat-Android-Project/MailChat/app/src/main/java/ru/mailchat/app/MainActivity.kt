@@ -2743,6 +2743,24 @@ class MainActivity : ComponentActivity() {
             mutableStateOf(adapterSelectionStore.load())
         }
         var profileManagement by remember { mutableStateOf(false) }
+        var profileSettingsTarget by remember { mutableStateOf<ProfileRecord?>(null) }
+        var profileGmailSettingsPage by remember { mutableStateOf(false) }
+        val profileSettingsContext = remember(profileSettingsTarget?.id) {
+            profileSettingsTarget?.id?.let(profileManager::profileById)
+        }
+        val profileSettingsAuth = remember(profileSettingsTarget?.id) {
+            profileSettingsContext?.let { target ->
+                if (target.profileId == profileContext.profileId) auth else McAuth(this@MainActivity, target)
+            }
+        }
+        val profileSettingsRepo = remember(profileSettingsTarget?.id) {
+            profileSettingsContext?.let { McRepository(this@MainActivity, it) }
+        }
+        DisposableEffect(profileSettingsTarget?.id) {
+            onDispose {
+                if (profileSettingsContext?.profileId != profileContext.profileId) profileSettingsAuth?.close()
+            }
+        }
         var profileRecords by remember { mutableStateOf(profileManager.profiles()) }
         var showCreateProfile by remember { mutableStateOf(false) }
         var newProfileName by remember { mutableStateOf("") }
@@ -2835,8 +2853,10 @@ class MainActivity : ComponentActivity() {
             getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
         }
         val refresh = authChanged
-        BackHandler(enabled = settings || profileManagement || logs || chatAppearanceSettings || networkSettings || utSettings || gmailAdapterSettingsPage || audioAdapterSettingsPage || selected != null) {
+        BackHandler(enabled = settings || profileManagement || profileSettingsTarget != null || logs || chatAppearanceSettings || networkSettings || utSettings || gmailAdapterSettingsPage || audioAdapterSettingsPage || selected != null) {
             when {
+                profileGmailSettingsPage -> profileGmailSettingsPage = false
+                profileSettingsTarget != null -> profileSettingsTarget = null
                 audioAdapterSettingsPage -> { audioAdapterSettingsPage = false; utSettings = true }
                 gmailAdapterSettingsPage -> { applySyncSettings(); gmailAdapterSettingsPage = false; utSettings = true }
                 utSettings -> { utSettings = false; settings = true }
@@ -2852,7 +2872,7 @@ class MainActivity : ComponentActivity() {
             Scaffold(
                 modifier = Modifier,
                 floatingActionButton = {
-                    if (!settings && !profileManagement && !logs && !chatAppearanceSettings && !networkSettings && !utSettings && !gmailAdapterSettingsPage && !audioAdapterSettingsPage && selected == null) {
+                    if (!settings && profileSettingsTarget == null && !profileManagement && !logs && !chatAppearanceSettings && !networkSettings && !utSettings && !gmailAdapterSettingsPage && !audioAdapterSettingsPage && selected == null) {
                         FloatingActionButton(onClick = { showNew = true }, shape = CircleShape) {
                             Icon(Icons.Default.Add, contentDescription = "Новый чат")
                         }
@@ -2907,6 +2927,8 @@ class MainActivity : ComponentActivity() {
                                     logs -> "Логирование"
                                     networkSettings -> "Сетевые параметры"
                                     utSettings -> "Настройки UT"
+                                    profileGmailSettingsPage -> "Gmail"
+                                    profileSettingsTarget != null -> profileSettingsTarget?.displayName ?: "Профиль"
                                     gmailAdapterSettingsPage -> "Адаптер Gmail"
                                     audioAdapterSettingsPage -> "Адаптер Audio"
                                     profileManagement -> "Профили"
@@ -2940,8 +2962,10 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }, navigationIcon = {
-                    if (selected != null || settings || profileManagement || logs || chatAppearanceSettings || networkSettings || utSettings || gmailAdapterSettingsPage || audioAdapterSettingsPage) IconButton(onClick = {
+                    if (selected != null || settings || profileManagement || profileSettingsTarget != null || logs || chatAppearanceSettings || networkSettings || utSettings || gmailAdapterSettingsPage || audioAdapterSettingsPage) IconButton(onClick = {
                         when {
+                            profileGmailSettingsPage -> profileGmailSettingsPage = false
+                            profileSettingsTarget != null -> profileSettingsTarget = null
                             audioAdapterSettingsPage -> { audioAdapterSettingsPage = false; utSettings = true }
                             gmailAdapterSettingsPage -> { applySyncSettings(); gmailAdapterSettingsPage = false; utSettings = true }
                             utSettings -> { utSettings = false; settings = true }
@@ -2954,7 +2978,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }) { Icon(Icons.Default.ArrowBack, "Назад") }
                 }, actions = {
-                    if (!settings && !profileManagement && !logs && !chatAppearanceSettings && !networkSettings && !utSettings && !gmailAdapterSettingsPage && !audioAdapterSettingsPage && selected == null) {
+                    if (!settings && profileSettingsTarget == null && !profileManagement && !logs && !chatAppearanceSettings && !networkSettings && !utSettings && !gmailAdapterSettingsPage && !audioAdapterSettingsPage && selected == null) {
                         IconButton(onClick = { settings = true }) { Icon(Icons.Default.Settings, "Настройки") }
                     } else if (!settings && !logs && !networkSettings && !utSettings && !gmailAdapterSettingsPage && !audioAdapterSettingsPage && selectedChat != null) {
                         IconButton(onClick = {
@@ -2963,7 +2987,7 @@ class MainActivity : ComponentActivity() {
                         }) { Icon(Icons.Default.Edit, "Профиль собеседника") }
                     }
                 }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Navy))
-                if (!logs && !settings && !profileManagement && !chatAppearanceSettings && !networkSettings && !gmailAdapterSettingsPage &&
+                if (!logs && !settings && !profileManagement && profileSettingsTarget == null && !chatAppearanceSettings && !networkSettings && !gmailAdapterSettingsPage && !profileGmailSettingsPage &&
                     selectedChat != null && acousticMonitorVisible &&
                     (acousticUiPeerEmail.isBlank() || acousticUiPeerEmail.equals(selectedChat.email, true))
                 ) {
@@ -3258,6 +3282,112 @@ class MainActivity : ComponentActivity() {
                         }, valueRange = 0f..100f, steps = 99)
                         Text("Изменения применяются сразу и сохраняются автоматически.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    profileGmailSettingsPage -> Column(
+                        Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        val target = profileSettingsTarget
+                        val targetContext = profileSettingsContext
+                        val targetAuth = profileSettingsAuth
+                        val targetRepo = profileSettingsRepo
+                        if (target != null && targetContext != null && targetAuth != null && targetRepo != null) {
+                            Text(target.displayName, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                            Text("Учётная запись Gmail", fontWeight = FontWeight.SemiBold)
+                            val connected = targetAuth.isConnected()
+                            val savedEmail = targetRepo.myEmail()
+                            Text(
+                                if (connected) savedEmail.ifBlank { "Google-аккаунт подключён" } else "Не подключён",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (!connected) {
+                                Button(
+                                    onClick = {
+                                        try {
+                                            targetAuth.start(this@MainActivity)
+                                        } catch (error: Exception) {
+                                            errorText = error.message ?: "Ошибка OAuth"
+                                            logger.error("Ошибка запуска OAuth для профиля ${target.id.value}: ${errorText.take(200)}")
+                                            authChanged++
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Подключить Google-аккаунт") }
+                            } else {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (targetContext.profileId == profileContext.profileId) {
+                                            refreshToken()
+                                        } else {
+                                            targetAuth.accessToken(forceRefresh = true) { access, error ->
+                                                if (access != null) {
+                                                    lifecycleScope.launch {
+                                                        runCatching { loadProfileGmailMetadata(targetContext) }
+                                                            .onFailure { logger.warn("GMAIL_PROFILE_METADATA_REFRESH_FAILED profileId=${target.id.value} reason=${it.javaClass.simpleName}") }
+                                                        authChanged++
+                                                    }
+                                                } else {
+                                                    errorText = error ?: "Не удалось восстановить подключение Google"
+                                                    authChanged++
+                                                }
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Повторить подключение") }
+                                OutlinedButton(
+                                    onClick = {
+                                        targetAuth.disconnect()
+                                        targetRepo.setOwnProfile(null, null)
+                                        if (targetContext.profileId == profileContext.profileId) {
+                                            token = null
+                                            accountEmail = ""
+                                        }
+                                        logger.info("GMAIL_ACCOUNT_DISCONNECTED profileId=${target.id.value}")
+                                        authChanged++
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Отключить аккаунт") }
+                            }
+                            Text(
+                                "В одном профиле MailChat используется один Google-аккаунт. Его авторизация и данные хранятся отдельно от остальных профилей.",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (errorText.isNotBlank() && !connected) {
+                                Text(errorText, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                            }
+                        } else {
+                            Text("Не удалось открыть настройки профиля.", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    profileSettingsTarget != null -> Column(
+                        Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        val target = profileSettingsTarget
+                        if (target != null) {
+                            Text("Транспорты профиля «${target.displayName}»", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                            Text("Учётные записи транспортов этого профиля хранятся независимо от других профилей.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            OutlinedButton(
+                                onClick = { profileGmailSettingsPage = true },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("Gmail", fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            if (profileSettingsAuth?.isConnected() == true) {
+                                                profileSettingsRepo?.myEmail()?.ifBlank { "Аккаунт подключён" } ?: "Аккаунт подключён"
+                                            } else "Google-аккаунт не подключён",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Icon(Icons.Default.ArrowBack, contentDescription = null, modifier = Modifier.graphicsLayer(rotationZ = 180f))
+                                }
+                            }
+                        }
+                    }
                     profileManagement -> Column(
                         Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -3268,7 +3398,7 @@ class MainActivity : ComponentActivity() {
                             fontSize = 18.sp
                         )
                         Text(
-                            "Каждый профиль хранит свои аккаунт Google, переписки, ключи и сетевые состояния отдельно.",
+                            "Каждый профиль хранит свои учётные записи транспортов, переписки, ключи и сетевые состояния отдельно.",
                             fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -3297,13 +3427,20 @@ class MainActivity : ComponentActivity() {
                                     Modifier.fillMaxWidth().padding(14.dp),
                                     verticalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().clickable {
+                                            profileSettingsTarget = profile
+                                            profileGmailSettingsPage = false
+                                        },
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
                                         Text(
                                             profile.displayName,
                                             modifier = Modifier.weight(1f),
                                             fontWeight = FontWeight.SemiBold,
                                             fontSize = 16.sp
                                         )
+                                        Icon(Icons.Default.ArrowBack, contentDescription = "Открыть транспорты профиля", modifier = Modifier.graphicsLayer(rotationZ = 180f))
                                         if (isActive) Text(
                                             "Активен",
                                             color = Color(0xFF35C98A),
@@ -3315,13 +3452,6 @@ class MainActivity : ComponentActivity() {
                                         Text(
                                             "Основной профиль прежней установки — удаление запрещено",
                                             fontSize = 12.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    if (isActive) {
-                                        Text(
-                                            accountEmail.ifBlank { repo.myEmail() }.ifBlank { "Google не подключён" },
-                                            fontSize = 13.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
@@ -3363,7 +3493,7 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                         Text(
-                            "Новый профиль создаётся отдельно и не становится активным автоматически. Переключение доступно для тестирования; изоляцию на двух устройствах ещё предстоит проверить.",
+                            "Новый профиль создаётся отдельно и не становится активным автоматически. Нажмите на название профиля, чтобы открыть его транспорты и учётные записи.",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -3377,42 +3507,13 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text("Управление профилями")
+                                Text("Профили")
                                 Spacer(Modifier.weight(1f))
                                 Icon(Icons.Default.ArrowBack, contentDescription = null, modifier = Modifier.graphicsLayer(rotationZ = 180f))
                             }
                         }
                         MainSettingsLayoutPolicy.primarySectionOrder.forEach { section ->
                             when (section) {
-                                MainSettingsSection.GOOGLE_ACCOUNT -> {
-                                    Text("Аккаунт Google", fontWeight = FontWeight.Bold)
-                                    Text(when {
-                                        token != null -> accountEmail.ifBlank { repo.myEmail() }
-                                        auth.isConnected() -> "Аккаунт сохранён — восстанавливаем подключение"
-                                        else -> "Не подключён"
-                                    })
-                                    if (token == null && !auth.isConnected()) {
-                                        Button(onClick = {
-                                            try { auth.start(this@MainActivity) }
-                                            catch (e: Exception) {
-                                                errorText = e.message ?: "Ошибка OAuth"
-                                                logger.error("Ошибка запуска OAuth: ${errorText.take(200)}")
-                                                authChanged++
-                                            }
-                                        }) { Text("Продолжить с Google") }
-                                    }
-                                    if (token == null && auth.isConnected()) OutlinedButton(onClick = { refreshToken() }) { Text("Повторить подключение") }
-                                    if (token != null || auth.isConnected()) OutlinedButton(onClick = {
-                                        auth.disconnect()
-                                        repo.setOwnProfile(null, null)
-                                        token = null
-                                        accountEmail = ""
-                                        logger.add("Аккаунт отключён")
-                                        authChanged++
-                                    }) { Text("Отключить аккаунт") }
-                                    Text("Имя и фото профиля Google передаются собеседнику вместе с вашими сообщениями. Для выдачи нового разрешения profile переподключите Google-аккаунт.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    HorizontalDivider()
-                                }
                                 MainSettingsSection.UT -> {
                                     Text("UT — Универсальные транспорты", fontWeight = FontWeight.Bold)
                                     OutlinedButton(
