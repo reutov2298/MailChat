@@ -1653,9 +1653,28 @@ class MainActivity : ComponentActivity() {
     private suspend fun prepareP2PInBandSignal(peerEmail: String): String? {
         val peer = peerEmail.trim().lowercase(Locale.ROOT)
         val selection = UtAdapterSelectionStore(applicationContext, profileContext).load()
-        if (!selection.p2pEnabled || !selection.gmailEnabled) return null
+        if (!selection.p2pEnabled) return null
+        val currentDirectReady = p2pUiPeer.equals(peer, true) && p2pUiSessionId.isNotBlank() &&
+            p2pDiagnostics.hasDirectDataChannel(p2pUiSessionId)
+        if (!selection.gmailEnabled && !currentDirectReady) return null
         if (!ensureP2PPeerTrusted(peer)) return null
 
+        val previousSessionId = p2pUiSessionId
+        val previousConnectedLost = p2pUiPeer.equals(peer, true) && p2pUiStage == "connected" &&
+            previousSessionId.isNotBlank() && !p2pDiagnostics.hasDirectDataChannel(previousSessionId)
+        if (previousConnectedLost) {
+            p2pIdleMonitorJob?.cancel()
+            McP2PRuntime.cancelMonitor(profileContext, previousSessionId)
+            p2pDiagnostics.clearDirectDataChannel(previousSessionId)
+            p2pDiagnostics.stopListeners()
+            pendingP2PHandshakes.remove(previousSessionId)
+            p2pPeerPath = null
+            activeP2PTest = null
+            p2pLocalCandidates = null
+            p2pRemoteCandidates = null
+            p2pUiStage = "disconnected"
+            logger.warn("P2P_STALE_CONNECTED_STATE_RESET session=$previousSessionId peer=$peer")
+        }
         val samePeerSession = p2pUiPeer.equals(peer, true) &&
             p2pUiSessionId.isNotBlank() &&
             p2pUiStage !in setOf("idle", "failed", "disconnected", "cancelled")
