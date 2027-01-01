@@ -2004,11 +2004,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startP2PTest(peerEmail: String) {
-        p2pPeerPath = null
-        pendingP2PHandshakes.clear()
-        val peer = peerEmail.trim().lowercase()
-        if (p2pUiPeer.equals(peer, true) && p2pUiSessionId.isNotBlank() && McP2PConnectionStatePolicy.isActive(p2pUiStage)) { disconnectP2P(peer); return }
-        if (p2pUiStage == "disconnecting") return
+        val peer = peerEmail.trim().lowercase(Locale.ROOT)
         if (!peer.contains("@") || peer.length > 254) {
             p2pStatus = "Укажите корректный адрес MC-собеседника"
             return
@@ -2017,82 +2013,18 @@ class MainActivity : ComponentActivity() {
             p2pStatus = "Сначала добавьте собеседника в список чатов MC"
             return
         }
-        if (token == null) {
-            p2pStatus = "Сначала подключите Gmail"
-            return
-        }
-        if (!ensureP2PPeerTrusted(peer)) return
-        if (activeP2PTest != null) {
-            p2pStatus = "Тест P2P уже выполняется"
-            return
-        }
         lifecycleScope.launch {
             try {
-                p2pPeerEmail = peer
-                p2pResults = ""
-                p2pRemoteReport = ""
-                p2pStatus = "Обновляем сетевые параметры и запускаем P2P-порты..."
-                val sessionId = UUID.randomUUID().toString()
-                p2pUiSessionId = sessionId
-                p2pUiPeer = peer
-                p2pUiRole = "initiator"
-                p2pUiStage = "preparing"
-                p2pUiStatus = "Подготавливаем сетевые интерфейсы и P2P-сокеты"
-                p2pUiStartedAt = System.currentTimeMillis()
-                p2pUiTransport = ""
-                p2pUiRttMs = null
-                p2pUiPacketsSent = 0
-                p2pUiPacketsReceived = 0
-                p2pUiLostPackets = 0
-                p2pUiBytesSent = 0L
-                p2pUiBytesReceived = 0L
-                p2pUiSendBytesPerSecond = 0L
-                p2pUiReceiveBytesPerSecond = 0L
-                persistP2PUiState()
-                val snapshot = networkDiagnostics.refreshNow()
-                val candidates = p2pDiagnostics.startListeners(snapshot, sessionId, "initiator", diagnostics.installationId)
-                val localReport = snapshot.toReport() + "\n\n" + p2pDiagnostics.localSocketReport()
-                activeP2PTest = ActiveP2PTest(sessionId, peer, System.currentTimeMillis())
-                p2pDiagnostics.traceLifecycle(sessionId, "P2P_SESSION_BEGIN", "initiator", diagnostics.installationId, "started", snapshot.networkType)
-                logger.info("P2P_SESSION_BEGIN role=initiator session=${sessionId} peer=${peer} installation=${diagnostics.installationId} network=${snapshot.networkType}")
-                logger.info("P2P_LOCAL_REPORT_BEGIN session=${sessionId} source=initiator chars=${localReport.length}\n${localReport}\nP2P_LOCAL_REPORT_END session=${sessionId}")
-                logger.info("P2P_LOCAL_CANDIDATES session=${sessionId} candidates=${candidates.toJson()}")
-                val request = JSONObject()
-                    .put("kind", "request")
-                    .put("sessionId", sessionId)
-                    .put("createdAt", System.currentTimeMillis())
-                    .put("report", localReport)
-                    .put("candidates", candidates.toJson())
-                logger.info("P2P_REPORT_REQUEST_PREPARED session=${sessionId} peer=${peer} reportChars=${localReport.length} candidates=${candidates.toJson()}")
-                sendP2PEvent(peer, request.toString(), "p2p_report_request")
-                logger.info("P2P_REPORT_REQUEST_SENT session=${sessionId} peer=${peer}")
-                val wasFastPolling = repo.startFastPolling()
-                repo.recordFastPollInterval(5)
-                logger.info("FAST_POLL_STARTED reason=P2P_REQUEST session=${sessionId} reset=${wasFastPolling} durationSeconds=180 firstIntervalSeconds=5")
-                p2pUiStage = "waiting_peer"
-                p2pUiStatus = "Запрос отправлен. Часто проверяем Gmail и ожидаем ответ абонента."
-                persistP2PUiState()
-                restartAutoSyncLoop()
-                McSyncScheduler.scheduleNext(applicationContext, profileContext, replace = true)
-                p2pStatus = "Запрос отправлен. Ожидаем автоматический ответ второго телефона..."
-                lifecycleScope.launch {
-                    // A request may take up to 5 minutes to reach the peer, and its
-                    // response has its own 5-minute freshness window. Keep the
-                    // matching initiator session alive for that full protocol window.
-                    delay(600_000L)
-                    if (activeP2PTest?.sessionId == sessionId) {
-                        activeP2PTest = null
-                        p2pStatus = "Истекло 10 минут ожидания ответного сетевого отчёта. Запустите тест повторно."
-                        logger.warn("P2P_TEST_TIMEOUT session=" + sessionId + " peer=" + peer + " reason=protocol_response_window_expired maxWaitMs=600000")
-                    }
-                }
-                logger.info("P2P_TEST_STARTED session=" + sessionId + " peer=" + peer + " candidates=" + candidates.toJson())
-            } catch (e: Exception) {
-                activeP2PTest = null
+                prepareP2PTransportMetadata(peer)
+                p2pStatus = "Сетевые параметры подготовлены. Запрос P2P будет отправлен внутри следующего обычного сообщения."
+                logger.info("P2P_MANUAL_PREPARE_ONLY peer=" + peer + " session=" + p2pUiSessionId + " standaloneEmail=false")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
                 p2pUiStage = "failed"
-                p2pUiStatus = "Не удалось начать тест: " + (e.message ?: e.javaClass.simpleName)
+                p2pUiStatus = "Не удалось подготовить P2P: " + error.javaClass.simpleName
                 p2pStatus = p2pUiStatus
-                logger.error("P2P_TEST_START_FAILED: " + e.javaClass.simpleName + ": " + e.message.orEmpty().take(240))
+                logger.warn("P2P_AUTO_PREPARE_FAILED peer=" + peer + " reason=" + error.javaClass.simpleName)
             }
         }
     }
@@ -2196,13 +2128,7 @@ class MainActivity : ComponentActivity() {
         val localReport = snapshot.toReport() + "\n\n" + p2pDiagnostics.localSocketReport()
         logger.info("P2P_LOCAL_REPORT_BEGIN session=${sessionId} source=responder chars=${localReport.length}\n${localReport}\nP2P_LOCAL_REPORT_END session=${sessionId}")
         logger.info("P2P_LOCAL_CANDIDATES session=${sessionId} candidates=${candidates.toJson()}")
-        val response = JSONObject()
-            .put("kind", "response")
-            .put("sessionId", sessionId)
-            .put("createdAt", System.currentTimeMillis())
-            .put("report", localReport)
-            .put("candidates", candidates.toJson())
-        logger.info("P2P_REPORT_RESPONSE_PREPARED session=${sessionId} peer=${parsed.sender} reportChars=${localReport.length} candidates=${candidates.toJson()}")
+        logger.info("P2P_REPORT_RESPONSE_PREPARED_FOR_NEXT_CHAT_MESSAGE session=" + sessionId + " peer=" + parsed.sender + " reportChars=" + localReport.length + " candidates=" + candidates.toJson())
         p2pUiStage = "responding"
         p2pUiStatus = "Ответ подготовлен и будет включён в следующее обычное сообщение. Отдельное письмо не отправляется."
         persistP2PUiState()
