@@ -7,6 +7,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
@@ -15,6 +17,7 @@ import java.security.KeyPairGenerator
 import java.util.Base64
 import java.util.Collections
 
+@RunWith(RobolectricTestRunner::class)
 class McP2PProvisionalHandshakeSimulationTest {
 
     @Test
