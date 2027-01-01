@@ -2333,7 +2333,7 @@ class MainActivity : ComponentActivity() {
             p2pDiagnostics.hasDirectDataChannel(p2pUiSessionId)
         ) {
             p2pDiagnostics.updateDirectDataChannelBackups(
-                p2pUiSessionId, udpEndpointsFor(requestCandidates)
+                p2pUiSessionId, udpEndpointsForCandidates(requestCandidates)
             )
             logger.info("P2P_INBAND_REQUEST_IGNORED_ALREADY_CONNECTED session=${p2pUiSessionId} peer=${parsed.sender} parametersUpdated=true")
             return
