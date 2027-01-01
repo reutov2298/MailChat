@@ -2131,6 +2131,7 @@ class MainActivity : ComponentActivity() {
         p2pPeerPaths.entries.removeIf { it.value.logicalSessionId == sessionId }
         if (p2pPeerPath?.logicalSessionId == sessionId) p2pPeerPath = null
         activeP2PTest = null
+        p2pLastBackupCandidateFingerprint = ""
     }
 
     private fun disconnectP2P(peerEmail: String) {
@@ -2147,13 +2148,20 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             try {
                 val payload = JSONObject().put("kind", "disconnect").put("sessionId", sessionId).put("createdAt", System.currentTimeMillis())
-                val activePathId = p2pDiagnostics.authenticatedDirectSessions()
-                    .firstOrNull { it.peerEmail.equals(peer, true) && it.logicalSessionId == sessionId }?.sessionId
-                val directDisconnectSent = activePathId?.let { pathId ->
-                    p2pDiagnostics.sendDirectDataFrame(
-                        pathId, "disconnect", UUID.randomUUID().toString(), payload.toString().toByteArray(Charsets.UTF_8)
-                    )
-                } ?: false
+                val activePaths = p2pDiagnostics.authenticatedDirectSessions()
+                    .filter { it.peerEmail.equals(peer, true) && it.logicalSessionId == sessionId }
+                    .sortedByDescending { it.isPrimary }
+                var directDisconnectSent = false
+                for (path in activePaths) {
+                    if (p2pDiagnostics.sendDirectDataFrame(
+                            path.sessionId, "disconnect", UUID.randomUUID().toString(),
+                            payload.toString().toByteArray(Charsets.UTF_8)
+                        )
+                    ) {
+                        directDisconnectSent = true
+                        break
+                    }
+                }
                 if (directDisconnectSent) {
                     logger.info("P2P_DISCONNECT_COMMAND_SENT_OVER_DATA_CHANNEL session=" + sessionId + " peer=" + peer)
                 } else {
