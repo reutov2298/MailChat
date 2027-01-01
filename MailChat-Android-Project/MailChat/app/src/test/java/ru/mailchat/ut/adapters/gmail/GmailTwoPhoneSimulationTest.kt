@@ -182,7 +182,9 @@ class GmailTwoPhoneSimulationTest {
         )
         // SharedFlow retains the just-emitted frame until the virtual MC inbox collector reads it.
         val event = withTimeout(2_000L) {
-            receiver.adapter.observeEvents().first()
+            receiver.adapter.observeEvents().first { candidate ->
+                (candidate as? AdapterEvent.IncomingFrame)?.frame?.transferId == transferId
+            }
         } as AdapterEvent.IncomingFrame
         assertArrayEquals(payload, event.frame.payload)
         val imported = McUtApplicationCodec.decode(event.frame.payload, receiver.email, sender.publicKey)
