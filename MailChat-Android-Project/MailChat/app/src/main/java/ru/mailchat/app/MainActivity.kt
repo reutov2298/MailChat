@@ -251,6 +251,7 @@ class MainActivity : ComponentActivity() {
     private val pendingP2PInBandResponses = ConcurrentHashMap<String, String>()
     private val pendingP2PInBandControls = ConcurrentHashMap<String, String>()
     private var p2pLastUserMessageAtMs = 0L
+    private var p2pLastProbeAtMs = 0L
     private var p2pIdleMonitorJob: Job? = null
     private val pendingP2PHandshakes = ConcurrentHashMap<String, McP2PHandshake.InitiatorState>()
     private val p2pIncomingMessageLock = Any()
@@ -2331,6 +2332,8 @@ class MainActivity : ComponentActivity() {
         require(parsed.recipient.equals(accountEmail.ifBlank { repo.myEmail() }, true)) { "Запрос адресован другому аккаунту" }
         val requestReport = payload.optString("report")
         val requestCandidates = McP2PDiagnostics.Candidates.fromJson(payload.optJSONObject("candidates") ?: JSONObject())
+        val previousRemoteCandidateJson = p2pRemoteCandidates?.toJson()?.toString()
+        val remoteCandidatesChanged = previousRemoteCandidateJson != requestCandidates.toJson().toString()
         p2pRemoteCandidates = requestCandidates
         p2pLastUserMessageAtMs = System.currentTimeMillis()
         p2pRemoteReport = requestReport
@@ -2347,7 +2350,8 @@ class MainActivity : ComponentActivity() {
         if (!firstRequest) {
             logger.info("P2P_DUPLICATE_REQUEST_REFRESH session=$sessionId peer=${parsed.sender}")
             if (p2pUiPeer.equals(parsed.sender, true) && p2pUiSessionId == sessionId &&
-                activeP2PTest?.sessionId == sessionId
+                activeP2PTest?.sessionId == sessionId &&
+                !remoteCandidatesChanged && System.currentTimeMillis() - p2pLastProbeAtMs < 30_000L
             ) {
                 val snapshot = networkDiagnostics.refreshNow()
                 val candidates = p2pLocalCandidates ?: p2pDiagnostics.startListeners(
@@ -2412,6 +2416,7 @@ class MainActivity : ComponentActivity() {
         p2pUiStatus = "Ответ отправлен. Проверяем прямые UDP/TCP-кандидаты второго устройства."
         persistP2PUiState()
         val responderProbeStartedAt = System.currentTimeMillis()
+        p2pLastProbeAtMs = responderProbeStartedAt
         logger.info("P2P_RESPONDER_PROBES_BEGIN session=" + sessionId + " candidates=" + requestCandidates.toJson())
         val responderResults = p2pDiagnostics.testPeer(
             sessionId, requestCandidates, "responder", diagnostics.installationId
@@ -2520,6 +2525,7 @@ class MainActivity : ComponentActivity() {
         persistP2PUiState()
         p2pStatus = "Отчёт второго телефона получен и проверен. Выполняем прямые TCP/UDP-пробы..."
         val probeStartedAt = System.currentTimeMillis()
+        p2pLastProbeAtMs = probeStartedAt
         logger.info("P2P_PROBES_BEGIN session=${active.sessionId} candidates=" + peerCandidates.toJson())
         val results = p2pDiagnostics.testPeer(active.sessionId, peerCandidates, "initiator", diagnostics.installationId)
         results.forEachIndexed { index, result ->
