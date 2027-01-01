@@ -2728,6 +2728,7 @@ class MainActivity : ComponentActivity() {
         }
         var settings by remember { mutableStateOf(false) }
         var utSettings by remember { mutableStateOf(false) }
+        var gmailAdapterSettingsPage by remember { mutableStateOf(false) }
         var audioAdapterSettingsPage by remember { mutableStateOf(false) }
         val audioSettingsStore = remember(profileContext.profileId) {
             AudioAdapterSettingsStore(this@MainActivity, profileContext)
@@ -2834,9 +2835,10 @@ class MainActivity : ComponentActivity() {
             getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
         }
         val refresh = authChanged
-        BackHandler(enabled = settings || profileManagement || logs || chatAppearanceSettings || networkSettings || utSettings || audioAdapterSettingsPage || selected != null) {
+        BackHandler(enabled = settings || profileManagement || logs || chatAppearanceSettings || networkSettings || utSettings || gmailAdapterSettingsPage || audioAdapterSettingsPage || selected != null) {
             when {
                 audioAdapterSettingsPage -> { audioAdapterSettingsPage = false; utSettings = true }
+                gmailAdapterSettingsPage -> { applySyncSettings(); gmailAdapterSettingsPage = false; utSettings = true }
                 utSettings -> { utSettings = false; settings = true }
                 networkSettings -> { networkSettings = false; settings = true }
                 profileManagement -> { profileManagement = false; settings = true }
@@ -2850,7 +2852,7 @@ class MainActivity : ComponentActivity() {
             Scaffold(
                 modifier = Modifier,
                 floatingActionButton = {
-                    if (!settings && !profileManagement && !logs && !chatAppearanceSettings && !networkSettings && !utSettings && !audioAdapterSettingsPage && selected == null) {
+                    if (!settings && !profileManagement && !logs && !chatAppearanceSettings && !networkSettings && !utSettings && !gmailAdapterSettingsPage && !audioAdapterSettingsPage && selected == null) {
                         FloatingActionButton(onClick = { showNew = true }, shape = CircleShape) {
                             Icon(Icons.Default.Add, contentDescription = "Новый чат")
                         }
@@ -2883,7 +2885,7 @@ class MainActivity : ComponentActivity() {
                 Column {
                 TopAppBar(title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (!logs && !settings && !profileManagement && !chatAppearanceSettings && !networkSettings && !utSettings && !audioAdapterSettingsPage) {
+                        if (!logs && !settings && !profileManagement && !chatAppearanceSettings && !networkSettings && !utSettings && !gmailAdapterSettingsPage && !audioAdapterSettingsPage) {
                             if (selectedChat != null) {
                                 HeaderAvatar(
                                     selectedChat.avatarUrl,
@@ -2905,6 +2907,7 @@ class MainActivity : ComponentActivity() {
                                     logs -> "Логирование"
                                     networkSettings -> "Сетевые параметры"
                                     utSettings -> "Настройки UT"
+                                    gmailAdapterSettingsPage -> "Адаптер Gmail"
                                     audioAdapterSettingsPage -> "Адаптер Audio"
                                     profileManagement -> "Профили"
                                     chatAppearanceSettings -> "Настройка чата"
@@ -2937,9 +2940,10 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }, navigationIcon = {
-                    if (selected != null || settings || profileManagement || logs || chatAppearanceSettings || networkSettings || utSettings || audioAdapterSettingsPage) IconButton(onClick = {
+                    if (selected != null || settings || profileManagement || logs || chatAppearanceSettings || networkSettings || utSettings || gmailAdapterSettingsPage || audioAdapterSettingsPage) IconButton(onClick = {
                         when {
                             audioAdapterSettingsPage -> { audioAdapterSettingsPage = false; utSettings = true }
+                            gmailAdapterSettingsPage -> { applySyncSettings(); gmailAdapterSettingsPage = false; utSettings = true }
                             utSettings -> { utSettings = false; settings = true }
                             networkSettings -> { networkSettings = false; settings = true }
                             profileManagement -> { profileManagement = false; settings = true }
@@ -2950,16 +2954,16 @@ class MainActivity : ComponentActivity() {
                         }
                     }) { Icon(Icons.Default.ArrowBack, "Назад") }
                 }, actions = {
-                    if (!settings && !profileManagement && !logs && !chatAppearanceSettings && !networkSettings && !utSettings && !audioAdapterSettingsPage && selected == null) {
+                    if (!settings && !profileManagement && !logs && !chatAppearanceSettings && !networkSettings && !utSettings && !gmailAdapterSettingsPage && !audioAdapterSettingsPage && selected == null) {
                         IconButton(onClick = { settings = true }) { Icon(Icons.Default.Settings, "Настройки") }
-                    } else if (!settings && !logs && !networkSettings && !utSettings && !audioAdapterSettingsPage && selectedChat != null) {
+                    } else if (!settings && !logs && !networkSettings && !utSettings && !gmailAdapterSettingsPage && !audioAdapterSettingsPage && selectedChat != null) {
                         IconButton(onClick = {
                             contactName = if (selectedChat.nameManuallySet) selectedChat.title else selectedChat.senderName.orEmpty()
                             editContactProfile = true
                         }) { Icon(Icons.Default.Edit, "Профиль собеседника") }
                     }
                 }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Navy))
-                if (!logs && !settings && !profileManagement && !chatAppearanceSettings && !networkSettings &&
+                if (!logs && !settings && !profileManagement && !chatAppearanceSettings && !networkSettings && !gmailAdapterSettingsPage &&
                     selectedChat != null && acousticMonitorVisible &&
                     (acousticUiPeerEmail.isBlank() || acousticUiPeerEmail.equals(selectedChat.email, true))
                 ) {
@@ -3011,7 +3015,7 @@ class MainActivity : ComponentActivity() {
                         },
                         modifier = Modifier.fillMaxWidth()
                     )
-                } else if (!logs && !settings && !profileManagement && !chatAppearanceSettings && !networkSettings &&
+                } else if (!logs && !settings && !profileManagement && !chatAppearanceSettings && !networkSettings && !gmailAdapterSettingsPage &&
                     selectedChat != null && p2pUiSessionId.isNotBlank() &&
                     p2pUiPeer.equals(selectedChat.email, true)
                 ) {
@@ -3109,6 +3113,13 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                    gmailAdapterSettingsPage -> GmailAdapterSettingsScreen(
+                        openSeconds = openSeconds, minimizedSeconds = minimizedSeconds, closedSeconds = closedSeconds,
+                        showTechnicalInfo = showTechnicalInfo, showMailCheckIndicator = showMailCheckIndicator, diagnosticClick = diagnosticClick,
+                        onOpenSecondsChange = { openSeconds = it }, onMinimizedSecondsChange = { minimizedSeconds = it }, onClosedSecondsChange = { closedSeconds = it },
+                        onShowTechnicalInfoChange = { showTechnicalInfo = it }, onShowMailCheckIndicatorChange = { showMailCheckIndicator = it }, onDiagnosticClickChange = { diagnosticClick = it },
+                        modifier = Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState())
+                    )
                     audioAdapterSettingsPage -> AudioAdapterSettingsScreen(
                         settings = audioSettings,
                         hasMicrophonePermission = audioPermissionGranted,
@@ -3194,6 +3205,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         },
+                        onGmailClick = { utSettings = false; gmailAdapterSettingsPage = true },
                         onAudioClick = { utSettings = false; audioAdapterSettingsPage = true },
                         modifier = Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState())
                     )
@@ -3605,25 +3617,6 @@ class MainActivity : ComponentActivity() {
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         HorizontalDivider()
-                        Text("Отправка сообщений", fontWeight = FontWeight.Bold)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = showTechnicalInfo, onCheckedChange = { showTechnicalInfo = it })
-                            Text("Показывать техническую информацию в теле письма", fontSize = 14.sp)                        }
-                        Text("Если флажок снят, в теле письма будет только текст сообщения. Служебные данные MC всё равно передаются в MIME-заголовках и используются для проверки и синхронизации.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        HorizontalDivider()
-                        Text("Автоматическая проверка почты", fontWeight = FontWeight.Bold)
-                        OutlinedTextField(value = openSeconds, onValueChange = { openSeconds = it.filter(Char::isDigit).take(6) }, label = { Text("Открытое приложение — полная синхронизация, секунд (минимум 60)") }, singleLine = true)
-                        OutlinedTextField(value = minimizedSeconds, onValueChange = { minimizedSeconds = it.filter(Char::isDigit).take(6) }, label = { Text("Приложение свёрнуто — фоновая проверка, секунд") }, singleLine = true)
-                        OutlinedTextField(value = closedSeconds, onValueChange = { closedSeconds = it.filter(Char::isDigit).take(6) }, label = { Text("Экран выключен — фоновая проверка, секунд (минимум 60)") }, singleLine = true)
-                        Text("В открытом приложении выполняется полная синхронизация. В фоне MC проверяет только Gmail History и заголовки: при включённом экране используется интервал свёрнутого приложения, при выключенном — отдельный интервал. Android может задерживать запуск из-за Doze, энергосбережения и ограничений производителя; точное выполнение по секундам не гарантируется.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = showMailCheckIndicator, onCheckedChange = { showMailCheckIndicator = it })
-                            Text("Показывать индикатор проверки почты", fontSize = 14.sp)
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = diagnosticClick, onCheckedChange = { diagnosticClick = it })
-                            Text("Звук при каждом обращении к серверу", fontSize = 14.sp)
-                        }
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             color = Color(0xFF171B25),
