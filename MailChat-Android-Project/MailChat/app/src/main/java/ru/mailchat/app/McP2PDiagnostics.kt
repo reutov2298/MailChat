@@ -416,8 +416,9 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                         waiter.completion.await()
                     } == true
                     if (acknowledged) {
-                        if (endpoint != channel.peerEndpoint) promoteBackupEndpoint(channel, endpoint)
-                        trace("P2P_DATA_FRAME_ACKED messageId=$messageId attempt=$attempt endpoint=$endpoint")
+                        // The receive path promotes the endpoint that actually returned
+                        // the signed ACK; do not promote the endpoint we merely tried.
+                        trace("P2P_DATA_FRAME_ACKED messageId=$messageId attempt=$attempt active=${channel.peerEndpoint}")
                         return@withContext true
                     }
                     trace("P2P_DATA_FRAME_ACK_TIMEOUT messageId=$messageId attempt=$attempt endpoint=$endpoint")
@@ -958,27 +959,20 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             val completed = completedUdp.receive()
             remainingUdp--
             results += completed
-            if (McP2PTransportSelectionPolicy.shouldCancelRemaining(completed.success)) {
-                emit(sessionId, "P2P_TRANSPORT_SELECTED", role, installationId,
-                    completed.method, completed.endpoint, result = "verified_direct")
-                pendingUdp.filter { !it.isCompleted }.forEach { loser ->
-                    loser.cancel()
-                    emit(sessionId, "P2P_TRANSPORT_CANCELLED", role, installationId,
-                        result = "cancelled", errorReason = "A verified direct candidate was selected")
-                }
-                break
+            if (completed.success) {
+                emit(sessionId, "P2P_TRANSPORT_CANDIDATE_VERIFIED", role, installationId,
+                    completed.method, completed.endpoint, result = "candidate_available")
             }
         }
         completedUdp.close()
-        if (results.none { it.success }) {
-            for ((method, host, port) in tcpEndpoints) {
-                val tcpResult = probeTcp(sessionId, role, installationId, method, host, port)
-                results += tcpResult
-                if (tcpResult.success) {
-                    emit(sessionId, "P2P_TRANSPORT_SELECTED", role, installationId,
-                        tcpResult.method, tcpResult.endpoint, result = "verified_direct")
-                    break
-                }
+        // Continue testing TCP even after UDP succeeds. All successful UDP paths
+        // remain available as warm candidates; only a signed data ACK can promote one.
+        for ((method, host, port) in tcpEndpoints) {
+            val tcpResult = probeTcp(sessionId, role, installationId, method, host, port)
+            results += tcpResult
+            if (tcpResult.success) {
+                emit(sessionId, "P2P_TRANSPORT_CANDIDATE_VERIFIED", role, installationId,
+                    tcpResult.method, tcpResult.endpoint, result = "probe_available")
             }
         }
         val successful = results.filter { it.success }
