@@ -320,11 +320,9 @@ class GmailAdapter(
         val pending = pendingMessageIds[key]
         val createdAtMs = pendingCreatedAtMs[key]
         val inMemoryIds = pending?.let { synchronized(it) { it.toList() } }.orEmpty()
-        val recoveredIds = if (inMemoryIds.isEmpty()) {
-            withContext(Dispatchers.IO) {
-                messageLifecycle.pendingMessageIds(senderNodeId, transferId.value)
-            }
-        } else emptyList()
+        val recoveredIds = withContext(Dispatchers.IO) {
+            messageLifecycle.pendingMessageIds(senderNodeId, transferId.value)
+        }
         val messageIds = (inMemoryIds + recoveredIds).distinct()
         val effectiveCreatedAtMs = createdAtMs ?: System.currentTimeMillis()
         if (messageIds.isEmpty()) {
