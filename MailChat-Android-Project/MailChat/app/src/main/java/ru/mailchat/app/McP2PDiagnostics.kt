@@ -209,6 +209,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     private data class DirectDataChannel(
         val sessionId: String,
         val logicalSessionId: String,
+        val isPrimary: Boolean,
         val ownEmail: String,
         val peerEmail: String,
         val chatId: String,
@@ -224,6 +225,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     internal data class DirectSessionInfo(
         val sessionId: String,
         val logicalSessionId: String,
+        val isPrimary: Boolean,
         val peerNodeId: String,
         val peerEmail: String,
         val peerEndpoint: InetSocketAddress
@@ -257,13 +259,14 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         peerEndpoint: InetSocketAddress,
         identity: java.security.KeyPair,
         logicalSessionId: String = sessionId,
+        isPrimary: Boolean = true,
         onVerifiedFrame: suspend (McP2PFrameCodec.VerifiedFrame) -> Boolean
     ) {
         require(sessionId.length in 16..64)
         require(peerEndpoint.port in 1..65535 && !peerEndpoint.isUnresolved && !peerEndpoint.address.isAnyLocalAddress)
         require(peerPublicKey.isNotBlank())
         directDataChannels[sessionId] = DirectDataChannel(
-            sessionId, logicalSessionId,
+            sessionId, logicalSessionId, isPrimary,
             ownEmail.trim().lowercase(Locale.ROOT),
             peerEmail.trim().lowercase(Locale.ROOT), chatId.trim().lowercase(Locale.ROOT),
             peerPublicKey, peerEndpoint, identity, onVerifiedFrame
@@ -296,6 +299,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             DirectSessionInfo(
                 channel.sessionId,
                 channel.logicalSessionId,
+                channel.isPrimary,
                 McUtNodeIdentity.fromPublicKey(channel.peerPublicKey),
                 channel.peerEmail,
                 channel.peerEndpoint
