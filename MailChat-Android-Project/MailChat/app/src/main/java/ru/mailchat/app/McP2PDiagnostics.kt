@@ -389,7 +389,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         messageId: String,
         payload: ByteArray
     ): Boolean {
-        val sessionId = directDataChannels.values.singleOrNull()?.sessionId ?: return false
+        val sessionId = directDataChannels.values.firstOrNull { it.authenticated }?.sessionId ?: return false
         return sendDirectDataFrame(sessionId, kind, messageId, payload)
     }
 
