@@ -255,7 +255,7 @@ class McRepository(
         val finalized = prefs.getStringSet(finalizedKey, emptySet())?.toMutableSet() ?: mutableSetOf()
         finalized.add("${senderNodeId.trim()}|${transferId.trim()}")
         // Bound this idempotency ledger while retaining ample replay protection.
-        val boundedFinalized = finalized.takeLast(2048).toSet()
+        val boundedFinalized = finalized.toList().takeLast(2048).toSet()
 
         val editor = prefs.edit()
             .putString(mailboxKey("mc_label_id"), mcLabelId)
