@@ -43,7 +43,9 @@ data class TransportCapabilities(
     val maxFrameBytes: Int,
     val maxTransferBytes: Long? = null,
     val requiredPermissions: List<String> = emptyList(),
-    val acknowledgementLevel: AdapterAcknowledgementLevel = AdapterAcknowledgementLevel.ADAPTER_ACCEPTED
+    val acknowledgementLevel: AdapterAcknowledgementLevel = AdapterAcknowledgementLevel.ADAPTER_ACCEPTED,
+    /** Discovery returns a changing set of authenticated endpoints that must be refreshed per route plan. */
+    val supportsMultiEndpointDiscovery: Boolean = false
 )
 
 data class AdapterDescriptor(
