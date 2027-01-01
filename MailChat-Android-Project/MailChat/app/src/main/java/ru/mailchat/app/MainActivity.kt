@@ -1742,6 +1742,11 @@ class MainActivity : ComponentActivity() {
             restartAutoSyncLoop()
             McSyncScheduler.scheduleNext(applicationContext, profileContext, replace = true)
         } else {
+            if (activeP2PTest?.sessionId != sessionId) {
+                activeP2PTest = ActiveP2PTest(
+                    sessionId, peer, p2pUiStartedAt.takeIf { it > 0L } ?: System.currentTimeMillis()
+                )
+            }
             // startListeners reuses the existing sockets when the network fingerprint
             // is unchanged, and refreshes the advertised endpoints after an interface change.
             p2pLocalCandidates = p2pDiagnostics.startListeners(
