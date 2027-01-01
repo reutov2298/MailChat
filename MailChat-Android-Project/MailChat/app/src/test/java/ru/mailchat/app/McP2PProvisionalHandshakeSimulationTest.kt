@@ -48,7 +48,7 @@ class McP2PProvisionalHandshakeSimulationTest {
             checking = false
         )
         val sessionId = "provisional-session-204"
-        val chatId = "virtual-chat-204"
+        val chatId = "a@example.test"
         val a = McP2PDiagnostics()
         val b = McP2PDiagnostics()
         try {
