@@ -302,6 +302,10 @@ class GmailAdapter(
         if (existingCreatedAt != null && existingCreatedAt != frame.createdAtMs) return false
         val pending = pendingMessageIds.computeIfAbsent(transferKey) { ConcurrentHashMap.newKeySet() }
         synchronized(pending) { pending.add(gmailMessageId) }
+        val pendingIds = synchronized(pending) { pending.toList() }
+        withContext(Dispatchers.IO) {
+            messageLifecycle.onTransferPending(frame.senderNodeId, frame.transferId.value, pendingIds)
+        }
         persistenceWaiters.computeIfAbsent(transferKey) { CompletableDeferred() }
         events.emit(AdapterEvent.IncomingFrame(endpoint, frame))
         return true
@@ -315,8 +319,15 @@ class GmailAdapter(
         val key = transferKey(senderNodeId, transferId.value)
         val pending = pendingMessageIds[key]
         val createdAtMs = pendingCreatedAtMs[key]
-        val messageIds = pending?.let { synchronized(it) { it.toList() } }.orEmpty()
-        if (pending == null || createdAtMs == null || messageIds.isEmpty()) {
+        val inMemoryIds = pending?.let { synchronized(it) { it.toList() } }.orEmpty()
+        val recoveredIds = if (inMemoryIds.isEmpty()) {
+            withContext(Dispatchers.IO) {
+                messageLifecycle.pendingMessageIds(senderNodeId, transferId.value)
+            }
+        } else emptyList()
+        val messageIds = (inMemoryIds + recoveredIds).distinct()
+        val effectiveCreatedAtMs = createdAtMs ?: System.currentTimeMillis()
+        if (messageIds.isEmpty()) {
             val alreadyFinalized = withContext(Dispatchers.IO) {
                 messageLifecycle.isTransferPersisted(senderNodeId, transferId.value)
             }
@@ -346,13 +357,13 @@ class GmailAdapter(
             withContext(Dispatchers.IO) {
                 messageLifecycle.onTransferPersisted(senderNodeId, transferId.value, messageIds, labelId)
             }
-            synchronized(pending) {
-                messageIds.forEach(pending::remove)
-                if (pending.isEmpty()) {
-                    pendingMessageIds.remove(key, pending)
-                    pendingCreatedAtMs.remove(key, createdAtMs)
+            if (pending != null) {
+                synchronized(pending) {
+                    messageIds.forEach(pending::remove)
+                    if (pending.isEmpty()) pendingMessageIds.remove(key, pending)
                 }
             }
+            pendingCreatedAtMs.remove(key, effectiveCreatedAtMs)
             persistenceWaiters[key]?.complete(true)
             true
         } catch (cancelled: CancellationException) {
