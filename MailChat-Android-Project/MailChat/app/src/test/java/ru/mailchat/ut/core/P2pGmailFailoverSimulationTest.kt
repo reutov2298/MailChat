@@ -89,7 +89,7 @@ class P2pGmailFailoverSimulationTest {
         val endpoints = InMemoryUtEndpointDirectory { clock.get() }
         endpoints.put("peer-node-0001", AdapterEndpoint("gmail", "peer-node-0001", "peer@example.com"))
         endpoints.put("peer-node-0001", AdapterEndpoint("p2p.ip", "peer-session", "192.0.2.10:5000"))
-        val planner = RoutePlanner(registry, endpoints, nowMs = { clock })
+        val planner = RoutePlanner(registry, endpoints, nowMs = { clock.get() })
         val coordinator = TransferCoordinator(
             outbox = outbox,
             registry = registry,
