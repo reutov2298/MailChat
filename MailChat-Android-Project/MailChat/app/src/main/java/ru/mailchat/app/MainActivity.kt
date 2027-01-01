@@ -239,7 +239,7 @@ class MainActivity : ComponentActivity() {
     private data class ActiveP2PTest(val sessionId: String, val peerEmail: String, val startedAt: Long)
     private data class P2PPeerPath(
         val sessionId: String, val peerEmail: String, val endpoint: InetSocketAddress,
-        val transport: String, val logicalSessionId: String = sessionId
+        val transport: String, val logicalSessionId: String = sessionId, val isPrimary: Boolean = true
     )
     private var p2pPeerPath: P2PPeerPath? = null
     private val p2pPeerPaths = ConcurrentHashMap<String, P2PPeerPath>()
@@ -1844,13 +1844,14 @@ class MainActivity : ComponentActivity() {
 
     private fun configureP2PDataChannel(
         sessionId: String, peer: String, endpoint: InetSocketAddress, peerPublicKey: String,
-        logicalSessionId: String = sessionId
+        logicalSessionId: String = sessionId, isPrimary: Boolean = true
     ) {
         val own = accountEmail.ifBlank { repo.myEmail() }.trim().lowercase(Locale.ROOT)
         require(identity.trustedPeerPublicKey(peer) == peerPublicKey) { "P2P peer key is no longer pinned" }
         p2pDiagnostics.configureDirectDataChannel(
             sessionId, own, peer, canonicalP2PChatId(own, peer), peerPublicKey, endpoint, identity.keyPair(),
-            logicalSessionId = logicalSessionId
+            logicalSessionId = logicalSessionId,
+            isPrimary = isPrimary
         ) { frame -> persistIncomingP2PFrame(frame) }
         logger.info("P2P_DATA_CHANNEL_READY session=" + sessionId + " peer=" + peer + " endpoint=" + endpoint)
     }
@@ -1996,7 +1997,7 @@ class MainActivity : ComponentActivity() {
         val envelope = JSONObject().put("sessionId", sessionId)
             .put("offer", McP2PHandshakeCodec.encodeOffer(state.offer))
         try {
-            configureP2PDataChannel(sessionId, peer, path.endpoint, pinned, path.logicalSessionId)
+            configureP2PDataChannel(sessionId, peer, path.endpoint, pinned, path.logicalSessionId, path.isPrimary)
             p2pUiStage = "handshaking"
             p2pUiStatus = "Прямой UDP-путь найден. Выполняем Ed25519 handshake непосредственно по UDP."
             persistP2PUiState()
@@ -2270,14 +2271,14 @@ class MainActivity : ComponentActivity() {
         if (udpSuccessful.isNotEmpty()) {
             val pinned = identity.trustedPeerPublicKey(parsed.sender)
                 ?: throw IllegalStateException("Ключ инициатора не закреплён")
-            udpSuccessful.forEach { candidate ->
-                val endpoint = udpEndpointFor(candidate.method, requestCandidates) ?: return@forEach
+            udpSuccessful.forEachIndexed { index, candidate ->
+                val endpoint = udpEndpointFor(candidate.method, requestCandidates) ?: return@forEachIndexed
                 val pathSessionId = p2pPathSessionId(sessionId, candidate.method, candidates, requestCandidates)
-                val path = P2PPeerPath(pathSessionId, parsed.sender.trim().lowercase(), endpoint, candidate.method, sessionId)
+                val path = P2PPeerPath(pathSessionId, parsed.sender.trim().lowercase(), endpoint, candidate.method, sessionId, index == 0)
                 p2pPeerPaths[pathSessionId] = path
                 if (p2pPeerPath == null) p2pPeerPath = path
-                configureP2PDataChannel(pathSessionId, parsed.sender, endpoint, pinned, sessionId)
-                logger.info("P2P_STANDBY_PATH_READY logicalSession=$sessionId pathSession=$pathSessionId peer=${parsed.sender} transport=${candidate.method} endpoint=$endpoint")
+                configureP2PDataChannel(pathSessionId, parsed.sender, endpoint, pinned, sessionId, path.isPrimary)
+                logger.info("P2P_STANDBY_PATH_READY logicalSession=$sessionId pathSession=$pathSessionId peer=${parsed.sender} transport=${candidate.method} endpoint=$endpoint primary=${path.isPrimary}")
             }
         }
         if (selected != null) {
@@ -2374,15 +2375,15 @@ class MainActivity : ComponentActivity() {
         if (udpSuccessful.isNotEmpty()) {
             val pinned = identity.trustedPeerPublicKey(active.peerEmail)
                 ?: throw IllegalStateException("Ключ собеседника не закреплён")
-            udpSuccessful.forEach { candidate ->
-                val endpoint = udpEndpointFor(candidate.method, peerCandidates) ?: return@forEach
+            udpSuccessful.forEachIndexed { index, candidate ->
+                val endpoint = udpEndpointFor(candidate.method, peerCandidates) ?: return@forEachIndexed
                 val pathSessionId = p2pPathSessionId(active.sessionId, candidate.method, localCandidates, peerCandidates)
-                val path = P2PPeerPath(pathSessionId, active.peerEmail.trim().lowercase(), endpoint, candidate.method, active.sessionId)
+                val path = P2PPeerPath(pathSessionId, active.peerEmail.trim().lowercase(), endpoint, candidate.method, active.sessionId, index == 0)
                 p2pPeerPaths[pathSessionId] = path
                 if (p2pPeerPath == null) p2pPeerPath = path
-                configureP2PDataChannel(pathSessionId, active.peerEmail, endpoint, pinned, active.sessionId)
+                configureP2PDataChannel(pathSessionId, active.peerEmail, endpoint, pinned, active.sessionId, path.isPrimary)
                 logger.info("P2P_STANDBY_PATH_READY logicalSession=" + active.sessionId + " pathSession=" + pathSessionId +
-                    " peer=" + active.peerEmail + " transport=" + candidate.method + " endpoint=" + endpoint)
+                    " peer=" + active.peerEmail + " transport=" + candidate.method + " endpoint=" + endpoint + " primary=" + path.isPrimary)
             }
         }
         if (selected != null) {
