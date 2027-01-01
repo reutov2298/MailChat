@@ -2571,16 +2571,20 @@ class MainActivity : ComponentActivity() {
         require(payload.optString("sessionId") == active.sessionId) { "ID сессии в отчёте не совпадает с запросом" }
         val createdAt = payload.optLong("createdAt", 0L)
         require(createdAt > 0L && System.currentTimeMillis() - createdAt in 0L..300_000L) { "Ответный отчёт устарел" }
-        val responseStore = McP2PSessionStore(this, profileContext)
-        if (!responseStore.claimResponse(active.sessionId, "foreground")) {
-            logger.info("P2P_DUPLICATE_RESPONSE_IGNORED session=" + active.sessionId + " messageId=" + parsed.messageId)
-            return
-        }
         val peerCandidates = McP2PDiagnostics.Candidates.fromJson(payload.optJSONObject("candidates") ?: JSONObject())
         p2pRemoteCandidates = peerCandidates
         p2pDiagnostics.updateDirectDataChannelBackups(
             active.sessionId, udpEndpointsForCandidates(peerCandidates)
         )
+        if (p2pDiagnostics.hasDirectDataChannel(active.sessionId)) {
+            logger.info("P2P_RESPONSE_IGNORED_ALREADY_CONNECTED session=${active.sessionId} peer=${parsed.sender} parametersUpdated=true")
+            return
+        }
+        val responseStore = McP2PSessionStore(this, profileContext)
+        if (!responseStore.claimResponse(active.sessionId, "foreground")) {
+            logger.info("P2P_DUPLICATE_RESPONSE_IGNORED session=" + active.sessionId + " messageId=" + parsed.messageId)
+            return
+        }
         val remoteReport = payload.optString("report")
         p2pRemoteReport = remoteReport.take(12_000)
         val peerHasCandidate =
