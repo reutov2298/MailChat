@@ -36,7 +36,7 @@ class McP2PUdpFragmentCodecTest {
         }
 
         assertNotNull(complete)
-        assertArrayEquals(frame, complete)
+        assertArrayEquals(frame, complete!!)
         assertEquals(0, reassembler.pendingCount())
     }
 
