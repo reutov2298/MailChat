@@ -38,6 +38,13 @@ class DiagnosticsUploadPolicyTest {
     }
 
     @Test
+    fun batchContinuationDoesNotHideLocalDeletionFailures() {
+        assertTrue(DiagnosticsUploadPolicy.shouldContinueBatch(3, 0))
+        assertFalse(DiagnosticsUploadPolicy.shouldContinueBatch(3, 1))
+        assertFalse(DiagnosticsUploadPolicy.shouldContinueBatch(0, 0))
+    }
+
+    @Test
     fun remotePathIsStableForSameQueueFile() {
         val first = DiagnosticsUploadPolicy.remotePath("38c169a9cc0e", "mc-1234-abcd.log")
         val retry = DiagnosticsUploadPolicy.remotePath("38c169a9cc0e", "mc-1234-abcd.log")
