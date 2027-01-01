@@ -194,8 +194,12 @@ class McDiagnosticsUploadWorker(
                 logger.warn("DIAGNOSTICS_UPLOAD_SKIPPED reason=GITHUB_TOKEN_NOT_CONFIGURED pendingFiles=$remainingFiles")
                 Result.success()
             } else if (remainingFiles > 0) {
-                logger.warn("DIAGNOSTICS_UPLOAD_RETRY reason=QUEUE_REMAINS remainingFiles=$remainingFiles")
-                Result.retry()
+                logger.info(
+                    "DIAGNOSTICS_QUEUE_CONTINUATION_SCHEDULED remainingFiles=$remainingFiles " +
+                        "nextBatchDelaySeconds=${McDiagnosticsScheduler.CONTINUATION_DELAY_SECONDS}"
+                )
+                McDiagnosticsScheduler.scheduleContinuation(applicationContext)
+                Result.success()
             } else {
                 val lastSuccess = diagnostics.lastSuccessfulUploadAt()
                 if (lastSuccess > 0L && System.currentTimeMillis() - lastSuccess > 2 * 60 * 60 * 1000L) {
