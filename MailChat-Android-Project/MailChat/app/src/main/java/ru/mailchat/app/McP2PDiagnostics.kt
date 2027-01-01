@@ -244,7 +244,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     private val directDataChannels = ConcurrentHashMap<String, DirectDataChannel>()
     private val pendingDataAcks = ConcurrentHashMap<String, PendingDataAck>()
     private val utFrameHandlers = ConcurrentHashMap<String, suspend (String, String, ByteArray) -> Boolean>()
-    private val dataFrameMagic = byteArrayOf(0x4d, 0x43, 0x46, 0x31) // MCF1\n    private val fragmentReassembler = McP2PUdpReassembler()
+    private val dataFrameMagic = byteArrayOf(0x4d, 0x43, 0x46, 0x31) // MCF1
+    private val fragmentReassembler = McP2PUdpReassembler()
 
     @Volatile private var candidates: Candidates? = null
     @Volatile private var candidateFingerprint: String? = null
