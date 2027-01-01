@@ -242,6 +242,8 @@ class MainActivity : ComponentActivity() {
     private var p2pLocalCandidates: McP2PDiagnostics.Candidates? = null
     private var p2pRemoteCandidates: McP2PDiagnostics.Candidates? = null
     private val pendingP2PInBandResponses = ConcurrentHashMap<String, String>()
+    private var p2pLastUserMessageAtMs = 0L
+    private var p2pIdleMonitorJob: Job? = null
     private val pendingP2PHandshakes = ConcurrentHashMap<String, McP2PHandshake.InitiatorState>()
     private val p2pIncomingMessageLock = Any()
     private data class PendingPeerTrust(val peerEmail: String, val publicKey: String, val previousPublicKey: String?)
@@ -1592,6 +1594,32 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun startP2PIdleMonitor(peerEmail: String, sessionId: String) {
+        p2pIdleMonitorJob?.cancel()
+        p2pLastUserMessageAtMs = System.currentTimeMillis()
+        p2pIdleMonitorJob = lifecycleScope.launch {
+            while (isActive && p2pUiSessionId == sessionId && p2pUiPeer.equals(peerEmail, true)) {
+                delay(15_000L)
+                val idleMs = System.currentTimeMillis() - p2pLastUserMessageAtMs
+                if (idleMs >= 300_000L) {
+                    McP2PRuntime.cancelMonitor(profileContext, sessionId)
+                    p2pDiagnostics.clearDirectDataChannel(sessionId)
+                    p2pDiagnostics.stopListeners()
+                    pendingP2PHandshakes.remove(sessionId)
+                    p2pPeerPath = null
+                    activeP2PTest = null
+                    p2pLocalCandidates = null
+                    p2pRemoteCandidates = null
+                    p2pUiStage = "disconnected"
+                    p2pUiStatus = "P2P отключён после 5 минут без пользовательских сообщений. Следующее сообщение запустит новое соединение."
+                    persistP2PUiState()
+                    logger.info("P2P_IDLE_DISCONNECTED session=$sessionId peer=$peerEmail idleMs=$idleMs")
+                    break
+                }
+            }
+        }
+    }
+
     private suspend fun prepareP2PInBandSignal(peerEmail: String): String? {
         val peer = peerEmail.trim().lowercase(Locale.ROOT)
         val selection = UtAdapterSelectionStore(applicationContext, profileContext).load()
@@ -1618,6 +1646,7 @@ class MainActivity : ComponentActivity() {
                 snapshot, sessionId, "initiator", diagnostics.installationId
             )
             activeP2PTest = ActiveP2PTest(sessionId, peer, System.currentTimeMillis())
+            startP2PIdleMonitor(peer, sessionId)
             p2pDiagnostics.traceLifecycle(sessionId, "P2P_SESSION_BEGIN", "initiator", diagnostics.installationId, "inband_request", snapshot.networkType)
             logger.info("P2P_INBAND_SESSION_STARTED session=$sessionId peer=$peer network=${snapshot.networkType}")
             p2pUiStage = "waiting_peer"
@@ -1634,6 +1663,8 @@ class MainActivity : ComponentActivity() {
             p2pLocalCandidates = p2pDiagnostics.startListeners(
                 snapshot, sessionId, p2pUiRole.ifBlank { "initiator" }, diagnostics.installationId
             )
+            p2pLastUserMessageAtMs = System.currentTimeMillis()
+            if (p2pIdleMonitorJob?.isActive != true) startP2PIdleMonitor(peer, sessionId)
         }
 
         val report = snapshot.toReport() + "\n\n" + p2pDiagnostics.localSocketReport()
@@ -2174,6 +2205,7 @@ class MainActivity : ComponentActivity() {
         val requestReport = payload.optString("report")
         val requestCandidates = McP2PDiagnostics.Candidates.fromJson(payload.optJSONObject("candidates") ?: JSONObject())
         p2pRemoteCandidates = requestCandidates
+        p2pLastUserMessageAtMs = System.currentTimeMillis()
         p2pRemoteReport = requestReport
         if (p2pUiPeer.equals(parsed.sender, true) && p2pUiSessionId.isNotBlank() &&
             p2pDiagnostics.hasDirectDataChannel(p2pUiSessionId)
@@ -2187,6 +2219,7 @@ class MainActivity : ComponentActivity() {
         logger.info("P2P_REMOTE_REPORT_BEGIN session=${sessionId} source=initiator chars=${requestReport.length}\n${requestReport}\nP2P_REMOTE_REPORT_END session=${sessionId}")
         p2pPeerEmail = parsed.sender.trim().lowercase()
         activeP2PTest = ActiveP2PTest(sessionId, parsed.sender, System.currentTimeMillis())
+        startP2PIdleMonitor(parsed.sender, sessionId)
         p2pUiSessionId = sessionId
         p2pUiPeer = parsed.sender.trim().lowercase()
         p2pUiRole = "responder"
