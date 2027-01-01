@@ -1269,7 +1269,7 @@ class MainActivity : ComponentActivity() {
                                 runOnUiThread { chats = repo.chats() }
                                 logger.info("MC_UT_IMPORT_RECEIPT_ACCEPTED transferId=${transfer.transferId} messageId=$originalMessageId version=$originalVersion adapter=${transfer.adapterId}")
                             } else {
-                                val changed = processIncomingUtMessageBeforeSignal(
+                                val incomingResult = processIncomingUtMessageBeforeSignal(
                                     importAndPublish = {
                                         val imported = repo.importUtMessage(parsed, transport)
                                         runOnUiThread {
@@ -1345,7 +1345,11 @@ class MainActivity : ComponentActivity() {
                                         if (!committed) logger.warn("MC_UT_INBOX_MARK_DELIVERED_NOT_CHANGED transferId=${transfer.transferId}")
                                     }
                                 )
-                                logger.info("MC_UT_INCOMING_ACCEPTED transferId=${transfer.transferId} messageId=${parsed.messageId} adapter=${transfer.adapterId} duplicate=${!changed}")
+                                if (!incomingResult.acknowledged) {
+                                    logger.warn("MC_UT_INBOX_LEFT_PENDING reason=GMAIL_HISTORY_FINALIZE_FAILED transferId=${transfer.transferId}")
+                                    return@collect
+                                }
+                                logger.info("MC_UT_INCOMING_ACCEPTED transferId=${transfer.transferId} messageId=${parsed.messageId} adapter=${transfer.adapterId} duplicate=${!incomingResult.imported}")
                             }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
