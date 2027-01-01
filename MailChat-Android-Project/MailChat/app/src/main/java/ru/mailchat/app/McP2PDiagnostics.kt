@@ -1037,14 +1037,16 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             }
         }
         completedUdp.close()
-        // Continue testing TCP even after UDP succeeds. All successful UDP paths
-        // remain available as warm candidates; only a signed data ACK can promote one.
-        for ((method, host, port) in tcpEndpoints) {
-            val tcpResult = probeTcp(sessionId, role, installationId, method, host, port)
-            results += tcpResult
-            if (tcpResult.success) {
-                emit(sessionId, "P2P_TRANSPORT_CANDIDATE_VERIFIED", role, installationId,
-                    tcpResult.method, tcpResult.endpoint, result = "probe_available")
+        // TCP remains diagnostic-only until the data adapter supports it. Avoid
+        // delaying a working UDP session; probe TCP only when no UDP candidate works.
+        if (results.none { it.success }) {
+            for ((method, host, port) in tcpEndpoints) {
+                val tcpResult = probeTcp(sessionId, role, installationId, method, host, port)
+                results += tcpResult
+                if (tcpResult.success) {
+                    emit(sessionId, "P2P_TRANSPORT_CANDIDATE_VERIFIED", role, installationId,
+                        tcpResult.method, tcpResult.endpoint, result = "probe_available")
+                }
             }
         }
         val successful = results.filter { it.success }
