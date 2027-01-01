@@ -90,10 +90,9 @@ class GmailTransportUtGateway(
         require(frame.chunkCount == 1 && frame.chunkIndex == 0) {
             "Gmail accepts one complete MC message per email; UT fragmentation is disabled"
         }
-        val payloadText = String(frame.payload, StandardCharsets.UTF_8)
-        require(payloadText.toByteArray(StandardCharsets.UTF_8).contentEquals(frame.payload)) {
-            "Gmail UT payload must be valid UTF-8 MC envelope data"
-        }
+        // Gmail's signed MC envelope carries the exact opaque frame bytes as URL-safe Base64.
+        // GmailTransport decodes this text into the typed binary MIME attachment.
+        val payloadText = GmailTransport.encodeUtFramePayload(frame.payload)
         return sendEnvelope(
             token = token,
             to = to,
