@@ -971,8 +971,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         val udpEndpoints = endpoints.filter { it.first.endsWith("UDP") }
         val tcpEndpoints = endpoints.filter { it.first.endsWith("TCP") }
 
-        // Start UDP candidate pairs concurrently, but stop every losing probe as soon
-        // as one candidate completes an authenticated direct echo/data exchange.
+        // Probe every advertised UDP candidate concurrently. Keep all successful
+        // endpoints as standby candidates; signed data ACKs authenticate promotion later.
         val completedUdp = Channel<ProbeResult>(Channel.UNLIMITED)
         val pendingUdp = udpEndpoints.map { (method, host, port) ->
             async {
@@ -1003,6 +1003,10 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             }
         }
         val successful = results.filter { it.success }
+        successful.firstOrNull()?.let { primary ->
+            emit(sessionId, "P2P_TRANSPORT_SELECTED", role, installationId,
+                primary.method, primary.endpoint, result = "primary_candidate")
+        }
         val durationMs = (System.nanoTime() - startedAt) / 1_000_000L
         emit(sessionId, if (successful.isNotEmpty()) "P2P_SESSION_COMPLETED" else "P2P_SESSION_FAILED",
             role, installationId, durationMs = durationMs,
