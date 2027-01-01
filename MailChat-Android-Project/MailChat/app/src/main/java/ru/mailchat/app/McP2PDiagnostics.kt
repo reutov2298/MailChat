@@ -346,6 +346,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     internal fun clearDirectDataChannel(sessionId: String): Boolean {
         val current = directDataChannels.remove(sessionId) ?: return false
         current.keepAliveJob?.cancel()
+        current.standbyProbeJob?.cancel()
         utFrameHandlers.remove(sessionId)
         pendingDataAcks.entries.filter { it.value.sessionId == sessionId }.forEach { (id, pending) ->
             pending.completion.complete(false)
