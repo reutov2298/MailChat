@@ -517,21 +517,54 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleAuthIntent(intent: Intent): Boolean {
-        authResolving = true
-        val handled = auth.handle(intent) { access, error ->
+        val callbackProfile = intent.getStringExtra(McAuth.EXTRA_PROFILE_ID)
+        val targetContext = when {
+            callbackProfile == null -> profileContext
+            callbackProfile == "legacy" -> profileManager.legacyOwner()
+            else -> runCatching {
+                profileManager.profileById(ProfileId.parse(callbackProfile))
+            }.getOrNull()
+        }
+        if (targetContext == null) {
+            authResolving = false
+            logger.warn("MC_OAUTH_CALLBACK_REJECTED reason=PROFILE_NOT_FOUND profileId=${callbackProfile ?: "missing"}")
+            return true
+        }
+        val isActiveProfile = targetContext.profileId == profileContext.profileId
+        val targetAuth = if (isActiveProfile) auth else McAuth(this, targetContext)
+        if (isActiveProfile) authResolving = true
+        val handled = targetAuth.handle(intent) { access, error ->
             if (access != null) {
-                token = access
-                logger.add("Авторизация Google выполнена")
-                authChanged++
-                loadProfileAndSetBaseline()
+                if (isActiveProfile) {
+                    token = access
+                    logger.add("Авторизация Google выполнена")
+                    authChanged++
+                    loadProfileAndSetBaseline()
+                } else {
+                    logger.info("MC_OAUTH_PROFILE_CONNECTED profileId=${targetContext.profileId.value}")
+                    targetAuth.close()
+                    lifecycleScope.launch {
+                        runCatching { loadProfileGmailMetadata(targetContext) }
+                            .onFailure {
+                                logger.warn("GMAIL_PROFILE_METADATA_REFRESH_FAILED profileId=${targetContext.profileId.value} reason=${it.javaClass.simpleName}")
+                            }
+                        authChanged++
+                    }
+                }
             } else if (error != null) {
-                errorText = error
-                logger.error("Ошибка OAuth: $errorText")
-                authResolving = false
+                if (isActiveProfile) {
+                    errorText = error
+                    authResolving = false
+                }
+                logger.error("Ошибка OAuth для профиля ${targetContext.profileId.value}: ${error.take(200)}")
                 authChanged++
+                if (!isActiveProfile) targetAuth.close()
             }
         }
-        if (!handled) authResolving = false
+        if (!handled) {
+            if (isActiveProfile) authResolving = false
+            if (!isActiveProfile) targetAuth.close()
+        }
         return handled
     }
 
@@ -602,6 +635,27 @@ class MainActivity : ComponentActivity() {
                 authChanged++
             }
         }
+    }
+
+    private suspend fun loadProfileGmailMetadata(targetContext: ProfileContext) {
+        if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) return
+        if (!UtAdapterSelectionStore(applicationContext, targetContext).load().gmailEnabled) return
+        val app = application as? McApplication ?: return
+        val runtime = app.ensureUtRuntimeStarted(targetContext) ?: return
+        val adapter = runtime.adapter(GmailAdapter.ADAPTER_ID) as? GmailAdapter ?: return
+        val profile = adapter.profile()
+        val targetRepo = McRepository(this, targetContext)
+        targetRepo.setEmail(profile.email)
+        targetRepo.setMcLabelId(adapter.ensureMcLabel())
+        runCatching { adapter.ownProfile() }.getOrNull()?.let {
+            targetRepo.setOwnProfile(it.name, it.photoUrl)
+        }
+        if (targetRepo.baseline() == 0L) {
+            targetRepo.setBaseline(System.currentTimeMillis() / 1000L)
+            targetRepo.setHistoryId(profile.historyId)
+        }
+        McSyncScheduler.schedule(this, targetRepo.closedIntervalSeconds(), targetContext)
+        logger.info("GMAIL_PROFILE_METADATA_LOADED profileId=${targetContext.profileId.value}")
     }
 
     private fun messageTypeForPresentation(message: McMessage): Boolean =
