@@ -804,16 +804,28 @@ class MainActivity : ComponentActivity() {
             ?: McUtNodeIdentity.forGmailAddress(peerEmail)
         val adapterSelection = UtAdapterSelectionStore(applicationContext, profileContext).load()
         val audioEnabled = AudioAdapterSettingsStore(applicationContext, profileContext).load().enabled
+        val transportMetadataJson = try {
+            prepareP2PTransportMetadata(peerEmail)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            logger.warn("P2P_NETWORK_METADATA_PREPARE_FAILED peer=" + peerEmail + " reason=" + error.javaClass.simpleName)
+            null
+        }
+        val p2pConnected = p2pSessionActive && adapterSelection.p2pEnabled &&
+            p2pUiPeer.equals(peerEmail, true) && p2pDiagnostics.hasDirectDataChannel(p2pUiSessionId)
         val adapterId = when {
             acousticSessionActive && audioEnabled -> DmtOfdmAudioAdapter.ADAPTER_ID
             acousticSessionActive -> throw IllegalStateException("Акустическая сессия активна, но аудиоадаптер выключен. Включите его и подключитесь заново.")
-            p2pSessionActive && adapterSelection.p2pEnabled -> IpP2pAdapter.ADAPTER_ID
+            p2pConnected -> IpP2pAdapter.ADAPTER_ID
             adapterSelection.gmailEnabled -> GmailAdapter.ADAPTER_ID
             audioEnabled -> DmtOfdmAudioAdapter.ADAPTER_ID
             p2pSessionActive -> throw IllegalStateException("Адаптер P2P отключён в настройках UT, а другие адаптеры недоступны.")
-            adapterSelection.p2pEnabled -> throw IllegalStateException("P2P включён, но прямое соединение с собеседником не установлено; Gmail и Audio отключены.")
+            adapterSelection.p2pEnabled -> throw IllegalStateException("P2P ещё устанавливается, но Gmail отключён. Сообщение не может быть отправлено.")
             else -> throw IllegalStateException("Нет включённых транспортных адаптеров UT.")
         }
+        val deliveryPolicy = if (p2pConnected && adapterSelection.gmailEnabled && !acousticSessionActive)
+            DeliveryPolicy.FAILOVER else DeliveryPolicy.SINGLE
         if (adapterId == GmailAdapter.ADAPTER_ID) {
             ru.mailchat.ut.work.EncryptedUtEndpointDirectory(applicationContext, profileContext)
                 .put(recipientNodeId, AdapterEndpoint(adapterId, recipientNodeId, peerEmail))
@@ -830,7 +842,8 @@ class MainActivity : ComponentActivity() {
             senderAvatarUrl = repo.ownProfileAvatar(),
             senderEncryptionPublicKey = identity.encryptionPublicKey(),
             encryptContent = encryptionEnabled,
-            recipientEncryptionPublicKey = recipientEncryptionPublicKey
+            recipientEncryptionPublicKey = recipientEncryptionPublicKey,
+            transportMetadataJson = transportMetadataJson
         ) { bytes -> McCrypto.sign(identity.keyPair(), bytes) }
         val transferId = McUtApplicationCodec.transferIdFor(message)
         // Persist the UT ownership marker before dispatch: a fast peer receipt may arrive
@@ -853,7 +866,7 @@ class MainActivity : ComponentActivity() {
                 recipientNodeId = recipientNodeId,
                 payload = payload,
                 priority = TransferPriority.NORMAL,
-                policy = DeliveryPolicy.SINGLE,
+                policy = deliveryPolicy,
                 preferredAdapterId = adapterId,
                 presentationText = if (!encryptionEnabled && messageTypeForPresentation(message)) message.text else null
             )
