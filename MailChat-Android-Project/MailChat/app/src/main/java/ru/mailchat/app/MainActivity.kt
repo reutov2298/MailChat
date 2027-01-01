@@ -240,6 +240,7 @@ class MainActivity : ComponentActivity() {
     private data class P2PPeerPath(val sessionId: String, val peerEmail: String, val endpoint: InetSocketAddress, val transport: String)
     private var p2pPeerPath: P2PPeerPath? = null
     private var p2pRemoteCandidates by mutableStateOf<McP2PDiagnostics.Candidates?>(null)
+    private var p2pLastBackupCandidateFingerprint = ""
     private var p2pAutoConnectSuppressedPeer = ""
     private var p2pLastUserActivityAtMs = 0L
     private var p2pLastUserActivityPeer = ""
@@ -764,6 +765,17 @@ class MainActivity : ComponentActivity() {
                     p2pDiagnostics.hasDirectDataChannel(p2pUiSessionId)
                 if (alreadyConnected) {
                     logger.info("P2P_CONNECTION_REQUEST_IGNORED_ALREADY_CONNECTED peer=" + parsed.sender + " localSession=" + p2pUiSessionId + " remoteSession=" + sessionId + " candidatesUpdated=true")
+                    val fingerprint = remoteCandidates.toString()
+                    if (fingerprint != p2pLastBackupCandidateFingerprint) {
+                        p2pLastBackupCandidateFingerprint = fingerprint
+                        val probes = p2pDiagnostics.testPeer(
+                            p2pUiSessionId, remoteCandidates, "recovery-probe", diagnostics.installationId
+                        )
+                        logger.info("P2P_RECOVERY_CANDIDATE_PROBES_COMPLETED session=" + p2pUiSessionId +
+                            " peer=" + parsed.sender + " candidates=" + probes.size +
+                            " verified=" + probes.count { it.success } +
+                            " results=" + probes.joinToString("; ") { it.method + ":" + it.success })
+                    }
                     return@launch
                 }
                 val localPending = p2pUiPeer.equals(parsed.sender, true) &&
@@ -2143,10 +2155,15 @@ class MainActivity : ComponentActivity() {
         require(createdAt > 0L && System.currentTimeMillis() - createdAt in 0L..300_000L) { "Запрос P2P устарел" }
         require(!parsed.sender.equals(parsed.recipient, true)) { "Запрос не может быть адресован самому себе" }
         require(parsed.recipient.equals(accountEmail.ifBlank { repo.myEmail() }, true)) { "Запрос адресован другому аккаунту" }
-        if (!rememberP2PRequest(sessionId)) {
+        val retryingLostSession = p2pUiPeer.equals(parsed.sender, true) &&
+            p2pUiSessionId == sessionId &&
+            p2pUiStage in setOf("failed", "disconnected", "connected") &&
+            !p2pDiagnostics.hasDirectDataChannel(sessionId)
+        if (!retryingLostSession && !rememberP2PRequest(sessionId)) {
             logger.info("P2P_DUPLICATE_REQUEST_IGNORED session=" + sessionId)
             return
         }
+        if (retryingLostSession) logger.info("P2P_REQUEST_RETRY_AFTER_LINK_LOSS session=" + sessionId)
         val requestReport = payload.optString("report")
         val requestCandidates = McP2PDiagnostics.Candidates.fromJson(payload.optJSONObject("candidates") ?: JSONObject())
         logger.info("P2P_REMOTE_CANDIDATES session=$sessionId source=initiator candidates=$requestCandidates")
