@@ -2295,7 +2295,7 @@ class MainActivity : ComponentActivity() {
                 p2pPeerPath = null
                 activeP2PTest = null
                 p2pUiStage = "disconnected"
-                p2pUiStatus = "P2P-сессия завершена. Для нового соединения нажмите иконку ещё раз."
+                p2pUiStatus = "P2P-сессия завершена. Следующее исходящее сообщение запустит новое соединение."
                 persistP2PUiState()
                 logger.info("P2P_SESSION_DISCONNECTED session=$sessionId peer=$peer local=true notificationSent=true")
             } catch (e: CancellationException) { throw e }
@@ -2326,7 +2326,7 @@ class MainActivity : ComponentActivity() {
         p2pLocalCandidates = null; p2pRemoteCandidates = null
         pendingP2PHandshakes.remove(sessionId); p2pPeerPath = null; activeP2PTest = null
         p2pUiStage = "disconnected"
-        p2pUiStatus = "Собеседник завершил P2P-сессию. Нажмите иконку, чтобы подключиться снова."
+        p2pUiStatus = "Собеседник завершил P2P-сессию. Следующее исходящее сообщение запустит новое соединение."
         persistP2PUiState()
         logger.info("P2P_SESSION_DISCONNECTED session=$sessionId peer=${parsed.sender} local=false remote=true")
     }
@@ -2716,7 +2716,7 @@ class MainActivity : ComponentActivity() {
         if (p2pUiStage in setOf("connected", "handshaking", "stability") &&
             !p2pDiagnostics.hasDirectDataChannel(p2pUiSessionId)) {
             p2pUiStage = "disconnected"
-            p2pUiStatus = "После перезапуска приложения прямой канал закрыт. Нажмите иконку для нового соединения."
+            p2pUiStatus = "После перезапуска приложения прямой канал закрыт. Следующее исходящее сообщение запустит новое соединение."
             logger.info("P2P_STALE_SESSION_CLEARED session=" + p2pUiSessionId + " reason=data_channel_not_restored")
         }
         p2pUiStartedAt = state.optLong("startedAt", 0L)
