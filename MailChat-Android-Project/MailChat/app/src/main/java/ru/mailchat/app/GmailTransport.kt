@@ -152,7 +152,7 @@ class GmailTransport(context: Context? = null) {
             require(isUtFrameMessageType(messageType)) {
                 "Gmail UT adapter accepts payload frames only; peer receipts are unsupported"
             }
-            val compact = signedTransportText.replace(Regex("\\\\s+"), "")
+            val compact = signedTransportText.trim()
             require(compact.isNotBlank()) { "Gmail UT payload text is empty" }
             return java.util.Base64.getUrlDecoder().decode(compact).also {
                 require(it.isNotEmpty() && it.size <= 2_100_000) { "UT MIME payload size is invalid" }
