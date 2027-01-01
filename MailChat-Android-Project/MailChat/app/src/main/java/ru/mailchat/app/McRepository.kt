@@ -670,9 +670,9 @@ class McRepository(
      * The caller marks the durable UT Inbox item delivered only after this commit succeeds.
      */
     fun importUtMessage(parsed: McProtocol.Parsed, transport: String): Boolean = synchronized(syncLock) {
-        require(transport in setOf("gmail", "p2p")) { "Unknown UT ingress transport" }
-        require(parsed.sender.isNotBlank() && parsed.messageId.isNotBlank())
-        require(parsed.messageType in setOf("text", "edit", "delete"))
+        require(transport in setOf("gmail", "p2p", "audio", "ut")) { "Unsupported UT ingress transport" }
+        require(parsed.sender.isNotBlank() && parsed.messageId.isNotBlank()) { "Invalid UT message identity" }
+        require(parsed.messageType in setOf("text", "edit", "delete")) { "Unsupported MC application message type" }
         val current = chats().toMutableList()
         val sender = parsed.sender.trim().lowercase(java.util.Locale.ROOT)
         val index = current.indexOfFirst { it.email.equals(sender, true) }
