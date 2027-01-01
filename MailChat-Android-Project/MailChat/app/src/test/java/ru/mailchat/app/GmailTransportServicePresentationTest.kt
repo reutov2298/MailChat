@@ -84,6 +84,17 @@ class GmailTransportServicePresentationTest {
     }
 
     @Test
+    fun rawMcUtJsonPayloadRoundTripsThroughTypedGmailMimeAttachment() {
+        val rawPayload = """{"schema":"mc-ut-message-v1","text":"Привет"}""".toByteArray(Charsets.UTF_8)
+        val signedTransportText = GmailTransport.encodeUtFramePayload(rawPayload)
+        val attachment = GmailTransport.encodeUtAttachmentPayload("ut_payload", signedTransportText)
+
+        assertEquals(rawPayload.toList(), attachment.toList())
+        val receivedSignedText = GmailTransport.decodeUtAttachmentPayload("ut_payload", attachment)
+        assertEquals(rawPayload.toList(), GmailTransport.decodeUtFramePayload("ut_payload", receivedSignedText).toList())
+    }
+
+    @Test
     fun legacyUtFrameWithoutMimePartCanBeRecoveredFromSignedTextHeaderContract() {
         // The receive parser keeps the old X-MC-Text-Base64 representation as a
         // compatibility path; this test protects the shared frame wire encoding.
