@@ -240,33 +240,35 @@ class McRepository(
         val ids = gmailMessageIds.filter(String::isNotBlank).toSet()
         require(ids.isNotEmpty()) { "Gmail message IDs are required for UT finalization" }
 
-        val processed = prefs.getStringSet("processed", emptySet())?.toMutableSet() ?: mutableSetOf()
-        processed.addAll(ids)
-        val pendingKey = mailboxKey("pending_history_ids")
-        val pending = prefs.getStringSet(pendingKey, emptySet())?.toMutableSet() ?: mutableSetOf()
-        pending.removeAll(ids)
-        val retryKey = mailboxKey("pending_retry_state")
-        val retryState = pendingRetryState()
-        ids.forEach(retryState::remove)
-        val deferredKey = mailboxKey("deferred_ut_transport_ids")
-        val deferred = prefs.getStringSet(deferredKey, emptySet())?.toMutableSet() ?: mutableSetOf()
-        deferred.removeAll(ids)
-        val finalizedKey = mailboxKey("ut_finalized_transfers")
-        val finalized = prefs.getStringSet(finalizedKey, emptySet())?.toMutableSet() ?: mutableSetOf()
-        val transferKey = "${senderNodeId.trim()}|${transferId.trim()}"
-        finalized.add(transferKey)
-        val pendingTransfersKey = mailboxKey("pending_gmail_ut_transfers")
-        val pendingTransfers = JSONObject(prefs.getString(pendingTransfersKey, "{}") ?: "{}")
-        pendingTransfers.remove(transferKey)
-        val editor = prefs.edit()
-            .putString(mailboxKey("mc_label_id"), mcLabelId)
-            .putStringSet("processed", processed)
-            .putStringSet(pendingKey, pending)
-            .putString(retryKey, retryState.toString())
-            .putStringSet(deferredKey, deferred)
-            .putStringSet(finalizedKey, finalized)
-            .putString(pendingTransfersKey, pendingTransfers.toString())
-        check(editor.commit()) { "Не удалось атомарно завершить Gmail UT transfer" }
+        synchronized(deferredUtLock) {
+            val processed = prefs.getStringSet("processed", emptySet())?.toMutableSet() ?: mutableSetOf()
+            processed.addAll(ids)
+            val pendingKey = mailboxKey("pending_history_ids")
+            val pending = prefs.getStringSet(pendingKey, emptySet())?.toMutableSet() ?: mutableSetOf()
+            pending.removeAll(ids)
+            val retryKey = mailboxKey("pending_retry_state")
+            val retryState = pendingRetryState()
+            ids.forEach(retryState::remove)
+            val deferredKey = mailboxKey("deferred_ut_transport_ids")
+            val deferred = prefs.getStringSet(deferredKey, emptySet())?.toMutableSet() ?: mutableSetOf()
+            deferred.removeAll(ids)
+            val finalizedKey = mailboxKey("ut_finalized_transfers")
+            val finalized = prefs.getStringSet(finalizedKey, emptySet())?.toMutableSet() ?: mutableSetOf()
+            val transferKey = "${senderNodeId.trim()}|${transferId.trim()}"
+            finalized.add(transferKey)
+            val pendingTransfersKey = mailboxKey("pending_gmail_ut_transfers")
+            val pendingTransfers = JSONObject(prefs.getString(pendingTransfersKey, "{}") ?: "{}")
+            pendingTransfers.remove(transferKey)
+            val editor = prefs.edit()
+                .putString(mailboxKey("mc_label_id"), mcLabelId)
+                .putStringSet("processed", processed)
+                .putStringSet(pendingKey, pending)
+                .putString(retryKey, retryState.toString())
+                .putStringSet(deferredKey, deferred)
+                .putStringSet(finalizedKey, finalized)
+                .putString(pendingTransfersKey, pendingTransfers.toString())
+            check(editor.commit()) { "Не удалось атомарно завершить Gmail UT transfer" }
+        }
     }
 
     fun savePendingGmailUtTransfer(
