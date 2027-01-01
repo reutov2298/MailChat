@@ -182,7 +182,9 @@ class GmailTwoPhoneSimulationTest {
         )
         // SharedFlow retains the just-emitted frame until the virtual MC inbox collector reads it.
         val event = withTimeout(2_000L) {
-            receiver.adapter.observeEvents().first()
+            receiver.adapter.observeEvents().first { candidate ->
+                (candidate as? AdapterEvent.IncomingFrame)?.frame?.transferId == transferId
+            }
         } as AdapterEvent.IncomingFrame
         assertArrayEquals(payload, event.frame.payload)
         val imported = McUtApplicationCodec.decode(event.frame.payload, receiver.email, sender.publicKey)
@@ -223,6 +225,36 @@ class GmailTwoPhoneSimulationTest {
         // No extra report-request/report-response emails are allowed.
         assertEquals(2, mailbox.sentCount())
 
+        phoneA.adapter.shutdown()
+        phoneB.adapter.shutdown()
+    }
+
+    @Test
+    fun p2pSetupUsesImmediateGmailControlRepliesWithoutASecondUserMessage() = runBlocking {
+        val generator = KeyPairGenerator.getInstance("Ed25519", McCrypto.provider)
+        val keysA = generator.generateKeyPair()
+        val keysB = generator.generateKeyPair()
+        val publicA = Base64.getEncoder().encodeToString(keysA.public.encoded)
+        val publicB = Base64.getEncoder().encodeToString(keysB.public.encoded)
+        val nodeA = McUtNodeIdentity.fromPublicKey(publicA)
+        val nodeB = McUtNodeIdentity.fromPublicKey(publicB)
+        val mailbox = VirtualMailbox(mapOf(nodeA to "phone-a@example.com", nodeB to "phone-b@example.com"))
+        val phoneA = phone("phone-a@example.com", keysA, "phone-b@example.com", nodeB, mailbox)
+        val phoneB = phone("phone-b@example.com", keysB, "phone-a@example.com", nodeA, mailbox)
+
+        val request = """{"kind":"request","sessionId":"virtual-session-no-user-reply","createdAt":1,"candidates":{"ipv4":"192.0.2.1","udp4":41001}}"""
+        val response = """{"kind":"response","sessionId":"virtual-session-no-user-reply","createdAt":2,"candidates":{"ipv4":"192.0.2.2","udp4":41002}}"""
+        val offer = """{"sessionId":"virtual-session-no-user-reply","offer":"signed-offer"}"""
+        val handshakeResponse = """{"sessionId":"virtual-session-no-user-reply","response":"signed-response"}"""
+
+        // A's first user message starts P2P. B sends the report response as a
+        // standalone signed UT control email; no B-authored chat message is needed.
+        exchange(phoneA, phoneB, mailbox, "Первое сообщение A → B", 1L, p2pSignal = request)
+        exchange(phoneB, phoneA, mailbox, response, 1L, messageType = "p2p_report_response")
+        exchange(phoneA, phoneB, mailbox, offer, 2L, messageType = "p2p_handshake_offer")
+        exchange(phoneB, phoneA, mailbox, handshakeResponse, 2L, messageType = "p2p_handshake_response")
+
+        assertEquals("All four signalling transfers must be delivered without a second user message", 4, mailbox.sentCount())
         phoneA.adapter.shutdown()
         phoneB.adapter.shutdown()
     }
