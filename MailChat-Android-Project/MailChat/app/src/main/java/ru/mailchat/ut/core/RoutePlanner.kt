@@ -216,7 +216,9 @@ class RoutePlanner(
                     adapterId
                 ).filter { isValidEndpoint(it, adapterId) }
 
-                if (known.isNotEmpty() || !capabilities.supportsDiscovery) {
+                if (!capabilities.supportsDiscovery ||
+                    (known.isNotEmpty() && !capabilities.supportsMultiEndpointDiscovery)
+                ) {
                     known
                 } else {
                     when (val discovered = adapter.discover(
@@ -224,11 +226,11 @@ class RoutePlanner(
                     )) {
                         is DiscoveryResult.Found -> discovered.endpoints
                             .filter { isValidEndpoint(it, adapterId) }
-                        DiscoveryResult.NoEndpoints -> emptyList()
-                        DiscoveryResult.Unsupported -> emptyList()
+                        DiscoveryResult.NoEndpoints -> known
+                        DiscoveryResult.Unsupported -> known
                         is DiscoveryResult.Failed -> {
                             rejections += RouteRejection(adapterId, discovered.error)
-                            emptyList()
+                            known
                         }
                     }
                 }
