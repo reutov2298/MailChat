@@ -1,12 +1,14 @@
 {
   "schemaVersion": 1,
-  "versionName": "1.2.202",
-  "versionCode": 202,
+  "versionName": "1.2.203",
+  "versionCode": 203,
   "added": [
-    "Добавлена двусторонняя проверка P2P UT-адаптера на двух изолированных виртуальных узлах с независимыми Ed25519-идентичностями."
+    "Добавлена поддержка подписанных P2P signalling-событий в UT application codec: report request/response, disconnect и handshake offer/response."
   ],
-  "fixed": [],
+  "fixed": [
+    "Исправлена блокировка P2P report request/response до отправки через Gmail UT: разрешённые типы согласованы с обработчиком входящего UT Inbox."
+  ],
   "changed": [
-    "CI проверяет передачу подписанных UT payload и получение PEER_UT_RECEIVED в обоих направлениях до полного unit suite. Физический UDP/NAT проверяется отдельно на двух телефонах."
+    "Двухтелефонная Gmail UT-эмуляция теперь проверяет передачу подписанных P2P signalling request и response; служебные события маршрутизируются обработчику P2P и не импортируются как сообщения чата."
   ]
 }

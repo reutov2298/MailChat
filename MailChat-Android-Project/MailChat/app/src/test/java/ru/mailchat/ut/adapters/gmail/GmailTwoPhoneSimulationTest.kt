@@ -115,7 +115,8 @@ class GmailTwoPhoneSimulationTest {
         receiver: Phone,
         mailbox: VirtualMailbox,
         text: String,
-        sequence: Long
+        sequence: Long,
+        messageType: String = "text"
     ) {
         val nowMs = System.currentTimeMillis()
         val messageId = UUID.randomUUID().toString()
@@ -128,7 +129,7 @@ class GmailTwoPhoneSimulationTest {
             timestamp = nowMs / 1000L,
             incoming = false,
             sequence = sequence,
-            version = 1L,
+            version = if (messageType == "text") 1L else 2L,
             protocolMessageId = messageId
         )
         val payload = McUtApplicationCodec.encode(
@@ -138,9 +139,10 @@ class GmailTwoPhoneSimulationTest {
             senderPublicKey = sender.publicKey,
             senderId = "android-virtual-" + sender.email.substringBefore("@"),
             senderName = sender.email.substringBefore("@"),
-            senderAvatarUrl = ""
+            senderAvatarUrl = "",
+            messageTypeOverride = messageType.takeUnless { it == "text" }
         ) { bytes -> McCrypto.sign(sender.keys, bytes) }
-        val transferId = McUtApplicationCodec.transferIdFor(message)
+        val transferId = McUtApplicationCodec.transferIdFor(message, messageType.takeUnless { it == "text" })
         val frame = UtFrame(
             protocolVersion = 1,
             transferId = transferId,
@@ -181,9 +183,32 @@ class GmailTwoPhoneSimulationTest {
         assertEquals(text, imported.text)
         assertEquals(sender.email, imported.sender)
         assertEquals(receiver.email, imported.recipient)
+        assertEquals(messageType, imported.messageType)
 
         assertTrue(receiver.adapter.markIncomingPersisted(sender.nodeId, transferId))
         assertTrue(receiver.adapter.awaitDurablePersistence(sender.nodeId, transferId))
+    }
+
+    @Test
+    fun twoVirtualPhonesExchangeSignedP2pSignallingThroughGmailUt() = runBlocking {
+        val generator = KeyPairGenerator.getInstance("Ed25519", McCrypto.provider)
+        val keysA = generator.generateKeyPair()
+        val keysB = generator.generateKeyPair()
+        val publicA = Base64.getEncoder().encodeToString(keysA.public.encoded)
+        val publicB = Base64.getEncoder().encodeToString(keysB.public.encoded)
+        val nodeA = McUtNodeIdentity.fromPublicKey(publicA)
+        val nodeB = McUtNodeIdentity.fromPublicKey(publicB)
+        val mailbox = VirtualMailbox(mapOf(nodeA to "phone-a@example.com", nodeB to "phone-b@example.com"))
+        val phoneA = phone("phone-a@example.com", keysA, "phone-b@example.com", nodeB, mailbox)
+        val phoneB = phone("phone-b@example.com", keysB, "phone-a@example.com", nodeA, mailbox)
+
+        val request = """{"kind":"request","sessionId":"virtual-session-a","createdAt":1}"""
+        val response = """{"kind":"response","sessionId":"virtual-session-a","createdAt":2}"""
+        exchange(phoneA, phoneB, mailbox, request, 1L, "p2p_report_request")
+        exchange(phoneB, phoneA, mailbox, response, 1L, "p2p_report_response")
+
+        phoneA.adapter.shutdown()
+        phoneB.adapter.shutdown()
     }
 
     @Test

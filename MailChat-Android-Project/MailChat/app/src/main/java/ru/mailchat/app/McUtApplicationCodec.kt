@@ -288,5 +288,17 @@ object McUtApplicationCodec {
         else -> "text"
     }
 
-    private fun messageTypeAllowed(type: String): Boolean = type in setOf("text", "edit", "delete", "receipt")
+    private val P2P_CONTROL_TYPES = setOf(
+        "p2p_report_request",
+        "p2p_report_response",
+        "p2p_disconnect",
+        "p2p_handshake_offer",
+        "p2p_handshake_response"
+    )
+
+    /** P2P signalling is a signed MC application control envelope carried by UT/Gmail. */
+    fun isP2pControlType(type: String): Boolean = type in P2P_CONTROL_TYPES
+
+    private fun messageTypeAllowed(type: String): Boolean =
+        type in setOf("text", "edit", "delete", "receipt") || isP2pControlType(type)
 }
