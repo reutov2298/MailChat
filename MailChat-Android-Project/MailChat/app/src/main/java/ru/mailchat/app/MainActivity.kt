@@ -2520,6 +2520,10 @@ class MainActivity : ComponentActivity() {
             return
         }
         val peerCandidates = McP2PDiagnostics.Candidates.fromJson(payload.optJSONObject("candidates") ?: JSONObject())
+        p2pRemoteCandidates = peerCandidates
+        p2pDiagnostics.updateDirectDataChannelBackups(
+            active.sessionId, udpEndpointsForCandidates(peerCandidates)
+        )
         val remoteReport = payload.optString("report")
         p2pRemoteReport = remoteReport.take(12_000)
         val peerHasCandidate =
