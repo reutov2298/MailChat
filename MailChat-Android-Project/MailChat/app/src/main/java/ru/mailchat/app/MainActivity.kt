@@ -1155,9 +1155,18 @@ class MainActivity : ComponentActivity() {
                             if (parsed.p2pSignal.isNotBlank()) {
                                 val signal = JSONObject(parsed.p2pSignal)
                                 signal.optJSONObject("request")?.let { request ->
-                                    handleP2PControlEvent(parsed.copy(
-                                        messageType = "p2p_report_request", text = request.toString()
-                                    ))
+                                    val requestSession = request.optString("sessionId")
+                                    if (p2pUiPeer.equals(parsed.sender, true) && p2pUiSessionId == requestSession) {
+                                        p2pRemoteReport = request.optString("report")
+                                        p2pRemoteCandidates = McP2PDiagnostics.Candidates.fromJson(
+                                            request.optJSONObject("candidates") ?: JSONObject()
+                                        )
+                                        logger.info("P2P_INBAND_REQUEST_PARAMETERS_REFRESHED session=$requestSession peer=${parsed.sender}")
+                                    } else {
+                                        handleP2PControlEvent(parsed.copy(
+                                            messageType = "p2p_report_request", text = request.toString()
+                                        ))
+                                    }
                                 }
                                 when (signal.optString("kind")) {
                                     "request" -> handleP2PControlEvent(parsed.copy(
@@ -1632,7 +1641,7 @@ class MainActivity : ComponentActivity() {
 
     private fun sendMessage(to: String, message: McMessage, messageType: String, done: (String?) -> Unit) {
         val acousticSessionActive = isAcousticSessionActiveFor(to)
-        val p2pSessionActive = !acousticSessionActive && messageType == "text" &&
+        val p2pSessionActive = !acousticSessionActive &&
             UtAdapterSelectionStore(applicationContext, profileContext).load().p2pEnabled &&
             p2pUiPeer.equals(to, true) && McP2PConnectionStatePolicy.isActive(p2pUiStage)
         lifecycleScope.launch {
