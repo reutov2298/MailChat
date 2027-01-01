@@ -786,6 +786,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         }
         directDataChannels.clear()
         utFrameHandlers.clear()
+        pendingDataAcks.values.forEach { it.completion.complete(false) }
+        pendingDataAcks.clear()
         closeListenerSocketsPreservingSessions()
     }
 
