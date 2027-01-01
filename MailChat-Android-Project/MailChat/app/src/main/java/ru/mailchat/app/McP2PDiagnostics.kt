@@ -1050,7 +1050,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             }
         }
         val successful = results.filter { it.success }
-        successful.firstOrNull()?.let { primary ->
+        successful.firstOrNull { it.method.endsWith("/UDP") }?.let { primary ->
             emit(sessionId, "P2P_TRANSPORT_SELECTED", role, installationId,
                 primary.method, primary.endpoint, result = "primary_candidate")
         }
