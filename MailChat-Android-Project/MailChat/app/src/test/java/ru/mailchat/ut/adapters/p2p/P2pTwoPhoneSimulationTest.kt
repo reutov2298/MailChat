@@ -17,7 +17,6 @@ import ru.mailchat.ut.api.AdapterContext
 import ru.mailchat.ut.api.AdapterEndpoint
 import ru.mailchat.ut.api.AdapterEvent
 import ru.mailchat.ut.api.AdapterSendResult
-import ru.mailchat.ut.api.TransferId
 import ru.mailchat.ut.api.UtFrame
 import java.security.KeyPair
 import java.security.KeyPairGenerator
@@ -100,7 +99,7 @@ class P2pTwoPhoneSimulationTest {
         )
     }
 
-    private suspend fun exchange(sender: VirtualPhone, receiver: VirtualPhone, text: String, sequence: Long) {
+    private suspend fun exchange(sender: VirtualPhone, receiver: VirtualPhone, text: String, sequence: Long) = kotlinx.coroutines.coroutineScope {
         val nowMs = System.currentTimeMillis()
         val protocolMessageId = UUID.randomUUID().toString()
         val message = McMessage(
