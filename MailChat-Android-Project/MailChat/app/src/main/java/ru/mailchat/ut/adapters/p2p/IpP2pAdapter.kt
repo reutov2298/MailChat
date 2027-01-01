@@ -56,7 +56,8 @@ class IpP2pAdapter(
             requiresAccount = false,
             maxFrameBytes = MAX_UT_FRAME_PAYLOAD_BYTES,
             maxTransferBytes = 8L * 1024L * 1024L,
-            acknowledgementLevel = AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+            acknowledgementLevel = AdapterAcknowledgementLevel.PEER_UT_RECEIVED,
+            supportsMultiEndpointDiscovery = true
         )
     )
 
