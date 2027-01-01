@@ -219,6 +219,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         val sequence: AtomicLong = AtomicLong(0L),
         @Volatile var authenticated: Boolean = false,
         @Volatile var keepAliveJob: Job? = null,
+        @Volatile var standbyProbeJob: Job? = null,
         @Volatile var lastKeepAliveAckAtMs: Long = 0L
     )
     internal data class DirectSessionInfo(
@@ -323,7 +324,11 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     channel.lastKeepAliveAckAtMs = System.currentTimeMillis()
                     trace("P2P_PEER_KEEPALIVE_ACK session=$sessionId rttMs=$elapsedMs lastAckAtMs=${channel.lastKeepAliveAckAtMs}")
                     standbyProbeCounter++
-                    if (standbyProbeCounter % 3 == 0) probeStandbyPaths(channel)
+                    if (standbyProbeCounter % 3 == 0 && channel.standbyProbeJob?.isActive != true) {
+                        channel.standbyProbeJob = scope.launch(Dispatchers.IO) {
+                            probeStandbyPaths(channel)
+                        }
+                    }
                 } else {
                     missed++
                     trace("P2P_PEER_KEEPALIVE_MISSED session=$sessionId consecutiveMisses=$missed elapsedMs=$elapsedMs lastAckAtMs=${channel.lastKeepAliveAckAtMs}")
@@ -430,6 +435,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             if (directDataChannels.remove(channel.sessionId, channel)) {
                 channel.authenticated = false
                 channel.keepAliveJob?.cancel()
+                channel.standbyProbeJob?.cancel()
                 utFrameHandlers.remove(channel.sessionId)
                 trace("P2P_DATA_CHANNEL_LOST session=${channel.sessionId} reason=all_primary_and_standby_paths_failed")
                 if (directDataChannels.isEmpty()) closeListeners()
@@ -769,6 +775,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     private fun closeListeners() {
         directDataChannels.values.forEach { channel ->
             channel.keepAliveJob?.cancel()
+            channel.standbyProbeJob?.cancel()
             channel.authenticated = false
         }
         directDataChannels.clear()
@@ -782,6 +789,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         directDataChannels.values.forEach { channel ->
             channel.keepAliveJob?.cancel()
             channel.keepAliveJob = null
+            channel.standbyProbeJob?.cancel()
+            channel.standbyProbeJob = null
         }
         pendingDataAcks.values.forEach { it.completion.complete(false) }
         pendingDataAcks.clear()
