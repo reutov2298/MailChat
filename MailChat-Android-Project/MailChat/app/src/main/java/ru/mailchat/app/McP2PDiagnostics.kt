@@ -556,7 +556,9 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     trace("P2P_DATA_FRAGMENT_REJECTED reason=invalid_header source=$source")
                     return
                 }
-                fragmentReassembler.accept(source.toString(), fragment) ?: return
+                val assembled = fragmentReassembler.accept(source.toString(), fragment) ?: return
+                trace("P2P_DATA_FRAME_REASSEMBLED token=${fragment.token} fragments=${fragment.count} bytes=${assembled.size} source=$source")
+                assembled
             }
             else -> return
         }
@@ -574,7 +576,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             trace("P2P_DATA_FRAME_REJECTED reason=unexpected_endpoint source=$source")
             return
         }
-        val receivedBytes = packet.length
+        val receivedBytes = packetBytes.size
         scope.launch {
             try {
                 val verified = McP2PFrameCodec.verify(
