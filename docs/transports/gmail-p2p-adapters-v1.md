@@ -26,6 +26,8 @@ The older standalone `McGmailUtEnvelopeSigner` and `McGmailUtMessageLifecycle` c
 ### Outbound
 
 - The gateway uses the existing `GmailTransport.send(...)` and MC signed envelope.
+- The opaque UT frame bytes are Base64URL-encoded into the signed MC transport text; GmailTransport decodes that text into the binary `application/vnd.mc.ut-frame` MIME attachment. On receive, the parser reconstructs the signed text from the attachment, MC verifies the envelope, and GmailAdapter decodes the text back into the original frame bytes.
+- Do not pass raw UTF-8 MC JSON as signed transport text or pass the Base64URL text itself as UT frame bytes. `GmailTwoPhoneSimulationTest` verifies bidirectional message and payload round trips.
 - Outbound UT payload type is `ut_payload`, one Gmail email per transfer. Legacy incoming `ut_frame`/`ut_receipt` are recognized only for compatibility and ignored; no new Gmail peer receipt is emitted.
 - Existing Gmail OAuth, `[MC] Message` subject, MC headers and MC label are retained.
 - Transfer IDs map to deterministic MC message IDs. Gmail advertises `SERVICE_ACCEPTED`: successful Gmail API acceptance is terminal transport success, not peer delivery.
