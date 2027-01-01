@@ -1202,66 +1202,6 @@ class MainActivity : ComponentActivity() {
                                 recipientEncryptionPrivateKey = identity.encryptionKeyPair().private,
                                 ownEncryptionPublicKey = identity.encryptionPublicKey()
                             )
-                            try {
-                                if (parsed.p2pSignal.isNotBlank()) {
-                                    val signal = JSONObject(parsed.p2pSignal)
-                                    signal.optJSONObject("request")?.let { request ->
-                                        val requestSession = request.optString("sessionId")
-                                        if (p2pUiPeer.equals(parsed.sender, true) && p2pUiSessionId == requestSession) {
-                                            p2pRemoteReport = request.optString("report")
-                                            val remoteCandidates = McP2PDiagnostics.Candidates.fromJson(
-                                                request.optJSONObject("candidates") ?: JSONObject()
-                                            )
-                                            p2pRemoteCandidates = remoteCandidates
-                                            p2pDiagnostics.updateDirectDataChannelBackups(
-                                                requestSession, udpEndpointsForCandidates(remoteCandidates)
-                                            )
-                                            logger.info("P2P_INBAND_REQUEST_PARAMETERS_REFRESHED session=$requestSession peer=${parsed.sender}")
-                                        } else {
-                                            handleP2PControlEvent(parsed.copy(
-                                                messageType = "p2p_report_request", text = request.toString()
-                                            ))
-                                        }
-                                    }
-                                    when (signal.optString("kind")) {
-                                        "request" -> handleP2PControlEvent(parsed.copy(
-                                            messageType = "p2p_report_request", text = parsed.p2pSignal
-                                        ))
-                                        "response" -> handleP2PControlEvent(parsed.copy(
-                                            messageType = "p2p_report_response", text = parsed.p2pSignal
-                                        ))
-                                        "update" -> {
-                                            p2pRemoteReport = signal.optString("report")
-                                            val remoteCandidates = McP2PDiagnostics.Candidates.fromJson(
-                                                signal.optJSONObject("candidates") ?: JSONObject()
-                                            )
-                                            p2pRemoteCandidates = remoteCandidates
-                                            p2pDiagnostics.updateDirectDataChannelBackups(
-                                                signal.optString("sessionId"), udpEndpointsForCandidates(remoteCandidates)
-                                            )
-                                            logger.info("P2P_INBAND_NETWORK_PARAMETERS_UPDATED peer=${parsed.sender} session=${signal.optString("sessionId")}")
-                                        }
-                                    }
-                                    // Apply the report/route response first: it may establish the
-                                    // selected path required by the signed handshake controls below.
-                                    signal.optJSONArray("controls")?.let { controls ->
-                                        for (index in 0 until controls.length()) {
-                                            val control = controls.optJSONObject(index) ?: continue
-                                            val type = control.optString("type")
-                                            val controlPayload = control.optString("payload")
-                                            if (type in setOf("p2p_handshake_offer", "p2p_handshake_response") &&
-                                                controlPayload.isNotBlank()
-                                            ) {
-                                                handleP2PControlEvent(parsed.copy(messageType = type, text = controlPayload))
-                                            }
-                                        }
-                                    }
-                                }
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (signalError: Exception) {
-                                logger.warn("P2P_INBAND_SIGNAL_REJECTED transferId=${transfer.transferId} peer=${parsed.sender} reason=${signalError.javaClass.simpleName}")
-                            }
                             if (identity.isEncryptionEnabled() &&
                                 parsed.messageType in setOf("text", "edit", "delete") &&
                                 !parsed.isEncrypted
@@ -1330,21 +1270,93 @@ class MainActivity : ComponentActivity() {
                                 logger.info("MC_UT_IMPORT_RECEIPT_ACCEPTED transferId=${transfer.transferId} messageId=$originalMessageId version=$originalVersion adapter=${transfer.adapterId}")
                             } else {
                                 val changed = repo.importUtMessage(parsed, transport)
+                                // Import and publish the user message before starting any P2P work.
+                                // The signal job runs concurrently with Gmail bookkeeping, but the
+                                // durable Inbox item is not acknowledged until signal processing ends.
+                                runOnUiThread {
+                                    chats = repo.chats()
+                                    if (changed && parsed.messageType == "text") playIncomingSound()
+                                }
+                                var p2pSignalFailure: Exception? = null
+                                val p2pSignalJob = if (parsed.p2pSignal.isNotBlank()) launch {
+                                    try {
+                                        val signal = JSONObject(parsed.p2pSignal)
+                                        signal.optJSONObject("request")?.let { request ->
+                                            val requestSession = request.optString("sessionId")
+                                            if (p2pUiPeer.equals(parsed.sender, true) && p2pUiSessionId == requestSession) {
+                                                p2pRemoteReport = request.optString("report")
+                                                val remoteCandidates = McP2PDiagnostics.Candidates.fromJson(
+                                                    request.optJSONObject("candidates") ?: JSONObject()
+                                                )
+                                                p2pRemoteCandidates = remoteCandidates
+                                                p2pDiagnostics.updateDirectDataChannelBackups(
+                                                    requestSession, udpEndpointsForCandidates(remoteCandidates)
+                                                )
+                                                logger.info("P2P_INBAND_REQUEST_PARAMETERS_REFRESHED session=$requestSession peer=${parsed.sender}")
+                                            } else {
+                                                handleP2PControlEvent(parsed.copy(
+                                                    messageType = "p2p_report_request", text = request.toString()
+                                                ))
+                                            }
+                                        }
+                                        when (signal.optString("kind")) {
+                                            "request" -> handleP2PControlEvent(parsed.copy(
+                                                messageType = "p2p_report_request", text = parsed.p2pSignal
+                                            ))
+                                            "response" -> handleP2PControlEvent(parsed.copy(
+                                                messageType = "p2p_report_response", text = parsed.p2pSignal
+                                            ))
+                                            "update" -> {
+                                                p2pRemoteReport = signal.optString("report")
+                                                val remoteCandidates = McP2PDiagnostics.Candidates.fromJson(
+                                                    signal.optJSONObject("candidates") ?: JSONObject()
+                                                )
+                                                p2pRemoteCandidates = remoteCandidates
+                                                p2pDiagnostics.updateDirectDataChannelBackups(
+                                                    signal.optString("sessionId"), udpEndpointsForCandidates(remoteCandidates)
+                                                )
+                                                logger.info("P2P_INBAND_NETWORK_PARAMETERS_UPDATED peer=${parsed.sender} session=${signal.optString("sessionId")}")
+                                            }
+                                        }
+                                        // Apply report/route response before signed handshake controls.
+                                        signal.optJSONArray("controls")?.let { controls ->
+                                            for (index in 0 until controls.length()) {
+                                                val control = controls.optJSONObject(index) ?: continue
+                                                val type = control.optString("type")
+                                                val controlPayload = control.optString("payload")
+                                                if (type in setOf("p2p_handshake_offer", "p2p_handshake_response") &&
+                                                    controlPayload.isNotBlank()
+                                                ) {
+                                                    handleP2PControlEvent(parsed.copy(messageType = type, text = controlPayload))
+                                                }
+                                            }
+                                        }
+                                        logger.info("P2P_INBAND_SIGNAL_PROCESSED transferId=${transfer.transferId} peer=${parsed.sender}")
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (signalError: Exception) {
+                                        p2pSignalFailure = signalError
+                                        logger.warn("P2P_INBAND_SIGNAL_REJECTED transferId=${transfer.transferId} peer=${parsed.sender} reason=${signalError.javaClass.simpleName}")
+                                    }
+                                } else null
+
                                 // Persist the receipt in the durable UT Outbox before acknowledging
                                 // the inbound Inbox item; replay after a crash is idempotent.
                                 if (transfer.adapterId != GmailAdapter.ADAPTER_ID) {
                                     sendUtImportReceipt(runtime, transfer, parsed)
                                 }
                                 if (!finalizeGmailIncomingTransfer(runtime, transfer)) {
+                                    p2pSignalJob?.join()
+                                    p2pSignalFailure?.let { throw it }
                                     logger.warn("MC_UT_INBOX_LEFT_PENDING reason=GMAIL_HISTORY_FINALIZE_FAILED transferId=${transfer.transferId}")
                                     return@collect
                                 }
+                                // A crash before this point leaves the durable Inbox item pending;
+                                // replay re-imports idempotently and retries its P2P signalling.
+                                p2pSignalJob?.join()
+                                p2pSignalFailure?.let { throw it }
                                 val committed = runtime.markIncomingDelivered(transfer.senderNodeId, transfer.transferId)
                                 if (!committed) logger.warn("MC_UT_INBOX_MARK_DELIVERED_NOT_CHANGED transferId=${transfer.transferId}")
-                                runOnUiThread {
-                                    chats = repo.chats()
-                                    if (changed && parsed.messageType == "text") playIncomingSound()
-                                }
                                 logger.info("MC_UT_INCOMING_ACCEPTED transferId=${transfer.transferId} messageId=${parsed.messageId} adapter=${transfer.adapterId} duplicate=${!changed}")
                             }
                         } catch (cancelled: CancellationException) {
