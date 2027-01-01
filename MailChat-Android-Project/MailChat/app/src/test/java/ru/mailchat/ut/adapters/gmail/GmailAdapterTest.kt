@@ -78,7 +78,7 @@ class GmailAdapterTest {
 
     private fun adapter(
         gateway: Gateway = Gateway(),
-        lifecycle: Lifecycle = Lifecycle(),
+        lifecycle: GmailMessageLifecycle = Lifecycle(),
         resolver: GmailPeerIdentityResolver = GmailPeerIdentityResolver { if (it == "peer@example.com") peerNode else null }
     ) = GmailAdapter(localNode, Tokens(), gateway, resolver, lifecycle)
 
@@ -138,6 +138,20 @@ class GmailAdapterTest {
         val result = adapter.send(endpoint, outbound)
         assertTrue(result is AdapterSendResult.Rejected)
         assertEquals(TransportErrorCode.AMBIGUOUS, (result as AdapterSendResult.Rejected).error.code)
+        adapter.shutdown()
+    }
+
+    @Test fun alreadyFinalizedTransferIsIdempotentlyAcceptedAfterProcessRestart() = runBlocking {
+        val lifecycle = object : GmailMessageLifecycle {
+            override suspend fun onPersisted(gmailMessageIds: List<String>, mcLabelId: String) = Unit
+            override suspend fun isTransferPersisted(senderNodeId: String, transferId: String): Boolean =
+                senderNodeId == peerNode && transferId == "gmail-ut-0001"
+        }
+        val adapter = adapter(lifecycle = lifecycle)
+
+        // The adapter's in-memory Gmail message-ID map is empty, as it would be
+        // after restart; the profile repository's durable transfer ledger is authoritative.
+        assertTrue(adapter.markIncomingPersisted(peerNode, TransferId("gmail-ut-0001")))
         adapter.shutdown()
     }
 
