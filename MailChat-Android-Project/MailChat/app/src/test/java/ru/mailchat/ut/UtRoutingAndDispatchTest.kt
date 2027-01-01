@@ -296,6 +296,57 @@ class UtRoutingAndDispatchTest {
     }
 
     @Test
+    fun connectedP2pIsTriedBeforeGmailAndBrokenLinkFallsBackWithoutChangingTransferId() = runBlocking {
+        val store = FileUtOutboxStore(temporaryFolder.newFolder("p2p-gmail-failover-outbox"))
+        val registry = UtAdapterRegistry()
+        val gmail = adapter("gmail")
+        val p2p = adapter("p2p.ip", sendHandler = { _, _ ->
+            AdapterSendResult.Rejected(
+                TransportError(TransportErrorCode.TEMPORARY, "simulated P2P link loss")
+            )
+        })
+        registry.register(gmail)
+        registry.register(p2p)
+
+        val endpoints = InMemoryUtEndpointDirectory { now }
+        endpoints.put("node-recipient-01", endpoint("gmail"))
+        endpoints.put("node-recipient-01", endpoint("p2p.ip"))
+        val coordinator = TransferCoordinator(
+            store,
+            registry,
+            RoutePlanner(registry, endpoints, nowMs = { now }),
+            localNodeId = "node-local-01",
+            nowMs = { now }
+        )
+        val outbound = request(
+            id = "p2p-gmail-failover-01",
+            policy = DeliveryPolicy.FAILOVER,
+            preferredAdapterId = "p2p.ip",
+            payload = "same-message-payload".toByteArray()
+        )
+        store.enqueue(StoredTransfer(request = outbound, updatedAtMs = now))
+
+        val outcome = coordinator.dispatch(outbound.transferId)
+        assertTrue(outcome is DispatchOutcome.WaitingForAcknowledgement)
+        assertEquals(1, p2p.sentFrames.size)
+        assertEquals(1, gmail.sentFrames.size)
+        assertEquals(outbound.transferId, p2p.sentFrames.single().transferId)
+        assertEquals(outbound.transferId, gmail.sentFrames.single().transferId)
+        assertEquals(p2p.sentFrames.single().frameId, gmail.sentFrames.single().frameId)
+        assertEquals(outbound.payload.toList(), gmail.sentFrames.single().payload.toList())
+        assertEquals(listOf("gmail"), store.get(outbound.transferId)!!.acceptedAdapterIds)
+
+        assertTrue(
+            coordinator.handleReceipt(
+                "gmail",
+                outbound.transferId.value + "-0000",
+                AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+            )
+        )
+        assertEquals(TransferState.COMPLETED, store.get(outbound.transferId)!!.state)
+    }
+
+    @Test
     fun acknowledgementTimeoutPrefersAnUnconfirmedAdapter() = runBlocking {
         var clock = now
         val store = FileUtOutboxStore(temporaryFolder.newFolder("ack-failover-outbox"))
