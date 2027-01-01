@@ -98,3 +98,18 @@ CI on code SHA `81c337b0fd7365f3020cf3588becd2794a267b09`:
 - UT Inbox-to-MC application-message consumption and switching MC outbound messages to `UtClient` belong to section 5 of `docs/ut-first-apk-plan.md`.
 - Existing MC Gmail/P2P delivery paths have not been removed. The first integration APK remains a later plan step.
 - Incomplete inbound fragment assembly is still in-memory. If the process dies before full transfer persistence, the sender must retry; no receipt is sent before full durable Inbox commit.
+
+## 7. P2P in-band signalling and automatic Gmail fallback (build204)
+
+**Status:** implementation in build204; virtual verification is required before physical-device testing.
+
+- Every outgoing user UT message carries a separately signed p2pSignal block bound to that exact MC message ID and version. The block contains the current local network report, current UDP candidates, the current-session connection request and any queued handshake controls.
+- The P2P block is transport metadata. It is not appended to the user-visible message text and is not imported as a separate chat message.
+- P2P report request/response and handshake offer/response are piggybacked on ordinary user messages. No standalone Gmail email is created solely for these request/report/handshake events. A manual Stop may still send one disconnect notification through Gmail if no direct channel is available.
+- On every incoming user message, the recipient refreshes the peer's advertised network parameters and updates its UDP standby list. A repeated request for the already-authenticated same session is ignored as a new connection request, but its network parameters are still applied. A different session ID from the same peer is treated as a reconnect after a lost session.
+- While P2P is negotiating, all user messages continue through Gmail. Once the direct data channel is authenticated, P2P is preferred and Gmail is the fallback. The same durable transferId is retained across the fallback; receiver deduplication prevents duplicate chat entries.
+- All successful IPv4/IPv6 UDP candidates are retained as standby paths. Standby UDP candidates are probed periodically. A standby becomes active only after a signed peer ACK; on primary failure the adapter tries the remaining candidates before reporting the direct channel lost. TCP probes remain diagnostic-only until a TCP data channel is implemented.
+- Network listener sockets are rebound after a network-interface change without discarding the authenticated session. The peer's fresh candidates replace its standby list.
+- After five minutes without a user message sent or received, P2P listeners, direct channels, keepalives and standby probes are stopped. Service packets and ACKs do not reset this timer. Manual Stop closes the same resources; the next outgoing user message is the reconnect trigger.
+- Gmail mailbox finalization records the senderNodeId/transferId pair atomically with processed Gmail IDs and History bookkeeping. If the process restarts after Gmail finalization but before UT Inbox acknowledgement, the replayed transfer is accepted idempotently rather than remaining permanently pending.
+- The virtual failover test suite covers: healthy P2P without an extra Gmail copy; P2P unavailable during negotiation; direct P2P send failure followed by Gmail delivery with the same transfer ID; and bidirectional P2P adapter send/receipt. These tests do not prove physical UDP/NAT reachability or real standby-path failover; those remain physical two-phone checks.
