@@ -1962,7 +1962,7 @@ class MainActivity : ComponentActivity() {
         require(identity.trustedPeerPublicKey(peer) == peerPublicKey) { "P2P peer key is no longer pinned" }
         p2pDiagnostics.configureDirectDataChannel(
             sessionId, own, peer, canonicalP2PChatId(own, peer), peerPublicKey,
-            InetSocketAddress(0), identity.keyPair()
+            InetSocketAddress(InetAddress.getLoopbackAddress(), 9), identity.keyPair()
         ) { frame -> persistIncomingP2PFrame(frame) }
         logger.info("P2P_PROVISIONAL_DATA_CHANNEL_READY session=$sessionId peer=$peer awaitingSignedUdpOffer=true")
     }
