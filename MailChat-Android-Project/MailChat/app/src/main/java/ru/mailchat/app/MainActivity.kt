@@ -1152,6 +1152,24 @@ class MainActivity : ComponentActivity() {
                                 recipientEncryptionPrivateKey = identity.encryptionKeyPair().private,
                                 ownEncryptionPublicKey = identity.encryptionPublicKey()
                             )
+                            if (parsed.p2pSignal.isNotBlank()) {
+                                val signal = JSONObject(parsed.p2pSignal)
+                                when (signal.optString("kind")) {
+                                    "request" -> handleP2PControlEvent(parsed.copy(
+                                        messageType = "p2p_report_request", text = parsed.p2pSignal
+                                    ))
+                                    "response" -> handleP2PControlEvent(parsed.copy(
+                                        messageType = "p2p_report_response", text = parsed.p2pSignal
+                                    ))
+                                    "update" -> {
+                                        p2pRemoteReport = signal.optString("report")
+                                        p2pRemoteCandidates = McP2PDiagnostics.Candidates.fromJson(
+                                            signal.optJSONObject("candidates") ?: JSONObject()
+                                        )
+                                        logger.info("P2P_INBAND_NETWORK_PARAMETERS_UPDATED peer=${parsed.sender} session=${signal.optString("sessionId")}")
+                                    }
+                                }
+                            }
                             if (identity.isEncryptionEnabled() &&
                                 parsed.messageType in setOf("text", "edit", "delete") &&
                                 !parsed.isEncrypted
@@ -2010,21 +2028,14 @@ class MainActivity : ComponentActivity() {
                 persistP2PUiState()
                 val snapshot = networkDiagnostics.refreshNow()
                 val candidates = p2pDiagnostics.startListeners(snapshot, sessionId, "initiator", diagnostics.installationId)
+                p2pLocalCandidates = candidates
                 val localReport = snapshot.toReport() + "\n\n" + p2pDiagnostics.localSocketReport()
                 activeP2PTest = ActiveP2PTest(sessionId, peer, System.currentTimeMillis())
                 p2pDiagnostics.traceLifecycle(sessionId, "P2P_SESSION_BEGIN", "initiator", diagnostics.installationId, "started", snapshot.networkType)
                 logger.info("P2P_SESSION_BEGIN role=initiator session=${sessionId} peer=${peer} installation=${diagnostics.installationId} network=${snapshot.networkType}")
                 logger.info("P2P_LOCAL_REPORT_BEGIN session=${sessionId} source=initiator chars=${localReport.length}\n${localReport}\nP2P_LOCAL_REPORT_END session=${sessionId}")
                 logger.info("P2P_LOCAL_CANDIDATES session=${sessionId} candidates=${candidates.toJson()}")
-                val request = JSONObject()
-                    .put("kind", "request")
-                    .put("sessionId", sessionId)
-                    .put("createdAt", System.currentTimeMillis())
-                    .put("report", localReport)
-                    .put("candidates", candidates.toJson())
-                logger.info("P2P_REPORT_REQUEST_PREPARED session=${sessionId} peer=${peer} reportChars=${localReport.length} candidates=${candidates.toJson()}")
-                sendP2PEvent(peer, request.toString(), "p2p_report_request")
-                logger.info("P2P_REPORT_REQUEST_SENT session=${sessionId} peer=${peer}")
+                logger.info("P2P_INBAND_REQUEST_READY session=${sessionId} peer=${peer} reportChars=${localReport.length} candidates=${candidates.toJson()} nextUserMessage=true")
                 val wasFastPolling = repo.startFastPolling()
                 repo.recordFastPollInterval(5)
                 logger.info("FAST_POLL_STARTED reason=P2P_REQUEST session=${sessionId} reset=${wasFastPolling} durationSeconds=180 firstIntervalSeconds=5")
@@ -2131,6 +2142,14 @@ class MainActivity : ComponentActivity() {
         }
         val requestReport = payload.optString("report")
         val requestCandidates = McP2PDiagnostics.Candidates.fromJson(payload.optJSONObject("candidates") ?: JSONObject())
+        p2pRemoteCandidates = requestCandidates
+        p2pRemoteReport = requestReport
+        if (p2pUiPeer.equals(parsed.sender, true) && p2pUiSessionId.isNotBlank() &&
+            p2pDiagnostics.hasDirectDataChannel(p2pUiSessionId)
+        ) {
+            logger.info("P2P_INBAND_REQUEST_IGNORED_ALREADY_CONNECTED session=${p2pUiSessionId} peer=${parsed.sender} parametersUpdated=true")
+            return
+        }
         logger.info("P2P_REMOTE_CANDIDATES session=$sessionId source=initiator candidates=$requestCandidates")
         p2pDiagnostics.traceLifecycle(sessionId, "P2P_SESSION_BEGIN", "responder", diagnostics.installationId, "request_accepted", "requestAgeMs=" + (System.currentTimeMillis() - createdAt))
         logger.info("P2P_SESSION_BEGIN role=responder session=${sessionId} peer=${parsed.sender} requestAgeMs=${System.currentTimeMillis() - createdAt} requestReportChars=${requestReport.length}")
@@ -2152,6 +2171,7 @@ class MainActivity : ComponentActivity() {
         p2pStatus = "Получен запрос от " + parsed.sender + ". Формируем ответный сетевой отчёт..."
         val snapshot = networkDiagnostics.refreshNow()
         val candidates = p2pDiagnostics.startListeners(snapshot, sessionId, "responder", diagnostics.installationId)
+        p2pLocalCandidates = candidates
         val localReport = snapshot.toReport() + "\n\n" + p2pDiagnostics.localSocketReport()
         logger.info("P2P_LOCAL_REPORT_BEGIN session=${sessionId} source=responder chars=${localReport.length}\n${localReport}\nP2P_LOCAL_REPORT_END session=${sessionId}")
         logger.info("P2P_LOCAL_CANDIDATES session=${sessionId} candidates=${candidates.toJson()}")
@@ -2163,11 +2183,11 @@ class MainActivity : ComponentActivity() {
             .put("candidates", candidates.toJson())
         logger.info("P2P_REPORT_RESPONSE_PREPARED session=${sessionId} peer=${parsed.sender} reportChars=${localReport.length} candidates=${candidates.toJson()}")
         p2pUiStage = "responding"
-        p2pUiStatus = "Ответ отправляется. Запускаем встречные прямые UDP/TCP-пробы."
+        p2pUiStatus = "Ответ P2P сохранён и будет вложен в следующее исходящее сообщение. Запускаем встречные прямые UDP/TCP-пробы."
         persistP2PUiState()
-        sendP2PEvent(parsed.sender, response.toString(), "p2p_report_response")
+        pendingP2PInBandResponses[parsed.sender.trim().lowercase(Locale.ROOT)] = response.toString()
         McP2PSessionStore(this, profileContext).completeRequest(sessionId)
-        logger.info("P2P_REPORT_RESPONSE_SENT session=" + sessionId + " peer=" + parsed.sender + " candidates=" + candidates.toJson())
+        logger.info("P2P_INBAND_RESPONSE_QUEUED session=$sessionId peer=${parsed.sender} candidates=$candidates")
 
         // The responder must punch from its already-advertised listener socket too.
         // This overlaps the initiator's probes and opens both sides' NAT mappings.
