@@ -256,6 +256,8 @@ class MainActivity : ComponentActivity() {
     private var p2pLastProbeAtMs = 0L
     private var p2pIdleMonitorJob: Job? = null
     private val pendingP2PHandshakes = ConcurrentHashMap<String, McP2PHandshake.InitiatorState>()
+    private data class CachedP2PHandshakeResponse(val nonce: String, val messageId: String, val payload: ByteArray)
+    private val completedP2PHandshakeResponses = ConcurrentHashMap<String, CachedP2PHandshakeResponse>()
     private val p2pIncomingMessageLock = Any()
     // Serializes first-message P2P setup so concurrent sends cannot create competing sessions.
     private val p2pPreparationMutex = Mutex()
@@ -808,19 +810,29 @@ class MainActivity : ComponentActivity() {
         if (p2pDataChannelReady && dispatched?.selectedAdapterId == GmailAdapter.ADAPTER_ID &&
             dispatched.state == TransferState.COMPLETED
         ) {
-            val failedSession = p2pUiSessionId
-            p2pIdleMonitorJob?.cancel()
-            McP2PRuntime.cancelMonitor(profileContext, failedSession)
-            p2pDiagnostics.clearDirectDataChannel(failedSession)
-            p2pLocalCandidates = null
-            p2pRemoteCandidates = null
-            pendingP2PHandshakes.remove(failedSession)
-            p2pPeerPath = null
-            activeP2PTest = null
-            p2pUiStage = "disconnected"
-            p2pUiStatus = "Прямой канал потерян. Сообщение доставлено через Gmail; следующее сообщение запустит новое P2P-соединение."
-            persistP2PUiState()
-            logger.warn("P2P_FAILOVER_TO_GMAIL session=$failedSession transferId=$transferId messageId=${message.protocolMessageId}")
+            val sessionId = p2pUiSessionId
+            if (p2pDiagnostics.hasDirectDataChannel(sessionId)) {
+                // A single transfer-level Gmail fallback is not evidence that the UDP
+                // session is dead. Keep the authenticated channel for the next message.
+                logger.warn("P2P_GMAIL_FALLBACK_CHANNEL_RETAINED session=$sessionId transferId=$transferId messageId=${message.protocolMessageId}")
+                p2pUiStage = "connected"
+                p2pUiStatus = "Сообщение доставлено через Gmail; прямой P2P-канал сохранён и будет повторно проверен при следующей отправке."
+                persistP2PUiState()
+            } else {
+                p2pIdleMonitorJob?.cancel()
+                McP2PRuntime.cancelMonitor(profileContext, sessionId)
+                p2pDiagnostics.clearDirectDataChannel(sessionId)
+                p2pLocalCandidates = null
+                p2pRemoteCandidates = null
+                pendingP2PHandshakes.remove(sessionId)
+                completedP2PHandshakeResponses.remove(sessionId)
+                p2pPeerPath = null
+                activeP2PTest = null
+                p2pUiStage = "disconnected"
+                p2pUiStatus = "P2P-канал признан недоступным после повторных ошибок. Сообщение доставлено через Gmail; следующее сообщение запустит новое соединение."
+                persistP2PUiState()
+                logger.warn("P2P_FAILOVER_TO_GMAIL_CHANNEL_UNAVAILABLE session=$sessionId transferId=$transferId messageId=${message.protocolMessageId}")
+            }
         }
         if (adapterId == GmailAdapter.ADAPTER_ID && message.version == 1L && !message.deleted) {
             val wasFastPolling = repo.startFastPolling()
@@ -1960,15 +1972,32 @@ class MainActivity : ComponentActivity() {
                 offer.responder.equals(frame.recipient, true))
             val pinned = identity.trustedPeerPublicKey(frame.sender)
                 ?: throw IllegalStateException("Ключ инициатора не закреплён")
+            val cachedResponse = completedP2PHandshakeResponses[sessionId]
+            if (cachedResponse != null) {
+                require(cachedResponse.nonce == offer.nonce) {
+                    "Для этой P2P-сессии уже принят другой handshake nonce"
+                }
+                val resent = p2pDiagnostics.sendDirectDataFrame(
+                    sessionId, "handshake_response", cachedResponse.messageId, cachedResponse.payload
+                )
+                require(resent) { "Не удалось повторно подтвердить UDP handshake response" }
+                logger.info("P2P_HANDSHAKE_DUPLICATE_OFFER_ACKED session=$sessionId")
+                return true
+            }
             val responder = McP2PHandshake.acceptOffer(offer, pinned, identity.keyPair())
             if (!McP2PSessionStore(this, profileContext).claimHandshakeOffer(sessionId, frame.sender, offer.nonce)) {
-                throw IllegalStateException("Повторный P2P handshake offer отклонён")
+                throw IllegalStateException("Handshake offer уже использован; повтор без сохранённого ответа отклонён")
             }
             val responseEnvelope = JSONObject().put("sessionId", sessionId)
                 .put("response", McP2PHandshakeCodec.encodeResponse(responder.response))
+            val responsePayload = responseEnvelope.toString().toByteArray(Charsets.UTF_8)
+            val responseMessageId = UUID.nameUUIDFromBytes(
+                ("MC-P2P-HANDSHAKE-RESPONSE|$sessionId|${offer.nonce}").toByteArray(Charsets.UTF_8)
+            ).toString()
+            val cached = CachedP2PHandshakeResponse(offer.nonce, responseMessageId, responsePayload)
+            completedP2PHandshakeResponses[sessionId] = cached
             val responseSent = p2pDiagnostics.sendDirectDataFrame(
-                sessionId, "handshake_response", UUID.randomUUID().toString(),
-                responseEnvelope.toString().toByteArray(Charsets.UTF_8)
+                sessionId, "handshake_response", responseMessageId, responsePayload
             )
             require(responseSent) { "Не удалось получить подтверждение UDP handshake response" }
             require(p2pDiagnostics.markDirectDataChannelAuthenticated(sessionId)) {
@@ -1982,14 +2011,22 @@ class MainActivity : ComponentActivity() {
         }
         if (frame.kind == "handshake_response") {
             val sessionId = frame.sessionId
+            require(sessionId == p2pUiSessionId && frame.sender.equals(p2pUiPeer, true))
+            require(frame.recipient.equals(accountEmail.ifBlank { repo.myEmail() }, true))
+            val envelope = JSONObject(String(frame.payload, Charsets.UTF_8))
+            require(envelope.optString("sessionId") == sessionId)
             val state = pendingP2PHandshakes[sessionId]
-                ?: throw IllegalStateException("Нет ожидающего UDP handshake offer")
-            require(sessionId == p2pUiSessionId && frame.sender.equals(state.offer.responder, true))
+            if (state == null) {
+                require(p2pDiagnostics.hasDirectDataChannel(sessionId)) {
+                    "Нет ожидающего handshake offer и сессия ещё не аутентифицирована"
+                }
+                logger.info("P2P_HANDSHAKE_DUPLICATE_RESPONSE_ACKED session=$sessionId")
+                return true
+            }
+            require(frame.sender.equals(state.offer.responder, true))
             require(frame.recipient.equals(state.offer.initiator, true))
             val pinned = identity.trustedPeerPublicKey(frame.sender)
                 ?: throw IllegalStateException("Ключ ответчика не закреплён")
-            val envelope = JSONObject(String(frame.payload, Charsets.UTF_8))
-            require(envelope.optString("sessionId") == sessionId)
             val response = McP2PHandshakeCodec.decodeResponse(envelope.optString("response"))
             McP2PHandshake.finishInitiator(state, response, pinned)
             pendingP2PHandshakes.remove(sessionId, state)
@@ -2170,6 +2207,7 @@ class MainActivity : ComponentActivity() {
     private fun startP2PTest(peerEmail: String) {
         p2pPeerPath = null
         pendingP2PHandshakes.clear()
+        completedP2PHandshakeResponses.clear()
         val peer = peerEmail.trim().lowercase()
         if (p2pUiPeer.equals(peer, true) && p2pUiSessionId.isNotBlank() && McP2PConnectionStatePolicy.isActive(p2pUiStage)) { disconnectP2P(peer); return }
         if (p2pUiStage == "disconnecting") return
@@ -3346,7 +3384,18 @@ class MainActivity : ComponentActivity() {
                 topBar = {
                 Column {
                 TopAppBar(title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.clickable(
+                            enabled = selectedChat == null && !logs && !settings && !profileManagement &&
+                                profileSettingsTarget == null && !chatAppearanceSettings && !networkSettings &&
+                                !utSettings && !gmailAdapterSettingsPage && !profileGmailSettingsPage && !audioAdapterSettingsPage
+                        ) {
+                            profileRecords = profileManager.profiles()
+                            profileManagement = true
+                            profileManagementStatus = ""
+                        }
+                    ) {
                         if (!logs && !settings && !profileManagement && !chatAppearanceSettings && !networkSettings && !utSettings && !gmailAdapterSettingsPage && !audioAdapterSettingsPage) {
                             if (selectedChat != null) {
                                 HeaderAvatar(
@@ -3742,41 +3791,21 @@ class MainActivity : ComponentActivity() {
                                 if (connected) savedEmail.ifBlank { "Google-аккаунт подключён" } else "Не подключён",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            if (!connected) {
-                                Button(
-                                    onClick = {
-                                        try {
-                                            targetAuth.start(this@MainActivity)
-                                        } catch (error: Exception) {
-                                            errorText = error.message ?: "Ошибка OAuth"
-                                            logger.error("Ошибка запуска OAuth для профиля ${target.id.value}: ${errorText.take(200)}")
-                                            authChanged++
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) { Text("Подключить Google-аккаунт") }
-                            } else {
-                                OutlinedButton(
-                                    onClick = {
-                                        if (targetContext.profileId == profileContext.profileId) {
-                                            refreshToken()
-                                        } else {
-                                            targetAuth.accessToken(forceRefresh = true) { access, error ->
-                                                if (access != null) {
-                                                    lifecycleScope.launch {
-                                                        runCatching { loadProfileGmailMetadata(targetContext) }
-                                                            .onFailure { logger.warn("GMAIL_PROFILE_METADATA_REFRESH_FAILED profileId=${target.id.value} reason=${it.javaClass.simpleName}") }
-                                                        authChanged++
-                                                    }
-                                                } else {
-                                                    errorText = error ?: "Не удалось восстановить подключение Google"
-                                                    authChanged++
-                                                }
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) { Text("Повторить подключение") }
+                            Button(
+                                onClick = {
+                                    try {
+                                        errorText = ""
+                                        targetAuth.start(this@MainActivity)
+                                        logger.info("GMAIL_OAUTH_LAUNCH_REQUESTED profileId=${target.id.value} replacingExisting=$connected")
+                                    } catch (error: Exception) {
+                                        errorText = error.message ?: "Ошибка OAuth"
+                                        logger.error("Ошибка запуска OAuth для профиля ${target.id.value}: ${errorText.take(200)}")
+                                        authChanged++
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text(if (connected) "Сменить Google-аккаунт" else "Авторизоваться через Google") }
+                            if (connected) {
                                 OutlinedButton(
                                     onClick = {
                                         targetAuth.disconnect()
@@ -3902,6 +3931,22 @@ class MainActivity : ComponentActivity() {
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                profileSettingsTarget = profile
+                                                profileGmailSettingsPage = true
+                                                errorText = ""
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                                Text("Gmail", fontWeight = FontWeight.SemiBold)
+                                                Spacer(Modifier.weight(1f))
+                                                Text("Авторизация аккаунта", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                Icon(Icons.Default.ArrowBack, contentDescription = "Открыть авторизацию Gmail",
+                                                    modifier = Modifier.graphicsLayer(rotationZ = 180f))
+                                            }
+                                        }
                                         TextButton(
                                             enabled = deletingProfileId == null,
                                             onClick = {
