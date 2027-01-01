@@ -41,6 +41,7 @@ internal fun UtSettingsScreen(
     onP2pEnabledChange: (Boolean) -> Unit,
     audioEnabled: Boolean,
     onAudioEnabledChange: (Boolean) -> Unit,
+    onGmailClick: () -> Unit,
     onAudioClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -66,11 +67,14 @@ internal fun UtSettingsScreen(
         Row(verticalAlignment = Alignment.CenterVertically) {
             androidx.compose.material3.Icon(Icons.Default.Mail, contentDescription = null)
             Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f).clickable(onClick = onGmailClick)) {
                 Text("Адаптер Gmail", fontWeight = FontWeight.Medium)
-                Text("Почтовый канал", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                Text("Почтовый канал · настройки", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
             Checkbox(checked = gmailEnabled, onCheckedChange = onGmailEnabledChange)
+            androidx.compose.material3.IconButton(onClick = onGmailClick) {
+                androidx.compose.material3.Icon(Icons.Default.ChevronRight, contentDescription = "Настройки адаптера Gmail")
+            }
         }
         HorizontalDivider()
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -191,5 +195,41 @@ internal fun AudioAdapterSettingsScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall
         )
+    }
+}
+
+
+@Composable
+internal fun GmailAdapterSettingsScreen(
+    openSeconds: String, minimizedSeconds: String, closedSeconds: String,
+    showTechnicalInfo: Boolean, showMailCheckIndicator: Boolean, diagnosticClick: Boolean,
+    onOpenSecondsChange: (String) -> Unit, onMinimizedSecondsChange: (String) -> Unit, onClosedSecondsChange: (String) -> Unit,
+    onShowTechnicalInfoChange: (Boolean) -> Unit, onShowMailCheckIndicatorChange: (Boolean) -> Unit, onDiagnosticClickChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Настройки почтового канала Gmail", fontWeight = FontWeight.SemiBold)
+        Text("Параметры ниже управляют отправкой и проверкой почты через Gmail-адаптер UT.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        HorizontalDivider()
+        Text("Отправка сообщений", fontWeight = FontWeight.Bold)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = showTechnicalInfo, onCheckedChange = onShowTechnicalInfoChange)
+            Text("Показывать техническую информацию в теле письма", style = MaterialTheme.typography.bodyMedium)
+        }
+        Text("Если флажок снят, в теле письма будет только текст сообщения. Служебные данные MC всё равно передаются в MIME-заголовках и используются для проверки и синхронизации.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        HorizontalDivider()
+        Text("Автоматическая проверка почты", fontWeight = FontWeight.Bold)
+        OutlinedTextField(value = openSeconds, onValueChange = { onOpenSecondsChange(it.filter(Char::isDigit).take(6)) }, label = { Text("Открытое приложение — полная синхронизация, секунд (минимум 60)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = minimizedSeconds, onValueChange = { onMinimizedSecondsChange(it.filter(Char::isDigit).take(6)) }, label = { Text("Приложение свёрнуто — фоновая проверка, секунд") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = closedSeconds, onValueChange = { onClosedSecondsChange(it.filter(Char::isDigit).take(6)) }, label = { Text("Экран выключен — фоновая проверка, секунд (минимум 60)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Text("В открытом приложении выполняется полная синхронизация. В фоне проверяются Gmail History и заголовки: при включённом экране используется интервал свёрнутого приложения, при выключенном — отдельный интервал. Android может задерживать запуск из-за Doze, энергосбережения и ограничений производителя; точное выполнение по секундам не гарантируется.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = showMailCheckIndicator, onCheckedChange = onShowMailCheckIndicatorChange)
+            Text("Показывать индикатор проверки почты", style = MaterialTheme.typography.bodyMedium)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = diagnosticClick, onCheckedChange = onDiagnosticClickChange)
+            Text("Звук при каждом обращении к серверу", style = MaterialTheme.typography.bodyMedium)
+        }
     }
 }
