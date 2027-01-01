@@ -208,6 +208,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     )
     private data class DirectDataChannel(
         val sessionId: String,
+        val logicalSessionId: String,
+        val isPrimary: Boolean,
         val ownEmail: String,
         val peerEmail: String,
         val chatId: String,
@@ -222,6 +224,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     )
     internal data class DirectSessionInfo(
         val sessionId: String,
+        val logicalSessionId: String,
+        val isPrimary: Boolean,
         val peerNodeId: String,
         val peerEmail: String,
         val peerEndpoint: InetSocketAddress
@@ -238,6 +242,9 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
 
     fun localSocketReport(): String = lastLocalSocketReport
 
+    /** Latest advertised network candidates; null until listeners have been prepared. */
+    internal fun currentCandidates(): Candidates? = candidates
+
     /**
      * Enables signed application frames on the already-bound diagnostic UDP listener.
      * The peer key must come from the authenticated MC identity/signalling path;
@@ -251,13 +258,16 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         peerPublicKey: String,
         peerEndpoint: InetSocketAddress,
         identity: java.security.KeyPair,
+        logicalSessionId: String = sessionId,
+        isPrimary: Boolean = true,
         onVerifiedFrame: suspend (McP2PFrameCodec.VerifiedFrame) -> Boolean
     ) {
         require(sessionId.length in 16..64)
         require(peerEndpoint.port in 1..65535 && !peerEndpoint.isUnresolved && !peerEndpoint.address.isAnyLocalAddress)
         require(peerPublicKey.isNotBlank())
         directDataChannels[sessionId] = DirectDataChannel(
-            sessionId, ownEmail.trim().lowercase(Locale.ROOT),
+            sessionId, logicalSessionId, isPrimary,
+            ownEmail.trim().lowercase(Locale.ROOT),
             peerEmail.trim().lowercase(Locale.ROOT), chatId.trim().lowercase(Locale.ROOT),
             peerPublicKey, peerEndpoint, identity, onVerifiedFrame
         )
@@ -265,12 +275,31 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     }
 
     internal fun hasDirectDataChannel(sessionId: String): Boolean =
-        directDataChannels[sessionId]?.authenticated == true
+        directDataChannels[sessionId]?.authenticated == true ||
+            directDataChannels.values.any { it.logicalSessionId == sessionId && it.authenticated }
+
+    internal fun clearDirectDataChannelsForLogicalSession(logicalSessionId: String): Int {
+        val matches = directDataChannels.values.filter { it.logicalSessionId == logicalSessionId }
+        matches.forEach { channel ->
+            channel.keepAliveJob?.cancel()
+            directDataChannels.remove(channel.sessionId, channel)
+            utFrameHandlers.remove(channel.sessionId)
+            pendingDataAcks.entries.filter { it.value.sessionId == channel.sessionId }.forEach { (id, pending) ->
+                pending.completion.complete(false)
+                pendingDataAcks.remove(id, pending)
+            }
+            trace("P2P_DATA_CHANNEL_CLOSED session=" + channel.sessionId + " logicalSession=" + logicalSessionId)
+        }
+        if (directDataChannels.isEmpty()) closeListeners()
+        return matches.size
+    }
 
     internal fun authenticatedDirectSessions(): List<DirectSessionInfo> =
         directDataChannels.values.filter { it.authenticated }.map { channel ->
             DirectSessionInfo(
                 channel.sessionId,
+                channel.logicalSessionId,
+                channel.isPrimary,
                 McUtNodeIdentity.fromPublicKey(channel.peerPublicKey),
                 channel.peerEmail,
                 channel.peerEndpoint
@@ -320,8 +349,18 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 } else {
                     missed++
                     trace("P2P_PEER_KEEPALIVE_MISSED session=$sessionId consecutiveMisses=$missed elapsedMs=$elapsedMs lastAckAtMs=${channel.lastKeepAliveAckAtMs}")
-                    if (missed == PEER_KEEPALIVE_MISSES_BEFORE_DEGRADED) {
-                        trace("P2P_PEER_KEEPALIVE_DEGRADED session=$sessionId action=continue_direct_recovery_probes")
+                    if (missed >= PEER_KEEPALIVE_MISSES_BEFORE_DEGRADED) {
+                        trace("P2P_PEER_KEEPALIVE_DEGRADED session=$sessionId action=mark_channel_unavailable")
+                        channel.authenticated = false
+                        directDataChannels.remove(sessionId, channel)
+                        utFrameHandlers.remove(sessionId)
+                        pendingDataAcks.entries.filter { it.value.sessionId == sessionId }.forEach { (id, pending) ->
+                            pending.completion.complete(false)
+                            pendingDataAcks.remove(id, pending)
+                        }
+                        trace("P2P_DATA_CHANNEL_LOST session=$sessionId reason=keepalive_timeout consecutiveMisses=$missed")
+                        if (directDataChannels.isEmpty()) closeListeners()
+                        break
                     }
                 }
             }
@@ -354,7 +393,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         messageId: String,
         payload: ByteArray
     ): Boolean {
-        val sessionId = directDataChannels.values.singleOrNull()?.sessionId ?: return false
+        val sessionId = directDataChannels.values.firstOrNull { it.authenticated }?.sessionId ?: return false
         return sendDirectDataFrame(sessionId, kind, messageId, payload)
     }
 
@@ -519,7 +558,13 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     return@withContext existing
                 }
 
-                closeListeners()
+                if (directDataChannels.isEmpty()) {
+                    closeListeners()
+                } else {
+                    // Preserve the authenticated primary socket while binding fresh candidates
+                    // for the next ordinary message and potential recovery path.
+                    trace("P2P_LISTENER_REFRESH_PRESERVING_ACTIVE_CHANNEL session=" + sessionId)
+                }
                 activeNetwork = snapshot.androidNetwork
                 candidateFingerprint = fingerprint
 
@@ -922,27 +967,20 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             val completed = completedUdp.receive()
             remainingUdp--
             results += completed
-            if (McP2PTransportSelectionPolicy.shouldCancelRemaining(completed.success)) {
-                emit(sessionId, "P2P_TRANSPORT_SELECTED", role, installationId,
-                    completed.method, completed.endpoint, result = "verified_direct")
-                pendingUdp.filter { !it.isCompleted }.forEach { loser ->
-                    loser.cancel()
-                    emit(sessionId, "P2P_TRANSPORT_CANCELLED", role, installationId,
-                        result = "cancelled", errorReason = "A verified direct candidate was selected")
-                }
-                break
+            if (completed.success) {
+                emit(sessionId, "P2P_TRANSPORT_CANDIDATE_VERIFIED", role, installationId,
+                    completed.method, completed.endpoint, result = "candidate_verified_for_recovery")
             }
         }
         completedUdp.close()
-        if (results.none { it.success }) {
-            for ((method, host, port) in tcpEndpoints) {
-                val tcpResult = probeTcp(sessionId, role, installationId, method, host, port)
-                results += tcpResult
-                if (tcpResult.success) {
-                    emit(sessionId, "P2P_TRANSPORT_SELECTED", role, installationId,
-                        tcpResult.method, tcpResult.endpoint, result = "verified_direct")
-                    break
-                }
+        // Probe every advertised TCP candidate as well. A verified path is a recovery
+        // candidate only; the authenticated primary channel remains selected separately.
+        for ((method, host, port) in tcpEndpoints) {
+            val tcpResult = probeTcp(sessionId, role, installationId, method, host, port)
+            results += tcpResult
+            if (tcpResult.success) {
+                emit(sessionId, "P2P_TRANSPORT_CANDIDATE_VERIFIED", role, installationId,
+                    tcpResult.method, tcpResult.endpoint, result = "candidate_verified_for_recovery")
             }
         }
         val successful = results.filter { it.success }

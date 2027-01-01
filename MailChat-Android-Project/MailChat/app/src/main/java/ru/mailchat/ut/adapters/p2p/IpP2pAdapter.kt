@@ -56,7 +56,8 @@ class IpP2pAdapter(
             requiresAccount = false,
             maxFrameBytes = MAX_UT_FRAME_PAYLOAD_BYTES,
             maxTransferBytes = 8L * 1024L * 1024L,
-            acknowledgementLevel = AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+            acknowledgementLevel = AdapterAcknowledgementLevel.PEER_UT_RECEIVED,
+            supportsMultiEndpointDiscovery = true
         )
     )
 
@@ -86,9 +87,10 @@ class IpP2pAdapter(
         val sessions = bridge.authenticatedSessions()
             .filter { request.targetNodeId == null || it.peerNodeId == request.targetNodeId }
         return if (sessions.isEmpty()) DiscoveryResult.NoEndpoints else DiscoveryResult.Found(
-            sessions.map { session ->
-                AdapterEndpoint(ADAPTER_ID, session.sessionId, session.peerAddress)
-            }
+            sessions.sortedWith(compareByDescending<IpP2pSession> { it.isPrimary }.thenBy { it.sessionId })
+                .map { session ->
+                    AdapterEndpoint(ADAPTER_ID, session.sessionId, session.peerAddress, priority = if (session.isPrimary) 1 else 0)
+                }
         )
     }
 

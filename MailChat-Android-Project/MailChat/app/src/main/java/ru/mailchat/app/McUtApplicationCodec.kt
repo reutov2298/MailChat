@@ -17,6 +17,7 @@ import java.util.Locale
 object McUtApplicationCodec {
     private const val SCHEMA = "mc-ut-message-v1"
     private const val MAX_TEXT_BYTES = 1_500_000
+    private const val MAX_TRANSPORT_METADATA_BYTES = 16 * 1024
     private const val PROTOCOL = "3"
     private const val VERSION = "1.0.0-prototype"
     private val gson = Gson()
@@ -54,6 +55,7 @@ object McUtApplicationCodec {
         senderEncryptionPublicKey: String? = null,
         encryptContent: Boolean = false,
         recipientEncryptionPublicKey: String? = null,
+        transportMetadataJson: String? = null,
         sign: (ByteArray) -> String
     ): ByteArray {
         require(message.protocolMessageId.isNotBlank())
@@ -104,7 +106,14 @@ object McUtApplicationCodec {
             encryptionAad(input.copy(text = ""), recipientEncryptionKey)
         ) else null
         val canonicalText = McProtocol.canonical(input)
-        val signatureText = if (encrypt) canonicalText + "\nMC-E2E-RECIPIENT-X25519:" + recipientEncryptionKey else canonicalText
+        val metadataText = transportMetadataJson?.trim().orEmpty()
+        val metadataEncoded = if (metadataText.isBlank()) "" else {
+            require(metadataText.toByteArray(Charsets.UTF_8).size <= MAX_TRANSPORT_METADATA_BYTES) { "UT transport metadata is too large" }
+            require(runCatching { JsonParser.parseString(metadataText).asJsonObject }.isSuccess) { "UT transport metadata must be a JSON object" }
+            Base64.getUrlEncoder().withoutPadding().encodeToString(metadataText.toByteArray(Charsets.UTF_8))
+        }
+        var signatureText = if (encrypt) canonicalText + "\nMC-E2E-RECIPIENT-X25519:" + recipientEncryptionKey else canonicalText
+        if (metadataEncoded.isNotBlank()) signatureText += "\nMC-UT-TRANSPORT-METADATA:" + metadataEncoded
         val signature = sign(signatureText.toByteArray(Charsets.UTF_8))
         val encryptionPublicKeySignature = if (encryptionPublicKey.isBlank()) ""
             else sign(("MC-X25519:" + encryptionPublicKey).toByteArray(Charsets.UTF_8))
@@ -136,6 +145,7 @@ object McUtApplicationCodec {
             addProperty("protocol", input.protocol)
             addProperty("senderName", input.senderName)
             addProperty("senderAvatarUrl", input.senderAvatarUrl)
+            if (metadataEncoded.isNotBlank()) addProperty("transportMetadataBase64", metadataEncoded)
             addProperty("signatureAlgorithm", "Ed25519")
             addProperty("signature", signature)
         }
@@ -185,6 +195,16 @@ object McUtApplicationCodec {
         val senderName = json.get("senderName")?.takeUnless { it.isJsonNull }?.asString.orEmpty().take(200)
         val senderAvatar = json.get("senderAvatarUrl")?.takeUnless { it.isJsonNull }?.asString.orEmpty().take(700)
         val contentMode = json.get("contentMode")?.takeUnless { it.isJsonNull }?.asString ?: "plaintext"
+        val metadataEncoded = json.get("transportMetadataBase64")?.takeUnless { it.isJsonNull }?.asString.orEmpty()
+        val transportMetadataJson = if (metadataEncoded.isBlank()) "" else {
+            require(metadataEncoded.length <= MAX_TRANSPORT_METADATA_BYTES * 2) { "UT transport metadata is too large" }
+            val bytes = Base64.getUrlDecoder().decode(metadataEncoded)
+            require(bytes.size <= MAX_TRANSPORT_METADATA_BYTES) { "UT transport metadata is too large" }
+            val decoded = String(bytes, Charsets.UTF_8)
+            require(decoded.toByteArray(Charsets.UTF_8).contentEquals(bytes)) { "UT transport metadata is not valid UTF-8" }
+            JsonParser.parseString(decoded).asJsonObject
+            decoded
+        }
 
         val metadataInput = McProtocol.CanonicalInput(
             messageId, chatId, senderId, sender, recipient, version, type,
@@ -248,9 +268,10 @@ object McUtApplicationCodec {
         val input = metadataInput.copy(text = text)
         val key = decodePublicKey(publicKey)
         val canonicalText = McProtocol.canonical(input)
-        val signedCanonical = if (encrypted) {
+        var signedCanonical = if (encrypted) {
             canonicalText + "\nMC-E2E-RECIPIENT-X25519:" + recipientEncryptionPublicKey
         } else canonicalText
+        if (metadataEncoded.isNotBlank()) signedCanonical += "\nMC-UT-TRANSPORT-METADATA:" + metadataEncoded
         val valid = McCrypto.verify(key, signedCanonical.toByteArray(Charsets.UTF_8), required("signature"))
         require(valid) { "MC UT Ed25519 signature verification failed" }
         if (senderEncryptionPublicKey.isNotBlank()) {
@@ -263,7 +284,7 @@ object McUtApplicationCodec {
 
         return McProtocol.Parsed(
             messageId, chatId, sender, recipient, text, timestamp, sequence,
-            messageVersion, type, senderName, senderAvatar, publicKey, senderEncryptionPublicKey, encrypted
+            messageVersion, type, senderName, senderAvatar, publicKey, senderEncryptionPublicKey, encrypted, transportMetadataJson
         )
     }
 

@@ -48,6 +48,18 @@ Limits:
 - Maximum transfer: 8 MiB.
 - Gmail discovery is not performed by the adapter. Endpoints are created from trusted/pinned peer email-to-node identity bindings and stored in the encrypted endpoint directory.
 
+## 2.3. P2P discovery piggybacked on ordinary messages (build204)
+
+- The signed MC UT application envelope carries a separate transport-metadata block. It contains the P2P connection request, current network candidates and the peer's verified path IDs; it is not chat text and is not shown as a message.
+- The block is included in every outgoing user message, including messages sent over P2P. The metadata is covered by the MC Ed25519 signature.
+- No standalone Gmail email is sent solely to request P2P, return a candidate report or refresh network parameters. A responder returns its candidates in its next ordinary outgoing message.
+- Until at least one direct UDP path is mutually probed and authenticated, ordinary messages continue over Gmail. The receiver processes the connect request only when it has no authenticated P2P session; even when already connected, it still refreshes the sender's candidate information.
+- The first negotiation and any later re-negotiation therefore advance on ordinary message exchange. No hidden control-mail loop is created.
+- After P2P is connected, each mutually verified UDP candidate is configured as a distinct authenticated data path under one logical session. One path is preferred; other authenticated paths are standby routes.
+- Route planning refreshes the P2P adapter's multi-endpoint discovery for every transfer. If a preferred path rejects a send, UT tries another authenticated P2P path, then Gmail. The same transfer ID and payload are retained across routes.
+- TCP candidates may be probed for diagnostics, but they are not treated as production data channels until a signed/authenticated TCP data-channel implementation exists.
+- Manual Stop closes every path and suppresses automatic reconnect until the next outgoing user message. A connected session is closed after five minutes without user messages; keepalive and network probes do not reset this timer.
+
 ## 3. Direct IP P2P adapter
 
 Implementation:
@@ -59,7 +71,7 @@ Implementation:
 - The adapter reuses existing authenticated direct P2P sessions. It does not create a relay or a second socket transport.
 - P2P continues to carry its own signed frame and peer receipt over the existing direct-data frame channel.
 - The peer public key is verified by the existing P2P frame/session layer; the adapter also checks sender/recipient node IDs and session identity.
-- Discovery returns all authenticated direct sessions, with the session ID as the adapter endpoint ID.
+- Discovery returns every authenticated direct path, with its path session ID as the adapter endpoint ID and a primary/standby route priority. Multiple path sessions belong to one logical MC P2P session.
 - The lower-level P2P data ACK means that the adapter accepted the event. It is not `PEER_UT_RECEIVED`; the latter remains a separate UT receipt sent after durable Inbox commit.
 - Direct channels are stored per session. Sequence counters, pending link ACKs and keepalive jobs are session-scoped. Clearing one session does not close other active sessions; shared listeners close only after the final session is removed.
 - Runtime monitor jobs are tracked per session, not in one global job slot.
@@ -67,7 +79,7 @@ Implementation:
 Limits:
 - Maximum UT frame payload: 24 KiB.
 - Maximum transfer: 8 MiB.
-- Discovery only returns already authenticated direct sessions. Existing MC signaling/handshake establishes those sessions.
+- Discovery only returns already authenticated direct paths. The ordinary-message metadata exchange and direct Ed25519 handshake establish those paths.
 
 ## 4. Runtime opt-in and rollback
 
@@ -83,6 +95,7 @@ Unit coverage includes:
 - UT frame wire codec validation and round trips.
 - Gmail signed-envelope types, outbound send, pinned-peer ingress, provider-acceptance status, local mailbox finalization after Inbox commit, transfer-level History handoff and identical transfer IDs from different peers.
 - P2P adapter discovery, simultaneous sessions, frame/receipt send/receive and rejection of mismatched peers or oversized frames.
+- Two-virtual-phone primary-path failure followed by successful standby-path transfer; route-planner priority and P2P-to-Gmail failover with stable transfer identity.
 - Multi-session direct-channel isolation and session-scoped cleanup.
 
 CI on code SHA `81c337b0fd7365f3020cf3588becd2794a267b09`:

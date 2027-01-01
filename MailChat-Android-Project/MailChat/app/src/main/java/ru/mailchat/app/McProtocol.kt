@@ -21,7 +21,9 @@ object McProtocol {
         val senderAvatarUrl: String = "",
         val senderPublicKey: String = "",
         val senderEncryptionPublicKey: String = "",
-        val isEncrypted: Boolean = false
+        val isEncrypted: Boolean = false,
+        /** Signed UT transport metadata (network candidates and P2P connect intent), never chat content. */
+        val transportMetadataJson: String = ""
     )
 
     data class Verification(

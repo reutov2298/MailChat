@@ -18,11 +18,14 @@ import ru.mailchat.ut.api.AdapterContext
 import ru.mailchat.ut.api.AdapterEndpoint
 import ru.mailchat.ut.api.AdapterEvent
 import ru.mailchat.ut.api.AdapterSendResult
+import ru.mailchat.ut.api.DiscoveryRequest
+import ru.mailchat.ut.api.DiscoveryResult
 import ru.mailchat.ut.api.UtFrame
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Two independent virtual phones exchange MC-signed opaque application payloads
@@ -69,6 +72,39 @@ class P2pTwoPhoneSimulationTest {
         ): Boolean {
             if (!::localSession.isInitialized || sessionId != localSession.sessionId) return false
             return handler?.invoke(kind, messageId, payload) ?: false
+        }
+    }
+
+    private class VirtualMultiPathBridge : IpP2pSessionBridge {
+        val sessions = ConcurrentHashMap<String, IpP2pSession>()
+        val peerLinks = ConcurrentHashMap<String, Pair<VirtualMultiPathBridge, String>>()
+        val failedPaths = ConcurrentHashMap.newKeySet<String>()
+        private val handlers = ConcurrentHashMap<String, suspend (String, String, ByteArray) -> Boolean>()
+
+        override fun authenticatedSessions(): List<IpP2pSession> = sessions.values.toList()
+
+        override fun registerHandler(
+            sessionId: String,
+            handler: suspend (kind: String, messageId: String, payload: ByteArray) -> Boolean
+        ): Boolean {
+            if (!sessions.containsKey(sessionId)) return false
+            handlers[sessionId] = handler
+            return true
+        }
+
+        override fun unregisterHandler(sessionId: String) {
+            handlers.remove(sessionId)
+        }
+
+        override suspend fun send(
+            sessionId: String,
+            kind: String,
+            messageId: String,
+            payload: ByteArray
+        ): Boolean {
+            if (sessionId in failedPaths) return false
+            val (peer, peerSessionId) = peerLinks[sessionId] ?: return false
+            return peer.handlers[peerSessionId]?.invoke(kind, messageId, payload) ?: false
         }
     }
 
@@ -173,6 +209,106 @@ class P2pTwoPhoneSimulationTest {
             )
         )
         assertEquals(frame.frameId, receipt.await().frameId)
+    }
+
+    @Test
+    fun twoVirtualPhonesUseAuthenticatedStandbyPathWhenPrimaryPathBreaks() = runBlocking {
+        val generator = KeyPairGenerator.getInstance("Ed25519", McCrypto.provider)
+        val keysA = generator.generateKeyPair()
+        val keysB = generator.generateKeyPair()
+        val publicA = Base64.getEncoder().encodeToString(keysA.public.encoded)
+        val publicB = Base64.getEncoder().encodeToString(keysB.public.encoded)
+        val nodeA = ru.mailchat.app.McUtNodeIdentity.fromPublicKey(publicA)
+        val nodeB = ru.mailchat.app.McUtNodeIdentity.fromPublicKey(publicB)
+        val bridgeA = VirtualMultiPathBridge()
+        val bridgeB = VirtualMultiPathBridge()
+        val pathPairs = listOf(
+            Triple("a-primary", "b-primary", true),
+            Triple("a-standby", "b-standby", false)
+        )
+        pathPairs.forEach { (aId, bId, primary) ->
+            bridgeA.sessions[aId] = IpP2pSession(aId, nodeB, "phone-b.example.com", primary)
+            bridgeB.sessions[bId] = IpP2pSession(bId, nodeA, "phone-a.example.com", primary)
+            bridgeA.peerLinks[aId] = bridgeB to bId
+            bridgeB.peerLinks[bId] = bridgeA to aId
+        }
+        val adapterA = IpP2pAdapter(nodeA, bridgeA, sessionScanIntervalMs = 100L)
+        val adapterB = IpP2pAdapter(nodeB, bridgeB, sessionScanIntervalMs = 100L)
+        adapterA.initialize(AdapterContext(ContextWrapper(null)))
+        adapterB.initialize(AdapterContext(ContextWrapper(null)))
+        adapterA.startReceiving()
+        adapterB.startReceiving()
+        delay(150L)
+        try {
+            val discovery = adapterA.discover(DiscoveryRequest(targetNodeId = nodeB))
+            assertTrue(discovery is DiscoveryResult.Found)
+            val endpoints = (discovery as DiscoveryResult.Found).endpoints
+            assertEquals(2, endpoints.size)
+            assertEquals(1, endpoints.first().priority)
+            assertEquals(0, endpoints.last().priority)
+
+            bridgeA.failedPaths += "a-primary"
+            val messageId = UUID.randomUUID().toString()
+            val message = McMessage(
+                id = "local-$messageId",
+                chatId = "phone-b@example.com",
+                sender = "phone-a@example.com",
+                recipient = "phone-b@example.com",
+                text = "Передача через резервный P2P-канал",
+                timestamp = System.currentTimeMillis() / 1000L,
+                incoming = false,
+                sequence = 1L,
+                version = 1L,
+                protocolMessageId = messageId
+            )
+            val payload = McUtApplicationCodec.encode(
+                message = message,
+                sender = "phone-a@example.com",
+                recipient = "phone-b@example.com",
+                senderPublicKey = publicA,
+                senderId = "android-virtual-a",
+                senderName = "phone-a",
+                senderAvatarUrl = ""
+            ) { bytes -> McCrypto.sign(keysA, bytes) }
+            val transferId = McUtApplicationCodec.transferIdFor(message)
+            val now = System.currentTimeMillis()
+            val frame = UtFrame(
+                protocolVersion = 1,
+                transferId = transferId,
+                frameId = transferId.value + "-0000",
+                senderNodeId = nodeA,
+                recipientNodeId = nodeB,
+                createdAtMs = now,
+                expiresAtMs = now + 60_000L,
+                chunkIndex = 0,
+                chunkCount = 1,
+                payload = payload
+            )
+            val incoming = async(start = CoroutineStart.UNDISPATCHED) {
+                withTimeout(3_000L) {
+                    adapterB.observeEvents().first { it is AdapterEvent.IncomingFrame } as AdapterEvent.IncomingFrame
+                }
+            }
+            assertTrue(adapterA.send(endpoints.first(), frame) is AdapterSendResult.Rejected)
+            assertTrue(adapterA.send(endpoints.last(), frame) is AdapterSendResult.Accepted)
+            val received = incoming.await()
+            assertEquals(transferId, received.frame.transferId)
+            val decoded = McUtApplicationCodec.decode(received.frame.payload, "phone-b@example.com", publicA)
+            assertEquals(message.text, decoded.text)
+
+            val receipt = async(start = CoroutineStart.UNDISPATCHED) {
+                withTimeout(3_000L) {
+                    adapterA.observeEvents().first {
+                        it is AdapterEvent.ReceiptObserved && it.frameId == frame.frameId
+                    } as AdapterEvent.ReceiptObserved
+                }
+            }
+            assertTrue(adapterB.sendReceipt(received.endpoint, frame.frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED))
+            assertEquals(frame.frameId, receipt.await().frameId)
+        } finally {
+            adapterA.shutdown()
+            adapterB.shutdown()
+        }
     }
 
     @Test
