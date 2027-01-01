@@ -742,6 +742,7 @@ class MainActivity : ComponentActivity() {
         val verifiedPathIds = p2pPeerPaths.values
             .filter { it.logicalSessionId == sessionId }
             .map { it.sessionId }
+            .sorted()
         val verifiedPathsJson = org.json.JSONArray().apply { verifiedPathIds.forEach { put(it) } }
         val metadata = JSONObject().put("schema", "mc-p2p-network-v1")
             .put("requestConnection", true).put("kind", kind).put("sessionId", sessionId)
@@ -2373,47 +2374,64 @@ class MainActivity : ComponentActivity() {
         logger.info("P2P_TEST_FINISHED session=" + active.sessionId + " success=" + successful.size + "/" + results.size + " totalDurationMs=${System.currentTimeMillis() - active.startedAt}; " + p2pResults)
         responseStore.completeResponse(active.sessionId)
         val udpSuccessful = successful.filter { it.method.endsWith("/UDP") }
-        val selected = udpSuccessful.firstOrNull() ?: successful.firstOrNull()
+        val verifiedPathArray = payload.optJSONArray("verifiedPathIds") ?: org.json.JSONArray()
+        val responderVerifiedPathIds = (0 until verifiedPathArray.length()).mapNotNull { index ->
+            verifiedPathArray.optString(index).takeIf { it.isNotBlank() }
+        }.toSet()
         val localCandidates = p2pDiagnostics.currentCandidates()
             ?: p2pDiagnostics.startListeners(networkDiagnostics.refreshNow(), active.sessionId, "initiator", diagnostics.installationId)
+        val commonPaths = udpSuccessful.mapNotNull { candidate ->
+            val endpoint = udpEndpointFor(candidate.method, peerCandidates) ?: return@mapNotNull null
+            val pathSessionId = p2pPathSessionId(active.sessionId, candidate.method, localCandidates, peerCandidates)
+            if (pathSessionId !in responderVerifiedPathIds) return@mapNotNull null
+            Triple(candidate, endpoint, pathSessionId)
+        }.sortedBy { it.third }
+        val selected = commonPaths.firstOrNull()?.first ?: successful.firstOrNull()
         p2pPeerPaths.entries.removeIf { it.value.logicalSessionId == active.sessionId }
         p2pPeerPath = null
-        if (udpSuccessful.isNotEmpty()) {
+        if (commonPaths.isNotEmpty()) {
             val pinned = identity.trustedPeerPublicKey(active.peerEmail)
                 ?: throw IllegalStateException("Ключ собеседника не закреплён")
-            udpSuccessful.forEachIndexed { index, candidate ->
-                val endpoint = udpEndpointFor(candidate.method, peerCandidates) ?: return@forEachIndexed
-                val pathSessionId = p2pPathSessionId(active.sessionId, candidate.method, localCandidates, peerCandidates)
-                val path = P2PPeerPath(pathSessionId, active.peerEmail.trim().lowercase(), endpoint, candidate.method, active.sessionId, index == 0)
+            commonPaths.forEachIndexed { index, (candidate, endpoint, pathSessionId) ->
+                val path = P2PPeerPath(pathSessionId, active.peerEmail.trim().lowercase(), endpoint,
+                    candidate.method, active.sessionId, index == 0)
+                configureP2PDataChannel(pathSessionId, active.peerEmail, endpoint, pinned, active.sessionId, path.isPrimary)
                 p2pPeerPaths[pathSessionId] = path
                 if (p2pPeerPath == null) p2pPeerPath = path
-                configureP2PDataChannel(pathSessionId, active.peerEmail, endpoint, pinned, active.sessionId, path.isPrimary)
                 logger.info("P2P_STANDBY_PATH_READY logicalSession=" + active.sessionId + " pathSession=" + pathSessionId +
                     " peer=" + active.peerEmail + " transport=" + candidate.method + " endpoint=" + endpoint + " primary=" + path.isPrimary)
             }
-        }
-        if (selected != null) {
-            p2pUiTransport = selected.method
-            p2pUiRttMs = selected.rttMs
-            p2pUiPacketsSent = selected.packetsSent
-            p2pUiPacketsReceived = selected.packetsAcked
-            p2pUiLostPackets = (selected.packetsSent - selected.packetsAcked).coerceAtLeast(0)
-            if (udpSuccessful.isNotEmpty()) {
-                launchP2PStabilityMonitor(active.sessionId, peerCandidates, selected.method, "initiator")
-                udpSuccessful.forEach { candidate ->
-                    val pathSessionId = p2pPathSessionId(active.sessionId, candidate.method, localCandidates, peerCandidates)
+            p2pUiTransport = commonPaths.first().first.method
+            p2pUiRttMs = commonPaths.first().first.rttMs
+            p2pUiPacketsSent = commonPaths.first().first.packetsSent
+            p2pUiPacketsReceived = commonPaths.first().first.packetsAcked
+            p2pUiLostPackets = (commonPaths.first().first.packetsSent - commonPaths.first().first.packetsAcked).coerceAtLeast(0)
+            launchP2PStabilityMonitor(active.sessionId, peerCandidates, commonPaths.first().first.method, "initiator")
+            var handshakeStarted = 0
+            commonPaths.forEach { (_, _, pathSessionId) ->
+                try {
                     beginP2PHandshake(pathSessionId, active.peerEmail)
+                    handshakeStarted++
+                } catch (error: Exception) {
+                    logger.warn("P2P_STANDBY_HANDSHAKE_FAILED session=" + active.sessionId +
+                        " path=" + pathSessionId + " reason=" + error.javaClass.simpleName)
                 }
-            } else {
+            }
+            if (handshakeStarted == 0 && !p2pDiagnostics.hasDirectDataChannel(active.sessionId)) {
                 p2pUiStage = "failed"
-                p2pUiStatus = "Прямой TCP-путь проверен, но защищённый P2P data-channel по TCP не реализован. Сессия не подключена."
-                logger.warn("P2P_TCP_PATH_NOT_PRODUCTION_CHANNEL session=" + active.sessionId + " peer=" + active.peerEmail)
+                p2pUiStatus = "Не удалось аутентифицировать ни один из проверенных резервных UDP-каналов."
                 persistP2PUiState()
                 activeP2PTest = null
             }
         } else {
             p2pUiStage = "failed"
-            p2pUiStatus = "Прямое соединение не подтверждено."
+            p2pUiStatus = if (udpSuccessful.isNotEmpty()) {
+                "UDP-кандидаты найдены, но нет общего подтверждённого пути с ответчиком."
+            } else if (successful.isNotEmpty()) {
+                "Прямой TCP-путь проверен, но защищённый P2P data-channel по TCP не реализован."
+            } else "Прямое соединение не подтверждено."
+            logger.warn("P2P_NO_COMMON_AUTHENTICATED_UDP_PATH session=" + active.sessionId +
+                " localUdpCandidates=" + udpSuccessful.size + " responderVerifiedPaths=" + responderVerifiedPathIds.size)
             persistP2PUiState()
             activeP2PTest = null
         }
