@@ -258,6 +258,7 @@ class MainActivity : ComponentActivity() {
     private val pendingP2PHandshakes = ConcurrentHashMap<String, McP2PHandshake.InitiatorState>()
     private data class CachedP2PHandshakeResponse(val nonce: String, val messageId: String, val payload: ByteArray)
     private val completedP2PHandshakeResponses = ConcurrentHashMap<String, CachedP2PHandshakeResponse>()
+    private val p2pHandshakeLocks = ConcurrentHashMap<String, Mutex>()
     private val p2pIncomingMessageLock = Any()
     // Serializes first-message P2P setup so concurrent sends cannot create competing sessions.
     private val p2pPreparationMutex = Mutex()
@@ -1961,6 +1962,15 @@ class MainActivity : ComponentActivity() {
 
     private suspend fun persistIncomingP2PFrame(verified: McP2PFrameCodec.VerifiedFrame): Boolean {
         val frame = verified.frame
+        if (frame.kind == "handshake_offer" || frame.kind == "handshake_response") {
+            val lock = p2pHandshakeLocks.computeIfAbsent(frame.sessionId) { Mutex() }
+            return lock.withLock { persistIncomingP2PFrameUnlocked(verified) }
+        }
+        return persistIncomingP2PFrameUnlocked(verified)
+    }
+
+    private suspend fun persistIncomingP2PFrameUnlocked(verified: McP2PFrameCodec.VerifiedFrame): Boolean {
+        val frame = verified.frame
         if (frame.kind == "handshake_offer") {
             val sessionId = frame.sessionId
             require(sessionId == p2pUiSessionId && frame.sender.equals(p2pUiPeer, true))
@@ -2208,6 +2218,7 @@ class MainActivity : ComponentActivity() {
         p2pPeerPath = null
         pendingP2PHandshakes.clear()
         completedP2PHandshakeResponses.clear()
+        p2pHandshakeLocks.clear()
         val peer = peerEmail.trim().lowercase()
         if (p2pUiPeer.equals(peer, true) && p2pUiSessionId.isNotBlank() && McP2PConnectionStatePolicy.isActive(p2pUiStage)) { disconnectP2P(peer); return }
         if (p2pUiStage == "disconnecting") return
