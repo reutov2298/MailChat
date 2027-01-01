@@ -2358,7 +2358,6 @@ class MainActivity : ComponentActivity() {
             p2pIdleMonitorJob?.cancel()
             McP2PRuntime.cancelMonitor(profileContext, existingSessionId)
             p2pDiagnostics.clearDirectDataChannel(existingSessionId)
-            p2pDiagnostics.stopListeners()
             pendingP2PHandshakes.remove(existingSessionId)
             p2pPeerPath = null
             activeP2PTest = null
@@ -2379,7 +2378,6 @@ class MainActivity : ComponentActivity() {
             p2pIdleMonitorJob?.cancel()
             McP2PRuntime.cancelMonitor(profileContext, existingSessionId)
             p2pDiagnostics.clearDirectDataChannel(existingSessionId)
-            p2pDiagnostics.stopListeners()
             pendingP2PHandshakes.remove(existingSessionId)
             p2pPeerPath = null
             activeP2PTest = null
@@ -2401,27 +2399,15 @@ class MainActivity : ComponentActivity() {
         }
         val firstRequest = rememberP2PRequest(sessionId)
         if (!firstRequest) {
-            logger.info("P2P_DUPLICATE_REQUEST_REFRESH session=$sessionId peer=${parsed.sender}")
-            if (p2pUiPeer.equals(parsed.sender, true) && p2pUiSessionId == sessionId &&
-                activeP2PTest?.sessionId == sessionId &&
-                !remoteCandidatesChanged && System.currentTimeMillis() - p2pLastProbeAtMs < 30_000L
-            ) {
-                val snapshot = networkDiagnostics.refreshNow()
-                val candidates = p2pLocalCandidates ?: p2pDiagnostics.startListeners(
-                    snapshot, sessionId, p2pUiRole.ifBlank { "responder" }, diagnostics.installationId
-                ).also { p2pLocalCandidates = it }
-                val response = JSONObject()
-                    .put("kind", "response")
-                    .put("sessionId", sessionId)
-                    .put("createdAt", System.currentTimeMillis())
-                    .put("report", snapshot.toReport() + "\n\n" + p2pDiagnostics.localSocketReport())
-                    .put("candidates", candidates.toJson())
-                sendP2PEvent(parsed.sender, response.toString(), "p2p_report_response")
-                logger.info("P2P_DUPLICATE_RESPONSE_RESENT_IMMEDIATELY session=$sessionId peer=${parsed.sender}")
-                return
+            // A duplicate must never start another 90-second punch attempt.
+            // Refresh endpoints only; the original session owner continues its probe.
+            if (p2pUiPeer.equals(parsed.sender, true) && p2pUiSessionId == sessionId) {
+                p2pDiagnostics.updateDirectDataChannelBackups(
+                    sessionId, udpEndpointsForCandidates(requestCandidates)
+                )
             }
-            // The durable request ledger may outlive process-local session state.
-            // Rebuild the responder state below instead of dropping a valid retry.
+            logger.info("P2P_DUPLICATE_REQUEST_IGNORED session=$sessionId peer=${parsed.sender} candidatesChanged=$remoteCandidatesChanged")
+            return
         }
         logger.info("P2P_REMOTE_CANDIDATES session=$sessionId source=initiator candidates=$requestCandidates")
         p2pDiagnostics.traceLifecycle(sessionId, "P2P_SESSION_BEGIN", "responder", diagnostics.installationId, "request_accepted", "requestAgeMs=" + (System.currentTimeMillis() - createdAt))
@@ -2463,71 +2449,85 @@ class MainActivity : ComponentActivity() {
         McP2PSessionStore(this, profileContext).completeRequest(sessionId)
         logger.info("P2P_REPORT_RESPONSE_SENT_IMMEDIATELY session=$sessionId peer=${parsed.sender} candidates=$candidates")
 
-        // The responder must punch from its already-advertised listener socket too.
-        // This overlaps the initiator's probes and opens both sides' NAT mappings.
-        p2pUiStage = "probing"
-        p2pUiStatus = "Ответ отправлен. Проверяем прямые UDP/TCP-кандидаты второго устройства."
-        persistP2PUiState()
-        val responderProbeStartedAt = System.currentTimeMillis()
-        p2pLastProbeAtMs = responderProbeStartedAt
-        logger.info("P2P_RESPONDER_PROBES_BEGIN session=" + sessionId + " candidates=" + requestCandidates.toJson())
-        val responderResults = p2pDiagnostics.testPeer(
-            sessionId, requestCandidates, "responder", diagnostics.installationId
-        )
-        responderResults.forEachIndexed { index, result ->
-            logger.info("P2P_RESPONDER_PROBE_RESULT session=" + sessionId + " index=" + (index + 1) +
-                " method=" + result.method + " endpoint=" + result.endpoint + " success=" + result.success +
-                " rttMs=" + (result.rttMs ?: -1) + " reason=" + result.reason)
-        }
-        logger.info("P2P_RESPONDER_PROBES_END session=" + sessionId + " count=" + responderResults.size +
-            " durationMs=" + (System.currentTimeMillis() - responderProbeStartedAt))
-        val responderSuccessful = responderResults.filter { it.success }
-        p2pStatus = if (responderSuccessful.isNotEmpty()) {
-            "Ответчик подтвердил прямой путь: " + responderSuccessful.joinToString { it.method }
-        } else {
-            "Отчёт отправлен. Ответчик не подтвердил входящий прямой путь."
-        }
-        logger.info("P2P_RESPONDER_TEST_FINISHED session=" + sessionId + " success=" +
-            responderSuccessful.size + "/" + responderResults.size + " result=" +
-            responderResults.joinToString("; ") { it.asLine() })
-        val udpSelected = responderSuccessful.firstOrNull { it.method.endsWith("/UDP") }
-        val selected = udpSelected ?: responderSuccessful.firstOrNull()
-        if (udpSelected != null) {
-            val endpoint = udpEndpointFor(udpSelected.method, requestCandidates)
-            if (endpoint != null) {
-                val backupEndpoints = responderSuccessful
-                    .mapNotNull { udpEndpointFor(it.method, requestCandidates) }
-                    .filterNot { it == endpoint }
-                    .distinct()
-                p2pPeerPath = P2PPeerPath(
-                    sessionId, parsed.sender.trim().lowercase(), endpoint, udpSelected.method, backupEndpoints
-                )
-                val pinned = identity.trustedPeerPublicKey(parsed.sender)
-                    ?: throw IllegalStateException("Ключ инициатора не закреплён")
-                configureP2PDataChannel(sessionId, parsed.sender, endpoint, pinned, backupEndpoints)
-                logger.info("P2P_HANDSHAKE_UDP_RECEIVER_READY session=$sessionId peer=${parsed.sender} endpoint=$endpoint backups=${backupEndpoints.size}")
+        // Keep long UDP probing out of the sequential UT Inbox collector.
+        lifecycleScope.launch {
+            try {
+            // The responder must punch from its already-advertised listener socket too.
+            // This overlaps the initiator's probes and opens both sides' NAT mappings.
+            p2pUiStage = "probing"
+            p2pUiStatus = "Ответ отправлен. Проверяем прямые UDP/TCP-кандидаты второго устройства."
+            persistP2PUiState()
+            val responderProbeStartedAt = System.currentTimeMillis()
+            p2pLastProbeAtMs = responderProbeStartedAt
+            logger.info("P2P_RESPONDER_PROBES_BEGIN session=" + sessionId + " candidates=" + requestCandidates.toJson())
+            val responderResults = p2pDiagnostics.testPeer(
+                sessionId, requestCandidates, "responder", diagnostics.installationId
+            )
+            responderResults.forEachIndexed { index, result ->
+                logger.info("P2P_RESPONDER_PROBE_RESULT session=" + sessionId + " index=" + (index + 1) +
+                    " method=" + result.method + " endpoint=" + result.endpoint + " success=" + result.success +
+                    " rttMs=" + (result.rttMs ?: -1) + " reason=" + result.reason)
             }
-        }
-        if (selected != null) {
-            p2pUiTransport = selected.method
-            p2pUiRttMs = selected.rttMs
-            p2pUiPacketsSent = selected.packetsSent
-            p2pUiPacketsReceived = selected.packetsAcked
-            p2pUiLostPackets = (selected.packetsSent - selected.packetsAcked).coerceAtLeast(0)
-            if (selected.method == "IPv4/UDP" || selected.method == "IPv6/UDP") {
-                launchP2PStabilityMonitor(sessionId, requestCandidates, selected.method, "responder")
+            logger.info("P2P_RESPONDER_PROBES_END session=" + sessionId + " count=" + responderResults.size +
+                " durationMs=" + (System.currentTimeMillis() - responderProbeStartedAt))
+            val responderSuccessful = responderResults.filter { it.success }
+            p2pStatus = if (responderSuccessful.isNotEmpty()) {
+                "Ответчик подтвердил прямой путь: " + responderSuccessful.joinToString { it.method }
+            } else {
+                "Отчёт отправлен. Ответчик не подтвердил входящий прямой путь."
+            }
+            logger.info("P2P_RESPONDER_TEST_FINISHED session=" + sessionId + " success=" +
+                responderSuccessful.size + "/" + responderResults.size + " result=" +
+                responderResults.joinToString("; ") { it.asLine() })
+            val udpSelected = responderSuccessful.firstOrNull { it.method.endsWith("/UDP") }
+            val selected = udpSelected ?: responderSuccessful.firstOrNull()
+            if (udpSelected != null) {
+                val endpoint = udpEndpointFor(udpSelected.method, requestCandidates)
+                if (endpoint != null) {
+                    val backupEndpoints = responderSuccessful
+                        .mapNotNull { udpEndpointFor(it.method, requestCandidates) }
+                        .filterNot { it == endpoint }
+                        .distinct()
+                    p2pPeerPath = P2PPeerPath(
+                        sessionId, parsed.sender.trim().lowercase(), endpoint, udpSelected.method, backupEndpoints
+                    )
+                    val pinned = identity.trustedPeerPublicKey(parsed.sender)
+                        ?: throw IllegalStateException("Ключ инициатора не закреплён")
+                    configureP2PDataChannel(sessionId, parsed.sender, endpoint, pinned, backupEndpoints)
+                    logger.info("P2P_HANDSHAKE_UDP_RECEIVER_READY session=$sessionId peer=${parsed.sender} endpoint=$endpoint backups=${backupEndpoints.size}")
+                }
+            }
+            if (selected != null) {
+                p2pUiTransport = selected.method
+                p2pUiRttMs = selected.rttMs
+                p2pUiPacketsSent = selected.packetsSent
+                p2pUiPacketsReceived = selected.packetsAcked
+                p2pUiLostPackets = (selected.packetsSent - selected.packetsAcked).coerceAtLeast(0)
+                if (selected.method == "IPv4/UDP" || selected.method == "IPv6/UDP") {
+                    launchP2PStabilityMonitor(sessionId, requestCandidates, selected.method, "responder")
+                } else {
+                    p2pUiStage = "failed"
+                    p2pUiStatus = "Прямой TCP-путь проверен, но защищённый P2P data-channel по TCP не реализован. Сессия не подключена."
+                    logger.warn("P2P_TCP_PATH_NOT_PRODUCTION_CHANNEL session=" + sessionId + " peer=" + parsed.sender)
+                    persistP2PUiState()
+                    activeP2PTest = null
+                }
             } else {
                 p2pUiStage = "failed"
-                p2pUiStatus = "Прямой TCP-путь проверен, но защищённый P2P data-channel по TCP не реализован. Сессия не подключена."
-                logger.warn("P2P_TCP_PATH_NOT_PRODUCTION_CHANNEL session=" + sessionId + " peer=" + parsed.sender)
+                p2pUiStatus = "Ответ отправлен, но прямой путь не подтверждён."
                 persistP2PUiState()
                 activeP2PTest = null
             }
-        } else {
-            p2pUiStage = "failed"
-            p2pUiStatus = "Ответ отправлен, но прямой путь не подтверждён."
-            persistP2PUiState()
-            activeP2PTest = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                logger.error("P2P_RESPONDER_BACKGROUND_PROBE_FAILED session=$sessionId type=${error.javaClass.simpleName}")
+                if (p2pUiSessionId == sessionId) {
+                    p2pUiStage = "failed"
+                    p2pUiStatus = "Проверка P2P прервана: " + error.javaClass.simpleName
+                    persistP2PUiState()
+                }
+            }
         }
     }
 
@@ -2581,59 +2581,74 @@ class MainActivity : ComponentActivity() {
         p2pUiStatus = "Ответ абонента проверен. Проверяем прямые UDP/TCP-кандидаты."
         persistP2PUiState()
         p2pStatus = "Отчёт второго телефона получен и проверен. Выполняем прямые TCP/UDP-пробы..."
-        val probeStartedAt = System.currentTimeMillis()
-        p2pLastProbeAtMs = probeStartedAt
-        logger.info("P2P_PROBES_BEGIN session=${active.sessionId} candidates=" + peerCandidates.toJson())
-        val results = p2pDiagnostics.testPeer(active.sessionId, peerCandidates, "initiator", diagnostics.installationId)
-        results.forEachIndexed { index, result ->
-            logger.info("P2P_PROBE_RESULT session=${active.sessionId} index=${index + 1} method=${result.method} endpoint=${result.endpoint} success=${result.success} rttMs=${result.rttMs ?: -1} reason=${result.reason}")
-        }
-        logger.info("P2P_PROBES_END session=${active.sessionId} count=${results.size} durationMs=${System.currentTimeMillis() - probeStartedAt}")
-        p2pResults = results.joinToString("\n") { it.asLine() }.ifBlank { "Нет кандидатов для прямой проверки" }
-        val successful = results.filter { it.success }
-        p2pStatus = if (successful.isNotEmpty()) {
-            "Прямое соединение подтверждено: " + successful.joinToString { it.method }
-        } else {
-            "Прямое соединение не подтверждено. Ни один проверенный кандидат не ответил."
-        }
-        logger.info("P2P_TEST_FINISHED session=" + active.sessionId + " success=" + successful.size + "/" + results.size + " totalDurationMs=${System.currentTimeMillis() - active.startedAt}; " + p2pResults)
-        responseStore.completeResponse(active.sessionId)
-        val udpSelected = successful.firstOrNull { it.method.endsWith("/UDP") }
-        val selected = udpSelected ?: successful.firstOrNull()
-        if (udpSelected != null) {
-            val endpoint = udpEndpointFor(udpSelected.method, peerCandidates)
-            if (endpoint != null) {
-                val backupEndpoints = successful
-                    .mapNotNull { udpEndpointFor(it.method, peerCandidates) }
-                    .filterNot { it == endpoint }
-                    .distinct()
-                p2pPeerPath = P2PPeerPath(
-                    active.sessionId, active.peerEmail.trim().lowercase(), endpoint, udpSelected.method, backupEndpoints
-                )
-                logger.info("P2P_STANDBY_PATHS_READY session=${active.sessionId} primary=$endpoint backups=${backupEndpoints.size}")
+        // Keep long UDP probing out of the sequential UT Inbox collector.
+        lifecycleScope.launch {
+            try {
+            val probeStartedAt = System.currentTimeMillis()
+            p2pLastProbeAtMs = probeStartedAt
+            logger.info("P2P_PROBES_BEGIN session=${active.sessionId} candidates=" + peerCandidates.toJson())
+            val results = p2pDiagnostics.testPeer(active.sessionId, peerCandidates, "initiator", diagnostics.installationId)
+            results.forEachIndexed { index, result ->
+                logger.info("P2P_PROBE_RESULT session=${active.sessionId} index=${index + 1} method=${result.method} endpoint=${result.endpoint} success=${result.success} rttMs=${result.rttMs ?: -1} reason=${result.reason}")
             }
-        }
-        if (selected != null) {
-            p2pUiTransport = selected.method
-            p2pUiRttMs = selected.rttMs
-            p2pUiPacketsSent = selected.packetsSent
-            p2pUiPacketsReceived = selected.packetsAcked
-            p2pUiLostPackets = (selected.packetsSent - selected.packetsAcked).coerceAtLeast(0)
-            if (selected.method == "IPv4/UDP" || selected.method == "IPv6/UDP") {
-                launchP2PStabilityMonitor(active.sessionId, peerCandidates, selected.method, "initiator")
-                beginP2PHandshake(active.sessionId, active.peerEmail)
+            logger.info("P2P_PROBES_END session=${active.sessionId} count=${results.size} durationMs=${System.currentTimeMillis() - probeStartedAt}")
+            p2pResults = results.joinToString("\n") { it.asLine() }.ifBlank { "Нет кандидатов для прямой проверки" }
+            val successful = results.filter { it.success }
+            p2pStatus = if (successful.isNotEmpty()) {
+                "Прямое соединение подтверждено: " + successful.joinToString { it.method }
+            } else {
+                "Прямое соединение не подтверждено. Ни один проверенный кандидат не ответил."
+            }
+            logger.info("P2P_TEST_FINISHED session=" + active.sessionId + " success=" + successful.size + "/" + results.size + " totalDurationMs=${System.currentTimeMillis() - active.startedAt}; " + p2pResults)
+            responseStore.completeResponse(active.sessionId)
+            val udpSelected = successful.firstOrNull { it.method.endsWith("/UDP") }
+            val selected = udpSelected ?: successful.firstOrNull()
+            if (udpSelected != null) {
+                val endpoint = udpEndpointFor(udpSelected.method, peerCandidates)
+                if (endpoint != null) {
+                    val backupEndpoints = successful
+                        .mapNotNull { udpEndpointFor(it.method, peerCandidates) }
+                        .filterNot { it == endpoint }
+                        .distinct()
+                    p2pPeerPath = P2PPeerPath(
+                        active.sessionId, active.peerEmail.trim().lowercase(), endpoint, udpSelected.method, backupEndpoints
+                    )
+                    logger.info("P2P_STANDBY_PATHS_READY session=${active.sessionId} primary=$endpoint backups=${backupEndpoints.size}")
+                }
+            }
+            if (selected != null) {
+                p2pUiTransport = selected.method
+                p2pUiRttMs = selected.rttMs
+                p2pUiPacketsSent = selected.packetsSent
+                p2pUiPacketsReceived = selected.packetsAcked
+                p2pUiLostPackets = (selected.packetsSent - selected.packetsAcked).coerceAtLeast(0)
+                if (selected.method == "IPv4/UDP" || selected.method == "IPv6/UDP") {
+                    launchP2PStabilityMonitor(active.sessionId, peerCandidates, selected.method, "initiator")
+                    beginP2PHandshake(active.sessionId, active.peerEmail)
+                } else {
+                    p2pUiStage = "failed"
+                    p2pUiStatus = "Прямой TCP-путь проверен, но защищённый P2P data-channel по TCP не реализован. Сессия не подключена."
+                    logger.warn("P2P_TCP_PATH_NOT_PRODUCTION_CHANNEL session=" + active.sessionId + " peer=" + active.peerEmail)
+                    persistP2PUiState()
+                    activeP2PTest = null
+                }
             } else {
                 p2pUiStage = "failed"
-                p2pUiStatus = "Прямой TCP-путь проверен, но защищённый P2P data-channel по TCP не реализован. Сессия не подключена."
-                logger.warn("P2P_TCP_PATH_NOT_PRODUCTION_CHANNEL session=" + active.sessionId + " peer=" + active.peerEmail)
+                p2pUiStatus = "Прямое соединение не подтверждено."
                 persistP2PUiState()
                 activeP2PTest = null
             }
-        } else {
-            p2pUiStage = "failed"
-            p2pUiStatus = "Прямое соединение не подтверждено."
-            persistP2PUiState()
-            activeP2PTest = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                logger.error("P2P_INITIATOR_BACKGROUND_PROBE_FAILED session=${active.sessionId} type=${error.javaClass.simpleName}")
+                if (p2pUiSessionId == active.sessionId) {
+                    p2pUiStage = "failed"
+                    p2pUiStatus = "Проверка P2P прервана: " + error.javaClass.simpleName
+                    persistP2PUiState()
+                }
+                activeP2PTest = null
+            }
         }
     }
 
