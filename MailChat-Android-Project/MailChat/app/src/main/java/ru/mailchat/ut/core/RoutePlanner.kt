@@ -283,6 +283,7 @@ class RoutePlanner(
                 !transfer.preferredAdapterId.isNullOrBlank() &&
                     it.adapter.descriptor.adapterId == transfer.preferredAdapterId
             }
+                .thenByDescending { it.endpoint.priority }
                 .thenByDescending { it.status.availability == AdapterAvailability.AVAILABLE }
                 .thenByDescending { it.score != null }
                 .thenByDescending { it.score ?: 0.0 }
