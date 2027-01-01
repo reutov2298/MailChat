@@ -85,17 +85,18 @@ class P2pTwoPhoneSimulationTest {
         keys: KeyPair,
         nodeId: String,
         peerNodeId: String,
+        peerEmail: String,
         localSessionId: String,
         peerSessionId: String,
         link: VirtualDirectLink
     ): VirtualPhone {
-        link.localSession = IpP2pSession(localSessionId, peerNodeId, peerNodeId)
+        link.localSession = IpP2pSession(localSessionId, peerNodeId, peerEmail)
         link.peerSessionId = peerSessionId
         val publicKey = Base64.getEncoder().encodeToString(keys.public.encoded)
         val adapter = IpP2pAdapter(nodeId, link, sessionScanIntervalMs = 100L)
         return VirtualPhone(
             email, keys, publicKey, nodeId, adapter,
-            AdapterEndpoint(IpP2pAdapter.ADAPTER_ID, localSessionId, peerNodeId)
+            AdapterEndpoint(IpP2pAdapter.ADAPTER_ID, localSessionId, peerEmail)
         )
     }
 
@@ -189,11 +190,11 @@ class P2pTwoPhoneSimulationTest {
         linkB.peerLink = linkA
 
         val phoneA = phone(
-            "phone-a@example.com", keysA, nodeA, nodeB,
+            "phone-a@example.com", keysA, nodeA, nodeB, "phone-b@example.com",
             "session-a-to-b", "session-b-to-a", linkA
         )
         val phoneB = phone(
-            "phone-b@example.com", keysB, nodeB, nodeA,
+            "phone-b@example.com", keysB, nodeB, nodeA, "phone-a@example.com",
             "session-b-to-a", "session-a-to-b", linkB
         )
         phoneA.adapter.initialize(AdapterContext(ContextWrapper(null)))
