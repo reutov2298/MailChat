@@ -1,7 +1,5 @@
 package ru.mailchat.ut.adapters.gmail
 
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -163,9 +161,6 @@ class GmailTwoPhoneSimulationTest {
 
         val mail = mailbox.takeFor(receiver.email)
         assertEquals(sender.email, mail.from)
-        val incomingEvent = async(start = CoroutineStart.UNDISPATCHED) {
-            withTimeout(2_000L) { receiver.adapter.observeEvents().first() }
-        }
         assertTrue(
             "Receiver rejected the verified Gmail payload",
             receiver.adapter.acceptVerifiedIncomingPayload(
@@ -177,7 +172,10 @@ class GmailTwoPhoneSimulationTest {
                 gmailMessageId = mail.id
             )
         )
-        val event = incomingEvent.await() as AdapterEvent.IncomingFrame
+        // SharedFlow retains the just-emitted frame until the virtual MC inbox collector reads it.
+        val event = withTimeout(2_000L) {
+            receiver.adapter.observeEvents().first()
+        } as AdapterEvent.IncomingFrame
         assertArrayEquals(payload, event.frame.payload)
         val imported = McUtApplicationCodec.decode(event.frame.payload, receiver.email, sender.publicKey)
         assertEquals(text, imported.text)
