@@ -33,6 +33,15 @@ fun interface GmailMessageLifecycle {
     /** True when this transfer's Gmail IDs were already finalized before a process restart. */
     suspend fun isTransferPersisted(senderNodeId: String, transferId: String): Boolean = false
 
+    /** Durable recovery metadata recorded before the incoming UT frame is exposed to Runtime. */
+    suspend fun onTransferPending(
+        senderNodeId: String,
+        transferId: String,
+        gmailMessageIds: List<String>
+    ) = Unit
+
+    suspend fun pendingMessageIds(senderNodeId: String, transferId: String): List<String> = emptyList()
+
     /** Prevents the existing MC History importer from treating UT control mail as chat content. */
     suspend fun onSent(gmailMessageId: String) = Unit
 }
