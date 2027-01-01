@@ -15,6 +15,7 @@ import java.util.concurrent.TimeUnit
 object McDiagnosticsScheduler {
     internal const val PERIODIC_WORK = "mc_diagnostics_periodic"
     internal const val IMMEDIATE_WORK = "mc_diagnostics_immediate"
+    internal const val CONTINUATION_DELAY_SECONDS = 1L
 
     private fun networkConstraints() = Constraints.Builder()
         .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -90,6 +91,30 @@ object McDiagnosticsScheduler {
         WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
             IMMEDIATE_WORK,
             ExistingWorkPolicy.KEEP,
+            request
+        )
+    }
+
+
+    /**
+     * Appends the next bounded queue batch behind the currently running immediate worker.
+     * This avoids using WorkManager retry backoff for ordinary batch continuation.
+     */
+    fun scheduleContinuation(context: Context) {
+        if (!McDiagnostics(context.applicationContext).isConnected()) return
+        val request = OneTimeWorkRequestBuilder<McDiagnosticsUploadWorker>()
+            .setConstraints(networkConstraints())
+            .setInitialDelay(CONTINUATION_DELAY_SECONDS, TimeUnit.SECONDS)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            .build()
+
+        McLogger(context).info(
+            "UPLOAD_WORK_ENQUEUED type=CONTINUATION id=${request.id} " +
+                "delaySeconds=$CONTINUATION_DELAY_SECONDS networkConstraint=CONNECTED policy=APPEND_OR_REPLACE"
+        )
+        WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
+            IMMEDIATE_WORK,
+            ExistingWorkPolicy.APPEND_OR_REPLACE,
             request
         )
     }
