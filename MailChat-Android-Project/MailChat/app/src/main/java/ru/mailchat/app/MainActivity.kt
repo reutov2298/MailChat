@@ -239,6 +239,7 @@ class MainActivity : ComponentActivity() {
     private data class ActiveP2PTest(val sessionId: String, val peerEmail: String, val startedAt: Long)
     private data class P2PPeerPath(val sessionId: String, val peerEmail: String, val endpoint: InetSocketAddress, val transport: String)
     private var p2pPeerPath: P2PPeerPath? = null
+    private var p2pRemoteCandidates by mutableStateOf<McP2PDiagnostics.Candidates?>(null)
     private val pendingP2PHandshakes = ConcurrentHashMap<String, McP2PHandshake.InitiatorState>()
     private val p2pIncomingMessageLock = Any()
     private data class PendingPeerTrust(val peerEmail: String, val publicKey: String, val previousPublicKey: String?)
@@ -666,6 +667,106 @@ class MainActivity : ComponentActivity() {
             acousticUiSessionId.isNotBlank() &&
             acousticUiPeerEmail.equals(peerEmail.trim(), true)
 
+    /** Adds P2P discovery state to the ordinary signed MC message; never sends a discovery-only email. */
+    private suspend fun prepareP2PTransportMetadata(peerEmail: String): String? {
+        val peer = peerEmail.trim().lowercase(Locale.ROOT)
+        val selection = UtAdapterSelectionStore(applicationContext, profileContext).load()
+        if (!selection.p2pEnabled || isAcousticSessionActiveFor(peer)) return null
+        if (!ensureP2PPeerTrusted(peer)) {
+            logger.info("P2P_AUTO_DISCOVERY_DEFERRED peer=" + peer + " reason=peer_identity_not_trusted")
+            return null
+        }
+        val connected = p2pUiPeer.equals(peer, true) && p2pUiSessionId.isNotBlank() &&
+            p2pDiagnostics.hasDirectDataChannel(p2pUiSessionId)
+        val samePendingSession = p2pUiPeer.equals(peer, true) && p2pUiSessionId.isNotBlank() &&
+            p2pUiStage !in setOf("failed", "disconnected", "idle")
+        if (!connected && !samePendingSession) {
+            p2pUiSessionId.takeIf { it.isNotBlank() }?.let { old ->
+                McP2PRuntime.cancelMonitor(profileContext, old)
+                p2pDiagnostics.clearDirectDataChannel(old)
+            }
+            pendingP2PHandshakes.clear()
+            p2pPeerPath = null
+            activeP2PTest = null
+            val sessionId = UUID.randomUUID().toString()
+            p2pPeerEmail = peer
+            p2pUiSessionId = sessionId
+            p2pUiPeer = peer
+            p2pUiRole = "initiator"
+            p2pUiStage = "preparing"
+            p2pUiStatus = "Первое сообщение отправляется через Gmail; параллельно подготавливаем P2P."
+            p2pUiStartedAt = System.currentTimeMillis()
+            p2pUiTransport = ""
+            p2pUiRttMs = null
+            p2pUiPacketsSent = 0
+            p2pUiPacketsReceived = 0
+            p2pUiLostPackets = 0
+            p2pUiBytesSent = 0L
+            p2pUiBytesReceived = 0L
+            p2pUiSendBytesPerSecond = 0L
+            p2pUiReceiveBytesPerSecond = 0L
+            activeP2PTest = ActiveP2PTest(sessionId, peer, System.currentTimeMillis())
+            persistP2PUiState()
+            p2pDiagnostics.traceLifecycle(sessionId, "P2P_SESSION_BEGIN", "initiator", diagnostics.installationId, "automatic_message_trigger", "peer=" + peer)
+        }
+        val sessionId = p2pUiSessionId
+        val role = if (connected) "connected" else p2pUiRole.ifBlank { "initiator" }
+        val snapshot = networkDiagnostics.refreshNow()
+        val candidates = p2pDiagnostics.currentCandidates()
+            ?: p2pDiagnostics.startListeners(snapshot, sessionId, role, diagnostics.installationId)
+        val localReport = (snapshot.toReport() + "\n\n" + p2pDiagnostics.localSocketReport()).take(8_000)
+        val kind = when { connected -> "update"; p2pUiRole == "responder" -> "response"; else -> "request" }
+        if (!connected && p2pUiStage == "preparing") {
+            p2pUiStage = if (kind == "response") "responding" else "waiting_peer"
+            p2pUiStatus = "Сетевые параметры включены в пользовательское сообщение. Ожидаем ответный обмен."
+            persistP2PUiState()
+            val wasFastPolling = repo.startFastPolling()
+            repo.recordFastPollInterval(5)
+            logger.info("FAST_POLL_STARTED reason=P2P_EMBEDDED_SIGNAL session=" + sessionId + " reset=" + wasFastPolling + " durationSeconds=180 firstIntervalSeconds=5")
+            restartAutoSyncLoop()
+            McSyncScheduler.scheduleNext(applicationContext, profileContext, replace = true)
+        }
+        val metadata = JSONObject().put("schema", "mc-p2p-network-v1")
+            .put("requestConnection", true).put("kind", kind).put("sessionId", sessionId)
+            .put("createdAt", System.currentTimeMillis()).put("report", localReport)
+            .put("candidates", candidates.toJson())
+        logger.info("P2P_NETWORK_METADATA_ATTACHED peer=" + peer + " session=" + sessionId + " kind=" + kind + " requestConnection=true candidates=" + candidates)
+        return metadata.toString()
+    }
+
+    private fun processP2PTransportMetadata(parsed: McProtocol.Parsed) {
+        val encoded = parsed.transportMetadataJson
+        if (encoded.isBlank()) return
+        lifecycleScope.launch {
+            try {
+                val metadata = JSONObject(encoded)
+                require(metadata.optString("schema") == "mc-p2p-network-v1")
+                require(metadata.optBoolean("requestConnection", false))
+                val sessionId = metadata.optString("sessionId")
+                require(runCatching { UUID.fromString(sessionId) }.isSuccess)
+                val createdAt = metadata.optLong("createdAt", 0L)
+                require(createdAt > 0L && System.currentTimeMillis() - createdAt in 0L..300_000L)
+                val remoteCandidates = McP2PDiagnostics.Candidates.fromJson(metadata.optJSONObject("candidates") ?: JSONObject())
+                p2pRemoteCandidates = remoteCandidates
+                val alreadyConnected = p2pUiPeer.equals(parsed.sender, true) && p2pUiSessionId.isNotBlank() &&
+                    p2pDiagnostics.hasDirectDataChannel(p2pUiSessionId)
+                if (alreadyConnected) {
+                    logger.info("P2P_CONNECTION_REQUEST_IGNORED_ALREADY_CONNECTED peer=" + parsed.sender + " localSession=" + p2pUiSessionId + " remoteSession=" + sessionId + " candidatesUpdated=true")
+                    return@launch
+                }
+                val kind = metadata.optString("kind", "request")
+                val syntheticPayload = JSONObject().put("kind", if (kind == "response") "response" else "request")
+                    .put("sessionId", sessionId).put("createdAt", createdAt)
+                    .put("report", metadata.optString("report")).put("candidates", remoteCandidates.toJson()).toString()
+                val synthetic = parsed.copy(text = syntheticPayload,
+                    messageType = if (kind == "response") "p2p_report_response" else "p2p_report_request")
+                if (kind == "response" && activeP2PTest?.sessionId == sessionId) handleP2PReportResponse(synthetic)
+                else handleP2PReportRequest(synthetic)
+                logger.info("P2P_NETWORK_METADATA_PROCESSED peer=" + parsed.sender + " session=" + sessionId + " kind=" + kind)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) { logger.warn("P2P_NETWORK_METADATA_REJECTED peer=" + parsed.sender + " reason=" + error.javaClass.simpleName) }
+        }
+    }
     private suspend fun submitMessageViaUt(
         to: String,
         message: McMessage,
