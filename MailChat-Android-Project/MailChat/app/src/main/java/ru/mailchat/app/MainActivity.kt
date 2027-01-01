@@ -103,6 +103,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import ru.mailchat.ut.api.AdapterAcknowledgementLevel
@@ -255,6 +257,8 @@ class MainActivity : ComponentActivity() {
     private var p2pIdleMonitorJob: Job? = null
     private val pendingP2PHandshakes = ConcurrentHashMap<String, McP2PHandshake.InitiatorState>()
     private val p2pIncomingMessageLock = Any()
+    // Serializes first-message P2P setup so concurrent sends cannot create competing sessions.
+    private val p2pPreparationMutex = Mutex()
     private data class PendingPeerTrust(val peerEmail: String, val publicKey: String, val previousPublicKey: String?)
     private var activeP2PTest: ActiveP2PTest? = null
     private var pendingPeerTrust by mutableStateOf<PendingPeerTrust?>(null)
@@ -1692,7 +1696,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun prepareP2PInBandSignal(peerEmail: String): String? {
+    private suspend fun prepareP2PInBandSignal(peerEmail: String): String? =
+        p2pPreparationMutex.withLock { prepareP2PInBandSignalLocked(peerEmail) }
+
+    private suspend fun prepareP2PInBandSignalLocked(peerEmail: String): String? {
         val peer = peerEmail.trim().lowercase(Locale.ROOT)
         val selection = UtAdapterSelectionStore(applicationContext, profileContext).load()
         if (!selection.p2pEnabled) return null
@@ -2337,10 +2344,35 @@ class MainActivity : ComponentActivity() {
         val requestCandidates = McP2PDiagnostics.Candidates.fromJson(payload.optJSONObject("candidates") ?: JSONObject())
         val previousRemoteCandidateJson = p2pRemoteCandidates?.toJson()?.toString()
         val remoteCandidatesChanged = previousRemoteCandidateJson != requestCandidates.toJson().toString()
+        val existingSessionId = p2pUiSessionId
+        val competingLocalInitiator = p2pUiPeer.equals(parsed.sender, true) &&
+            existingSessionId.isNotBlank() && existingSessionId != sessionId &&
+            (activeP2PTest?.sessionId == existingSessionId || p2pUiStage in setOf("preparing", "waiting_peer")) &&
+            !p2pDiagnostics.hasDirectDataChannel(existingSessionId)
+        if (competingLocalInitiator) {
+            val localEmail = accountEmail.ifBlank { repo.myEmail() }
+            if (McP2PSessionCollisionPolicy.shouldKeepLocalInitiator(localEmail, parsed.sender)) {
+                logger.warn("P2P_SIMULTANEOUS_INITIATION_COLLISION localSession=$existingSessionId remoteSession=$sessionId peer=${parsed.sender} action=keep_local_initiator")
+                return
+            }
+            p2pIdleMonitorJob?.cancel()
+            McP2PRuntime.cancelMonitor(profileContext, existingSessionId)
+            p2pDiagnostics.clearDirectDataChannel(existingSessionId)
+            p2pDiagnostics.stopListeners()
+            pendingP2PHandshakes.remove(existingSessionId)
+            p2pPeerPath = null
+            activeP2PTest = null
+            p2pLocalCandidates = null
+            p2pRemoteCandidates = null
+            pendingP2PInBandResponses.remove(parsed.sender.trim().lowercase(Locale.ROOT))
+            pendingP2PInBandControls.remove(parsed.sender.trim().lowercase(Locale.ROOT))
+            p2pLastProbeAtMs = 0L
+            p2pUiStage = "disconnected"
+            logger.warn("P2P_SIMULTANEOUS_INITIATION_COLLISION localSession=$existingSessionId remoteSession=$sessionId peer=${parsed.sender} action=accept_remote_initiator")
+        }
         p2pRemoteCandidates = requestCandidates
         p2pLastUserMessageAtMs = System.currentTimeMillis()
         p2pRemoteReport = requestReport
-        val existingSessionId = p2pUiSessionId
         if (p2pUiPeer.equals(parsed.sender, true) && existingSessionId.isNotBlank() &&
             existingSessionId != sessionId && p2pDiagnostics.hasDirectDataChannel(existingSessionId)
         ) {

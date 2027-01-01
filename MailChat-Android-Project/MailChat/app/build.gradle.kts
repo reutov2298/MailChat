@@ -12,8 +12,8 @@ android {
         manifestPlaceholders["appAuthRedirectScheme"] = "com.googleusercontent.apps.150613527215-b8pfo2q526mpvgihvlj03iq9kmjpdn9i"
         minSdk = 26
         targetSdk = 35
-        versionCode = 206
-        versionName = "1.2.206"
+        versionCode = 207
+        versionName = "1.2.207"
         val oauthClientId = providers.gradleProperty("googleOAuthClientId").orElse(providers.environmentVariable("GOOGLE_OAUTH_CLIENT_ID")).getOrElse("REPLACE_WITH_GOOGLE_OAUTH_CLIENT_ID")
         buildConfigField("String", "GOOGLE_OAUTH_CLIENT_ID", "\"$oauthClientId\"")
         val diagnosticsToken = providers.environmentVariable("DIAGNOSTICS_GITHUB_TOKEN").getOrElse("")
@@ -73,6 +73,9 @@ dependencies {
 // Keep the complete failure message from the two-phone acoustic simulation in
 // GitHub Actions logs (including failed stage, per-phone states and diagnostics).
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    // Robolectric defaults to repo1.maven.org, which is frequently rate-limited in CI.
+    // Use Maven Central's canonical endpoint for its Android SDK artifacts.
+    systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
     if (providers.gradleProperty("mc.skipAcousticSimulation").orNull == "true") {
         filter {
             excludeTestsMatching("ru.mailchat.ut.adapters.audio.AcousticTwoPhoneSimulationTest")

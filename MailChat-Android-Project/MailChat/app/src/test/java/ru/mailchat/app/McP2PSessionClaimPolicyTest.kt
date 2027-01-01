@@ -37,4 +37,16 @@ class McP2PSessionClaimPolicyTest {
     fun completedSessionCannotBeClaimedAgain() {
         assertFalse(McP2PSessionClaimPolicy.shouldClaim("DONE", 10_000L, Long.MAX_VALUE))
     }
+    @Test
+    fun simultaneousInitiationHasOneDeterministicWinner() {
+        assertTrue(McP2PSessionCollisionPolicy.shouldKeepLocalInitiator("a@example.com", "b@example.com"))
+        assertFalse(McP2PSessionCollisionPolicy.shouldKeepLocalInitiator("b@example.com", "a@example.com"))
+    }
+
+    @Test
+    fun collisionPolicyNormalizesAddressesAndRejectsBlankIdentity() {
+        assertTrue(McP2PSessionCollisionPolicy.shouldKeepLocalInitiator(" A@EXAMPLE.COM ", "b@example.com"))
+        assertFalse(McP2PSessionCollisionPolicy.shouldKeepLocalInitiator("", "b@example.com"))
+    }
+
 }
