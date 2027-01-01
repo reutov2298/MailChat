@@ -1176,18 +1176,6 @@ class MainActivity : ComponentActivity() {
                             )
                             if (parsed.p2pSignal.isNotBlank()) {
                                 val signal = JSONObject(parsed.p2pSignal)
-                                signal.optJSONArray("controls")?.let { controls ->
-                                    for (index in 0 until controls.length()) {
-                                        val control = controls.optJSONObject(index) ?: continue
-                                        val type = control.optString("type")
-                                        val controlPayload = control.optString("payload")
-                                        if (type in setOf("p2p_handshake_offer", "p2p_handshake_response") &&
-                                            controlPayload.isNotBlank()
-                                        ) {
-                                            handleP2PControlEvent(parsed.copy(messageType = type, text = controlPayload))
-                                        }
-                                    }
-                                }
                                 signal.optJSONObject("request")?.let { request ->
                                     val requestSession = request.optString("sessionId")
                                     if (p2pUiPeer.equals(parsed.sender, true) && p2pUiSessionId == requestSession) {
@@ -1215,6 +1203,20 @@ class MainActivity : ComponentActivity() {
                                             signal.optJSONObject("candidates") ?: JSONObject()
                                         )
                                         logger.info("P2P_INBAND_NETWORK_PARAMETERS_UPDATED peer=${parsed.sender} session=${signal.optString("sessionId")}")
+                                    }
+                                }
+                                // Apply the report/route response first: it may establish the
+                                // selected path required by the signed handshake controls below.
+                                signal.optJSONArray("controls")?.let { controls ->
+                                    for (index in 0 until controls.length()) {
+                                        val control = controls.optJSONObject(index) ?: continue
+                                        val type = control.optString("type")
+                                        val controlPayload = control.optString("payload")
+                                        if (type in setOf("p2p_handshake_offer", "p2p_handshake_response") &&
+                                            controlPayload.isNotBlank()
+                                        ) {
+                                            handleP2PControlEvent(parsed.copy(messageType = type, text = controlPayload))
+                                        }
                                     }
                                 }
                             }
