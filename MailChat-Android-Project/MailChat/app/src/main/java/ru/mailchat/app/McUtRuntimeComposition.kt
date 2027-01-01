@@ -111,6 +111,17 @@ object McUtRuntimeComposition {
             override suspend fun isTransferPersisted(senderNodeId: String, transferId: String): Boolean =
                 repository.isGmailUtTransferPersisted(senderNodeId, transferId)
 
+            override suspend fun onTransferPending(
+                senderNodeId: String,
+                transferId: String,
+                gmailMessageIds: List<String>
+            ) {
+                repository.savePendingGmailUtTransfer(senderNodeId, transferId, gmailMessageIds)
+            }
+
+            override suspend fun pendingMessageIds(senderNodeId: String, transferId: String): List<String> =
+                repository.pendingGmailUtTransferMessageIds(senderNodeId, transferId)
+
             override suspend fun onSent(gmailMessageId: String) {
                 repository.markProcessed(gmailMessageId)
                 repository.markSelfSentImported(gmailMessageId)
