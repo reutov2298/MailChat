@@ -91,7 +91,7 @@ class GmailTransportUtGateway(
         }
         // Gmail's signed MC envelope carries the exact opaque frame bytes as URL-safe Base64.
         // GmailTransport decodes this text into the typed binary MIME attachment.
-        val payloadText = GmailTransport.encodeUtFramePayload(frame.payload)
+        val payloadText = signedTransportTextFor(frame)
         return sendEnvelope(
             token = token,
             to = to,
@@ -143,6 +143,8 @@ class GmailTransportUtGateway(
     companion object {
         const val MESSAGE_TYPE_PAYLOAD = "ut_payload"
         const val MESSAGE_TYPE_FRAME = "ut_frame"
+        internal fun signedTransportTextFor(frame: UtFrame): String =
+            GmailTransport.encodeUtFramePayload(frame.payload)
         private val EMAIL_PATTERN = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
     }
 }
