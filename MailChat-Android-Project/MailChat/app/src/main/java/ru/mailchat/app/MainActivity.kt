@@ -757,6 +757,10 @@ class MainActivity : ComponentActivity() {
                 require(createdAt > 0L && System.currentTimeMillis() - createdAt in 0L..300_000L)
                 val remoteCandidates = McP2PDiagnostics.Candidates.fromJson(metadata.optJSONObject("candidates") ?: JSONObject())
                 p2pRemoteCandidates = remoteCandidates
+                if (p2pAutoConnectSuppressedPeer.equals(parsed.sender, true)) {
+                    logger.info("P2P_REQUEST_IGNORED_AFTER_MANUAL_STOP peer=" + parsed.sender + " session=" + sessionId + " candidatesUpdated=true")
+                    return@launch
+                }
                 val alreadyConnected = p2pUiPeer.equals(parsed.sender, true) && p2pUiSessionId.isNotBlank() &&
                     p2pDiagnostics.hasDirectDataChannel(p2pUiSessionId)
                 if (alreadyConnected) {
@@ -2069,6 +2073,9 @@ class MainActivity : ComponentActivity() {
         val sessionId = p2pUiSessionId
         val peer = peerEmail.trim().lowercase()
         if (sessionId.isBlank() || !p2pUiPeer.equals(peer, true)) return
+        p2pAutoConnectSuppressedPeer = peer
+        p2pIdleMonitorJob?.cancel()
+        p2pIdleMonitorJob = null
         p2pUiStage = "disconnecting"
         p2pUiStatus = "Завершаем P2P-сессию и уведомляем собеседника…"
         persistP2PUiState()
@@ -2093,7 +2100,7 @@ class MainActivity : ComponentActivity() {
                 p2pPeerPath = null
                 activeP2PTest = null
                 p2pUiStage = "disconnected"
-                p2pUiStatus = "P2P-сессия завершена. Для нового соединения нажмите иконку ещё раз."
+                p2pUiStatus = "P2P-сессия завершена. Следующее исходящее сообщение запустит новое соединение."
                 persistP2PUiState()
                 logger.info("P2P_SESSION_DISCONNECTED session=$sessionId peer=$peer local=true notificationSent=true")
             } catch (e: CancellationException) { throw e }
@@ -2114,10 +2121,13 @@ class MainActivity : ComponentActivity() {
         require(payload.optString("kind") == "disconnect") { "Неверный тип P2P disconnect" }
         require(sessionId.isNotBlank() && sessionId == p2pUiSessionId) { "P2P disconnect относится к другой сессии" }
         require(parsed.sender.equals(p2pUiPeer, true)) { "P2P disconnect пришёл не от собеседника текущей сессии" }
+        p2pAutoConnectSuppressedPeer = parsed.sender.trim().lowercase(Locale.ROOT)
+        p2pIdleMonitorJob?.cancel()
+        p2pIdleMonitorJob = null
         McP2PRuntime.cancelMonitor(profileContext, sessionId); p2pDiagnostics.clearDirectDataChannel(sessionId)
         pendingP2PHandshakes.remove(sessionId); p2pPeerPath = null; activeP2PTest = null
         p2pUiStage = "disconnected"
-        p2pUiStatus = "Собеседник завершил P2P-сессию. Нажмите иконку, чтобы подключиться снова."
+        p2pUiStatus = "Собеседник завершил P2P-сессию. Новое соединение начнётся с вашего следующего исходящего сообщения."
         persistP2PUiState()
         logger.info("P2P_SESSION_DISCONNECTED session=$sessionId peer=${parsed.sender} local=false remote=true")
     }
