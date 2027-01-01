@@ -69,6 +69,13 @@ class McUpdateManager(context: Context) {
         .connectTimeout(20, TimeUnit.SECONDS)
         .build()
 
+    // APK downloads are independent from short GitHub API calls.
+    private val downloadClient = OkHttpClient.Builder()
+        .callTimeout(30, TimeUnit.MINUTES)
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(2, TimeUnit.MINUTES)
+        .build()
+
     private val prefs by lazy {
         val key = MasterKey.Builder(app).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
         EncryptedSharedPreferences.create(
@@ -243,14 +250,14 @@ class McUpdateManager(context: Context) {
             "В манифесте обновления отсутствует корректная SHA-256 контрольная сумма"
         }
         val updateDir = File(app.filesDir, "updates").apply { mkdirs() }
-        val temp = File(updateDir, "mc-update.apk.part")
+        val temp = File(updateDir, "mc-update-${latest.versionCode}.apk.part")
         val finalApk = File(updateDir, "mc-update.apk")
         val downloadStartedAt = System.currentTimeMillis()
         logger.info("MC_UPDATE_DOWNLOAD_START build=" + latest.versionCode)
         val downloadedAsset = try {
             downloadAssetToFile(latest.apkAssetUrl, temp, onDownloadProgress)
         } catch (e: Exception) {
-            temp.delete()
+            // Keep the version-specific partial file: the next check resumes it with HTTP Range.
             throw IOException("Этап: скачивание APK build " + latest.versionCode + ": " + e.message, e)
         }
         logger.info("MC_UPDATE_DOWNLOAD_COMPLETE build=" + latest.versionCode + " bytes=" + downloadedAsset.bytes + " elapsedMs=" + (System.currentTimeMillis() - downloadStartedAt))
@@ -425,45 +432,111 @@ class McUpdateManager(context: Context) {
         destination: File,
         onProgress: suspend (downloadedBytes: Long, totalBytes: Long) -> Unit
     ): DownloadedAsset {
-        val request = Request.Builder().url(url)
-            .header("Accept", "application/octet-stream")
-            .header("X-GitHub-Api-Version", "2022-11-28")
-            .get().build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("Не удалось скачать файл GitHub Release: HTTP ${response.code}")
-            val body = response.body ?: throw IOException("GitHub вернул пустой файл")
-            val totalBytes = body.contentLength()
-            val digest = MessageDigest.getInstance("SHA-256")
-            var downloadedBytes = 0L
-            var lastReportedPercent = -1
-            var lastReportedBytes = 0L
-            body.byteStream().use { input ->
-                FileOutputStream(destination).use { output ->
-                    val buffer = ByteArray(32 * 1024)
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        output.write(buffer, 0, count)
-                        digest.update(buffer, 0, count)
-                        downloadedBytes += count
-                        val percent = if (totalBytes > 0L) {
-                            ((downloadedBytes.toDouble() / totalBytes.toDouble()) * 100.0).toInt().coerceIn(0, 100)
-                        } else -1
-                        val shouldReport = if (totalBytes > 0L) percent != lastReportedPercent
-                            else downloadedBytes - lastReportedBytes >= 256 * 1024
-                        if (shouldReport) {
-                            onProgress(downloadedBytes, totalBytes)
-                            lastReportedPercent = percent
-                            lastReportedBytes = downloadedBytes
+        val maxAttempts = 5
+        var lastFailure: IOException? = null
+
+        for (attempt in 1..maxAttempts) {
+            val existingBytes = if (destination.isFile) destination.length() else 0L
+            val requestBuilder = Request.Builder().url(url)
+                .header("Accept", "application/octet-stream")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .get()
+            if (existingBytes > 0L) {
+                requestBuilder.header("Range", "bytes=$existingBytes-")
+            }
+
+            try {
+                downloadClient.newCall(requestBuilder.build()).execute().use { response ->
+                    if (response.code == 416) {
+                        // A stale/invalid partial file must never be treated as a completed APK.
+                        destination.delete()
+                        throw IOException("Сервер отклонил диапазон продолжения загрузки (HTTP 416); повтор с начала")
+                    }
+                    if (!response.isSuccessful) {
+                        val message = "Не удалось скачать файл GitHub Release: HTTP ${response.code}"
+                        if (response.code == 408 || response.code == 429 || response.code >= 500) {
+                            throw IOException(message)
+                        }
+                        throw IllegalStateException(message)
+                    }
+
+                    val body = response.body ?: throw IOException("GitHub вернул пустой файл")
+                    val append = response.code == 206
+                    val rangeTotal: Long
+                    if (append) {
+                        val contentRange = response.header("Content-Range")
+                            ?: throw IOException("Сервер вернул 206 без Content-Range")
+                        val match = Regex("bytes (\\d+)-(\\d+)/(\\d+|\\*)").matchEntire(contentRange)
+                            ?: throw IOException("Некорректный Content-Range: " + contentRange)
+                        val rangeStart = match.groupValues[1].toLong()
+                        if (rangeStart != existingBytes) {
+                            throw IOException("Смещение Content-Range не совпадает с локальной частью")
+                        }
+                        rangeTotal = match.groupValues[3].takeIf { it != "*" }?.toLong() ?: -1L
+                    } else {
+                        // Some servers ignore Range and return 200; safely restart instead of appending.
+                        rangeTotal = body.contentLength()
+                    }
+
+                    var downloadedBytes = if (append) existingBytes else 0L
+                    var lastReportedPercent = -1
+                    var lastReportedBytes = 0L
+                    body.byteStream().use { input ->
+                        FileOutputStream(destination, append).use { output ->
+                            val buffer = ByteArray(32 * 1024)
+                            while (true) {
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                output.write(buffer, 0, count)
+                                downloadedBytes += count
+                                val percent = if (rangeTotal > 0L) {
+                                    ((downloadedBytes.toDouble() / rangeTotal.toDouble()) * 100.0)
+                                        .toInt().coerceIn(0, 100)
+                                } else -1
+                                val shouldReport = if (rangeTotal > 0L) percent != lastReportedPercent
+                                    else downloadedBytes - lastReportedBytes >= 256 * 1024
+                                if (shouldReport) {
+                                    onProgress(downloadedBytes, rangeTotal)
+                                    lastReportedPercent = percent
+                                    lastReportedBytes = downloadedBytes
+                                }
+                            }
+                            output.flush()
                         }
                     }
-                    output.flush()
+                    if (downloadedBytes <= 0L) throw IOException("GitHub вернул пустой файл")
+                    if (rangeTotal > 0L && downloadedBytes != rangeTotal) {
+                        throw IOException("Загрузка APK неполная: получено $downloadedBytes из $rangeTotal байт")
+                    }
+                    onProgress(downloadedBytes, if (rangeTotal > 0L) rangeTotal else downloadedBytes)
+
+                    // Hash the complete on-disk file, including bytes from earlier attempts.
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    destination.inputStream().buffered().use { input ->
+                        val buffer = ByteArray(32 * 1024)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            digest.update(buffer, 0, count)
+                        }
+                    }
+                    return DownloadedAsset(
+                        destination.length(),
+                        digest.digest().joinToString("") { "%02x".format(it) }
+                    )
                 }
+            } catch (e: IOException) {
+                lastFailure = e
+                if (attempt == maxAttempts) break
+                logger.warn("MC_UPDATE_DOWNLOAD_RETRY attempt=$attempt nextAttempt=${attempt + 1} partialBytes=${if (destination.isFile) destination.length() else 0L} reason=" + e.message)
+                // Exponential backoff: 1, 2, 4, then 8 seconds.
+                Thread.sleep(1000L shl (attempt - 1))
             }
-            if (downloadedBytes <= 0L) throw IOException("GitHub вернул пустой файл")
-            onProgress(downloadedBytes, if (totalBytes > 0L) totalBytes else downloadedBytes)
-            return DownloadedAsset(downloadedBytes, digest.digest().joinToString("") { "%02x".format(it) })
         }
+        throw IOException(
+            "Не удалось завершить загрузку после $maxAttempts попыток; сохранённая часть будет использована при следующей проверке",
+            lastFailure
+        )
     }
 
     private fun encodePending(result: McUpdateResult): String {
