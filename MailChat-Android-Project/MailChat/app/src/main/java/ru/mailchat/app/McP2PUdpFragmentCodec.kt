@@ -10,6 +10,9 @@ import java.security.MessageDigest
  */
 internal object McP2PUdpFragmentCodec {
     const val MAX_DATAGRAM_BYTES = 1200
+    // Maximum UDP payload accepted by the IPv4/IPv6 UDP socket API.
+    // This receive capacity is separate from the per-datagram MCF2 fragment limit above.
+    const val MAX_UDP_RECEIVE_BYTES = 65_507
     const val MAX_FRAME_BYTES = 60 * 1024
     const val HEADER_BYTES = 20
     const val MAX_FRAGMENT_PAYLOAD_BYTES = MAX_DATAGRAM_BYTES - HEADER_BYTES
