@@ -54,6 +54,7 @@ object McUtApplicationCodec {
         senderEncryptionPublicKey: String? = null,
         encryptContent: Boolean = false,
         recipientEncryptionPublicKey: String? = null,
+        p2pSignal: String? = null,
         sign: (ByteArray) -> String
     ): ByteArray {
         require(message.protocolMessageId.isNotBlank())
@@ -138,6 +139,17 @@ object McUtApplicationCodec {
             addProperty("senderAvatarUrl", input.senderAvatarUrl)
             addProperty("signatureAlgorithm", "Ed25519")
             addProperty("signature", signature)
+            p2pSignal?.takeIf { it.isNotBlank() }?.let { signal ->
+                require(signal.toByteArray(Charsets.UTF_8).size <= 32 * 1024) { "P2P in-band signal is too large" }
+                addProperty("p2pSignal", signal)
+                addProperty(
+                    "p2pSignalSignature",
+                    sign((
+                        "MC-P2P-INBAND-v1\\n" + message.protocolMessageId + "\\n" +
+                            message.version + "\\n" + signal
+                    ).toByteArray(Charsets.UTF_8))
+                )
+            }
         }
         return gson.toJson(json).toByteArray(Charsets.UTF_8)
     }
@@ -253,6 +265,19 @@ object McUtApplicationCodec {
         } else canonicalText
         val valid = McCrypto.verify(key, signedCanonical.toByteArray(Charsets.UTF_8), required("signature"))
         require(valid) { "MC UT Ed25519 signature verification failed" }
+        val p2pSignal = json.get("p2pSignal")?.takeUnless { it.isJsonNull }?.asString.orEmpty()
+        val p2pSignalSignature = json.get("p2pSignalSignature")?.takeUnless { it.isJsonNull }?.asString.orEmpty()
+        require(p2pSignal.isBlank() == p2pSignalSignature.isBlank()) { "MC UT P2P in-band signature is incomplete" }
+        if (p2pSignal.isNotBlank()) {
+            require(p2pSignal.toByteArray(Charsets.UTF_8).size <= 32 * 1024) { "MC UT P2P in-band signal is too large" }
+            require(McCrypto.verify(
+                key,
+                (
+                    "MC-P2P-INBAND-v1\\n" + messageId + "\\n" + messageVersion + "\\n" + p2pSignal
+                ).toByteArray(Charsets.UTF_8),
+                p2pSignalSignature
+            )) { "MC UT P2P in-band signature verification failed" }
+        }
         if (senderEncryptionPublicKey.isNotBlank()) {
             require(McCrypto.verify(
                 key,
@@ -263,7 +288,8 @@ object McUtApplicationCodec {
 
         return McProtocol.Parsed(
             messageId, chatId, sender, recipient, text, timestamp, sequence,
-            messageVersion, type, senderName, senderAvatar, publicKey, senderEncryptionPublicKey, encrypted
+            messageVersion, type, senderName, senderAvatar, publicKey, senderEncryptionPublicKey, encrypted,
+            p2pSignal
         )
     }
 

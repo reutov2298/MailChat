@@ -133,6 +133,33 @@ class McUtApplicationCodecTest {
     }
 
     @Test
+    fun inBandP2pRequestAndNetworkParametersAreSignedWithTheOrdinaryMessage() {
+        val source = message("ordinary chat message")
+        val signal = """{"kind":"request","sessionId":"session-12345678","createdAt":123456789,"report":"ipv4=192.0.2.1","candidates":{"ipv4":"192.0.2.1","udp4":4567}}"""
+        val payload = McUtApplicationCodec.encode(
+            message = source,
+            sender = sender,
+            recipient = recipient,
+            senderPublicKey = publicKey,
+            senderId = "android-test",
+            senderName = "Sender",
+            senderAvatarUrl = "",
+            p2pSignal = signal
+        ) { bytes -> McCrypto.sign(pair, bytes) }
+
+        val decoded = McUtApplicationCodec.decode(payload, recipient, publicKey)
+        assertEquals(source.text, decoded.text)
+        assertEquals("text", decoded.messageType)
+        assertEquals(signal, decoded.p2pSignal)
+
+        val tampered = JsonParser.parseString(String(payload, Charsets.UTF_8)).asJsonObject
+        tampered.addProperty("p2pSignal", signal.replace("192.0.2.1", "198.51.100.7"))
+        assertThrows(IllegalArgumentException::class.java) {
+            McUtApplicationCodec.decode(tampered.toString().toByteArray(Charsets.UTF_8), recipient, publicKey)
+        }
+    }
+
+    @Test
     fun modifiedPayloadIsRejectedBySignatureVerification() {
         val json = JsonParser.parseString(String(encode(message()), Charsets.UTF_8)).asJsonObject
         json.addProperty("textBase64", Base64.getUrlEncoder().withoutPadding().encodeToString("tampered".toByteArray(Charsets.UTF_8)))

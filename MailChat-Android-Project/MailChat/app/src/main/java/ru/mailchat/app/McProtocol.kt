@@ -21,7 +21,8 @@ object McProtocol {
         val senderAvatarUrl: String = "",
         val senderPublicKey: String = "",
         val senderEncryptionPublicKey: String = "",
-        val isEncrypted: Boolean = false
+        val isEncrypted: Boolean = false,
+        val p2pSignal: String = ""
     )
 
     data class Verification(

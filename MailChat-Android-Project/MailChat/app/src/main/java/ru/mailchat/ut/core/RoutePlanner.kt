@@ -276,11 +276,19 @@ class RoutePlanner(
             }
         }
 
+        // For P2P-first failover, a verified direct path must be attempted before
+        // Gmail. Metrics remain a tie-breaker within the same transport class.
         val ordered = candidates.sortedWith(
-            compareByDescending<RouteCandidate> { it.status.availability == AdapterAvailability.AVAILABLE }
+            compareBy<RouteCandidate> {
+                when (it.adapter.descriptor.adapterId) {
+                    "p2p.ip" -> 0
+                    "gmail" -> 1
+                    else -> 2
+                }
+            }
+                .thenByDescending { it.status.availability == AdapterAvailability.AVAILABLE }
                 .thenByDescending { it.score != null }
                 .thenByDescending { it.score ?: 0.0 }
-                .thenBy { it.adapter.descriptor.adapterId }
                 .thenBy { it.endpoint.endpointId }
         )
 
