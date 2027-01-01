@@ -133,6 +133,17 @@ internal object McP2PUdpPunchPolicy {
         initial != null && current != null && initial == current
 }
 
+internal object McP2PChannelReliabilityPolicy {
+    const val MAX_CONSECUTIVE_DATA_FAILURES = 3
+
+    fun shouldRetainAfterFailure(kind: String, consecutiveFailures: Int): Boolean =
+        kind == "heartbeat" || consecutiveFailures < MAX_CONSECUTIVE_DATA_FAILURES
+}
+
+internal object McP2PListenerLifecyclePolicy {
+    fun shouldDeferNetworkRebind(activeSessionCount: Int): Boolean = activeSessionCount > 0
+}
+
 /**
  * Direct reachability and synthetic throughput diagnostics.
  * Only synthetic 1 KiB test payloads are sent; MC chat content is never passed here.
@@ -221,6 +232,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         @Volatile var keepAliveJob: Job? = null,
         @Volatile var standbyProbeJob: Job? = null,
         @Volatile var lastKeepAliveAckAtMs: Long = 0L,
+        val consecutiveDataFailures: AtomicInteger = AtomicInteger(0),
         val pendingStandbyEndpoints: CopyOnWriteArrayList<InetSocketAddress> = CopyOnWriteArrayList()
     )
     internal data class DirectSessionInfo(
@@ -334,7 +346,10 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     missed++
                     trace("P2P_PEER_KEEPALIVE_MISSED session=$sessionId consecutiveMisses=$missed elapsedMs=$elapsedMs lastAckAtMs=${channel.lastKeepAliveAckAtMs}")
                     if (missed == PEER_KEEPALIVE_MISSES_BEFORE_DEGRADED) {
-                        trace("P2P_PEER_KEEPALIVE_DEGRADED session=$sessionId action=continue_direct_recovery_probes")
+                        trace("P2P_PEER_KEEPALIVE_DEGRADED session=$sessionId action=retain_authenticated_session_and_probe_standby")
+                        if (channel.standbyProbeJob?.isActive != true) {
+                            channel.standbyProbeJob = scope.launch(Dispatchers.IO) { probeStandbyPaths(channel) }
+                        }
                     }
                 }
             }
@@ -345,7 +360,11 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     }
 
     internal fun clearDirectDataChannel(sessionId: String): Boolean {
-        val current = directDataChannels.remove(sessionId) ?: return false
+        val current = directDataChannels.remove(sessionId)
+        if (current == null) {
+            if (directDataChannels.isEmpty()) closeListeners()
+            return false
+        }
         current.keepAliveJob?.cancel()
         current.standbyProbeJob?.cancel()
         utFrameHandlers.remove(sessionId)
@@ -406,7 +425,9 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             val encoded = McP2PFrameCodec.encode(frame, channel.identity)
             val packetBytes = dataFrameMagic + encoded
             require(packetBytes.size <= MAX_FRAME_BYTES) { "P2P UDP frame exceeds datagram limit" }
-            val maxAttempts = if (kind == "heartbeat") 1 else DIRECT_DATA_RETRY_ATTEMPTS
+            // A heartbeat is a liveness hint, not proof that the authenticated session is dead.
+            // Retry it once before recording a miss; transient UDP loss must not tear down the channel.
+            val maxAttempts = if (kind == "heartbeat") 2 else DIRECT_DATA_RETRY_ATTEMPTS
             for (attempt in 1..maxAttempts) {
                 val endpoints = buildList {
                     add(channel.peerEndpoint)
@@ -432,6 +453,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                         waiter.completion.await()
                     } == true
                     if (acknowledged) {
+                        channel.consecutiveDataFailures.set(0)
                         // The receive path promotes the endpoint that actually returned
                         // the signed ACK; do not promote the endpoint we merely tried.
                         trace("P2P_DATA_FRAME_ACKED messageId=$messageId attempt=$attempt active=${channel.peerEndpoint}")
@@ -440,13 +462,20 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     trace("P2P_DATA_FRAME_ACK_TIMEOUT messageId=$messageId attempt=$attempt endpoint=$endpoint")
                 }
             }
-            if (directDataChannels.remove(channel.sessionId, channel)) {
-                channel.authenticated = false
-                channel.keepAliveJob?.cancel()
-                channel.standbyProbeJob?.cancel()
-                utFrameHandlers.remove(channel.sessionId)
-                trace("P2P_DATA_CHANNEL_LOST session=${channel.sessionId} reason=all_primary_and_standby_paths_failed")
-                if (directDataChannels.isEmpty()) closeListeners()
+            if (kind == "heartbeat") {
+                trace("P2P_PEER_KEEPALIVE_MISSED session=${channel.sessionId} action=retain_authenticated_session")
+            } else {
+                val failures = channel.consecutiveDataFailures.incrementAndGet()
+                if (McP2PChannelReliabilityPolicy.shouldRetainAfterFailure(kind, failures)) {
+                    trace("P2P_DATA_FRAME_FAILED_RETAIN_CHANNEL session=${channel.sessionId} messageId=$messageId consecutiveFailures=$failures")
+                } else if (directDataChannels.remove(channel.sessionId, channel)) {
+                    channel.authenticated = false
+                    channel.keepAliveJob?.cancel()
+                    channel.standbyProbeJob?.cancel()
+                    utFrameHandlers.remove(channel.sessionId)
+                    trace("P2P_DATA_CHANNEL_LOST session=${channel.sessionId} reason=consecutive_data_failures count=$failures")
+                    if (directDataChannels.isEmpty()) closeListeners()
+                }
             }
             false
         } finally {
@@ -619,11 +648,20 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     return@withContext existing
                 }
 
-                if (directDataChannels.containsKey(sessionId)) {
-                    closeListenerSocketsPreservingSessions()
-                } else {
-                    closeListeners()
+                if (McP2PListenerLifecyclePolicy.shouldDeferNetworkRebind(directDataChannels.size)) {
+                    val existing = candidates
+                    if (existing != null) {
+                        // Keep the sockets and NAT mappings used by authenticated sessions alive.
+                        // A new interface is adopted after the last active session releases them.
+                        emit(sessionId, "P2P_NETWORK_CHANGE_DEFERRED", role, installationId,
+                            result = "active_sessions_keep_existing_listener",
+                            extras = JSONObject().put("activeSessions", directDataChannels.size)
+                                .put("oldFingerprint", candidateFingerprint ?: "unknown")
+                                .put("newFingerprint", fingerprint))
+                        return@withContext existing
+                    }
                 }
+                if (directDataChannels.isEmpty()) closeListeners()
                 activeNetwork = snapshot.androidNetwork
                 candidateFingerprint = fingerprint
 

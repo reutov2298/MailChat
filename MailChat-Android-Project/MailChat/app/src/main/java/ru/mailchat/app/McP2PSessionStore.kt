@@ -181,7 +181,7 @@ class McP2PSessionStore(context: Context, profile: ProfileContext? = null) {
 }
 
 internal object McP2PSessionClaimPolicy {
-    const val IN_PROGRESS_LEASE_MS = 120_000L
+    const val IN_PROGRESS_LEASE_MS = 300_000L
 
     fun shouldClaim(status: String?, updatedAt: Long, now: Long): Boolean = when (status) {
         null, "FAILED" -> true
