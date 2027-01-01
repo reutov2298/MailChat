@@ -3289,7 +3289,8 @@ class MainActivity : ComponentActivity() {
                         p2pResults = p2pResults,
                         remoteReport = p2pRemoteReport,
                         onPeerEmailChange = { p2pPeerEmail = it },
-                        onStartP2P = { startP2PTest(it) }
+                        onStartP2P = { startP2PTest(it) },
+                        onStopP2P = { disconnectP2P(p2pUiPeer.ifBlank { p2pPeerEmail }) }
                     )
                     chatAppearanceSettings -> Column(
                         Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -4629,7 +4630,8 @@ class MainActivity : ComponentActivity() {
         p2pResults: String,
         remoteReport: String,
         onPeerEmailChange: (String) -> Unit,
-        onStartP2P: (String) -> Unit
+        onStartP2P: (String) -> Unit,
+        onStopP2P: () -> Unit
     ) {
         var deviceDetails by remember { mutableStateOf(false) }
         var connectionDetails by remember { mutableStateOf(false) }
@@ -4729,6 +4731,11 @@ class MainActivity : ComponentActivity() {
                             Text("Выполняется проверка…")
                         } else Text(if (probesDone || reportReceived || failed || connected) "Повторить проверку P2P" else "Проверить P2P")
                     }
+                    OutlinedButton(
+                        onClick = onStopP2P,
+                        enabled = waiting || connected,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Стоп · разорвать P2P-соединение") }
                     Text(p2pStatus, color = if (failed) Color(0xFFFF7272) else MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                     if (p2pResults.isNotBlank()) {
                         HorizontalDivider()
