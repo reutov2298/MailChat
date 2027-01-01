@@ -273,6 +273,14 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     internal fun hasDirectDataChannel(sessionId: String): Boolean =
         directDataChannels[sessionId]?.authenticated == true
 
+    internal fun hasConfiguredDirectDataChannel(sessionId: String): Boolean =
+        directDataChannels.containsKey(sessionId)
+
+    internal fun localUdp4EndpointForTest(): InetSocketAddress? =
+        udpServers.firstOrNull { it.localAddress is Inet4Address }?.let {
+            InetSocketAddress(it.localAddress, it.localPort)
+        }
+
     internal fun authenticatedDirectSessions(): List<DirectSessionInfo> =
         directDataChannels.values.filter { it.authenticated }.map { channel ->
             DirectSessionInfo(
@@ -513,14 +521,16 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             !packet.data.copyOfRange(packet.offset, packet.offset + dataFrameMagic.size).contentEquals(dataFrameMagic)
         ) return
         val payload = packet.data.copyOfRange(packet.offset + dataFrameMagic.size, packet.offset + packet.length)
-        val sessionId = runCatching { JSONObject(String(payload, Charsets.UTF_8)).optString("sessionId") }.getOrNull()
-            ?.takeIf { it.isNotBlank() } ?: return
+        val rawEnvelope = runCatching { JSONObject(String(payload, Charsets.UTF_8)) }.getOrNull() ?: return
+        val sessionId = rawEnvelope.optString("sessionId").takeIf { it.isNotBlank() } ?: return
+        val rawKind = rawEnvelope.optString("kind")
         val channel = directDataChannels[sessionId] ?: return
         val source = packet.socketAddress as? InetSocketAddress ?: return
         val knownEndpoint = (listOf(channel.peerEndpoint) + channel.backupPeerEndpoints + channel.pendingStandbyEndpoints).any {
             it.address == source.address && it.port == source.port
         }
-        if (!knownEndpoint) {
+        val provisionalHandshakeOffer = !channel.authenticated && rawKind == "handshake_offer"
+        if (!knownEndpoint && !provisionalHandshakeOffer) {
             trace("P2P_DATA_FRAME_REJECTED reason=unexpected_endpoint source=$source")
             return
         }
@@ -531,6 +541,10 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     payload, channel.sessionId, channel.peerEmail, channel.ownEmail, channel.peerPublicKey
                 )
                 val frame = verified.frame
+                if (provisionalHandshakeOffer && frame.kind != "handshake_offer") {
+                    trace("P2P_DATA_FRAME_REJECTED reason=provisional_endpoint_requires_signed_handshake_offer source=$source")
+                    return@launch
+                }
                 if (frame.chatId != channel.chatId) {
                     trace("P2P_DATA_FRAME_REJECTED reason=chat_mismatch messageId=${frame.messageId}")
                     return@launch
@@ -563,7 +577,13 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     when (frame.kind) {
                         "ut_frame", "ut_receipt" -> utFrameHandlers[channel.sessionId]
                             ?.invoke(frame.kind, frame.messageId, frame.payload) ?: false
-                        else -> channel.onVerifiedFrame(verified)
+                        else -> {
+                            if (provisionalHandshakeOffer) {
+                                channel.peerEndpoint = source
+                                trace("P2P_PROVISIONAL_PEER_ENDPOINT_AUTHENTICATED session=${channel.sessionId} endpoint=$source")
+                            }
+                            channel.onVerifiedFrame(verified.copy(sourceEndpoint = source))
+                        }
                     }
                 }
                 if (accepted) promoteBackupEndpoint(channel, source)
@@ -603,7 +623,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         snapshot: McNetworkSnapshot,
         sessionId: String = "",
         role: String = "unknown",
-        installationId: String = ""
+        installationId: String = "",
+        performStun: Boolean = true
     ): Candidates {
         listenerMutex.lock()
         try {
@@ -645,7 +666,9 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 val udp6 = if (local6.isNotBlank()) createUdpListener(local6, activeNetwork) else null
 
                 // Both STUN providers are queried through the actual IPv4 P2P UDP socket.
-                val stun4 = udp4?.let { McStunBinding.probe(it, activeNetwork, addressFamily = 4) }.orEmpty()
+                val stun4 = if (performStun) {
+                    udp4?.let { McStunBinding.probe(it, activeNetwork, addressFamily = 4) }.orEmpty()
+                } else emptyList()
                 val mapped4 = stun4.firstNotNullOfOrNull { probe ->
                     val mapping = probe.mapping ?: return@firstNotNullOfOrNull null
                     val publicAddress = McP2PCandidateAddressPolicy.publicIpv4(mapping.address)

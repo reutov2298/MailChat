@@ -1762,6 +1762,8 @@ class MainActivity : ComponentActivity() {
             if (p2pIdleMonitorJob?.isActive != true) startP2PIdleMonitor(peer, sessionId)
         }
 
+        val pinnedPeerKey = identity.trustedPeerPublicKey(peer) ?: return null
+        configureProvisionalP2PDataChannel(sessionId, peer, pinnedPeerKey)
         val report = snapshot.toReport() + "\n\n" + p2pDiagnostics.localSocketReport()
         val candidates = p2pLocalCandidates?.toJson() ?: JSONObject()
         val request = JSONObject()
@@ -1953,6 +1955,18 @@ class MainActivity : ComponentActivity() {
         logger.info("P2P_DATA_CHANNEL_READY session=$sessionId peer=$peer endpoint=$endpoint backups=${backupEndpoints.size}")
     }
 
+    /** Allows the first signed handshake offer to establish the peer's real UDP source endpoint. */
+    private fun configureProvisionalP2PDataChannel(sessionId: String, peer: String, peerPublicKey: String) {
+        if (p2pDiagnostics.hasConfiguredDirectDataChannel(sessionId)) return
+        val own = accountEmail.ifBlank { repo.myEmail() }.trim().lowercase(Locale.ROOT)
+        require(identity.trustedPeerPublicKey(peer) == peerPublicKey) { "P2P peer key is no longer pinned" }
+        p2pDiagnostics.configureDirectDataChannel(
+            sessionId, own, peer, canonicalP2PChatId(own, peer), peerPublicKey,
+            InetSocketAddress(InetAddress.getLoopbackAddress(), 9), identity.keyPair()
+        ) { frame -> persistIncomingP2PFrame(frame) }
+        logger.info("P2P_PROVISIONAL_DATA_CHANNEL_READY session=$sessionId peer=$peer awaitingSignedUdpOffer=true")
+    }
+
     private suspend fun persistIncomingP2PFrame(verified: McP2PFrameCodec.VerifiedFrame): Boolean {
         val frame = verified.frame
         if (frame.kind == "handshake_offer") {
@@ -1961,6 +1975,20 @@ class MainActivity : ComponentActivity() {
             require(frame.recipient.equals(accountEmail.ifBlank { repo.myEmail() }, true))
             val envelope = JSONObject(String(frame.payload, Charsets.UTF_8))
             require(envelope.optString("sessionId") == sessionId)
+            val source = verified.sourceEndpoint
+                ?: throw IllegalStateException("У handshake offer отсутствует UDP source endpoint")
+            val remoteCandidates = McP2PDiagnostics.Candidates.fromJson(
+                envelope.optJSONObject("candidates") ?: JSONObject()
+            )
+            p2pRemoteCandidates = remoteCandidates
+            val backupEndpoints = udpEndpointsForCandidates(remoteCandidates).filterNot { it == source }
+            val method = if (source.address.address.size == 16) "IPv6/UDP" else "IPv4/UDP"
+            p2pPeerPath = P2PPeerPath(
+                sessionId, frame.sender.trim().lowercase(Locale.ROOT), source, method, backupEndpoints
+            )
+            p2pUiTransport = method
+            p2pDiagnostics.updateDirectDataChannelBackups(sessionId, backupEndpoints)
+            logger.info("P2P_HANDSHAKE_OFFER_SOURCE_ACCEPTED session=$sessionId peer=${frame.sender} endpoint=$source backups=${backupEndpoints.size}")
             val offer = McP2PHandshakeCodec.decodeOffer(envelope.optString("offer"))
             require(offer.sessionId == sessionId && offer.initiator.equals(frame.sender, true) &&
                 offer.responder.equals(frame.recipient, true))
@@ -1982,6 +2010,7 @@ class MainActivity : ComponentActivity() {
             }
             p2pUiStage = "connected"
             p2pUiStatus = "P2P: прямое соединение установлено. Личность собеседника подтверждена Ed25519."
+            activeP2PTest = null
             persistP2PUiState()
             logger.info("P2P_HANDSHAKE_SUCCEEDED transport=UDP role=responder session=" + sessionId + " peer=" + frame.sender)
             return true
@@ -2088,6 +2117,7 @@ class MainActivity : ComponentActivity() {
         check(pendingP2PHandshakes.putIfAbsent(sessionId, state) == null) { "Handshake уже запущен для этой сессии" }
         val envelope = JSONObject().put("sessionId", sessionId)
             .put("offer", McP2PHandshakeCodec.encodeOffer(state.offer))
+            .put("candidates", p2pLocalCandidates?.toJson() ?: JSONObject())
         try {
             configureP2PDataChannel(sessionId, peer, path.endpoint, pinned, path.backupEndpoints)
             p2pUiStage = "handshaking"
@@ -2102,6 +2132,14 @@ class MainActivity : ComponentActivity() {
                 "Не получено подтверждение прямого UDP handshake"
             }
             val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+            val peerKey = peer.trim().lowercase(Locale.ROOT)
+            val queuedResponse = pendingP2PInBandResponses[peerKey]
+            if (!queuedResponse.isNullOrBlank() &&
+                JSONObject(queuedResponse).optString("sessionId") == sessionId
+            ) {
+                pendingP2PInBandResponses.remove(peerKey, queuedResponse)
+                logger.info("P2P_INBAND_RESPONSE_SUPERSEDED_BY_DIRECT_HANDSHAKE session=$sessionId peer=$peer")
+            }
             logger.info("P2P_HANDSHAKE_UDP_COMPLETED session=$sessionId peer=$peer durationMs=$elapsedMs")
         } catch (e: Exception) {
             pendingP2PHandshakes.remove(sessionId, state)
@@ -2494,6 +2532,21 @@ class MainActivity : ComponentActivity() {
             p2pUiLostPackets = (selected.packetsSent - selected.packetsAcked).coerceAtLeast(0)
             if (selected.method == "IPv4/UDP" || selected.method == "IPv6/UDP") {
                 launchP2PStabilityMonitor(sessionId, requestCandidates, selected.method, "responder")
+                try {
+                    // The responder initiates the signed UDP handshake immediately.
+                    // This avoids requiring a second Gmail message from the recipient.
+                    beginP2PHandshake(sessionId, parsed.sender)
+                    pendingP2PInBandResponses.remove(parsed.sender.trim().lowercase(Locale.ROOT))
+                    logger.info("P2P_RESPONDER_DIRECT_HANDSHAKE_STARTED session=$sessionId peer=${parsed.sender}")
+                } catch (error: Exception) {
+                    pendingP2PInBandResponses.remove(parsed.sender.trim().lowercase(Locale.ROOT))
+                    activeP2PTest = null
+                    p2pLastProbeAtMs = 0L
+                    p2pUiStage = "failed"
+                    p2pUiStatus = "Прямой handshake не завершён; сообщения остаются на Gmail, следующий запрос повторит попытку."
+                    persistP2PUiState()
+                    logger.warn("P2P_RESPONDER_DIRECT_HANDSHAKE_FAILED session=$sessionId reason=${error.javaClass.simpleName}")
+                }
             } else {
                 p2pUiStage = "failed"
                 p2pUiStatus = "Прямой TCP-путь проверен, но защищённый P2P data-channel по TCP не реализован. Сессия не подключена."
@@ -2522,16 +2575,20 @@ class MainActivity : ComponentActivity() {
         require(payload.optString("sessionId") == active.sessionId) { "ID сессии в отчёте не совпадает с запросом" }
         val createdAt = payload.optLong("createdAt", 0L)
         require(createdAt > 0L && System.currentTimeMillis() - createdAt in 0L..300_000L) { "Ответный отчёт устарел" }
-        val responseStore = McP2PSessionStore(this, profileContext)
-        if (!responseStore.claimResponse(active.sessionId, "foreground")) {
-            logger.info("P2P_DUPLICATE_RESPONSE_IGNORED session=" + active.sessionId + " messageId=" + parsed.messageId)
-            return
-        }
         val peerCandidates = McP2PDiagnostics.Candidates.fromJson(payload.optJSONObject("candidates") ?: JSONObject())
         p2pRemoteCandidates = peerCandidates
         p2pDiagnostics.updateDirectDataChannelBackups(
             active.sessionId, udpEndpointsForCandidates(peerCandidates)
         )
+        if (p2pDiagnostics.hasDirectDataChannel(active.sessionId)) {
+            logger.info("P2P_RESPONSE_IGNORED_ALREADY_CONNECTED session=${active.sessionId} peer=${parsed.sender} parametersUpdated=true")
+            return
+        }
+        val responseStore = McP2PSessionStore(this, profileContext)
+        if (!responseStore.claimResponse(active.sessionId, "foreground")) {
+            logger.info("P2P_DUPLICATE_RESPONSE_IGNORED session=" + active.sessionId + " messageId=" + parsed.messageId)
+            return
+        }
         val remoteReport = payload.optString("report")
         p2pRemoteReport = remoteReport.take(12_000)
         val peerHasCandidate =
