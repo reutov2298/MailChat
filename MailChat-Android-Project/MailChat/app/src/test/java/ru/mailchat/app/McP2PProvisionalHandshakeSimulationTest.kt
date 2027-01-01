@@ -49,17 +49,19 @@ class McP2PProvisionalHandshakeSimulationTest {
         val a = McP2PDiagnostics()
         val b = McP2PDiagnostics()
         try {
-            val aCandidates = a.startListeners(snapshot, sessionId, "initiator", "virtual-a")
-            val bCandidates = b.startListeners(snapshot, sessionId, "responder", "virtual-b")
-            assertTrue("A UDP listener was not opened", aCandidates.udp4 in 1..65535)
-            assertTrue("B UDP listener was not opened", bCandidates.udp4 in 1..65535)
+            a.startListeners(snapshot, sessionId, "initiator", "virtual-a", performStun = false)
+            b.startListeners(snapshot, sessionId, "responder", "virtual-b", performStun = false)
+            val endpointA = a.localUdp4EndpointForTest()
+                ?: throw AssertionError("A UDP listener was not opened")
+            val endpointB = b.localUdp4EndpointForTest()
+                ?: throw AssertionError("B UDP listener was not opened")
+            assertTrue("A UDP listener port is invalid", endpointA.port in 1..65535)
+            assertTrue("B UDP listener port is invalid", endpointB.port in 1..65535)
 
             val aKeys = ed25519()
             val bKeys = ed25519()
             val aPublic = Base64.getEncoder().encodeToString(aKeys.public.encoded)
             val bPublic = Base64.getEncoder().encodeToString(bKeys.public.encoded)
-            val endpointA = InetSocketAddress(host, aCandidates.udp4)
-            val endpointB = InetSocketAddress(host, bCandidates.udp4)
             val receivedAtA = CompletableDeferred<McP2PFrameCodec.VerifiedFrame>()
             val receivedAtB = CompletableDeferred<McP2PFrameCodec.VerifiedFrame>()
 
@@ -82,7 +84,7 @@ class McP2PProvisionalHandshakeSimulationTest {
 
             val offerAccepted = b.sendDirectDataFrame(
                 sessionId, "handshake_offer", "offer-204",
-                """{"sessionId":"$sessionId","offer":"virtual-offer","candidates":{"ipv4":"$host","udp4":${bCandidates.udp4}}}""".toByteArray()
+                """{"sessionId":"$sessionId","offer":"virtual-offer","candidates":{"ipv4":"$host","udp4":${endpointB.port}}}""".toByteArray()
             )
             assertTrue("A did not ACK the first signed offer", offerAccepted)
             val offer = withTimeout(5_000L) { receivedAtA.await() }
