@@ -87,7 +87,7 @@ class P2pTwoPhoneSimulationTest {
             sessionId: String,
             handler: suspend (kind: String, messageId: String, payload: ByteArray) -> Boolean
         ): Boolean {
-            if (sessionId !in sessions) return false
+            if (!sessions.containsKey(sessionId)) return false
             handlers[sessionId] = handler
             return true
         }
