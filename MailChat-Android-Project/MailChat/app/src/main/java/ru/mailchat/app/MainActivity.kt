@@ -1819,22 +1819,8 @@ class MainActivity : ComponentActivity() {
             "p2p_report_request", "p2p_report_response", "p2p_disconnect",
             "p2p_handshake_offer", "p2p_handshake_response"
         )) { "Unsupported P2P control event type" }
-        if (type == "p2p_handshake_offer" || type == "p2p_handshake_response") {
-            val peer = to.trim().lowercase(Locale.ROOT)
-            val queued = runCatching { JSONArray(pendingP2PInBandControls[peer].orEmpty()) }
-                .getOrElse { JSONArray() }
-            val duplicate = (0 until queued.length()).any { index ->
-                val item = queued.optJSONObject(index)
-                item != null && item.optString("type") == type && item.optString("payload") == payload
-            }
-            if (!duplicate) {
-                queued.put(JSONObject().put("type", type).put("payload", payload))
-                while (queued.length() > 8) queued.remove(0)
-                pendingP2PInBandControls[peer] = queued.toString()
-            }
-            logger.info("P2P_INBAND_CONTROL_QUEUED type=$type peer=$peer")
-            return
-        }
+        // Every P2P control event is sent immediately through Gmail UT. Waiting for
+        // another user message here would deadlock automatic setup when the peer is idle.
         if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
             throw IllegalStateException("UT выключен; P2P control message не отправлено")
         }
@@ -2394,8 +2380,8 @@ class MainActivity : ComponentActivity() {
                     .put("createdAt", System.currentTimeMillis())
                     .put("report", snapshot.toReport() + "\n\n" + p2pDiagnostics.localSocketReport())
                     .put("candidates", candidates.toJson())
-                pendingP2PInBandResponses[parsed.sender.trim().lowercase(Locale.ROOT)] = response.toString()
-                logger.info("P2P_INBAND_DUPLICATE_RESPONSE_REFRESHED session=$sessionId peer=${parsed.sender}")
+                sendP2PEvent(parsed.sender, response.toString(), "p2p_report_response")
+                logger.info("P2P_DUPLICATE_RESPONSE_RESENT_IMMEDIATELY session=$sessionId peer=${parsed.sender}")
                 return
             }
             // The durable request ledger may outlive process-local session state.
@@ -2435,11 +2421,11 @@ class MainActivity : ComponentActivity() {
             .put("candidates", candidates.toJson())
         logger.info("P2P_REPORT_RESPONSE_PREPARED session=${sessionId} peer=${parsed.sender} reportChars=${localReport.length} candidates=${candidates.toJson()}")
         p2pUiStage = "responding"
-        p2pUiStatus = "Ответ P2P сохранён и будет вложен в следующее исходящее сообщение. Запускаем встречные прямые UDP/TCP-пробы."
+        p2pUiStatus = "Отправляем ответ P2P через Gmail. Прямые UDP-пробы запускаются параллельно."
         persistP2PUiState()
-        pendingP2PInBandResponses[parsed.sender.trim().lowercase(Locale.ROOT)] = response.toString()
+        sendP2PEvent(parsed.sender, response.toString(), "p2p_report_response")
         McP2PSessionStore(this, profileContext).completeRequest(sessionId)
-        logger.info("P2P_INBAND_RESPONSE_QUEUED session=$sessionId peer=${parsed.sender} candidates=$candidates")
+        logger.info("P2P_REPORT_RESPONSE_SENT_IMMEDIATELY session=$sessionId peer=${parsed.sender} candidates=$candidates")
 
         // The responder must punch from its already-advertised listener socket too.
         // This overlaps the initiator's probes and opens both sides' NAT mappings.
