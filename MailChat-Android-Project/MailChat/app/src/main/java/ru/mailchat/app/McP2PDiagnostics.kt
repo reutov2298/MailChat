@@ -120,7 +120,7 @@ internal object McP2PCandidateAddressPolicy {
  */
 internal object McP2PUdpPunchPolicy {
     // Gmail report delivery can be delayed; keep both peers sending long enough to overlap.
-    const val PUNCH_WINDOW_MS = 90_000L
+    const val PUNCH_WINDOW_MS = 15_000L
     const val RETRY_INTERVAL_MS = 200L
     const val DATA_ACK_TIMEOUT_MS = 2_500L
     const val STUN_KEEPALIVE_INTERVAL_MS = 15_000L
@@ -245,6 +245,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     private val pendingDataAcks = ConcurrentHashMap<String, PendingDataAck>()
     private val utFrameHandlers = ConcurrentHashMap<String, suspend (String, String, ByteArray) -> Boolean>()
     private val dataFrameMagic = byteArrayOf(0x4d, 0x43, 0x46, 0x31) // MCF1
+    private val fragmentReassembler = McP2PUdpReassembler()
 
     @Volatile private var candidates: Candidates? = null
     @Volatile private var candidateFingerprint: String? = null
@@ -400,7 +401,9 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         val channel = directDataChannels[sessionId] ?: return@withContext false
         if (kind == "ack") return@withContext false
         val handshakeKind = kind == "handshake_offer" || kind == "handshake_response"
-        if (channel.authenticated == handshakeKind) {
+        if ((!handshakeKind && !channel.authenticated) ||
+            (kind == "handshake_offer" && channel.authenticated)
+        ) {
             trace("P2P_DATA_SEND_REJECTED reason=frame_kind_not_allowed_for_auth_state kind=$kind authenticated=${channel.authenticated}")
             return@withContext false
         }
@@ -424,7 +427,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             )
             val encoded = McP2PFrameCodec.encode(frame, channel.identity)
             val packetBytes = dataFrameMagic + encoded
-            require(packetBytes.size <= MAX_FRAME_BYTES) { "P2P UDP frame exceeds datagram limit" }
+            require(packetBytes.size <= MAX_FRAME_BYTES) { "P2P UDP frame exceeds maximum frame size" }
+            val datagrams = McP2PUdpFragmentCodec.fragment(packetBytes)
             // A heartbeat is a liveness hint, not proof that the authenticated session is dead.
             // Retry it once before recording a miss; transient UDP loss must not tear down the channel.
             val maxAttempts = if (kind == "heartbeat") 2 else DIRECT_DATA_RETRY_ATTEMPTS
@@ -442,13 +446,18 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                         socket = udpSocketFor(endpoint.address)
                     }
                     if (socket == null) continue
-                    try {
-                        socket.send(DatagramPacket(packetBytes, packetBytes.size, endpoint))
-                    } catch (sendError: Exception) {
-                        trace("P2P_DATA_FRAME_SEND_FAILED messageId=$messageId endpoint=$endpoint reason=${sendError.javaClass.simpleName}")
-                        continue
+                    var allFragmentsSent = true
+                    for ((index, datagram) in datagrams.withIndex()) {
+                        try {
+                            socket.send(DatagramPacket(datagram, datagram.size, endpoint))
+                        } catch (sendError: Exception) {
+                            allFragmentsSent = false
+                            trace("P2P_DATA_FRAGMENT_SEND_FAILED messageId=$messageId fragment=${index + 1}/${datagrams.size} endpoint=$endpoint reason=${sendError.javaClass.simpleName} detail=${sendError.message?.take(160)}")
+                            break
+                        }
                     }
-                    trace("P2P_DATA_FRAME_SENT kind=$kind messageId=$messageId attempt=$attempt bytes=${packetBytes.size} endpoint=$endpoint")
+                    if (!allFragmentsSent) continue
+                    trace("P2P_DATA_FRAME_SENT kind=$kind messageId=$messageId attempt=$attempt bytes=${packetBytes.size} fragments=${datagrams.size} maxDatagramBytes=${McP2PUdpFragmentCodec.MAX_DATAGRAM_BYTES} endpoint=$endpoint")
                     val acknowledged = withTimeoutOrNull(McP2PUdpPunchPolicy.DATA_ACK_TIMEOUT_MS) {
                         waiter.completion.await()
                     } == true
@@ -538,14 +547,29 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     }
 
     private fun handleDirectDataPacket(server: DatagramSocket, packet: DatagramPacket) {
-        if (packet.length <= dataFrameMagic.size ||
-            !packet.data.copyOfRange(packet.offset, packet.offset + dataFrameMagic.size).contentEquals(dataFrameMagic)
+        val source = packet.socketAddress as? InetSocketAddress ?: return
+        val datagram = packet.data.copyOfRange(packet.offset, packet.offset + packet.length)
+        val packetBytes = when {
+            datagram.size > dataFrameMagic.size &&
+                datagram.copyOfRange(0, dataFrameMagic.size).contentEquals(dataFrameMagic) -> datagram
+            McP2PUdpFragmentCodec.hasMagic(datagram) -> {
+                val fragment = McP2PUdpFragmentCodec.parse(datagram) ?: run {
+                    trace("P2P_DATA_FRAGMENT_REJECTED reason=invalid_header source=$source")
+                    return
+                }
+                val assembled = fragmentReassembler.accept(source.toString(), fragment) ?: return
+                trace("P2P_DATA_FRAME_REASSEMBLED token=${fragment.token} fragments=${fragment.count} bytes=${assembled.size} source=$source")
+                assembled
+            }
+            else -> return
+        }
+        if (packetBytes.size <= dataFrameMagic.size ||
+            !packetBytes.copyOfRange(0, dataFrameMagic.size).contentEquals(dataFrameMagic)
         ) return
-        val payload = packet.data.copyOfRange(packet.offset + dataFrameMagic.size, packet.offset + packet.length)
+        val payload = packetBytes.copyOfRange(dataFrameMagic.size, packetBytes.size)
         val sessionId = runCatching { JSONObject(String(payload, Charsets.UTF_8)).optString("sessionId") }.getOrNull()
             ?.takeIf { it.isNotBlank() } ?: return
         val channel = directDataChannels[sessionId] ?: return
-        val source = packet.socketAddress as? InetSocketAddress ?: return
         val knownEndpoint = (listOf(channel.peerEndpoint) + channel.backupPeerEndpoints + channel.pendingStandbyEndpoints).any {
             it.address == source.address && it.port == source.port
         }
@@ -553,7 +577,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             trace("P2P_DATA_FRAME_REJECTED reason=unexpected_endpoint source=$source")
             return
         }
-        val receivedBytes = packet.length
+        val receivedBytes = packetBytes.size
         scope.launch {
             try {
                 val verified = McP2PFrameCodec.verify(
@@ -578,8 +602,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     return@launch
                 }
                 val handshakeKind = frame.kind == "handshake_offer" || frame.kind == "handshake_response"
-                if (channel.authenticated == handshakeKind) {
-                    trace("P2P_DATA_FRAME_REJECTED reason=frame_kind_not_allowed_for_auth_state kind=${frame.kind} authenticated=${channel.authenticated}")
+                if (!handshakeKind && !channel.authenticated) {
+                    trace("P2P_DATA_FRAME_REJECTED reason=application_frame_before_auth kind=${frame.kind} session=${channel.sessionId}")
                     return@launch
                 }
                 val accepted = if (frame.kind == "heartbeat") {
@@ -611,14 +635,14 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     val encoded = McP2PFrameCodec.encode(ack, channel.identity)
                     val bytes = dataFrameMagic + encoded
                     if (!server.isClosed) {
-                        server.send(DatagramPacket(bytes, bytes.size, channel.peerEndpoint))
-                        trace("P2P_DATA_ACK_SENT messageId=${frame.messageId}")
+                        server.send(DatagramPacket(bytes, bytes.size, source))
+                        trace("P2P_DATA_ACK_SENT messageId=${frame.messageId} endpoint=$source")
                     }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
-                trace("P2P_DATA_FRAME_REJECTED reason=${e.javaClass.simpleName}")
+                trace("P2P_DATA_FRAME_REJECTED reason=${e.javaClass.simpleName} detail=${e.message?.take(240) ?: "no_message"}")
             }
         }
     }
@@ -698,9 +722,10 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     candidateIpv4.isNotBlank() && candidateIpv4 == direct4 -> udp4?.localPort ?: 0
                     else -> 0
                 }
+                val candidateIpv6 = if (udp6 != null || tcp6 != null) local6 else ""
                 val result = Candidates(
                     ipv4 = candidateIpv4,
-                    ipv6 = local6,
+                    ipv6 = candidateIpv6,
                     tcp4 = tcp4Port,
                     udp4 = udp4Port,
                     tcp6 = tcp6?.localPort ?: 0,
@@ -789,7 +814,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                             direct4.isNotBlank() -> "direct_global_interface_address"
                             else -> "unverified_unavailable"
                         })
-                        .put("ipv6Source", if (local6.isNotBlank()) "active_network_global_interface_address" else "unavailable")
+                        .put("advertisedIpv6", candidateIpv6)
+                        .put("ipv6Source", if (candidateIpv6.isNotBlank()) "active_network_global_interface_address_with_bound_listener" else "no_bound_ipv6_listener")
                         .put("tcp4Source", if (tcp4Port > 0) "direct_global_interface_address" else "not_verified")
                         .put("udp4Source", when {
                             mapped4 != null -> "stun_same_p2p_udp_socket"
@@ -901,12 +927,12 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     }
 
     private suspend fun udpLoop(server: DatagramSocket) {
-        val buffer = ByteArray(MAX_FRAME_BYTES)
+        val buffer = ByteArray(McP2PUdpFragmentCodec.MAX_DATAGRAM_BYTES)
         while (scope.isActive && !server.isClosed) {
             try {
                 val packet = DatagramPacket(buffer, buffer.size)
                 server.receive(packet)
-                if (packet.length > MAX_FRAME_BYTES) continue
+                if (packet.length > McP2PUdpFragmentCodec.MAX_DATAGRAM_BYTES) continue
 
                 val stunKey = stunTransactionKey(packet.data, packet.offset, packet.length)
                 if (stunKey != null) {
@@ -1056,11 +1082,16 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     ): List<ProbeResult> = withContext(Dispatchers.IO) {
         val startedAt = System.nanoTime()
         val results = mutableListOf<ProbeResult>()
-        // UDP is attempted first so both endpoints punch their NAT mappings while
-        // their bound listener sockets are still active; TCP follows as a separate path.
+        val localIpv4UdpAvailable = peer.ipv4.takeIf { it.isNotBlank() }
+            ?.let { runCatching { InetAddress.getByName(it) }.getOrNull() }
+            ?.let { udpSocketFor(it) != null } == true
+        val localIpv6UdpAvailable = peer.ipv6.takeIf { it.isNotBlank() }
+            ?.let { runCatching { InetAddress.getByName(it) }.getOrNull() as? Inet6Address }
+            ?.let { udpSocketFor(it) != null } == true
+        // UDP is attempted only when this phone also has a listener bound for that family.
         val endpoints = buildList {
-            if (peer.ipv4.isNotBlank() && peer.udp4 > 0) add(Triple("IPv4/UDP", peer.ipv4, peer.udp4))
-            if (peer.ipv6.isNotBlank() && peer.udp6 > 0) add(Triple("IPv6/UDP", peer.ipv6, peer.udp6))
+            if (peer.ipv4.isNotBlank() && peer.udp4 > 0 && localIpv4UdpAvailable) add(Triple("IPv4/UDP", peer.ipv4, peer.udp4))
+            if (peer.ipv6.isNotBlank() && peer.udp6 > 0 && localIpv6UdpAvailable) add(Triple("IPv6/UDP", peer.ipv6, peer.udp6))
             if (peer.ipv4.isNotBlank() && peer.tcp4 > 0) add(Triple("IPv4/TCP", peer.ipv4, peer.tcp4))
             if (peer.ipv6.isNotBlank() && peer.tcp6 > 0) add(Triple("IPv6/TCP", peer.ipv6, peer.tcp6))
         }
