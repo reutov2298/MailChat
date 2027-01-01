@@ -1762,6 +1762,8 @@ class MainActivity : ComponentActivity() {
             if (p2pIdleMonitorJob?.isActive != true) startP2PIdleMonitor(peer, sessionId)
         }
 
+        val pinnedPeerKey = identity.trustedPeerPublicKey(peer) ?: return null
+        configureProvisionalP2PDataChannel(sessionId, peer, pinnedPeerKey)
         val report = snapshot.toReport() + "\n\n" + p2pDiagnostics.localSocketReport()
         val candidates = p2pLocalCandidates?.toJson() ?: JSONObject()
         val request = JSONObject()
