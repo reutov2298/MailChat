@@ -1174,51 +1174,57 @@ class MainActivity : ComponentActivity() {
                                 recipientEncryptionPrivateKey = identity.encryptionKeyPair().private,
                                 ownEncryptionPublicKey = identity.encryptionPublicKey()
                             )
-                            if (parsed.p2pSignal.isNotBlank()) {
-                                val signal = JSONObject(parsed.p2pSignal)
-                                signal.optJSONObject("request")?.let { request ->
-                                    val requestSession = request.optString("sessionId")
-                                    if (p2pUiPeer.equals(parsed.sender, true) && p2pUiSessionId == requestSession) {
-                                        p2pRemoteReport = request.optString("report")
-                                        p2pRemoteCandidates = McP2PDiagnostics.Candidates.fromJson(
-                                            request.optJSONObject("candidates") ?: JSONObject()
-                                        )
-                                        logger.info("P2P_INBAND_REQUEST_PARAMETERS_REFRESHED session=$requestSession peer=${parsed.sender}")
-                                    } else {
-                                        handleP2PControlEvent(parsed.copy(
-                                            messageType = "p2p_report_request", text = request.toString()
+                            try {
+                                if (parsed.p2pSignal.isNotBlank()) {
+                                    val signal = JSONObject(parsed.p2pSignal)
+                                    signal.optJSONObject("request")?.let { request ->
+                                        val requestSession = request.optString("sessionId")
+                                        if (p2pUiPeer.equals(parsed.sender, true) && p2pUiSessionId == requestSession) {
+                                            p2pRemoteReport = request.optString("report")
+                                            p2pRemoteCandidates = McP2PDiagnostics.Candidates.fromJson(
+                                                request.optJSONObject("candidates") ?: JSONObject()
+                                            )
+                                            logger.info("P2P_INBAND_REQUEST_PARAMETERS_REFRESHED session=$requestSession peer=${parsed.sender}")
+                                        } else {
+                                            handleP2PControlEvent(parsed.copy(
+                                                messageType = "p2p_report_request", text = request.toString()
+                                            ))
+                                        }
+                                    }
+                                    when (signal.optString("kind")) {
+                                        "request" -> handleP2PControlEvent(parsed.copy(
+                                            messageType = "p2p_report_request", text = parsed.p2pSignal
                                         ))
+                                        "response" -> handleP2PControlEvent(parsed.copy(
+                                            messageType = "p2p_report_response", text = parsed.p2pSignal
+                                        ))
+                                        "update" -> {
+                                            p2pRemoteReport = signal.optString("report")
+                                            p2pRemoteCandidates = McP2PDiagnostics.Candidates.fromJson(
+                                                signal.optJSONObject("candidates") ?: JSONObject()
+                                            )
+                                            logger.info("P2P_INBAND_NETWORK_PARAMETERS_UPDATED peer=${parsed.sender} session=${signal.optString("sessionId")}")
+                                        }
                                     }
-                                }
-                                when (signal.optString("kind")) {
-                                    "request" -> handleP2PControlEvent(parsed.copy(
-                                        messageType = "p2p_report_request", text = parsed.p2pSignal
-                                    ))
-                                    "response" -> handleP2PControlEvent(parsed.copy(
-                                        messageType = "p2p_report_response", text = parsed.p2pSignal
-                                    ))
-                                    "update" -> {
-                                        p2pRemoteReport = signal.optString("report")
-                                        p2pRemoteCandidates = McP2PDiagnostics.Candidates.fromJson(
-                                            signal.optJSONObject("candidates") ?: JSONObject()
-                                        )
-                                        logger.info("P2P_INBAND_NETWORK_PARAMETERS_UPDATED peer=${parsed.sender} session=${signal.optString("sessionId")}")
-                                    }
-                                }
-                                // Apply the report/route response first: it may establish the
-                                // selected path required by the signed handshake controls below.
-                                signal.optJSONArray("controls")?.let { controls ->
-                                    for (index in 0 until controls.length()) {
-                                        val control = controls.optJSONObject(index) ?: continue
-                                        val type = control.optString("type")
-                                        val controlPayload = control.optString("payload")
-                                        if (type in setOf("p2p_handshake_offer", "p2p_handshake_response") &&
-                                            controlPayload.isNotBlank()
-                                        ) {
-                                            handleP2PControlEvent(parsed.copy(messageType = type, text = controlPayload))
+                                    // Apply the report/route response first: it may establish the
+                                    // selected path required by the signed handshake controls below.
+                                    signal.optJSONArray("controls")?.let { controls ->
+                                        for (index in 0 until controls.length()) {
+                                            val control = controls.optJSONObject(index) ?: continue
+                                            val type = control.optString("type")
+                                            val controlPayload = control.optString("payload")
+                                            if (type in setOf("p2p_handshake_offer", "p2p_handshake_response") &&
+                                                controlPayload.isNotBlank()
+                                            ) {
+                                                handleP2PControlEvent(parsed.copy(messageType = type, text = controlPayload))
+                                            }
                                         }
                                     }
                                 }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (signalError: Exception) {
+                                logger.warn("P2P_INBAND_SIGNAL_REJECTED transferId=${transfer.transferId} peer=${parsed.sender} reason=${signalError.javaClass.simpleName}")
                             }
                             if (identity.isEncryptionEnabled() &&
                                 parsed.messageType in setOf("text", "edit", "delete") &&
@@ -1721,9 +1727,14 @@ class MainActivity : ComponentActivity() {
             p2pUiPeer.equals(to, true) && McP2PConnectionStatePolicy.isActive(p2pUiStage)
         lifecycleScope.launch {
             try {
-                val p2pSignal = runCatching { prepareP2PInBandSignal(to) }
-                    .onFailure { logger.warn("P2P_INBAND_SIGNAL_PREPARE_FAILED peer=$to reason=${it.javaClass.simpleName}") }
-                    .getOrNull()
+                val p2pSignal = try {
+                    prepareP2PInBandSignal(to)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (signalError: Exception) {
+                    logger.warn("P2P_INBAND_SIGNAL_PREPARE_FAILED peer=$to reason=${signalError.javaClass.simpleName}")
+                    null
+                }
                 submitMessageViaUt(to, message, p2pSessionActive, p2pSignal)
                 done(null)
             } catch (cancelled: CancellationException) {
