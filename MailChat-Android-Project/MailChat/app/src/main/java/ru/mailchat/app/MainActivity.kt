@@ -1677,7 +1677,7 @@ class MainActivity : ComponentActivity() {
                 if (idleMs >= 300_000L) {
                     McP2PRuntime.cancelMonitor(profileContext, sessionId)
                     p2pDiagnostics.clearDirectDataChannel(sessionId)
-                            pendingP2PHandshakes.remove(sessionId)
+                    pendingP2PHandshakes.remove(sessionId)
                     p2pPeerPath = null
                     activeP2PTest = null
                     p2pLocalCandidates = null
@@ -2016,7 +2016,7 @@ class MainActivity : ComponentActivity() {
                     pendingP2PInBandControls.remove(frame.sender.trim().lowercase(Locale.ROOT))
                     McP2PRuntime.cancelMonitor(profileContext, frame.sessionId)
                     p2pDiagnostics.clearDirectDataChannel(frame.sessionId)
-                            p2pPeerPath = null
+                    p2pPeerPath = null
                     p2pUiStage = "disconnected"
                     p2pUiStatus = "Собеседник завершил P2P-сессию по прямому каналу."
                     persistP2PUiState()
@@ -2281,7 +2281,7 @@ class MainActivity : ComponentActivity() {
                 }
                 McP2PRuntime.cancelMonitor(profileContext, sessionId)
                 p2pDiagnostics.clearDirectDataChannel(sessionId)
-                    p2pLocalCandidates = null
+                p2pLocalCandidates = null
                 p2pRemoteCandidates = null
                 pendingP2PHandshakes.remove(sessionId)
                 p2pPeerPath = null
@@ -2293,7 +2293,7 @@ class MainActivity : ComponentActivity() {
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 McP2PRuntime.cancelMonitor(profileContext, sessionId); p2pDiagnostics.clearDirectDataChannel(sessionId)
-                    p2pLocalCandidates = null; p2pRemoteCandidates = null
+                p2pLocalCandidates = null; p2pRemoteCandidates = null
                 pendingP2PHandshakes.remove(sessionId); p2pPeerPath = null; activeP2PTest = null
                 p2pUiStage = "disconnected"
                 p2pUiStatus = "Локальный канал закрыт; уведомление собеседнику не отправлено: " + (e.message ?: e.javaClass.simpleName)
