@@ -133,6 +133,37 @@ class McUtApplicationCodecTest {
     }
 
     @Test
+    fun signedTransportMetadataRoundTripsAndCannotBeModified() {
+        val metadata = """{"schema":"mc-p2p-network-v1","requestConnection":true,"sessionId":"session-12345678","candidates":{"ipv4":"203.0.113.10","udp4":41000}}"""
+        val source = message("network metadata must not change chat text")
+        val payload = McUtApplicationCodec.encode(
+            message = source,
+            sender = sender,
+            recipient = recipient,
+            senderPublicKey = publicKey,
+            senderId = "android-test",
+            senderName = "Sender",
+            senderAvatarUrl = "",
+            transportMetadataJson = metadata
+        ) { bytes -> McCrypto.sign(pair, bytes) }
+
+        val decoded = McUtApplicationCodec.decode(payload, recipient, publicKey)
+        assertEquals(source.text, decoded.text)
+        assertEquals(metadata, decoded.transportMetadataJson)
+
+        val tampered = JsonParser.parseString(String(payload, Charsets.UTF_8)).asJsonObject
+        tampered.addProperty(
+            "transportMetadataBase64",
+            Base64.getUrlEncoder().withoutPadding().encodeToString(
+                metadata.replace("203.0.113.10", "203.0.113.11").toByteArray(Charsets.UTF_8)
+            )
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            McUtApplicationCodec.decode(tampered.toString().toByteArray(Charsets.UTF_8), recipient, publicKey)
+        }
+    }
+
+    @Test
     fun modifiedPayloadIsRejectedBySignatureVerification() {
         val json = JsonParser.parseString(String(encode(message()), Charsets.UTF_8)).asJsonObject
         json.addProperty("textBase64", Base64.getUrlEncoder().withoutPadding().encodeToString("tampered".toByteArray(Charsets.UTF_8)))
