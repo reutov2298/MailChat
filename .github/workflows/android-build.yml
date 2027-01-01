@@ -109,6 +109,14 @@ jobs:
           GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
         run: gradle testDebugUnitTest --tests "ru.mailchat.ut.adapters.p2p.P2pTwoPhoneSimulationTest"
 
+      - name: Run two-node UDP provisional handshake and Gmail failover simulations
+        timeout-minutes: 5
+        env:
+          GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
+        run: |
+          gradle testDebugUnitTest --tests "ru.mailchat.app.McP2PProvisionalHandshakeSimulationTest"
+          gradle testDebugUnitTest --tests "ru.mailchat.ut.core.P2pGmailFailoverSimulationTest"
+
       - name: Run full unit test suite
         if: ((github.event_name == 'workflow_dispatch') || (github.event_name == 'push') || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'test/ut-acoustic-fast-feedback-')) || (github.event_name == 'pull_request' && github.head_ref == 'test/ut-acoustic-fast-feedback-20261223'))
         timeout-minutes: 10
