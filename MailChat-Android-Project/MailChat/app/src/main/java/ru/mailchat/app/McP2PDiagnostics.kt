@@ -220,7 +220,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         @Volatile var authenticated: Boolean = false,
         @Volatile var keepAliveJob: Job? = null,
         @Volatile var standbyProbeJob: Job? = null,
-        @Volatile var lastKeepAliveAckAtMs: Long = 0L
+        @Volatile var lastKeepAliveAckAtMs: Long = 0L,
+        val pendingStandbyEndpoints: CopyOnWriteArrayList<InetSocketAddress> = CopyOnWriteArrayList()
     )
     internal data class DirectSessionInfo(
         val sessionId: String,
@@ -453,15 +454,21 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     }
 
     private suspend fun probeStandbyPaths(channel: DirectDataChannel) {
-        val backups = channel.backupPeerEndpoints.toList()
-        if (backups.isEmpty() || directDataChannels[channel.sessionId] !== channel) return
-        backups.forEach { endpoint ->
+        val verified = channel.backupPeerEndpoints.toList()
+        val pending = channel.pendingStandbyEndpoints.toList()
+        val candidates = (pending + verified).distinct()
+        if (candidates.isEmpty() || directDataChannels[channel.sessionId] !== channel) return
+        candidates.forEach { endpoint ->
             if (directDataChannels[channel.sessionId] !== channel) return
             val method = if (endpoint.address is Inet6Address) "IPv6/UDP" else "IPv4/UDP"
             val result = probeUdp(
                 channel.sessionId, "standby", "runtime", method,
                 endpoint.address.hostAddress.orEmpty(), endpoint.port
             )
+            if (result.success && channel.pendingStandbyEndpoints.remove(endpoint)) {
+                channel.backupPeerEndpoints.addIfAbsent(endpoint)
+                trace("P2P_STANDBY_PATH_PROBE_VERIFIED session=${channel.sessionId} endpoint=$endpoint rttMs=${result.rttMs ?: -1} awaitingSignedAck=true")
+            }
             trace(
                 "P2P_STANDBY_PATH_PROBE session=${channel.sessionId} endpoint=$endpoint " +
                     "success=${result.success} rttMs=${result.rttMs ?: -1} reason=${result.reason}"
@@ -475,10 +482,18 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         endpoints: List<InetSocketAddress>
     ) {
         val channel = directDataChannels[sessionId] ?: return
-        val updated = endpoints.filterNot { it == channel.peerEndpoint }.distinct()
-        channel.backupPeerEndpoints.clear()
-        channel.backupPeerEndpoints.addAll(updated)
-        trace("P2P_STANDBY_PATHS_UPDATED session=$sessionId primary=${channel.peerEndpoint} backups=${updated.size}")
+        val advertised = endpoints.filterNot { it == channel.peerEndpoint }.distinct()
+        val verifiedToKeep = channel.backupPeerEndpoints.filter { it in advertised }
+        val pendingToKeep = channel.pendingStandbyEndpoints.filter { it in advertised }
+        channel.backupPeerEndpoints.retainAll(verifiedToKeep.toSet())
+        channel.pendingStandbyEndpoints.retainAll(pendingToKeep.toSet())
+        advertised.filterNot { it in verifiedToKeep || it in pendingToKeep }.forEach {
+            channel.pendingStandbyEndpoints.addIfAbsent(it)
+        }
+        trace("P2P_STANDBY_PATHS_UPDATED session=$sessionId primary=${channel.peerEndpoint} verified=${channel.backupPeerEndpoints.size} pending=${channel.pendingStandbyEndpoints.size}")
+        if (channel.pendingStandbyEndpoints.isNotEmpty() && channel.standbyProbeJob?.isActive != true) {
+            channel.standbyProbeJob = scope.launch(Dispatchers.IO) { probeStandbyPaths(channel) }
+        }
     }
 
     private fun promoteBackupEndpoint(channel: DirectDataChannel, endpoint: InetSocketAddress) {
