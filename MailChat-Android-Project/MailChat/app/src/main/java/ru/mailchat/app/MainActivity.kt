@@ -242,6 +242,7 @@ class MainActivity : ComponentActivity() {
     private var p2pLocalCandidates: McP2PDiagnostics.Candidates? = null
     private var p2pRemoteCandidates: McP2PDiagnostics.Candidates? = null
     private val pendingP2PInBandResponses = ConcurrentHashMap<String, String>()
+    private val pendingP2PInBandControls = ConcurrentHashMap<String, String>()
     private var p2pLastUserMessageAtMs = 0L
     private var p2pIdleMonitorJob: Job? = null
     private val pendingP2PHandshakes = ConcurrentHashMap<String, McP2PHandshake.InitiatorState>()
@@ -1175,6 +1176,18 @@ class MainActivity : ComponentActivity() {
                             )
                             if (parsed.p2pSignal.isNotBlank()) {
                                 val signal = JSONObject(parsed.p2pSignal)
+                                signal.optJSONArray("controls")?.let { controls ->
+                                    for (index in 0 until controls.length()) {
+                                        val control = controls.optJSONObject(index) ?: continue
+                                        val type = control.optString("type")
+                                        val controlPayload = control.optString("payload")
+                                        if (type in setOf("p2p_handshake_offer", "p2p_handshake_response") &&
+                                            controlPayload.isNotBlank()
+                                        ) {
+                                            handleP2PControlEvent(parsed.copy(messageType = type, text = controlPayload))
+                                        }
+                                    }
+                                }
                                 signal.optJSONObject("request")?.let { request ->
                                     val requestSession = request.optString("sessionId")
                                     if (p2pUiPeer.equals(parsed.sender, true) && p2pUiSessionId == requestSession) {
@@ -1692,6 +1705,9 @@ class MainActivity : ComponentActivity() {
                 .put("candidates", candidates)
                 .put("request", request)
         } else request
+        pendingP2PInBandControls.remove(peer)?.let { controls ->
+            signal.put("controls", JSONArray(controls))
+        }
         logger.info("P2P_INBAND_SIGNAL_PREPARED peer=$peer session=${signal.optString("sessionId")} kind=${signal.optString("kind")} connected=$connected candidates=$candidates")
         return signal.toString()
     }
@@ -1724,6 +1740,15 @@ class MainActivity : ComponentActivity() {
             "p2p_report_request", "p2p_report_response", "p2p_disconnect",
             "p2p_handshake_offer", "p2p_handshake_response"
         )) { "Unsupported P2P control event type" }
+        if (type == "p2p_handshake_offer" || type == "p2p_handshake_response") {
+            val peer = to.trim().lowercase(Locale.ROOT)
+            val queued = runCatching { JSONArray(pendingP2PInBandControls[peer].orEmpty()) }
+                .getOrElse { JSONArray() }
+            queued.put(JSONObject().put("type", type).put("payload", payload))
+            pendingP2PInBandControls[peer] = queued.toString()
+            logger.info("P2P_INBAND_CONTROL_QUEUED type=$type peer=$peer")
+            return
+        }
         if (!McUtFeatureFlags.isRuntimeEnabled(applicationContext)) {
             throw IllegalStateException("UT выключен; P2P control message не отправлено")
         }
