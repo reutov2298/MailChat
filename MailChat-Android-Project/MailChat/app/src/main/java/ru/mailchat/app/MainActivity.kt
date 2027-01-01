@@ -756,7 +756,7 @@ class MainActivity : ComponentActivity() {
         }
         repo.save(updated)
         chats = repo.chats()
-        runtime.submit(
+        val submittedTransferId = runtime.submit(
             OutboundTransfer(
                 transferId = transferId,
                 recipientNodeId = recipientNodeId,
@@ -769,6 +769,21 @@ class MainActivity : ComponentActivity() {
                 presentationText = if (!encryptionEnabled && messageTypeForPresentation(message)) message.text else null
             )
         )
+        val dispatched = runtime.transferSnapshot(submittedTransferId)
+        if (p2pDataChannelReady && dispatched?.selectedAdapterId == GmailAdapter.ADAPTER_ID &&
+            dispatched.state == TransferState.COMPLETED
+        ) {
+            val failedSession = p2pUiSessionId
+            McP2PRuntime.cancelMonitor(profileContext, failedSession)
+            p2pDiagnostics.clearDirectDataChannel(failedSession)
+            pendingP2PHandshakes.remove(failedSession)
+            p2pPeerPath = null
+            activeP2PTest = null
+            p2pUiStage = "disconnected"
+            p2pUiStatus = "Прямой канал потерян. Сообщение доставлено через Gmail; следующее сообщение запустит новое P2P-соединение."
+            persistP2PUiState()
+            logger.warn("P2P_FAILOVER_TO_GMAIL session=$failedSession transferId=$transferId messageId=${message.protocolMessageId}")
+        }
         if (adapterId == GmailAdapter.ADAPTER_ID && message.version == 1L && !message.deleted) {
             val wasFastPolling = repo.startFastPolling()
             if (wasFastPolling) logger.info("FAST_POLL_RESET reason=UT_OUTGOING_TEXT messageId=${message.protocolMessageId}")
