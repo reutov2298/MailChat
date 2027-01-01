@@ -87,9 +87,10 @@ class IpP2pAdapter(
         val sessions = bridge.authenticatedSessions()
             .filter { request.targetNodeId == null || it.peerNodeId == request.targetNodeId }
         return if (sessions.isEmpty()) DiscoveryResult.NoEndpoints else DiscoveryResult.Found(
-            sessions.map { session ->
-                AdapterEndpoint(ADAPTER_ID, session.sessionId, session.peerAddress)
-            }
+            sessions.sortedWith(compareByDescending<IpP2pSession> { it.isPrimary }.thenBy { it.sessionId })
+                .map { session ->
+                    AdapterEndpoint(ADAPTER_ID, session.sessionId, session.peerAddress, priority = if (session.isPrimary) 1 else 0)
+                }
         )
     }
 
