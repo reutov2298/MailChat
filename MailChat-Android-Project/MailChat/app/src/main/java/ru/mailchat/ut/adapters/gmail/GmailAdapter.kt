@@ -317,8 +317,19 @@ class GmailAdapter(
         val createdAtMs = pendingCreatedAtMs[key]
         val messageIds = pending?.let { synchronized(it) { it.toList() } }.orEmpty()
         if (pending == null || createdAtMs == null || messageIds.isEmpty()) {
+            val alreadyFinalized = withContext(Dispatchers.IO) {
+                messageLifecycle.isTransferPersisted(senderNodeId, transferId.value)
+            }
+            if (alreadyFinalized) {
+                persistenceWaiters[key]?.complete(true)
+                events.emit(AdapterEvent.Diagnostic("gmail_message_finalize_already_committed"))
+                return true
+            }
             persistenceWaiters[key]?.complete(false)
-            events.emit(AdapterEvent.Diagnostic("gmail_message_finalize_missing_transfer_metadata"))
+            events.emit(AdapterEvent.Diagnostic(
+                "gmail_message_finalize_missing_transfer_metadata",
+                mapOf("senderNodeId" to senderNodeId, "transferId" to transferId.value)
+            ))
             return false
         }
         return try {
@@ -332,7 +343,9 @@ class GmailAdapter(
                     if (error.statusCode != 404) throw error
                 }
             }
-            withContext(Dispatchers.IO) { messageLifecycle.onPersisted(messageIds, labelId) }
+            withContext(Dispatchers.IO) {
+                messageLifecycle.onTransferPersisted(senderNodeId, transferId.value, messageIds, labelId)
+            }
             synchronized(pending) {
                 messageIds.forEach(pending::remove)
                 if (pending.isEmpty()) {
