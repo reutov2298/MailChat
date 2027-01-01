@@ -681,6 +681,12 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         }
     }.getOrNull()
 
+    /** Stops every P2P listener, STUN probe and direct channel for this profile. */
+    @Synchronized
+    internal fun stopListeners() {
+        closeListeners()
+    }
+
     @Synchronized
     private fun closeListeners() {
         directDataChannels.values.forEach { channel ->
