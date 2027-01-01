@@ -2218,7 +2218,6 @@ class MainActivity : ComponentActivity() {
         p2pPeerPath = null
         pendingP2PHandshakes.clear()
         completedP2PHandshakeResponses.clear()
-        p2pHandshakeLocks.clear()
         val peer = peerEmail.trim().lowercase()
         if (p2pUiPeer.equals(peer, true) && p2pUiSessionId.isNotBlank() && McP2PConnectionStatePolicy.isActive(p2pUiStage)) { disconnectP2P(peer); return }
         if (p2pUiStage == "disconnecting") return
