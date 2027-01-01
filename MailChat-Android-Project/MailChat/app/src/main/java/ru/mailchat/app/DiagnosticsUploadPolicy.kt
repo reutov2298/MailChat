@@ -9,6 +9,9 @@ internal object DiagnosticsUploadPolicy {
     fun hasRemainingFiles(totalFiles: Int, processedFiles: Int): Boolean =
         totalFiles > processedFiles
 
+    fun shouldContinueBatch(remainingFiles: Int, failedDeletions: Int): Boolean =
+        remainingFiles > 0 && failedDeletions == 0
+
     fun remotePath(installationId: String, queueFileName: String): String {
         val safeInstallationId = installationId
             .replace(Regex("[^A-Za-z0-9_-]"), "_")
