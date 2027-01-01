@@ -38,6 +38,7 @@ class GmailTwoPhoneSimulationTest {
         private val emailByNode: Map<String, String>
     ) : GmailUtGateway {
         private val mails = mutableListOf<VirtualMail>()
+        private var totalSent = 0
 
         override fun sendFrame(token: String, to: String, frame: UtFrame): String {
             assertEquals("virtual-gmail-token", token)
@@ -47,6 +48,7 @@ class GmailTwoPhoneSimulationTest {
             val receivedSignedText = GmailTransport.decodeUtAttachmentPayload("ut_payload", mimeAttachment)
             val id = "virtual-gmail-" + (mails.size + 1)
             mails += VirtualMail(id, from, to, frame.senderNodeId, frame.transferId, frame.createdAtMs, receivedSignedText)
+            totalSent++
             return id
         }
 
@@ -56,7 +58,7 @@ class GmailTwoPhoneSimulationTest {
             return mails.removeAt(index)
         }
 
-        fun sentCount(): Int = mails.size
+        fun sentCount(): Int = totalSent
 
         override fun profile(token: String) = GmailTransport.Profile("virtual@example.com", "history-1")
         override fun ownProfile(token: String) = GmailTransport.OwnProfile("Virtual phone", null)
@@ -219,7 +221,7 @@ class GmailTwoPhoneSimulationTest {
         )
         // Exactly two user messages produce exactly two Gmail emails.
         // No extra report-request/report-response emails are allowed.
-        assertEquals(0, mailbox.sentCount())
+        assertEquals(2, mailbox.sentCount())
 
         phoneA.adapter.shutdown()
         phoneB.adapter.shutdown()
