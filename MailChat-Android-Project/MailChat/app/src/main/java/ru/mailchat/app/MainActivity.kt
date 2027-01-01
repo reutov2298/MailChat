@@ -5391,9 +5391,6 @@ class MainActivity : ComponentActivity() {
         p2pBytesReceived: Long,
         p2pSendBytesPerSecond: Long,
         p2pReceiveBytesPerSecond: Long,
-        onStartP2P: (String) -> Unit,
-        onOpenAcousticMonitor: () -> Unit,
-        audioAdapterEnabled: Boolean,
         onSend: (String, McMessage?) -> Unit,
         onDeleteMessage: (McMessage) -> Unit
     ) {
