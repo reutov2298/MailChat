@@ -3927,26 +3927,26 @@ class MainActivity : ComponentActivity() {
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
+                                    OutlinedButton(
+                                        onClick = {
+                                            profileSettingsTarget = profile
+                                            profileGmailSettingsPage = true
+                                            errorText = ""
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                            Text("Gmail", fontWeight = FontWeight.SemiBold)
+                                            Spacer(Modifier.weight(1f))
+                                            Text("Авторизация аккаунта", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Icon(Icons.Default.ArrowBack, contentDescription = "Открыть авторизацию Gmail",
+                                                modifier = Modifier.graphicsLayer(rotationZ = 180f))
+                                        }
+                                    }
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                profileSettingsTarget = profile
-                                                profileGmailSettingsPage = true
-                                                errorText = ""
-                                            },
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                                Text("Gmail", fontWeight = FontWeight.SemiBold)
-                                                Spacer(Modifier.weight(1f))
-                                                Text("Авторизация аккаунта", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                Icon(Icons.Default.ArrowBack, contentDescription = "Открыть авторизацию Gmail",
-                                                    modifier = Modifier.graphicsLayer(rotationZ = 180f))
-                                            }
-                                        }
                                         TextButton(
                                             enabled = deletingProfileId == null,
                                             onClick = {
