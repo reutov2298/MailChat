@@ -2313,10 +2313,6 @@ class MainActivity : ComponentActivity() {
         require(createdAt > 0L && System.currentTimeMillis() - createdAt in 0L..300_000L) { "Запрос P2P устарел" }
         require(!parsed.sender.equals(parsed.recipient, true)) { "Запрос не может быть адресован самому себе" }
         require(parsed.recipient.equals(accountEmail.ifBlank { repo.myEmail() }, true)) { "Запрос адресован другому аккаунту" }
-        if (!rememberP2PRequest(sessionId)) {
-            logger.info("P2P_DUPLICATE_REQUEST_IGNORED session=" + sessionId)
-            return
-        }
         val requestReport = payload.optString("report")
         val requestCandidates = McP2PDiagnostics.Candidates.fromJson(payload.optJSONObject("candidates") ?: JSONObject())
         p2pRemoteCandidates = requestCandidates
@@ -2325,8 +2321,34 @@ class MainActivity : ComponentActivity() {
         if (p2pUiPeer.equals(parsed.sender, true) && p2pUiSessionId.isNotBlank() &&
             p2pDiagnostics.hasDirectDataChannel(p2pUiSessionId)
         ) {
+            p2pDiagnostics.updateDirectDataChannelBackups(
+                p2pUiSessionId, udpEndpointsFor(requestCandidates)
+            )
             logger.info("P2P_INBAND_REQUEST_IGNORED_ALREADY_CONNECTED session=${p2pUiSessionId} peer=${parsed.sender} parametersUpdated=true")
             return
+        }
+        val firstRequest = rememberP2PRequest(sessionId)
+        if (!firstRequest) {
+            logger.info("P2P_DUPLICATE_REQUEST_REFRESH session=$sessionId peer=${parsed.sender}")
+            if (p2pUiPeer.equals(parsed.sender, true) && p2pUiSessionId == sessionId &&
+                activeP2PTest?.sessionId == sessionId
+            ) {
+                val snapshot = networkDiagnostics.refreshNow()
+                val candidates = p2pLocalCandidates ?: p2pDiagnostics.startListeners(
+                    snapshot, sessionId, p2pUiRole.ifBlank { "responder" }, diagnostics.installationId
+                ).also { p2pLocalCandidates = it }
+                val response = JSONObject()
+                    .put("kind", "response")
+                    .put("sessionId", sessionId)
+                    .put("createdAt", System.currentTimeMillis())
+                    .put("report", snapshot.toReport() + "\n\n" + p2pDiagnostics.localSocketReport())
+                    .put("candidates", candidates.toJson())
+                pendingP2PInBandResponses[parsed.sender.trim().lowercase(Locale.ROOT)] = response.toString()
+                logger.info("P2P_INBAND_DUPLICATE_RESPONSE_REFRESHED session=$sessionId peer=${parsed.sender}")
+                return
+            }
+            // The durable request ledger may outlive process-local session state.
+            // Rebuild the responder state below instead of dropping a valid retry.
         }
         logger.info("P2P_REMOTE_CANDIDATES session=$sessionId source=initiator candidates=$requestCandidates")
         p2pDiagnostics.traceLifecycle(sessionId, "P2P_SESSION_BEGIN", "responder", diagnostics.installationId, "request_accepted", "requestAgeMs=" + (System.currentTimeMillis() - createdAt))
