@@ -26,9 +26,10 @@ class McP2PUdpFragmentCodecTest {
         val payload = ByteArray(1_024) { ((it * 31) and 0xff).toByte() }
         val checksum = java.security.MessageDigest.getInstance("SHA-256")
             .digest(payload).joinToString("") { "%02x".format(it) }
-        val legacyFrame = "MC-P2P-DATA|session|initiator|1|$checksum|" +
-            java.util.Base64.getEncoder().encodeToString(payload)
-            .toByteArray(Charsets.UTF_8)
+        val legacyFrame = (
+            "MC-P2P-DATA|session|initiator|1|$checksum|" +
+                java.util.Base64.getEncoder().encodeToString(payload)
+            ).toByteArray(Charsets.UTF_8)
 
         assertTrue(legacyFrame.size > McP2PUdpFragmentCodec.MAX_DATAGRAM_BYTES)
         assertTrue(legacyFrame.size <= McP2PUdpFragmentCodec.MAX_UDP_RECEIVE_BYTES)
