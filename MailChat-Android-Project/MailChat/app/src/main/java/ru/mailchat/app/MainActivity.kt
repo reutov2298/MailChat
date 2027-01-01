@@ -2583,7 +2583,7 @@ class MainActivity : ComponentActivity() {
         if (p2pUiStage in setOf("connected", "handshaking", "stability") &&
             !p2pDiagnostics.hasDirectDataChannel(p2pUiSessionId)) {
             p2pUiStage = "disconnected"
-            p2pUiStatus = "После перезапуска приложения прямой канал закрыт. Нажмите иконку для нового соединения."
+            p2pUiStatus = "После перезапуска приложения прямой канал закрыт. Следующее исходящее сообщение начнёт новое соединение."
             logger.info("P2P_STALE_SESSION_CLEARED session=" + p2pUiSessionId + " reason=data_channel_not_restored")
         }
         p2pUiStartedAt = state.optLong("startedAt", 0L)
