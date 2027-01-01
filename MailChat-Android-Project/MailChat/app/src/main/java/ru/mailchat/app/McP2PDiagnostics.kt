@@ -273,6 +273,9 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     internal fun hasDirectDataChannel(sessionId: String): Boolean =
         directDataChannels[sessionId]?.authenticated == true
 
+    internal fun hasConfiguredDirectDataChannel(sessionId: String): Boolean =
+        directDataChannels.containsKey(sessionId)
+
     internal fun authenticatedDirectSessions(): List<DirectSessionInfo> =
         directDataChannels.values.filter { it.authenticated }.map { channel ->
             DirectSessionInfo(
