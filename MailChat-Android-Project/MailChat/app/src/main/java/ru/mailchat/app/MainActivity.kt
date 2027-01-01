@@ -2540,7 +2540,10 @@ class MainActivity : ComponentActivity() {
                     logger.info("P2P_RESPONDER_DIRECT_HANDSHAKE_STARTED session=$sessionId peer=${parsed.sender}")
                 } catch (error: Exception) {
                     pendingP2PInBandResponses.remove(parsed.sender.trim().lowercase(Locale.ROOT))
-                    p2pUiStatus = "Прямой handshake не завершён; сообщения остаются на Gmail и следующее сообщение повторит запрос."
+                    activeP2PTest = null
+                    p2pLastProbeAtMs = 0L
+                    p2pUiStage = "failed"
+                    p2pUiStatus = "Прямой handshake не завершён; сообщения остаются на Gmail, следующий запрос повторит попытку."
                     persistP2PUiState()
                     logger.warn("P2P_RESPONDER_DIRECT_HANDSHAKE_FAILED session=$sessionId reason=${error.javaClass.simpleName}")
                 }
