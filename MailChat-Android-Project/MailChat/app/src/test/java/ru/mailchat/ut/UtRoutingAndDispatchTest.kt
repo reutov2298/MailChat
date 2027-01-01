@@ -347,6 +347,25 @@ class UtRoutingAndDispatchTest {
     }
 
     @Test
+    fun routePlannerKeepsPrimaryP2pPathAheadOfAuthenticatedStandbyPath() = runBlocking {
+        val registry = UtAdapterRegistry()
+        registry.register(adapter("p2p.ip"))
+        val endpoints = InMemoryUtEndpointDirectory { now }
+        endpoints.put(
+            "node-recipient-01",
+            AdapterEndpoint("p2p.ip", "standby-path", "standby.example:41001", priority = 0)
+        )
+        endpoints.put(
+            "node-recipient-01",
+            AdapterEndpoint("p2p.ip", "primary-path", "primary.example:41000", priority = 1)
+        )
+        val plan = RoutePlanner(registry, endpoints, nowMs = { now }).plan(
+            request(policy = DeliveryPolicy.FAILOVER, preferredAdapterId = "p2p.ip")
+        )
+        assertEquals(listOf("primary-path", "standby-path"), plan.candidates.map { it.endpoint.endpointId })
+    }
+
+    @Test
     fun acknowledgementTimeoutPrefersAnUnconfirmedAdapter() = runBlocking {
         var clock = now
         val store = FileUtOutboxStore(temporaryFolder.newFolder("ack-failover-outbox"))
