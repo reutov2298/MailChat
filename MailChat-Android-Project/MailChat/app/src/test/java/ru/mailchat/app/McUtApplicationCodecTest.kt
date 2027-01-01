@@ -99,6 +99,40 @@ class McUtApplicationCodecTest {
     }
 
     @Test
+    fun everyP2pControlEventRoundTripsAsSignedUtControlAndIsNotAChatType() {
+        val controlTypes = listOf(
+            "p2p_report_request",
+            "p2p_report_response",
+            "p2p_disconnect",
+            "p2p_handshake_offer",
+            "p2p_handshake_response"
+        )
+        controlTypes.forEachIndexed { index, type ->
+            assertTrue("$type must be recognized as a P2P control event", McUtApplicationCodec.isP2pControlType(type))
+            val source = message("""{"kind":"$type","sessionId":"session-$index"}""").copy(version = 2L)
+            val payload = McUtApplicationCodec.encode(
+                message = source,
+                sender = sender,
+                recipient = recipient,
+                senderPublicKey = publicKey,
+                senderId = "android-test",
+                senderName = "Sender",
+                senderAvatarUrl = "",
+                messageTypeOverride = type
+            ) { bytes -> McCrypto.sign(pair, bytes) }
+
+            val decoded = McUtApplicationCodec.decode(payload, recipient, publicKey)
+            assertEquals(type, decoded.messageType)
+            assertEquals(source.text, decoded.text)
+            assertEquals(source.protocolMessageId, decoded.messageId)
+            assertEquals(2L, decoded.messageVersion)
+        }
+        assertFalse(McUtApplicationCodec.isP2pControlType("text"))
+        assertFalse(McUtApplicationCodec.isP2pControlType("receipt"))
+        assertFalse(McUtApplicationCodec.isP2pControlType("unknown_control"))
+    }
+
+    @Test
     fun modifiedPayloadIsRejectedBySignatureVerification() {
         val json = JsonParser.parseString(String(encode(message()), Charsets.UTF_8)).asJsonObject
         json.addProperty("textBase64", Base64.getUrlEncoder().withoutPadding().encodeToString("tampered".toByteArray(Charsets.UTF_8)))
