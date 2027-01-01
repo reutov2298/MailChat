@@ -3207,6 +3207,7 @@ class MainActivity : ComponentActivity() {
                         packetsSent = p2pUiPacketsSent, packetsReceived = p2pUiPacketsReceived,
                         lostPackets = p2pUiLostPackets, bytesSent = p2pUiBytesSent, bytesReceived = p2pUiBytesReceived,
                         sendBytesPerSecond = p2pUiSendBytesPerSecond, receiveBytesPerSecond = p2pUiReceiveBytesPerSecond,
+                        onStop = { disconnectP2P(p2pUiPeer) },
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
@@ -4076,15 +4077,6 @@ class MainActivity : ComponentActivity() {
                             p2pBytesReceived = p2pUiBytesReceived,
                             p2pSendBytesPerSecond = p2pUiSendBytesPerSecond,
                             p2pReceiveBytesPerSecond = p2pUiReceiveBytesPerSecond,
-                            onStartP2P = { startP2PTest(it) },
-                            onOpenAcousticMonitor = {
-                                acousticMonitorVisible = true
-                                acousticSignalWaveform = emptyList()
-                                acousticSpectrumHistory = emptyList()
-                                acousticSignalLevelDb = -90f
-                                setAcousticMonitorSampling(acousticMonitorSamplingEnabled(true, audioSettings.enabled), "composer_open")
-                            },
-                            audioAdapterEnabled = audioSettings.enabled,
                             onSend = { body, editing ->
                                 val outgoing = if (editing == null) {
                                     McMessage(
@@ -5243,7 +5235,8 @@ class MainActivity : ComponentActivity() {
         sessionId: String, stage: String, status: String, startedAt: Long,
         transport: String, rttMs: Long?, packetsSent: Int, packetsReceived: Int,
         lostPackets: Int, bytesSent: Long, bytesReceived: Long,
-        sendBytesPerSecond: Long, receiveBytesPerSecond: Long, modifier: Modifier = Modifier
+        sendBytesPerSecond: Long, receiveBytesPerSecond: Long,
+        onStop: () -> Unit, modifier: Modifier = Modifier
     ) {
         var collapsed by remember(sessionId) { mutableStateOf(true) }
         val active = stage in setOf("preparing", "waiting_peer", "request_received", "responding", "probing", "handshaking", "stability")
@@ -5330,6 +5323,11 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     Text(status.ifBlank { "Ожидаем сетевые события…" }, color = Color(0xFFD4E0E9), fontSize = 12.sp, lineHeight = 16.sp)
+                    if (active || connected) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = onStop) { Text("Стоп", color = Color(0xFFFF8A80)) }
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         P2PMetric("RTT", if (rttMs == null) "—" else rttMs.toString() + " мс")
                         P2PMetric("ПАКЕТЫ ↑", packetsSent.toString())
@@ -5651,24 +5649,6 @@ class MainActivity : ComponentActivity() {
                 shape = RoundedCornerShape(26.dp)
             ) {
                 Row(Modifier.padding(start = 5.dp, end = 5.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    val p2pConnected = p2pStage in setOf("stability", "connected")
-                    val p2pBusy = p2pStage in setOf("preparing", "waiting_peer", "request_received", "responding", "probing", "handshaking", "disconnecting")
-                    IconButton(onClick = { onStartP2P(chat.email) }, enabled = !p2pBusy || p2pConnected) {
-                        Icon(
-                            if (p2pConnected) Icons.Default.Link else Icons.Default.LinkOff,
-                            contentDescription = if (p2pConnected) "Разорвать P2P-сессию" else "Установить P2P-соединение",
-                            tint = when { p2pBusy && !p2pConnected -> Color(0xFF65A9F5); p2pConnected -> Color(0xFF35C98A); else -> Color(0xFFB8C6D3) }
-                        )
-                    }
-                    IconButton(
-                        onClick = onOpenAcousticMonitor
-                    ) {
-                        Icon(
-                            Icons.Default.AudioFile,
-                            contentDescription = "Открыть акустический монитор",
-                            tint = if (audioAdapterEnabled) Color(0xFF65C8E8) else Color(0xFF91A9BA)
-                        )
-                    }
                     BasicTextField(
                         value = draft,
                         onValueChange = { draft = it },
