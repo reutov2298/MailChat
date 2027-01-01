@@ -323,8 +323,18 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 } else {
                     missed++
                     trace("P2P_PEER_KEEPALIVE_MISSED session=$sessionId consecutiveMisses=$missed elapsedMs=$elapsedMs lastAckAtMs=${channel.lastKeepAliveAckAtMs}")
-                    if (missed == PEER_KEEPALIVE_MISSES_BEFORE_DEGRADED) {
-                        trace("P2P_PEER_KEEPALIVE_DEGRADED session=$sessionId action=continue_direct_recovery_probes")
+                    if (missed >= PEER_KEEPALIVE_MISSES_BEFORE_DEGRADED) {
+                        trace("P2P_PEER_KEEPALIVE_DEGRADED session=$sessionId action=mark_channel_unavailable")
+                        channel.authenticated = false
+                        directDataChannels.remove(sessionId, channel)
+                        utFrameHandlers.remove(sessionId)
+                        pendingDataAcks.entries.filter { it.value.sessionId == sessionId }.forEach { (id, pending) ->
+                            pending.completion.complete(false)
+                            pendingDataAcks.remove(id, pending)
+                        }
+                        trace("P2P_DATA_CHANNEL_LOST session=$sessionId reason=keepalive_timeout consecutiveMisses=$missed")
+                        if (directDataChannels.isEmpty()) closeListeners()
+                        break
                     }
                 }
             }
