@@ -516,14 +516,16 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             !packet.data.copyOfRange(packet.offset, packet.offset + dataFrameMagic.size).contentEquals(dataFrameMagic)
         ) return
         val payload = packet.data.copyOfRange(packet.offset + dataFrameMagic.size, packet.offset + packet.length)
-        val sessionId = runCatching { JSONObject(String(payload, Charsets.UTF_8)).optString("sessionId") }.getOrNull()
-            ?.takeIf { it.isNotBlank() } ?: return
+        val rawEnvelope = runCatching { JSONObject(String(payload, Charsets.UTF_8)) }.getOrNull() ?: return
+        val sessionId = rawEnvelope.optString("sessionId").takeIf { it.isNotBlank() } ?: return
+        val rawKind = rawEnvelope.optString("kind")
         val channel = directDataChannels[sessionId] ?: return
         val source = packet.socketAddress as? InetSocketAddress ?: return
         val knownEndpoint = (listOf(channel.peerEndpoint) + channel.backupPeerEndpoints + channel.pendingStandbyEndpoints).any {
             it.address == source.address && it.port == source.port
         }
-        if (!knownEndpoint) {
+        val provisionalHandshakeOffer = !channel.authenticated && rawKind == "handshake_offer"
+        if (!knownEndpoint && !provisionalHandshakeOffer) {
             trace("P2P_DATA_FRAME_REJECTED reason=unexpected_endpoint source=$source")
             return
         }
@@ -534,6 +536,10 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     payload, channel.sessionId, channel.peerEmail, channel.ownEmail, channel.peerPublicKey
                 )
                 val frame = verified.frame
+                if (provisionalHandshakeOffer && frame.kind != "handshake_offer") {
+                    trace("P2P_DATA_FRAME_REJECTED reason=provisional_endpoint_requires_signed_handshake_offer source=$source")
+                    return@launch
+                }
                 if (frame.chatId != channel.chatId) {
                     trace("P2P_DATA_FRAME_REJECTED reason=chat_mismatch messageId=${frame.messageId}")
                     return@launch
@@ -566,7 +572,13 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     when (frame.kind) {
                         "ut_frame", "ut_receipt" -> utFrameHandlers[channel.sessionId]
                             ?.invoke(frame.kind, frame.messageId, frame.payload) ?: false
-                        else -> channel.onVerifiedFrame(verified)
+                        else -> {
+                            if (provisionalHandshakeOffer) {
+                                channel.peerEndpoint = source
+                                trace("P2P_PROVISIONAL_PEER_ENDPOINT_AUTHENTICATED session=${channel.sessionId} endpoint=$source")
+                            }
+                            channel.onVerifiedFrame(verified.copy(sourceEndpoint = source))
+                        }
                     }
                 }
                 if (accepted) promoteBackupEndpoint(channel, source)
