@@ -226,6 +226,54 @@ class McRepository(
     }
 
     /**
+     * Atomically finalizes the Gmail IDs and remembers the UT transfer identity.
+     * This closes the crash window between Gmail History advancement and durable
+     * UT Inbox acknowledgement.
+     */
+    fun markGmailUtTransferPersisted(
+        senderNodeId: String,
+        transferId: String,
+        gmailMessageIds: Collection<String>,
+        mcLabelId: String
+    ) {
+        require(senderNodeId.isNotBlank() && transferId.isNotBlank())
+        val ids = gmailMessageIds.filter(String::isNotBlank).toSet()
+        require(ids.isNotEmpty()) { "Gmail message IDs are required for UT finalization" }
+
+        val processed = prefs.getStringSet("processed", emptySet())?.toMutableSet() ?: mutableSetOf()
+        processed.addAll(ids)
+        val pendingKey = mailboxKey("pending_history_ids")
+        val pending = prefs.getStringSet(pendingKey, emptySet())?.toMutableSet() ?: mutableSetOf()
+        pending.removeAll(ids)
+        val retryKey = mailboxKey("pending_retry_state")
+        val retryState = pendingRetryState()
+        ids.forEach(retryState::remove)
+        val deferredKey = mailboxKey("deferred_ut_transport_ids")
+        val deferred = prefs.getStringSet(deferredKey, emptySet())?.toMutableSet() ?: mutableSetOf()
+        deferred.removeAll(ids)
+        val finalizedKey = mailboxKey("ut_finalized_transfers")
+        val finalized = prefs.getStringSet(finalizedKey, emptySet())?.toMutableSet() ?: mutableSetOf()
+        finalized.add("${senderNodeId.trim()}|${transferId.trim()}")
+        // Bound this idempotency ledger while retaining ample replay protection.
+        val boundedFinalized = finalized.takeLast(2048).toSet()
+
+        val editor = prefs.edit()
+            .putString(mailboxKey("mc_label_id"), mcLabelId)
+            .putStringSet("processed", processed)
+            .putStringSet(pendingKey, pending)
+            .putString(retryKey, retryState.toString())
+            .putStringSet(deferredKey, deferred)
+            .putStringSet(finalizedKey, boundedFinalized)
+        check(editor.commit()) { "Не удалось атомарно завершить Gmail UT transfer" }
+    }
+
+    fun isGmailUtTransferPersisted(senderNodeId: String, transferId: String): Boolean {
+        if (senderNodeId.isBlank() || transferId.isBlank()) return false
+        val key = "${senderNodeId.trim()}|${transferId.trim()}"
+        return prefs.getStringSet(mailboxKey("ut_finalized_transfers"), emptySet())?.contains(key) == true
+    }
+
+    /**
      * UT transport mail is not chat content. When the runtime is disabled, retain
      * Gmail IDs in a separate durable queue so normal History sync can advance
      * without losing the envelopes; replay them when UT is enabled.
