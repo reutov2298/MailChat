@@ -2005,8 +2005,11 @@ class MainActivity : ComponentActivity() {
             .put("offer", McP2PHandshakeCodec.encodeOffer(state.offer))
         try {
             configureP2PDataChannel(sessionId, peer, path.endpoint, pinned, path.logicalSessionId, path.isPrimary)
-            p2pUiStage = "handshaking"
-            p2pUiStatus = "Прямой UDP-путь найден. Выполняем Ed25519 handshake непосредственно по UDP."
+            val existingAuthenticatedPath = p2pDiagnostics.hasDirectDataChannel(path.logicalSessionId)
+            p2pUiStage = if (existingAuthenticatedPath) "connected" else "handshaking"
+            p2pUiStatus = if (existingAuthenticatedPath)
+                "Основной P2P-канал работает. Проверяем дополнительный резервный UDP-путь."
+            else "Прямой UDP-путь найден. Выполняем Ed25519 handshake непосредственно по UDP."
             persistP2PUiState()
             logger.info("P2P_HANDSHAKE_UDP_STARTED session=$sessionId peer=$peer endpoint=${path.endpoint}")
             val accepted = p2pDiagnostics.sendDirectDataFrame(
@@ -2020,7 +2023,7 @@ class MainActivity : ComponentActivity() {
             logger.info("P2P_HANDSHAKE_UDP_COMPLETED session=$sessionId peer=$peer durationMs=$elapsedMs")
         } catch (e: Exception) {
             pendingP2PHandshakes.remove(sessionId, state)
-            if (!p2pDiagnostics.hasDirectDataChannel(sessionId)) {
+            if (!p2pDiagnostics.hasDirectDataChannel(path.logicalSessionId)) {
                 p2pUiStage = "failed"
                 p2pUiStatus = "Прямой UDP handshake не завершён: " + (e.message ?: e.javaClass.simpleName)
                 persistP2PUiState()
