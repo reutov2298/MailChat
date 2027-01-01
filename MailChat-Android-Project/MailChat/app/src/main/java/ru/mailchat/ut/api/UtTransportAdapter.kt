@@ -73,7 +73,9 @@ data class AdapterEndpoint(
     val adapterId: String,
     val endpointId: String,
     val opaqueAddress: String,
-    val expiresAtMs: Long? = null
+    val expiresAtMs: Long? = null,
+    /** Local route preference for multiple authenticated paths on one adapter. */
+    val priority: Int = 0
 )
 
 data class UtFrame(
