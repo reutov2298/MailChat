@@ -277,7 +277,11 @@ class RoutePlanner(
         }
 
         val ordered = candidates.sortedWith(
-            compareByDescending<RouteCandidate> { it.status.availability == AdapterAvailability.AVAILABLE }
+            compareByDescending<RouteCandidate> {
+                !transfer.preferredAdapterId.isNullOrBlank() &&
+                    it.adapter.descriptor.adapterId == transfer.preferredAdapterId
+            }
+                .thenByDescending { it.status.availability == AdapterAvailability.AVAILABLE }
                 .thenByDescending { it.score != null }
                 .thenByDescending { it.score ?: 0.0 }
                 .thenBy { it.adapter.descriptor.adapterId }
