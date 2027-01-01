@@ -702,6 +702,8 @@ class MainActivity : ComponentActivity() {
             p2pPeerEmail = peer
             p2pUiSessionId = sessionId
             p2pUiPeer = peer
+            p2pLastUserActivityPeer = peer
+            p2pLastUserActivityAtMs = System.currentTimeMillis()
             p2pUiRole = "initiator"
             p2pUiStage = "preparing"
             p2pUiStatus = "Первое сообщение отправляется через Gmail; параллельно подготавливаем P2P."
@@ -1694,8 +1696,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun sendMessage(to: String, message: McMessage, messageType: String, done: (String?) -> Unit) {
-        p2pLastUserActivityPeer = to.trim().lowercase(Locale.ROOT)
-        p2pLastUserActivityAtMs = System.currentTimeMillis()
+        if (p2pUiPeer.isBlank() || p2pUiPeer.equals(to, true)) {
+            p2pLastUserActivityPeer = to.trim().lowercase(Locale.ROOT)
+            p2pLastUserActivityAtMs = System.currentTimeMillis()
+        }
         val acousticSessionActive = isAcousticSessionActiveFor(to)
         val p2pSessionActive = !acousticSessionActive &&
             UtAdapterSelectionStore(applicationContext, profileContext).load().p2pEnabled &&
@@ -2438,7 +2442,8 @@ class MainActivity : ComponentActivity() {
                     logger.warn("P2P_IDLE_MONITOR_CHANNEL_LOST session=" + sessionId + " peer=" + peer)
                     break
                 }
-                val idleMs = System.currentTimeMillis() - p2pLastUserActivityAtMs
+                val lastUserMessageAt = if (p2pLastUserActivityPeer.equals(peer, true)) p2pLastUserActivityAtMs else System.currentTimeMillis()
+                val idleMs = System.currentTimeMillis() - lastUserMessageAt
                 if (idleMs >= 300_000L) {
                     logger.info("P2P_IDLE_TIMEOUT session=" + sessionId + " peer=" + peer + " idleMs=" + idleMs + " action=disconnect")
                     disconnectP2P(peer)
