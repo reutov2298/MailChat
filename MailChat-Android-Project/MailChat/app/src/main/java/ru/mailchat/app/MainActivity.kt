@@ -2347,7 +2347,7 @@ class MainActivity : ComponentActivity() {
         val existingSessionId = p2pUiSessionId
         val competingLocalInitiator = p2pUiPeer.equals(parsed.sender, true) &&
             existingSessionId.isNotBlank() && existingSessionId != sessionId &&
-            activeP2PTest?.sessionId == existingSessionId &&
+            (activeP2PTest?.sessionId == existingSessionId || p2pUiStage in setOf("preparing", "waiting_peer")) &&
             !p2pDiagnostics.hasDirectDataChannel(existingSessionId)
         if (competingLocalInitiator) {
             val localEmail = accountEmail.ifBlank { repo.myEmail() }
