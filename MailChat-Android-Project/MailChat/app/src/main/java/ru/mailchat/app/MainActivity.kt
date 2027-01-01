@@ -242,6 +242,7 @@ class MainActivity : ComponentActivity() {
     private var p2pRemoteCandidates by mutableStateOf<McP2PDiagnostics.Candidates?>(null)
     private var p2pAutoConnectSuppressedPeer = ""
     private var p2pLastUserActivityAtMs = 0L
+    private var p2pLastUserActivityPeer = ""
     private var p2pIdleMonitorJob: Job? = null
     private val pendingP2PHandshakes = ConcurrentHashMap<String, McP2PHandshake.InitiatorState>()
     private val p2pIncomingMessageLock = Any()
@@ -1290,6 +1291,10 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 throw SecurityException("MC peer X25519 key changed or could not be pinned")
                             }
+                            if (parsed.messageType in setOf("text", "edit", "delete") && p2pUiPeer.equals(parsed.sender, true)) {
+                                p2pLastUserActivityPeer = parsed.sender.trim().lowercase(Locale.ROOT)
+                                p2pLastUserActivityAtMs = System.currentTimeMillis()
+                            }
                             processP2PTransportMetadata(parsed)
                             val transport = when (transfer.adapterId) {
                                 GmailAdapter.ADAPTER_ID -> "gmail"
@@ -1674,6 +1679,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun sendMessage(to: String, message: McMessage, messageType: String, done: (String?) -> Unit) {
+        p2pLastUserActivityPeer = to.trim().lowercase(Locale.ROOT)
+        p2pLastUserActivityAtMs = System.currentTimeMillis()
         val acousticSessionActive = isAcousticSessionActiveFor(to)
         val p2pSessionActive = !acousticSessionActive &&
             UtAdapterSelectionStore(applicationContext, profileContext).load().p2pEnabled &&
@@ -2134,6 +2141,8 @@ class MainActivity : ComponentActivity() {
         logger.info("P2P_SESSION_BEGIN role=responder session=${sessionId} peer=${parsed.sender} requestAgeMs=${System.currentTimeMillis() - createdAt} requestReportChars=${requestReport.length}")
         logger.info("P2P_REMOTE_REPORT_BEGIN session=${sessionId} source=initiator chars=${requestReport.length}\n${requestReport}\nP2P_REMOTE_REPORT_END session=${sessionId}")
         p2pPeerEmail = parsed.sender.trim().lowercase()
+        p2pLastUserActivityPeer = parsed.sender.trim().lowercase(Locale.ROOT)
+        p2pLastUserActivityAtMs = System.currentTimeMillis()
         activeP2PTest = ActiveP2PTest(sessionId, parsed.sender, System.currentTimeMillis())
         p2pUiSessionId = sessionId
         p2pUiPeer = parsed.sender.trim().lowercase()
@@ -2382,7 +2391,10 @@ class MainActivity : ComponentActivity() {
 
     private fun startP2PIdleDisconnectMonitor(sessionId: String, peerEmail: String) {
         p2pIdleMonitorJob?.cancel()
-        if (p2pLastUserActivityAtMs <= 0L) p2pLastUserActivityAtMs = System.currentTimeMillis()
+        if (p2pLastUserActivityPeer != peerEmail.trim().lowercase(Locale.ROOT) || p2pLastUserActivityAtMs <= 0L) {
+            p2pLastUserActivityPeer = peerEmail.trim().lowercase(Locale.ROOT)
+            p2pLastUserActivityAtMs = System.currentTimeMillis()
+        }
         val peer = peerEmail.trim().lowercase(Locale.ROOT)
         p2pIdleMonitorJob = lifecycleScope.launch {
             while (isActive && p2pUiSessionId == sessionId) {
