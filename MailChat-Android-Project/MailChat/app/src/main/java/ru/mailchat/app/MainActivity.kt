@@ -1176,7 +1176,10 @@ class MainActivity : ComponentActivity() {
                             // Keep the durable Inbox item pending. It is replayed on the next
                             // collector start; MC acceptance is never acknowledged on failure.
                             val origin = error.stackTrace.firstOrNull()?.let { "${it.className}.${it.methodName}:${it.lineNumber}" } ?: "unknown"
-                            logger.error("MC_UT_INCOMING_REJECTED transferId=${transfer.transferId} type=${error.javaClass.simpleName} origin=$origin")
+                            val reason = if (origin.startsWith("ru.mailchat.app.McRepository.importUtMessage")) {
+                                error.message?.replace(Regex("[\\r\\n]+"), " ")?.take(120) ?: "validation_failed"
+                            } else "unavailable"
+                            logger.error("MC_UT_INCOMING_REJECTED transferId=${transfer.transferId} adapter=${transfer.adapterId} type=${error.javaClass.simpleName} origin=$origin reason=$reason")
                         }
                     }
                 }
@@ -1501,7 +1504,9 @@ class MainActivity : ComponentActivity() {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                logger.error("MC_UT_MESSAGE_SEND_FAILED messageId=${message.protocolMessageId} type=${error.javaClass.simpleName}")
+                val origin = error.stackTrace.firstOrNull()?.let { "${it.className}.${it.methodName}:${it.lineNumber}" } ?: "unknown"
+                val reason = if (error is IllegalStateException) error.message?.replace(Regex("[\\r\\n]+"), " ")?.take(120) ?: "state_rejected" else "unavailable"
+                logger.error("MC_UT_MESSAGE_SEND_FAILED messageId=${message.protocolMessageId} type=${error.javaClass.simpleName} origin=$origin reason=$reason")
                 done(error.message ?: "Ошибка отправки через UT")
             }
         }
