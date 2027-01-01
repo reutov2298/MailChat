@@ -1820,6 +1820,23 @@ class MainActivity : ComponentActivity() {
     private fun canonicalP2PChatId(first: String, second: String): String =
         listOf(first.trim().lowercase(Locale.ROOT), second.trim().lowercase(Locale.ROOT)).sorted().first()
 
+    private fun p2pPathSessionId(
+        logicalSessionId: String,
+        method: String,
+        local: McP2PDiagnostics.Candidates,
+        remote: McP2PDiagnostics.Candidates
+    ): String {
+        fun endpoint(candidates: McP2PDiagnostics.Candidates): String = when (method) {
+            "IPv4/UDP" -> candidates.ipv4 + ":" + candidates.udp4
+            "IPv6/UDP" -> "[" + candidates.ipv6 + "]:" + candidates.udp6
+            else -> throw IllegalArgumentException("Unsupported authenticated P2P path " + method)
+        }
+        val endpoints = listOf(endpoint(local), endpoint(remote)).sorted()
+        require(endpoints.all { it.isNotBlank() && !it.startsWith(":") && !it.endsWith(":0") })
+        val stable = logicalSessionId + "|" + method + "|" + endpoints.joinToString("|")
+        return UUID.nameUUIDFromBytes(stable.toByteArray(Charsets.UTF_8)).toString()
+    }
+
     private fun udpEndpointFor(method: String, candidates: McP2PDiagnostics.Candidates): InetSocketAddress? {
         val pair = when (method) {
             "IPv4/UDP" -> candidates.ipv4 to candidates.udp4
