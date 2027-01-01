@@ -37,6 +37,11 @@ class McP2PSessionClaimPolicyTest {
     fun completedSessionCannotBeClaimedAgain() {
         assertFalse(McP2PSessionClaimPolicy.shouldClaim("DONE", 10_000L, Long.MAX_VALUE))
     }
+
+    @Test
+    fun activeRequestLeaseCoversMaximumValidRequestAge() {
+        assertTrue(McP2PSessionClaimPolicy.IN_PROGRESS_LEASE_MS >= 300_000L)
+    }
     @Test
     fun simultaneousInitiationHasOneDeterministicWinner() {
         assertTrue(McP2PSessionCollisionPolicy.shouldKeepLocalInitiator("a@example.com", "b@example.com"))
