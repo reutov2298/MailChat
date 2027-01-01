@@ -360,7 +360,11 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     }
 
     internal fun clearDirectDataChannel(sessionId: String): Boolean {
-        val current = directDataChannels.remove(sessionId) ?: return false
+        val current = directDataChannels.remove(sessionId)
+        if (current == null) {
+            if (directDataChannels.isEmpty()) closeListeners()
+            return false
+        }
         current.keepAliveJob?.cancel()
         current.standbyProbeJob?.cancel()
         utFrameHandlers.remove(sessionId)
