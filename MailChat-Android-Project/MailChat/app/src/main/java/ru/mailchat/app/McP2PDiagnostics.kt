@@ -457,6 +457,18 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         }
     }
 
+    /** Refreshes the peer's advertised UDP standby candidates without replacing the live session. */
+    internal fun updateDirectDataChannelBackups(
+        sessionId: String,
+        endpoints: List<InetSocketAddress>
+    ) {
+        val channel = directDataChannels[sessionId] ?: return
+        val updated = endpoints.filterNot { it == channel.peerEndpoint }.distinct()
+        channel.backupPeerEndpoints.clear()
+        channel.backupPeerEndpoints.addAll(updated)
+        trace("P2P_STANDBY_PATHS_UPDATED session=$sessionId primary=${channel.peerEndpoint} backups=${updated.size}")
+    }
+
     private fun promoteBackupEndpoint(channel: DirectDataChannel, endpoint: InetSocketAddress) {
         if (endpoint == channel.peerEndpoint) return
         val previous = channel.peerEndpoint
