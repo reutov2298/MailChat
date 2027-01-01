@@ -703,19 +703,24 @@ class MainActivity : ComponentActivity() {
             ?: McUtNodeIdentity.forGmailAddress(peerEmail)
         val adapterSelection = UtAdapterSelectionStore(applicationContext, profileContext).load()
         val audioEnabled = AudioAdapterSettingsStore(applicationContext, profileContext).load().enabled
+        val p2pDataChannelReady = p2pSessionActive &&
+            p2pDiagnostics.hasDirectDataChannel(p2pUiSessionId)
         val adapterId = when {
             acousticSessionActive && audioEnabled -> DmtOfdmAudioAdapter.ADAPTER_ID
             acousticSessionActive -> throw IllegalStateException("Акустическая сессия активна, но аудиоадаптер выключен. Включите его и подключитесь заново.")
-            p2pSessionActive && adapterSelection.p2pEnabled -> IpP2pAdapter.ADAPTER_ID
+            p2pDataChannelReady && adapterSelection.p2pEnabled -> IpP2pAdapter.ADAPTER_ID
             adapterSelection.gmailEnabled -> GmailAdapter.ADAPTER_ID
             audioEnabled -> DmtOfdmAudioAdapter.ADAPTER_ID
-            p2pSessionActive -> throw IllegalStateException("Адаптер P2P отключён в настройках UT, а другие адаптеры недоступны.")
-            adapterSelection.p2pEnabled -> throw IllegalStateException("P2P включён, но прямое соединение с собеседником не установлено; Gmail и Audio отключены.")
+            p2pDataChannelReady -> throw IllegalStateException("Адаптер P2P отключён в настройках UT, а другие адаптеры недоступны.")
+            adapterSelection.p2pEnabled -> throw IllegalStateException("P2P ещё не установлен, а Gmail и Audio отключены.")
             else -> throw IllegalStateException("Нет включённых транспортных адаптеров UT.")
         }
-        if (adapterId == GmailAdapter.ADAPTER_ID) {
-            ru.mailchat.ut.work.EncryptedUtEndpointDirectory(applicationContext, profileContext)
-                .put(recipientNodeId, AdapterEndpoint(adapterId, recipientNodeId, peerEmail))
+        val endpointDirectory = ru.mailchat.ut.work.EncryptedUtEndpointDirectory(applicationContext, profileContext)
+        if (adapterSelection.gmailEnabled) {
+            endpointDirectory.put(
+                recipientNodeId,
+                AdapterEndpoint(GmailAdapter.ADAPTER_ID, recipientNodeId, peerEmail)
+            )
         }
         val sender = (accountEmail.ifBlank { repo.myEmail() }).trim().lowercase(Locale.ROOT)
         require(sender.isNotBlank()) { "Не определён аккаунт MC отправителя" }
@@ -752,8 +757,10 @@ class MainActivity : ComponentActivity() {
                 recipientNodeId = recipientNodeId,
                 payload = payload,
                 priority = TransferPriority.NORMAL,
-                policy = DeliveryPolicy.SINGLE,
-                preferredAdapterId = adapterId,
+                policy = if (p2pDataChannelReady && adapterSelection.p2pEnabled && adapterSelection.gmailEnabled)
+                    DeliveryPolicy.FAILOVER else DeliveryPolicy.SINGLE,
+                preferredAdapterId = if (p2pDataChannelReady && adapterSelection.p2pEnabled && adapterSelection.gmailEnabled)
+                    null else adapterId,
                 presentationText = if (!encryptionEnabled && messageTypeForPresentation(message)) message.text else null
             )
         )
@@ -1538,15 +1545,6 @@ class MainActivity : ComponentActivity() {
         val p2pSessionActive = !acousticSessionActive && messageType == "text" &&
             UtAdapterSelectionStore(applicationContext, profileContext).load().p2pEnabled &&
             p2pUiPeer.equals(to, true) && McP2PConnectionStatePolicy.isActive(p2pUiStage)
-        if (p2pSessionActive) {
-            val channelReady = p2pDiagnostics.hasDirectDataChannel(p2pUiSessionId)
-            if (!McP2PConnectionStatePolicy.shouldSendDirect(p2pUiStage, channelReady)) {
-                logger.warn("P2P_CHAT_MESSAGE_BLOCKED messageId=" + message.protocolMessageId +
-                    " session=" + p2pUiSessionId + " stage=" + p2pUiStage + " dataChannelReady=" + channelReady)
-                done("P2P ещё устанавливает защищённый канал. Сообщение не отправлено.")
-                return
-            }
-        }
         lifecycleScope.launch {
             try {
                 submitMessageViaUt(to, message, p2pSessionActive)
@@ -5543,24 +5541,6 @@ class MainActivity : ComponentActivity() {
                 shape = RoundedCornerShape(26.dp)
             ) {
                 Row(Modifier.padding(start = 5.dp, end = 5.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    val p2pConnected = p2pStage in setOf("stability", "connected")
-                    val p2pBusy = p2pStage in setOf("preparing", "waiting_peer", "request_received", "responding", "probing", "handshaking", "disconnecting")
-                    IconButton(onClick = { onStartP2P(chat.email) }, enabled = !p2pBusy || p2pConnected) {
-                        Icon(
-                            if (p2pConnected) Icons.Default.Link else Icons.Default.LinkOff,
-                            contentDescription = if (p2pConnected) "Разорвать P2P-сессию" else "Установить P2P-соединение",
-                            tint = when { p2pBusy && !p2pConnected -> Color(0xFF65A9F5); p2pConnected -> Color(0xFF35C98A); else -> Color(0xFFB8C6D3) }
-                        )
-                    }
-                    IconButton(
-                        onClick = onOpenAcousticMonitor
-                    ) {
-                        Icon(
-                            Icons.Default.AudioFile,
-                            contentDescription = "Открыть акустический монитор",
-                            tint = if (audioAdapterEnabled) Color(0xFF65C8E8) else Color(0xFF91A9BA)
-                        )
-                    }
                     BasicTextField(
                         value = draft,
                         onValueChange = { draft = it },
