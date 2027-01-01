@@ -6,6 +6,7 @@ import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.MessageDigest
 import java.security.spec.X509EncodedKeySpec
+import java.net.InetSocketAddress
 import java.util.Base64
 import java.util.Locale
 
@@ -38,7 +39,8 @@ internal object McP2PFrameCodec {
     data class VerifiedFrame(
         val frame: Frame,
         val senderPublicKey: String,
-        val keyId: String
+        val keyId: String,
+        val sourceEndpoint: InetSocketAddress? = null
     )
 
     private data class Envelope(
