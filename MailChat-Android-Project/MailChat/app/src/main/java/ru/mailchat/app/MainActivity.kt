@@ -3835,7 +3835,7 @@ class MainActivity : ComponentActivity() {
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            if (errorText.isNotBlank() && !connected) {
+                            if (errorText.isNotBlank()) {
                                 Text(errorText, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                             }
                         } else {
