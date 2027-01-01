@@ -2531,6 +2531,18 @@ class MainActivity : ComponentActivity() {
             p2pUiLostPackets = (selected.packetsSent - selected.packetsAcked).coerceAtLeast(0)
             if (selected.method == "IPv4/UDP" || selected.method == "IPv6/UDP") {
                 launchP2PStabilityMonitor(sessionId, requestCandidates, selected.method, "responder")
+                try {
+                    // The responder initiates the signed UDP handshake immediately.
+                    // This avoids requiring a second Gmail message from the recipient.
+                    beginP2PHandshake(sessionId, parsed.sender)
+                    pendingP2PInBandResponses.remove(parsed.sender.trim().lowercase(Locale.ROOT))
+                    logger.info("P2P_RESPONDER_DIRECT_HANDSHAKE_STARTED session=$sessionId peer=${parsed.sender}")
+                } catch (error: Exception) {
+                    pendingP2PInBandResponses.remove(parsed.sender.trim().lowercase(Locale.ROOT))
+                    p2pUiStatus = "Прямой handshake не завершён; сообщения остаются на Gmail и следующее сообщение повторит запрос."
+                    persistP2PUiState()
+                    logger.warn("P2P_RESPONDER_DIRECT_HANDSHAKE_FAILED session=$sessionId reason=${error.javaClass.simpleName}")
+                }
             } else {
                 p2pUiStage = "failed"
                 p2pUiStatus = "Прямой TCP-путь проверен, но защищённый P2P data-channel по TCP не реализован. Сессия не подключена."
