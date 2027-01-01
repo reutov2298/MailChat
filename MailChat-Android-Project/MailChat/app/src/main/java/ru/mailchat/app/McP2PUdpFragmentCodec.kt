@@ -54,9 +54,9 @@ internal object McP2PUdpFragmentCodec {
         if (!hasMagic(data, offset, length) || length > MAX_DATAGRAM_BYTES || length < HEADER_BYTES + 1) return null
         return runCatching {
             val buffer = ByteBuffer.wrap(data, offset, length).order(ByteOrder.BIG_ENDIAN)
-            val packetMagic = ByteArray(magic.size).also(buffer::get)
+            val packetMagic = ByteArray(magic.size).also { buffer.get(it) }
             require(packetMagic.contentEquals(magic))
-            val tokenBytes = ByteArray(8).also(buffer::get)
+            val tokenBytes = ByteArray(8).also { buffer.get(it) }
             val index = buffer.short.toInt() and 0xffff
             val count = buffer.short.toInt() and 0xffff
             val totalLength = buffer.int
@@ -67,7 +67,7 @@ internal object McP2PUdpFragmentCodec {
                 totalLength - index * MAX_FRAGMENT_PAYLOAD_BYTES
             } else MAX_FRAGMENT_PAYLOAD_BYTES
             require(buffer.remaining() == expectedChunkLength && expectedChunkLength > 0)
-            val payload = ByteArray(expectedChunkLength).also(buffer::get)
+            val payload = ByteArray(expectedChunkLength).also { buffer.get(it) }
             Fragment(tokenBytes.toHex(), index, count, totalLength, payload)
         }.getOrNull()
     }
