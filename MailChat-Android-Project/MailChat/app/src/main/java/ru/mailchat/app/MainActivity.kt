@@ -1804,8 +1804,15 @@ class MainActivity : ComponentActivity() {
             val peer = to.trim().lowercase(Locale.ROOT)
             val queued = runCatching { JSONArray(pendingP2PInBandControls[peer].orEmpty()) }
                 .getOrElse { JSONArray() }
-            queued.put(JSONObject().put("type", type).put("payload", payload))
-            pendingP2PInBandControls[peer] = queued.toString()
+            val duplicate = (0 until queued.length()).any { index ->
+                val item = queued.optJSONObject(index)
+                item?.optString("type") == type && item.optString("payload") == payload
+            }
+            if (!duplicate) {
+                queued.put(JSONObject().put("type", type).put("payload", payload))
+                while (queued.length() > 8) queued.remove(0)
+                pendingP2PInBandControls[peer] = queued.toString()
+            }
             logger.info("P2P_INBAND_CONTROL_QUEUED type=$type peer=$peer")
             return
         }
