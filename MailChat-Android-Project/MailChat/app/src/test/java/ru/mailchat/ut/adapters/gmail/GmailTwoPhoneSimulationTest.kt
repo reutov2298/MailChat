@@ -142,7 +142,7 @@ class GmailTwoPhoneSimulationTest {
             senderName = sender.email.substringBefore("@"),
             senderAvatarUrl = ""
         ) { bytes -> McCrypto.sign(sender.keys, bytes) }
-        val transferId = TransferId(UUID.randomUUID().toString())
+        val transferId = McUtApplicationCodec.transferIdFor(message)
         val frame = UtFrame(
             protocolVersion = 1,
             transferId = transferId,
