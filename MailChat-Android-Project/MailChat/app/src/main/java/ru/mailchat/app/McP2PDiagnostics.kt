@@ -411,6 +411,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 val endpoints = buildList {
                     add(channel.peerEndpoint)
                     addAll(channel.backupPeerEndpoints.filterNot { it == channel.peerEndpoint })
+                    addAll(channel.pendingStandbyEndpoints.filterNot { it == channel.peerEndpoint })
                 }
                 for (endpoint in endpoints) {
                     if (directDataChannels[channel.sessionId] !== channel) return@withContext false
@@ -465,9 +466,10 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 channel.sessionId, "standby", "runtime", method,
                 endpoint.address.hostAddress.orEmpty(), endpoint.port
             )
-            if (result.success && channel.pendingStandbyEndpoints.remove(endpoint)) {
-                channel.backupPeerEndpoints.addIfAbsent(endpoint)
-                trace("P2P_STANDBY_PATH_PROBE_VERIFIED session=${channel.sessionId} endpoint=$endpoint rttMs=${result.rttMs ?: -1} awaitingSignedAck=true")
+            if (result.success) {
+                // An echo only proves reachability. Keep this candidate pending until
+                // a signed application data frame and matching signed ACK use this path.
+                trace("P2P_STANDBY_PATH_ECHO_REACHABLE session=${channel.sessionId} endpoint=$endpoint awaitingSignedAck=true")
             }
             trace(
                 "P2P_STANDBY_PATH_PROBE session=${channel.sessionId} endpoint=$endpoint " +
@@ -499,6 +501,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     private fun promoteBackupEndpoint(channel: DirectDataChannel, endpoint: InetSocketAddress) {
         if (endpoint == channel.peerEndpoint) return
         val previous = channel.peerEndpoint
+        channel.pendingStandbyEndpoints.remove(endpoint)
         channel.backupPeerEndpoints.remove(endpoint)
         channel.backupPeerEndpoints.add(previous)
         channel.peerEndpoint = endpoint
@@ -514,7 +517,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             ?.takeIf { it.isNotBlank() } ?: return
         val channel = directDataChannels[sessionId] ?: return
         val source = packet.socketAddress as? InetSocketAddress ?: return
-        val knownEndpoint = (listOf(channel.peerEndpoint) + channel.backupPeerEndpoints).any {
+        val knownEndpoint = (listOf(channel.peerEndpoint) + channel.backupPeerEndpoints + channel.pendingStandbyEndpoints).any {
             it.address == source.address && it.port == source.port
         }
         if (!knownEndpoint) {
