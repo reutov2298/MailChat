@@ -776,8 +776,12 @@ class MainActivity : ComponentActivity() {
             dispatched.state == TransferState.COMPLETED
         ) {
             val failedSession = p2pUiSessionId
+            p2pIdleMonitorJob?.cancel()
             McP2PRuntime.cancelMonitor(profileContext, failedSession)
             p2pDiagnostics.clearDirectDataChannel(failedSession)
+            p2pDiagnostics.stopListeners()
+            p2pLocalCandidates = null
+            p2pRemoteCandidates = null
             pendingP2PHandshakes.remove(failedSession)
             p2pPeerPath = null
             activeP2PTest = null
@@ -1211,6 +1215,11 @@ class MainActivity : ComponentActivity() {
                                 !identity.pinPeerEncryptionPublicKey(parsed.sender, parsed.senderEncryptionPublicKey)
                             ) {
                                 throw SecurityException("MC peer X25519 key changed or could not be pinned")
+                            }
+                            if (parsed.messageType in setOf("text", "edit", "delete") &&
+                                parsed.sender.equals(p2pUiPeer, true)
+                            ) {
+                                p2pLastUserMessageAtMs = System.currentTimeMillis()
                             }
                             val transport = when (transfer.adapterId) {
                                 GmailAdapter.ADAPTER_ID -> "gmail"
@@ -2136,7 +2145,8 @@ class MainActivity : ComponentActivity() {
         p2pUiStage = "disconnecting"
         p2pUiStatus = "Завершаем P2P-сессию и уведомляем собеседника…"
         persistP2PUiState()
-        logger.info("P2P_DISCONNECT_REQUESTED session=$sessionId peer=$peer source=local_icon")
+        logger.info("P2P_DISCONNECT_REQUESTED session=$sessionId peer=$peer source=network_monitor_stop")
+        p2pIdleMonitorJob?.cancel()
         lifecycleScope.launch {
             try {
                 val payload = JSONObject().put("kind", "disconnect").put("sessionId", sessionId).put("createdAt", System.currentTimeMillis())
@@ -2153,6 +2163,9 @@ class MainActivity : ComponentActivity() {
                 }
                 McP2PRuntime.cancelMonitor(profileContext, sessionId)
                 p2pDiagnostics.clearDirectDataChannel(sessionId)
+                p2pDiagnostics.stopListeners()
+                p2pLocalCandidates = null
+                p2pRemoteCandidates = null
                 pendingP2PHandshakes.remove(sessionId)
                 p2pPeerPath = null
                 activeP2PTest = null
@@ -2163,6 +2176,8 @@ class MainActivity : ComponentActivity() {
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 McP2PRuntime.cancelMonitor(profileContext, sessionId); p2pDiagnostics.clearDirectDataChannel(sessionId)
+                p2pDiagnostics.stopListeners()
+                p2pLocalCandidates = null; p2pRemoteCandidates = null
                 pendingP2PHandshakes.remove(sessionId); p2pPeerPath = null; activeP2PTest = null
                 p2pUiStage = "disconnected"
                 p2pUiStatus = "Локальный канал закрыт; уведомление собеседнику не отправлено: " + (e.message ?: e.javaClass.simpleName)
@@ -2178,7 +2193,10 @@ class MainActivity : ComponentActivity() {
         require(payload.optString("kind") == "disconnect") { "Неверный тип P2P disconnect" }
         require(sessionId.isNotBlank() && sessionId == p2pUiSessionId) { "P2P disconnect относится к другой сессии" }
         require(parsed.sender.equals(p2pUiPeer, true)) { "P2P disconnect пришёл не от собеседника текущей сессии" }
+        p2pIdleMonitorJob?.cancel()
         McP2PRuntime.cancelMonitor(profileContext, sessionId); p2pDiagnostics.clearDirectDataChannel(sessionId)
+        p2pDiagnostics.stopListeners()
+        p2pLocalCandidates = null; p2pRemoteCandidates = null
         pendingP2PHandshakes.remove(sessionId); p2pPeerPath = null; activeP2PTest = null
         p2pUiStage = "disconnected"
         p2pUiStatus = "Собеседник завершил P2P-сессию. Нажмите иконку, чтобы подключиться снова."
@@ -2219,9 +2237,9 @@ class MainActivity : ComponentActivity() {
         logger.info("P2P_REMOTE_REPORT_BEGIN session=${sessionId} source=initiator chars=${requestReport.length}\n${requestReport}\nP2P_REMOTE_REPORT_END session=${sessionId}")
         p2pPeerEmail = parsed.sender.trim().lowercase()
         activeP2PTest = ActiveP2PTest(sessionId, parsed.sender, System.currentTimeMillis())
-        startP2PIdleMonitor(parsed.sender, sessionId)
         p2pUiSessionId = sessionId
         p2pUiPeer = parsed.sender.trim().lowercase()
+        startP2PIdleMonitor(parsed.sender, sessionId)
         p2pUiRole = "responder"
         p2pUiStage = "request_received"
         p2pUiStatus = "Получен запрос от абонента. Подготавливаем ответ и сетевые кандидаты."
