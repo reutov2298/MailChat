@@ -1864,7 +1864,9 @@ class MainActivity : ComponentActivity() {
         val frame = verified.frame
         if (frame.kind == "handshake_offer") {
             val sessionId = frame.sessionId
-            require(sessionId == p2pUiSessionId && frame.sender.equals(p2pUiPeer, true))
+            val path = p2pPeerPaths[sessionId] ?: p2pPeerPath?.takeIf { it.sessionId == sessionId }
+                ?: throw IllegalStateException("Неизвестный P2P standby path")
+            require(path.logicalSessionId == p2pUiSessionId && frame.sender.equals(path.peerEmail, true))
             require(frame.recipient.equals(accountEmail.ifBlank { repo.myEmail() }, true))
             val envelope = JSONObject(String(frame.payload, Charsets.UTF_8))
             require(envelope.optString("sessionId") == sessionId)
@@ -1891,14 +1893,16 @@ class MainActivity : ComponentActivity() {
             p2pUiStatus = "P2P: прямое соединение установлено. Личность собеседника подтверждена Ed25519."
             persistP2PUiState()
             logger.info("P2P_HANDSHAKE_SUCCEEDED transport=UDP role=responder session=" + sessionId + " peer=" + frame.sender)
-            startP2PIdleDisconnectMonitor(sessionId, frame.sender)
+            startP2PIdleDisconnectMonitor(path.logicalSessionId, frame.sender)
             return true
         }
         if (frame.kind == "handshake_response") {
             val sessionId = frame.sessionId
             val state = pendingP2PHandshakes[sessionId]
                 ?: throw IllegalStateException("Нет ожидающего UDP handshake offer")
-            require(sessionId == p2pUiSessionId && frame.sender.equals(state.offer.responder, true))
+            val path = p2pPeerPaths[sessionId] ?: p2pPeerPath?.takeIf { it.sessionId == sessionId }
+                ?: throw IllegalStateException("Неизвестный P2P standby path")
+            require(path.logicalSessionId == p2pUiSessionId && frame.sender.equals(state.offer.responder, true))
             require(frame.recipient.equals(state.offer.initiator, true))
             val pinned = identity.trustedPeerPublicKey(frame.sender)
                 ?: throw IllegalStateException("Ключ ответчика не закреплён")
@@ -1914,7 +1918,7 @@ class MainActivity : ComponentActivity() {
             p2pUiStatus = "P2P: прямое соединение установлено. Личность собеседника подтверждена Ed25519."
             persistP2PUiState()
             logger.info("P2P_HANDSHAKE_SUCCEEDED transport=UDP role=initiator session=" + sessionId + " peer=" + frame.sender)
-            startP2PIdleDisconnectMonitor(sessionId, frame.sender)
+            startP2PIdleDisconnectMonitor(path.logicalSessionId, frame.sender)
             return true
         }
         return synchronized(p2pIncomingMessageLock) {
@@ -1923,16 +1927,21 @@ class MainActivity : ComponentActivity() {
                 val own = accountEmail.ifBlank { repo.myEmail() }.trim().lowercase(Locale.ROOT)
                 require(frame.recipient.equals(own, true))
                 val command = JSONObject(String(frame.payload, Charsets.UTF_8))
-                require(command.optString("kind") == "disconnect" && command.optString("sessionId") == frame.sessionId)
+                val logicalSessionId = p2pPeerPaths[frame.sessionId]?.logicalSessionId ?: p2pUiSessionId
+                require(command.optString("kind") == "disconnect" && command.optString("sessionId") == logicalSessionId)
                 lifecycleScope.launch {
-                    delay(350L) // allow the encrypted ACK to leave the listener before closing it
-                    McP2PRuntime.cancelMonitor(profileContext, frame.sessionId)
-                    p2pDiagnostics.clearDirectDataChannel(frame.sessionId)
+                    delay(350L) // allow the encrypted ACK to leave the listener before closing every standby path
+                    p2pAutoConnectSuppressedPeer = frame.sender.trim().lowercase(Locale.ROOT)
+                    p2pIdleMonitorJob?.cancel()
+                    p2pIdleMonitorJob = null
+                    McP2PRuntime.cancelMonitor(profileContext, logicalSessionId)
+                    p2pDiagnostics.clearDirectDataChannelsForLogicalSession(logicalSessionId)
+                    p2pPeerPaths.entries.removeIf { it.value.logicalSessionId == logicalSessionId }
                     p2pPeerPath = null
                     p2pUiStage = "disconnected"
                     p2pUiStatus = "Собеседник завершил P2P-сессию по прямому каналу."
                     persistP2PUiState()
-                    logger.info("P2P_DISCONNECT_RECEIVED_OVER_DATA_CHANNEL session=" + frame.sessionId)
+                    logger.info("P2P_DISCONNECT_RECEIVED_OVER_DATA_CHANNEL session=" + logicalSessionId + " path=" + frame.sessionId)
                 }
                 true
             } catch (e: Exception) {
@@ -1984,7 +1993,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private suspend fun beginP2PHandshake(sessionId: String, peer: String) {
-        val path = p2pPeerPath?.takeIf { it.sessionId == sessionId && it.peerEmail.equals(peer, true) }
+        val path = p2pPeerPaths[sessionId]?.takeIf { it.peerEmail.equals(peer, true) }
+            ?: p2pPeerPath?.takeIf { it.sessionId == sessionId && it.peerEmail.equals(peer, true) }
             ?: throw IllegalStateException("Нет проверенного UDP endpoint для handshake")
         val pinned = identity.trustedPeerPublicKey(peer)
             ?: throw IllegalStateException("Нет закреплённого ключа собеседника")
@@ -1994,7 +2004,7 @@ class MainActivity : ComponentActivity() {
         val envelope = JSONObject().put("sessionId", sessionId)
             .put("offer", McP2PHandshakeCodec.encodeOffer(state.offer))
         try {
-            configureP2PDataChannel(sessionId, peer, path.endpoint, pinned)
+            configureP2PDataChannel(sessionId, peer, path.endpoint, pinned, path.logicalSessionId)
             p2pUiStage = "handshaking"
             p2pUiStatus = "Прямой UDP-путь найден. Выполняем Ed25519 handshake непосредственно по UDP."
             persistP2PUiState()
