@@ -239,6 +239,9 @@ class MainActivity : ComponentActivity() {
     private data class ActiveP2PTest(val sessionId: String, val peerEmail: String, val startedAt: Long)
     private data class P2PPeerPath(val sessionId: String, val peerEmail: String, val endpoint: InetSocketAddress, val transport: String)
     private var p2pPeerPath: P2PPeerPath? = null
+    private var p2pLocalCandidates: McP2PDiagnostics.Candidates? = null
+    private var p2pRemoteCandidates: McP2PDiagnostics.Candidates? = null
+    private val pendingP2PInBandResponses = ConcurrentHashMap<String, String>()
     private val pendingP2PHandshakes = ConcurrentHashMap<String, McP2PHandshake.InitiatorState>()
     private val p2pIncomingMessageLock = Any()
     private data class PendingPeerTrust(val peerEmail: String, val publicKey: String, val previousPublicKey: String?)
@@ -669,7 +672,8 @@ class MainActivity : ComponentActivity() {
     private suspend fun submitMessageViaUt(
         to: String,
         message: McMessage,
-        p2pSessionActive: Boolean
+        p2pSessionActive: Boolean,
+        p2pSignal: String?
     ): Boolean {
         // Every message uses a registered UT adapter. Gmail and P2P are not
         // invoked directly from the MC application layer.
@@ -734,7 +738,8 @@ class MainActivity : ComponentActivity() {
             senderAvatarUrl = repo.ownProfileAvatar(),
             senderEncryptionPublicKey = identity.encryptionPublicKey(),
             encryptContent = encryptionEnabled,
-            recipientEncryptionPublicKey = recipientEncryptionPublicKey
+            recipientEncryptionPublicKey = recipientEncryptionPublicKey,
+            p2pSignal = p2pSignal
         ) { bytes -> McCrypto.sign(identity.keyPair(), bytes) }
         val transferId = McUtApplicationCodec.transferIdFor(message)
         // Persist the UT ownership marker before dispatch: a fast peer receipt may arrive
@@ -1540,6 +1545,68 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private suspend fun prepareP2PInBandSignal(peerEmail: String): String? {
+        val peer = peerEmail.trim().lowercase(Locale.ROOT)
+        val selection = UtAdapterSelectionStore(applicationContext, profileContext).load()
+        if (!selection.p2pEnabled || !selection.gmailEnabled) return null
+        if (!ensureP2PPeerTrusted(peer)) return null
+
+        val samePeerSession = p2pUiPeer.equals(peer, true) &&
+            p2pUiSessionId.isNotBlank() &&
+            p2pUiStage !in setOf("idle", "failed", "disconnected", "cancelled")
+        val sessionId = if (samePeerSession) p2pUiSessionId else UUID.randomUUID().toString()
+        val connected = samePeerSession && p2pDiagnostics.hasDirectDataChannel(sessionId)
+        val snapshot = networkDiagnostics.refreshNow()
+
+        if (!samePeerSession) {
+            p2pPeerEmail = peer
+            p2pUiPeer = peer
+            p2pUiSessionId = sessionId
+            p2pUiRole = "initiator"
+            p2pUiStage = "preparing"
+            p2pUiStartedAt = System.currentTimeMillis()
+            p2pUiStatus = "Первое сообщение содержит запрос прямого P2P-соединения. Пока канал не готов, сообщения идут через Gmail."
+            persistP2PUiState()
+            p2pLocalCandidates = p2pDiagnostics.startListeners(
+                snapshot, sessionId, "initiator", diagnostics.installationId
+            )
+            activeP2PTest = ActiveP2PTest(sessionId, peer, System.currentTimeMillis())
+            p2pDiagnostics.traceLifecycle(sessionId, "P2P_SESSION_BEGIN", "initiator", diagnostics.installationId, "inband_request", snapshot.networkType)
+            logger.info("P2P_INBAND_SESSION_STARTED session=$sessionId peer=$peer network=${snapshot.networkType}")
+            p2pUiStage = "waiting_peer"
+            p2pUiStatus = "Запрос P2P передан внутри пользовательского сообщения. Ожидаем ответный обмен."
+            persistP2PUiState()
+            val wasFastPolling = repo.startFastPolling()
+            repo.recordFastPollInterval(5)
+            logger.info("FAST_POLL_STARTED reason=P2P_INBAND_REQUEST session=$sessionId reset=$wasFastPolling durationSeconds=180 firstIntervalSeconds=5")
+            restartAutoSyncLoop()
+            McSyncScheduler.scheduleNext(applicationContext, profileContext, replace = true)
+        } else if (p2pLocalCandidates == null) {
+            p2pLocalCandidates = p2pDiagnostics.startListeners(
+                snapshot, sessionId, p2pUiRole.ifBlank { "initiator" }, diagnostics.installationId
+            )
+        }
+
+        val report = snapshot.toReport() + "\n\n" + p2pDiagnostics.localSocketReport()
+        val candidates = p2pLocalCandidates?.toJson() ?: JSONObject()
+        val response = pendingP2PInBandResponses.remove(peer)
+        val signal = if (!response.isNullOrBlank()) {
+            JSONObject(response)
+                .put("createdAt", System.currentTimeMillis())
+                .put("report", report)
+                .put("candidates", candidates)
+        } else {
+            JSONObject()
+                .put("kind", "request")
+                .put("sessionId", sessionId)
+                .put("createdAt", System.currentTimeMillis())
+                .put("report", report)
+                .put("candidates", candidates)
+        }
+        logger.info("P2P_INBAND_SIGNAL_PREPARED peer=$peer session=${signal.optString("sessionId")} kind=${signal.optString("kind")} connected=$connected candidates=$candidates")
+        return signal.toString()
+    }
+
     private fun sendMessage(to: String, message: McMessage, messageType: String, done: (String?) -> Unit) {
         val acousticSessionActive = isAcousticSessionActiveFor(to)
         val p2pSessionActive = !acousticSessionActive && messageType == "text" &&
@@ -1547,7 +1614,10 @@ class MainActivity : ComponentActivity() {
             p2pUiPeer.equals(to, true) && McP2PConnectionStatePolicy.isActive(p2pUiStage)
         lifecycleScope.launch {
             try {
-                submitMessageViaUt(to, message, p2pSessionActive)
+                val p2pSignal = runCatching { prepareP2PInBandSignal(to) }
+                    .onFailure { logger.warn("P2P_INBAND_SIGNAL_PREPARE_FAILED peer=$to reason=${it.javaClass.simpleName}") }
+                    .getOrNull()
+                submitMessageViaUt(to, message, p2pSessionActive, p2pSignal)
                 done(null)
             } catch (cancelled: CancellationException) {
                 throw cancelled
