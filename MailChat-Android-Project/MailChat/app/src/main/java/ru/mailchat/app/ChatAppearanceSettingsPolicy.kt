@@ -36,7 +36,6 @@ internal object ChatAppearanceSettingsPolicy {
 
 
 internal enum class MainSettingsSection {
-    GOOGLE_ACCOUNT,
     UT,
     INTERFACE,
     LOGGING
@@ -44,7 +43,6 @@ internal enum class MainSettingsSection {
 
 internal object MainSettingsLayoutPolicy {
     val primarySectionOrder = listOf(
-        MainSettingsSection.GOOGLE_ACCOUNT,
         MainSettingsSection.UT,
         MainSettingsSection.INTERFACE,
         MainSettingsSection.LOGGING
