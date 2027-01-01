@@ -511,7 +511,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 val fingerprint = listOf(
                     snapshot.androidNetwork?.networkHandle ?: -1L,
                     snapshot.interfaceName, snapshot.localIpv4, snapshot.localIpv6,
-                    snapshot.publicIpv4, snapshot.updatedAt
+                    snapshot.publicIpv4
                 ).joinToString("|")
                 candidates?.takeIf { candidateFingerprint == fingerprint }?.let { existing ->
                     emit(sessionId, "P2P_CANDIDATES_COLLECTED", role, installationId, result = "reused",
