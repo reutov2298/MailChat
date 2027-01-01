@@ -259,8 +259,14 @@ class GmailAdapter(
         gmailMessageId: String
     ): Boolean {
         if (senderAddress.isBlank() || senderNodeId.isBlank() || createdAtMs <= 0L ||
-            payload.isEmpty() || payload.size > MAX_FRAME_BYTES
+            payload.isEmpty() || payload.size > MAX_SIGNED_PAYLOAD_TEXT_BYTES
         ) return false
+        val signedTransportText = String(payload, Charsets.UTF_8)
+        if (!signedTransportText.toByteArray(Charsets.UTF_8).contentEquals(payload)) return false
+        val framePayload = runCatching {
+            GmailTransport.decodeUtFramePayload("ut_payload", signedTransportText)
+        }.getOrNull() ?: return false
+        if (framePayload.isEmpty() || framePayload.size > MAX_FRAME_BYTES) return false
         val frame = UtFrame(
             protocolVersion = 1,
             transferId = transferId,
@@ -271,7 +277,7 @@ class GmailAdapter(
             expiresAtMs = maxOf(createdAtMs + 24L * 60L * 60L * 1000L, System.currentTimeMillis() + 60_000L),
             chunkIndex = 0,
             chunkCount = 1,
-            payload = payload
+            payload = framePayload
         )
         val endpoint = AdapterEndpoint(ADAPTER_ID, senderNodeId, senderAddress)
         return acceptIncomingFrame(endpoint, frame, gmailMessageId)
@@ -427,6 +433,7 @@ class GmailAdapter(
         // FrameFragmenter reserves 512 bytes; the resulting maximum payload
         // is exactly 2,100,000 bytes and therefore remains a single Gmail email.
         const val MAX_FRAME_BYTES = 2_100_512
+        private const val MAX_SIGNED_PAYLOAD_TEXT_BYTES = ((MAX_FRAME_BYTES + 2) / 3) * 4
         const val MAX_TRANSFER_BYTES = 2_100_512L
         private val EMAIL_PATTERN = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
         fun expectedMcMessageId(frameId: String): String =
