@@ -1208,8 +1208,12 @@ class MainActivity : ComponentActivity() {
                                         val requestSession = request.optString("sessionId")
                                         if (p2pUiPeer.equals(parsed.sender, true) && p2pUiSessionId == requestSession) {
                                             p2pRemoteReport = request.optString("report")
-                                            p2pRemoteCandidates = McP2PDiagnostics.Candidates.fromJson(
+                                            val remoteCandidates = McP2PDiagnostics.Candidates.fromJson(
                                                 request.optJSONObject("candidates") ?: JSONObject()
+                                            )
+                                            p2pRemoteCandidates = remoteCandidates
+                                            p2pDiagnostics.updateDirectDataChannelBackups(
+                                                requestSession, udpEndpointsForCandidates(remoteCandidates)
                                             )
                                             logger.info("P2P_INBAND_REQUEST_PARAMETERS_REFRESHED session=$requestSession peer=${parsed.sender}")
                                         } else {
@@ -1227,8 +1231,12 @@ class MainActivity : ComponentActivity() {
                                         ))
                                         "update" -> {
                                             p2pRemoteReport = signal.optString("report")
-                                            p2pRemoteCandidates = McP2PDiagnostics.Candidates.fromJson(
+                                            val remoteCandidates = McP2PDiagnostics.Candidates.fromJson(
                                                 signal.optJSONObject("candidates") ?: JSONObject()
+                                            )
+                                            p2pRemoteCandidates = remoteCandidates
+                                            p2pDiagnostics.updateDirectDataChannelBackups(
+                                                signal.optString("sessionId"), udpEndpointsForCandidates(remoteCandidates)
                                             )
                                             logger.info("P2P_INBAND_NETWORK_PARAMETERS_UPDATED peer=${parsed.sender} session=${signal.optString("sessionId")}")
                                         }
@@ -1914,6 +1922,9 @@ class MainActivity : ComponentActivity() {
         if (pair.first.isBlank() || pair.second !in 1..65535) return null
         return runCatching { InetSocketAddress(InetAddress.getByName(pair.first), pair.second) }.getOrNull()
     }
+
+    private fun udpEndpointsForCandidates(candidates: McP2PDiagnostics.Candidates): List<InetSocketAddress> =
+        listOf("IPv4/UDP", "IPv6/UDP").mapNotNull { udpEndpointFor(it, candidates) }.distinct()
 
     private fun configureP2PDataChannel(
         sessionId: String,
