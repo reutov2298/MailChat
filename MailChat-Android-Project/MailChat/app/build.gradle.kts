@@ -73,6 +73,9 @@ dependencies {
 // Keep the complete failure message from the two-phone acoustic simulation in
 // GitHub Actions logs (including failed stage, per-phone states and diagnostics).
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    // Robolectric defaults to repo1.maven.org, which is frequently rate-limited in CI.
+    // Use Maven Central's canonical endpoint for its Android SDK artifacts.
+    systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
     if (providers.gradleProperty("mc.skipAcousticSimulation").orNull == "true") {
         filter {
             excludeTestsMatching("ru.mailchat.ut.adapters.audio.AcousticTwoPhoneSimulationTest")
