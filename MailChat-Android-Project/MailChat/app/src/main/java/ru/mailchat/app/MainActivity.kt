@@ -240,6 +240,9 @@ class MainActivity : ComponentActivity() {
     private data class P2PPeerPath(val sessionId: String, val peerEmail: String, val endpoint: InetSocketAddress, val transport: String)
     private var p2pPeerPath: P2PPeerPath? = null
     private var p2pRemoteCandidates by mutableStateOf<McP2PDiagnostics.Candidates?>(null)
+    private var p2pAutoConnectSuppressedPeer = ""
+    private var p2pLastUserActivityAtMs = 0L
+    private var p2pIdleMonitorJob: Job? = null
     private val pendingP2PHandshakes = ConcurrentHashMap<String, McP2PHandshake.InitiatorState>()
     private val p2pIncomingMessageLock = Any()
     private data class PendingPeerTrust(val peerEmail: String, val publicKey: String, val previousPublicKey: String?)
@@ -668,10 +671,15 @@ class MainActivity : ComponentActivity() {
             acousticUiPeerEmail.equals(peerEmail.trim(), true)
 
     /** Adds P2P discovery state to the ordinary signed MC message; never sends a discovery-only email. */
-    private suspend fun prepareP2PTransportMetadata(peerEmail: String): String? {
+    private suspend fun prepareP2PTransportMetadata(peerEmail: String, userMessageTrigger: Boolean = true): String? {
         val peer = peerEmail.trim().lowercase(Locale.ROOT)
         val selection = UtAdapterSelectionStore(applicationContext, profileContext).load()
         if (!selection.p2pEnabled || isAcousticSessionActiveFor(peer)) return null
+        if (p2pAutoConnectSuppressedPeer.equals(peer, true)) {
+            if (!userMessageTrigger) return null
+            p2pAutoConnectSuppressedPeer = ""
+            logger.info("P2P_AUTO_RECONNECT_TRIGGERED_BY_USER_MESSAGE peer=" + peer)
+        }
         if (!ensureP2PPeerTrusted(peer)) {
             logger.info("P2P_AUTO_DISCOVERY_DEFERRED peer=" + peer + " reason=peer_identity_not_trusted")
             return null
@@ -2032,7 +2040,7 @@ class MainActivity : ComponentActivity() {
         }
         lifecycleScope.launch {
             try {
-                prepareP2PTransportMetadata(peer)
+                prepareP2PTransportMetadata(peer, userMessageTrigger = false)
                 p2pStatus = "Сетевые параметры подготовлены. Запрос P2P будет отправлен внутри следующего обычного сообщения."
                 logger.info("P2P_MANUAL_PREPARE_ONLY peer=" + peer + " session=" + p2pUiSessionId + " standaloneEmail=false")
             } catch (cancelled: CancellationException) {
@@ -2368,6 +2376,32 @@ class MainActivity : ComponentActivity() {
                 logger.error("P2P_STABILITY_MONITOR_FAILED session=" + sessionId + " reason=" + e.javaClass.simpleName)
             } finally {
                 if (activeP2PTest?.sessionId == sessionId) activeP2PTest = null
+            }
+        }
+    }
+
+    private fun startP2PIdleDisconnectMonitor(sessionId: String, peerEmail: String) {
+        p2pIdleMonitorJob?.cancel()
+        if (p2pLastUserActivityAtMs <= 0L) p2pLastUserActivityAtMs = System.currentTimeMillis()
+        val peer = peerEmail.trim().lowercase(Locale.ROOT)
+        p2pIdleMonitorJob = lifecycleScope.launch {
+            while (isActive && p2pUiSessionId == sessionId) {
+                delay(5_000L)
+                if (!p2pDiagnostics.hasDirectDataChannel(sessionId)) {
+                    if (p2pUiSessionId == sessionId && p2pUiStage == "connected") {
+                        p2pUiStage = "failed"
+                        p2pUiStatus = "Прямой канал потерян. Следующее исходящее сообщение попробует P2P заново; до подключения используется Gmail."
+                        persistP2PUiState()
+                    }
+                    logger.warn("P2P_IDLE_MONITOR_CHANNEL_LOST session=" + sessionId + " peer=" + peer)
+                    break
+                }
+                val idleMs = System.currentTimeMillis() - p2pLastUserActivityAtMs
+                if (idleMs >= 300_000L) {
+                    logger.info("P2P_IDLE_TIMEOUT session=" + sessionId + " peer=" + peer + " idleMs=" + idleMs + " action=disconnect")
+                    disconnectP2P(peer)
+                    break
+                }
             }
         }
     }
