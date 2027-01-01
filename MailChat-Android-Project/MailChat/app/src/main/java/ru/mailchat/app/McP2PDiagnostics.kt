@@ -589,7 +589,11 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     return@withContext existing
                 }
 
-                closeListeners()
+                if (directDataChannels.containsKey(sessionId)) {
+                    closeListenerSocketsPreservingSessions()
+                } else {
+                    closeListeners()
+                }
                 activeNetwork = snapshot.androidNetwork
                 candidateFingerprint = fingerprint
 
@@ -735,6 +739,10 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     " mapped=" + (mapped4?.toString() ?: "none") +
                     " consistency=" + mappingConsistency +
                     " attempts=" + stun4.joinToString { it.endpoint.toString() + ":" + it.status })
+                if (directDataChannels[sessionId]?.authenticated == true) {
+                    markDirectDataChannelAuthenticated(sessionId)
+                    trace("P2P_DATA_CHANNEL_REBOUND session=$sessionId interface=${snapshot.interfaceName}")
+                }
                 result
             }
         } finally {
@@ -765,6 +773,16 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         }
         directDataChannels.clear()
         utFrameHandlers.clear()
+        closeListenerSocketsPreservingSessions()
+    }
+
+    /** Rebinds local sockets after a network change without discarding the authenticated peer session. */
+    @Synchronized
+    private fun closeListenerSocketsPreservingSessions() {
+        directDataChannels.values.forEach { channel ->
+            channel.keepAliveJob?.cancel()
+            channel.keepAliveJob = null
+        }
         pendingDataAcks.values.forEach { it.completion.complete(false) }
         pendingDataAcks.clear()
         tcpServers.forEach { runCatching { it.close() } }
