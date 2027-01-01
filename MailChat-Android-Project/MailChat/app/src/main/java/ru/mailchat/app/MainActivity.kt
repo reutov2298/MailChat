@@ -2102,6 +2102,7 @@ class MainActivity : ComponentActivity() {
         check(pendingP2PHandshakes.putIfAbsent(sessionId, state) == null) { "Handshake уже запущен для этой сессии" }
         val envelope = JSONObject().put("sessionId", sessionId)
             .put("offer", McP2PHandshakeCodec.encodeOffer(state.offer))
+            .put("candidates", p2pLocalCandidates?.toJson() ?: JSONObject())
         try {
             configureP2PDataChannel(sessionId, peer, path.endpoint, pinned, path.backupEndpoints)
             p2pUiStage = "handshaking"
@@ -2116,6 +2117,14 @@ class MainActivity : ComponentActivity() {
                 "Не получено подтверждение прямого UDP handshake"
             }
             val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+            val peerKey = peer.trim().lowercase(Locale.ROOT)
+            val queuedResponse = pendingP2PInBandResponses[peerKey]
+            if (!queuedResponse.isNullOrBlank() &&
+                JSONObject(queuedResponse).optString("sessionId") == sessionId
+            ) {
+                pendingP2PInBandResponses.remove(peerKey, queuedResponse)
+                logger.info("P2P_INBAND_RESPONSE_SUPERSEDED_BY_DIRECT_HANDSHAKE session=$sessionId peer=$peer")
+            }
             logger.info("P2P_HANDSHAKE_UDP_COMPLETED session=$sessionId peer=$peer durationMs=$elapsedMs")
         } catch (e: Exception) {
             pendingP2PHandshakes.remove(sessionId, state)
