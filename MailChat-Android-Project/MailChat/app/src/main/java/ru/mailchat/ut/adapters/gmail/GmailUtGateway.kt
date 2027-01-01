@@ -19,6 +19,20 @@ interface GmailUtEnvelopeSigner {
 fun interface GmailMessageLifecycle {
     suspend fun onPersisted(gmailMessageIds: List<String>, mcLabelId: String)
 
+    /**
+     * Idempotent durable commit for one incoming UT transfer. Implementations should
+     * record the transfer key in the same preference transaction as Gmail History IDs.
+     */
+    suspend fun onTransferPersisted(
+        senderNodeId: String,
+        transferId: String,
+        gmailMessageIds: List<String>,
+        mcLabelId: String
+    ) = onPersisted(gmailMessageIds, mcLabelId)
+
+    /** True when this transfer's Gmail IDs were already finalized before a process restart. */
+    suspend fun isTransferPersisted(senderNodeId: String, transferId: String): Boolean = false
+
     /** Prevents the existing MC History importer from treating UT control mail as chat content. */
     suspend fun onSent(gmailMessageId: String) = Unit
 }
