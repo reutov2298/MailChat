@@ -739,10 +739,14 @@ class MainActivity : ComponentActivity() {
             restartAutoSyncLoop()
             McSyncScheduler.scheduleNext(applicationContext, profileContext, replace = true)
         }
+        val verifiedPathIds = p2pPeerPaths.values
+            .filter { it.logicalSessionId == sessionId }
+            .map { it.sessionId }
+        val verifiedPathsJson = org.json.JSONArray().apply { verifiedPathIds.forEach { put(it) } }
         val metadata = JSONObject().put("schema", "mc-p2p-network-v1")
             .put("requestConnection", true).put("kind", kind).put("sessionId", sessionId)
             .put("createdAt", System.currentTimeMillis()).put("report", localReport)
-            .put("candidates", candidates.toJson())
+            .put("candidates", candidates.toJson()).put("verifiedPathIds", verifiedPathsJson)
         logger.info("P2P_NETWORK_METADATA_ATTACHED peer=" + peer + " session=" + sessionId + " kind=" + kind + " requestConnection=true candidates=" + candidates)
         return metadata.toString()
     }
@@ -799,7 +803,9 @@ class MainActivity : ComponentActivity() {
                 val kind = metadata.optString("kind", "request")
                 val syntheticPayload = JSONObject().put("kind", if (kind == "response") "response" else "request")
                     .put("sessionId", sessionId).put("createdAt", createdAt)
-                    .put("report", metadata.optString("report")).put("candidates", remoteCandidates.toJson()).toString()
+                    .put("report", metadata.optString("report")).put("candidates", remoteCandidates.toJson())
+                    .put("verifiedPathIds", metadata.optJSONArray("verifiedPathIds") ?: org.json.JSONArray())
+                    .toString()
                 val synthetic = parsed.copy(text = syntheticPayload,
                     messageType = if (kind == "response") "p2p_report_response" else "p2p_report_request")
                 if (kind == "response" && activeP2PTest?.sessionId == sessionId) handleP2PReportResponse(synthetic)
