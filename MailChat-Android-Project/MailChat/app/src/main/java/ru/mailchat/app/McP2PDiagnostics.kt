@@ -427,6 +427,13 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     trace("P2P_DATA_FRAME_ACK_TIMEOUT messageId=$messageId attempt=$attempt endpoint=$endpoint")
                 }
             }
+            if (directDataChannels.remove(channel.sessionId, channel)) {
+                channel.authenticated = false
+                channel.keepAliveJob?.cancel()
+                utFrameHandlers.remove(channel.sessionId)
+                trace("P2P_DATA_CHANNEL_LOST session=${channel.sessionId} reason=all_primary_and_standby_paths_failed")
+                if (directDataChannels.isEmpty()) closeListeners()
+            }
             false
         } finally {
             pendingDataAcks.remove(pendingKey, waiter)
