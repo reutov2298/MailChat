@@ -721,8 +721,7 @@ class MainActivity : ComponentActivity() {
         val sessionId = p2pUiSessionId
         val role = if (connected) "connected" else p2pUiRole.ifBlank { "initiator" }
         val snapshot = networkDiagnostics.refreshNow()
-        val candidates = p2pDiagnostics.currentCandidates()
-            ?: p2pDiagnostics.startListeners(snapshot, sessionId, role, diagnostics.installationId)
+        val candidates = p2pDiagnostics.startListeners(snapshot, sessionId, role, diagnostics.installationId)
         val localReport = (snapshot.toReport() + "\n\n" + p2pDiagnostics.localSocketReport()).take(8_000)
         val kind = when { connected -> "update"; p2pUiRole == "responder" -> "response"; else -> "request" }
         if (!connected && p2pUiStage == "preparing") {
