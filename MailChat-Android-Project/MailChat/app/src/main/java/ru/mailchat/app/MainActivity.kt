@@ -1613,7 +1613,9 @@ class MainActivity : ComponentActivity() {
             logger.info("FAST_POLL_STARTED reason=P2P_INBAND_REQUEST session=$sessionId reset=$wasFastPolling durationSeconds=180 firstIntervalSeconds=5")
             restartAutoSyncLoop()
             McSyncScheduler.scheduleNext(applicationContext, profileContext, replace = true)
-        } else if (!connected && p2pLocalCandidates == null) {
+        } else {
+            // startListeners reuses the existing sockets when the network fingerprint
+            // is unchanged, and refreshes the advertised endpoints after an interface change.
             p2pLocalCandidates = p2pDiagnostics.startListeners(
                 snapshot, sessionId, p2pUiRole.ifBlank { "initiator" }, diagnostics.installationId
             )
