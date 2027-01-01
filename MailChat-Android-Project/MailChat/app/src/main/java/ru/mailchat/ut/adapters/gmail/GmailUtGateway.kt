@@ -2,7 +2,6 @@ package ru.mailchat.ut.adapters.gmail
 
 import ru.mailchat.app.GmailTransport
 import ru.mailchat.ut.api.UtFrame
-import java.nio.charset.StandardCharsets
 
 fun interface GmailPeerIdentityResolver {
     fun nodeIdForAddress(emailAddress: String): String?
