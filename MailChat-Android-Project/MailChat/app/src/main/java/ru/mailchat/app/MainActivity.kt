@@ -3550,6 +3550,7 @@ class MainActivity : ComponentActivity() {
                         packetsSent = p2pUiPacketsSent, packetsReceived = p2pUiPacketsReceived,
                         lostPackets = p2pUiLostPackets, bytesSent = p2pUiBytesSent, bytesReceived = p2pUiBytesReceived,
                         sendBytesPerSecond = p2pUiSendBytesPerSecond, receiveBytesPerSecond = p2pUiReceiveBytesPerSecond,
+                        onStop = { disconnectP2P(p2pUiPeer) },
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
@@ -5589,7 +5590,8 @@ class MainActivity : ComponentActivity() {
         sessionId: String, stage: String, status: String, startedAt: Long,
         transport: String, rttMs: Long?, packetsSent: Int, packetsReceived: Int,
         lostPackets: Int, bytesSent: Long, bytesReceived: Long,
-        sendBytesPerSecond: Long, receiveBytesPerSecond: Long, modifier: Modifier = Modifier
+        sendBytesPerSecond: Long, receiveBytesPerSecond: Long,
+        onStop: () -> Unit, modifier: Modifier = Modifier
     ) {
         var collapsed by remember(sessionId) { mutableStateOf(true) }
         val active = stage in setOf("preparing", "waiting_peer", "request_received", "responding", "probing", "handshaking", "stability")
@@ -5637,6 +5639,11 @@ class MainActivity : ComponentActivity() {
                         color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
                     )
+                    if (active || connected) {
+                        IconButton(onClick = onStop, enabled = stage != "disconnecting", modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Default.StopCircle, contentDescription = "Отключить P2P-сессию", tint = Color.White, modifier = Modifier.size(19.dp))
+                        }
+                    }
                     Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Раскрыть монитор P2P", tint = Color.White, modifier = Modifier.size(18.dp))
                 }
             }
@@ -5690,6 +5697,18 @@ class MainActivity : ComponentActivity() {
                     }
                     Text("Скорость и объём — диагностические UDP-пакеты, не пользовательские сообщения.", color = Color(0xFF91A9BA), fontSize = 9.sp)
                     Text("ID " + sessionId.take(8), color = Color(0xFF8299AA), fontSize = 9.sp)
+                    if (active || connected) {
+                        Button(
+                            onClick = onStop,
+                            enabled = stage != "disconnecting",
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF9B3030))
+                        ) {
+                            Icon(Icons.Default.StopCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(7.dp))
+                            Text(if (stage == "disconnecting") "Завершаем сессию…" else "Отключить P2P-сессию")
+                        }
+                    }
                 }
             }
         }
