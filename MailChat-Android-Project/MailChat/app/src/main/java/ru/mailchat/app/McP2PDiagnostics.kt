@@ -133,6 +133,17 @@ internal object McP2PUdpPunchPolicy {
         initial != null && current != null && initial == current
 }
 
+internal object McP2PChannelReliabilityPolicy {
+    const val MAX_CONSECUTIVE_DATA_FAILURES = 3
+
+    fun shouldRetainAfterFailure(kind: String, consecutiveFailures: Int): Boolean =
+        kind == "heartbeat" || consecutiveFailures < MAX_CONSECUTIVE_DATA_FAILURES
+}
+
+internal object McP2PListenerLifecyclePolicy {
+    fun shouldDeferNetworkRebind(activeSessionCount: Int): Boolean = activeSessionCount > 0
+}
+
 /**
  * Direct reachability and synthetic throughput diagnostics.
  * Only synthetic 1 KiB test payloads are sent; MC chat content is never passed here.
@@ -451,7 +462,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 trace("P2P_PEER_KEEPALIVE_MISSED session=${channel.sessionId} action=retain_authenticated_session")
             } else {
                 val failures = channel.consecutiveDataFailures.incrementAndGet()
-                if (failures < MAX_CONSECUTIVE_DATA_FAILURES) {
+                if (McP2PChannelReliabilityPolicy.shouldRetainAfterFailure(kind, failures)) {
                     trace("P2P_DATA_FRAME_FAILED_RETAIN_CHANNEL session=${channel.sessionId} messageId=$messageId consecutiveFailures=$failures")
                 } else if (directDataChannels.remove(channel.sessionId, channel)) {
                     channel.authenticated = false
@@ -633,7 +644,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     return@withContext existing
                 }
 
-                if (directDataChannels.isNotEmpty()) {
+                if (McP2PListenerLifecyclePolicy.shouldDeferNetworkRebind(directDataChannels.size)) {
                     val existing = candidates
                     if (existing != null) {
                         // Keep the sockets and NAT mappings used by authenticated sessions alive.
@@ -1510,7 +1521,6 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
 
     companion object {
         private const val DIRECT_DATA_RETRY_ATTEMPTS = 3
-        private const val MAX_CONSECUTIVE_DATA_FAILURES = 3
         private const val PEER_KEEPALIVE_INTERVAL_MS = 10_000L
         private const val PEER_KEEPALIVE_MISSES_BEFORE_DEGRADED = 3
         const val STABILITY_DURATION_MS = 20_000L
