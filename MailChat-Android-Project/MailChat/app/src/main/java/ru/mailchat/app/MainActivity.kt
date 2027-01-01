@@ -1676,6 +1676,8 @@ class MainActivity : ComponentActivity() {
                     activeP2PTest = null
                     p2pLocalCandidates = null
                     p2pRemoteCandidates = null
+                    pendingP2PInBandResponses.remove(peerEmail.trim().lowercase(Locale.ROOT))
+                    pendingP2PInBandControls.remove(peerEmail.trim().lowercase(Locale.ROOT))
                     p2pUiStage = "disconnected"
                     p2pUiStatus = "P2P отключён после 5 минут без пользовательских сообщений. Следующее сообщение запустит новое соединение."
                     persistP2PUiState()
@@ -1708,6 +1710,9 @@ class MainActivity : ComponentActivity() {
             activeP2PTest = null
             p2pLocalCandidates = null
             p2pRemoteCandidates = null
+            pendingP2PInBandResponses.remove(peer)
+            pendingP2PInBandControls.remove(peer)
+            p2pLastProbeAtMs = 0L
             p2pUiStage = "disconnected"
             logger.warn("P2P_STALE_CONNECTED_STATE_RESET session=$previousSessionId peer=$peer")
         }
@@ -2349,6 +2354,9 @@ class MainActivity : ComponentActivity() {
             p2pPeerPath = null
             activeP2PTest = null
             p2pLocalCandidates = null
+            pendingP2PInBandResponses.remove(parsed.sender.trim().lowercase(Locale.ROOT))
+            pendingP2PInBandControls.remove(parsed.sender.trim().lowercase(Locale.ROOT))
+            p2pLastProbeAtMs = 0L
             p2pUiStage = "disconnected"
             logger.warn("P2P_NEW_SESSION_REPLACES_STALE_PEER_SESSION oldSession=$existingSessionId newSession=$sessionId peer=${parsed.sender}")
         }
