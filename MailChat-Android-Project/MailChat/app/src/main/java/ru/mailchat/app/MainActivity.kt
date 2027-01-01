@@ -2117,6 +2117,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun closeP2PLogicalSession(sessionId: String) {
+        McP2PRuntime.cancelMonitor(profileContext, sessionId)
+        p2pIdleMonitorJob?.cancel()
+        p2pIdleMonitorJob = null
+        val pathIds = p2pPeerPaths.values.filter { it.logicalSessionId == sessionId }.map { it.sessionId }
+        pathIds.forEach { pendingP2PHandshakes.remove(it) }
+        pendingP2PHandshakes.remove(sessionId)
+        p2pDiagnostics.clearDirectDataChannelsForLogicalSession(sessionId)
+        p2pPeerPaths.entries.removeIf { it.value.logicalSessionId == sessionId }
+        if (p2pPeerPath?.logicalSessionId == sessionId) p2pPeerPath = null
+        activeP2PTest = null
+    }
+
     private fun disconnectP2P(peerEmail: String) {
         val sessionId = p2pUiSessionId
         val peer = peerEmail.trim().lowercase()
@@ -2131,30 +2144,27 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             try {
                 val payload = JSONObject().put("kind", "disconnect").put("sessionId", sessionId).put("createdAt", System.currentTimeMillis())
-                val directDisconnectSent = if (p2pDiagnostics.hasDirectDataChannel(sessionId)) {
+                val activePathId = p2pDiagnostics.authenticatedDirectSessions()
+                    .firstOrNull { it.peerEmail.equals(peer, true) && it.logicalSessionId == sessionId }?.sessionId
+                val directDisconnectSent = activePathId?.let { pathId ->
                     p2pDiagnostics.sendDirectDataFrame(
-                        sessionId, "disconnect", UUID.randomUUID().toString(), payload.toString().toByteArray(Charsets.UTF_8)
+                        pathId, "disconnect", UUID.randomUUID().toString(), payload.toString().toByteArray(Charsets.UTF_8)
                     )
-                } else false
+                } ?: false
                 if (directDisconnectSent) {
                     logger.info("P2P_DISCONNECT_COMMAND_SENT_OVER_DATA_CHANNEL session=" + sessionId + " peer=" + peer)
                 } else {
                     sendP2PEvent(peer, payload.toString(), "p2p_disconnect")
                     logger.info("P2P_DISCONNECT_COMMAND_SENT_OVER_GMAIL_SIGNALING session=" + sessionId + " peer=" + peer)
                 }
-                McP2PRuntime.cancelMonitor(profileContext, sessionId)
-                p2pDiagnostics.clearDirectDataChannel(sessionId)
-                pendingP2PHandshakes.remove(sessionId)
-                p2pPeerPath = null
-                activeP2PTest = null
+                closeP2PLogicalSession(sessionId)
                 p2pUiStage = "disconnected"
                 p2pUiStatus = "P2P-сессия завершена. Следующее исходящее сообщение запустит новое соединение."
                 persistP2PUiState()
                 logger.info("P2P_SESSION_DISCONNECTED session=$sessionId peer=$peer local=true notificationSent=true")
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                McP2PRuntime.cancelMonitor(profileContext, sessionId); p2pDiagnostics.clearDirectDataChannel(sessionId)
-                pendingP2PHandshakes.remove(sessionId); p2pPeerPath = null; activeP2PTest = null
+                closeP2PLogicalSession(sessionId)
                 p2pUiStage = "disconnected"
                 p2pUiStatus = "Локальный канал закрыт; уведомление собеседнику не отправлено: " + (e.message ?: e.javaClass.simpleName)
                 persistP2PUiState()
@@ -2172,8 +2182,7 @@ class MainActivity : ComponentActivity() {
         p2pAutoConnectSuppressedPeer = parsed.sender.trim().lowercase(Locale.ROOT)
         p2pIdleMonitorJob?.cancel()
         p2pIdleMonitorJob = null
-        McP2PRuntime.cancelMonitor(profileContext, sessionId); p2pDiagnostics.clearDirectDataChannel(sessionId)
-        pendingP2PHandshakes.remove(sessionId); p2pPeerPath = null; activeP2PTest = null
+        closeP2PLogicalSession(sessionId)
         p2pUiStage = "disconnected"
         p2pUiStatus = "Собеседник завершил P2P-сессию. Новое соединение начнётся с вашего следующего исходящего сообщения."
         persistP2PUiState()
