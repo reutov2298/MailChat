@@ -2337,13 +2337,28 @@ class MainActivity : ComponentActivity() {
         p2pRemoteCandidates = requestCandidates
         p2pLastUserMessageAtMs = System.currentTimeMillis()
         p2pRemoteReport = requestReport
-        if (p2pUiPeer.equals(parsed.sender, true) && p2pUiSessionId.isNotBlank() &&
-            p2pDiagnostics.hasDirectDataChannel(p2pUiSessionId)
+        val existingSessionId = p2pUiSessionId
+        if (p2pUiPeer.equals(parsed.sender, true) && existingSessionId.isNotBlank() &&
+            existingSessionId != sessionId && p2pDiagnostics.hasDirectDataChannel(existingSessionId)
+        ) {
+            p2pIdleMonitorJob?.cancel()
+            McP2PRuntime.cancelMonitor(profileContext, existingSessionId)
+            p2pDiagnostics.clearDirectDataChannel(existingSessionId)
+            p2pDiagnostics.stopListeners()
+            pendingP2PHandshakes.remove(existingSessionId)
+            p2pPeerPath = null
+            activeP2PTest = null
+            p2pLocalCandidates = null
+            p2pUiStage = "disconnected"
+            logger.warn("P2P_NEW_SESSION_REPLACES_STALE_PEER_SESSION oldSession=$existingSessionId newSession=$sessionId peer=${parsed.sender}")
+        }
+        if (p2pUiPeer.equals(parsed.sender, true) && p2pUiSessionId == sessionId &&
+            p2pDiagnostics.hasDirectDataChannel(sessionId)
         ) {
             p2pDiagnostics.updateDirectDataChannelBackups(
-                p2pUiSessionId, udpEndpointsForCandidates(requestCandidates)
+                sessionId, udpEndpointsForCandidates(requestCandidates)
             )
-            logger.info("P2P_INBAND_REQUEST_IGNORED_ALREADY_CONNECTED session=${p2pUiSessionId} peer=${parsed.sender} parametersUpdated=true")
+            logger.info("P2P_INBAND_REQUEST_IGNORED_ALREADY_CONNECTED session=$sessionId peer=${parsed.sender} parametersUpdated=true")
             return
         }
         val firstRequest = rememberP2PRequest(sessionId)
