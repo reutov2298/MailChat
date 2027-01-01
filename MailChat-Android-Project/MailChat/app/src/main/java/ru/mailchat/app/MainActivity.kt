@@ -2017,8 +2017,12 @@ class MainActivity : ComponentActivity() {
                 require(command.optString("kind") == "disconnect" && command.optString("sessionId") == frame.sessionId)
                 lifecycleScope.launch {
                     delay(350L) // allow the encrypted ACK to leave the listener before closing it
+                    p2pIdleMonitorJob?.cancel()
+                    pendingP2PInBandResponses.remove(frame.sender.trim().lowercase(Locale.ROOT))
+                    pendingP2PInBandControls.remove(frame.sender.trim().lowercase(Locale.ROOT))
                     McP2PRuntime.cancelMonitor(profileContext, frame.sessionId)
                     p2pDiagnostics.clearDirectDataChannel(frame.sessionId)
+                    p2pDiagnostics.stopListeners()
                     p2pPeerPath = null
                     p2pUiStage = "disconnected"
                     p2pUiStatus = "Собеседник завершил P2P-сессию по прямому каналу."
@@ -2266,6 +2270,8 @@ class MainActivity : ComponentActivity() {
         persistP2PUiState()
         logger.info("P2P_DISCONNECT_REQUESTED session=$sessionId peer=$peer source=network_monitor_stop")
         p2pIdleMonitorJob?.cancel()
+        pendingP2PInBandResponses.remove(peer)
+        pendingP2PInBandControls.remove(peer)
         lifecycleScope.launch {
             try {
                 val payload = JSONObject().put("kind", "disconnect").put("sessionId", sessionId).put("createdAt", System.currentTimeMillis())
@@ -2313,6 +2319,8 @@ class MainActivity : ComponentActivity() {
         require(sessionId.isNotBlank() && sessionId == p2pUiSessionId) { "P2P disconnect относится к другой сессии" }
         require(parsed.sender.equals(p2pUiPeer, true)) { "P2P disconnect пришёл не от собеседника текущей сессии" }
         p2pIdleMonitorJob?.cancel()
+        pendingP2PInBandResponses.remove(parsed.sender.trim().lowercase(Locale.ROOT))
+        pendingP2PInBandControls.remove(parsed.sender.trim().lowercase(Locale.ROOT))
         McP2PRuntime.cancelMonitor(profileContext, sessionId); p2pDiagnostics.clearDirectDataChannel(sessionId)
         p2pDiagnostics.stopListeners()
         p2pLocalCandidates = null; p2pRemoteCandidates = null
