@@ -253,7 +253,11 @@ class McRepository(
         deferred.removeAll(ids)
         val finalizedKey = mailboxKey("ut_finalized_transfers")
         val finalized = prefs.getStringSet(finalizedKey, emptySet())?.toMutableSet() ?: mutableSetOf()
-        finalized.add("${senderNodeId.trim()}|${transferId.trim()}")
+        val transferKey = "${senderNodeId.trim()}|${transferId.trim()}"
+        finalized.add(transferKey)
+        val pendingTransfersKey = mailboxKey("pending_gmail_ut_transfers")
+        val pendingTransfers = JSONObject(prefs.getString(pendingTransfersKey, "{}") ?: "{}")
+        pendingTransfers.remove(transferKey)
         val editor = prefs.edit()
             .putString(mailboxKey("mc_label_id"), mcLabelId)
             .putStringSet("processed", processed)
@@ -261,7 +265,40 @@ class McRepository(
             .putString(retryKey, retryState.toString())
             .putStringSet(deferredKey, deferred)
             .putStringSet(finalizedKey, finalized)
+            .putString(pendingTransfersKey, pendingTransfers.toString())
         check(editor.commit()) { "Не удалось атомарно завершить Gmail UT transfer" }
+    }
+
+    fun savePendingGmailUtTransfer(
+        senderNodeId: String,
+        transferId: String,
+        gmailMessageIds: Collection<String>
+    ) {
+        require(senderNodeId.isNotBlank() && transferId.isNotBlank())
+        val ids = gmailMessageIds.filter(String::isNotBlank).distinct()
+        if (ids.isEmpty()) return
+        synchronized(deferredUtLock) {
+            val storageKey = mailboxKey("pending_gmail_ut_transfers")
+            val root = JSONObject(prefs.getString(storageKey, "{}") ?: "{}")
+            val transferKey = "${senderNodeId.trim()}|${transferId.trim()}"
+            val current = root.optJSONArray(transferKey) ?: JSONArray()
+            val known = (0 until current.length()).mapNotNull { current.optString(it).takeIf(String::isNotBlank) }.toMutableSet()
+            ids.forEach { id -> if (known.add(id)) current.put(id) }
+            root.put(transferKey, current)
+            check(prefs.edit().putString(storageKey, root.toString()).commit()) {
+                "Не удалось сохранить pending Gmail UT transfer"
+            }
+        }
+    }
+
+    fun pendingGmailUtTransferMessageIds(senderNodeId: String, transferId: String): List<String> {
+        if (senderNodeId.isBlank() || transferId.isBlank()) return emptyList()
+        val transferKey = "${senderNodeId.trim()}|${transferId.trim()}"
+        return synchronized(deferredUtLock) {
+            val root = JSONObject(prefs.getString(mailboxKey("pending_gmail_ut_transfers"), "{}") ?: "{}")
+            val ids = root.optJSONArray(transferKey) ?: return@synchronized emptyList()
+            (0 until ids.length()).mapNotNull { ids.optString(it).takeIf(String::isNotBlank) }
+        }
     }
 
     fun isGmailUtTransferPersisted(senderNodeId: String, transferId: String): Boolean {
