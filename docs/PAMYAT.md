@@ -992,3 +992,14 @@ MC формирует прикладное сообщение и передаё�
 - Отдельный тест `McDiagnosticsTwoPhoneSimulationTest` запускается как самостоятельный CI gate: два изолированных виртуальных телефона, отдельные installation ID и очереди; проверяются временная ошибка, сохранение файлов, повторная отправка, успешная очистка и независимость устройств.
 - Полный unit suite выполняется дополнительно. Исключается только акустическая двухтелефонная эмуляция в соответствии с временным решением пользователя.
 - APK и обновление публикуются только после успешных проверок токена, тестов, подписи и идентификатора пакета.
+
+
+## P2P UT signalling — исправление codec allowlist (2027-01-01)
+
+**Статус:** реализация build203; требуется CI и повторная физическая проверка на двух телефонах.
+
+- `McUtApplicationCodec` разрешает пять подписанных служебных типов P2P: `p2p_report_request`, `p2p_report_response`, `p2p_disconnect`, `p2p_handshake_offer` и `p2p_handshake_response`.
+- Входящий UT Inbox уже имеет отдельную ветку `McUtApplicationCodec.isP2pControlType()` → `handleP2PControlEvent()`; эти события не должны передаваться в `McRepository.importUtMessage()` и не должны отображаться в чате.
+- Обычный список типов `McRepository.importUtMessage()` остаётся ограниченным пользовательскими `text/edit/delete`. Не расширять его для P2P control.
+- Gmail двухтелефонная эмуляция обязана проверять подписанный `p2p_report_request` A→B и `p2p_report_response` B→A через Gmail UT adapter; codec unit test проверяет все пять P2P control типов.
+- In-memory Gmail simulation подтверждает envelope/adapter round-trip, но не реальную Gmail API доставку и не UDP/NAT hole punching. Прямой P2P data channel считается проверенным только после физического теста на двух телефонах с одинаковой сборкой.
