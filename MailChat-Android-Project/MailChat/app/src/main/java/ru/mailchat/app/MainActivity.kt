@@ -1265,6 +1265,7 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 throw SecurityException("MC peer X25519 key changed or could not be pinned")
                             }
+                            processP2PTransportMetadata(parsed)
                             val transport = when (transfer.adapterId) {
                                 GmailAdapter.ADAPTER_ID -> "gmail"
                                 IpP2pAdapter.ADAPTER_ID -> "p2p"
@@ -2203,11 +2204,10 @@ class MainActivity : ComponentActivity() {
             .put("candidates", candidates.toJson())
         logger.info("P2P_REPORT_RESPONSE_PREPARED session=${sessionId} peer=${parsed.sender} reportChars=${localReport.length} candidates=${candidates.toJson()}")
         p2pUiStage = "responding"
-        p2pUiStatus = "Ответ отправляется. Запускаем встречные прямые UDP/TCP-пробы."
+        p2pUiStatus = "Ответ подготовлен и будет включён в следующее обычное сообщение. Отдельное письмо не отправляется."
         persistP2PUiState()
-        sendP2PEvent(parsed.sender, response.toString(), "p2p_report_response")
         McP2PSessionStore(this, profileContext).completeRequest(sessionId)
-        logger.info("P2P_REPORT_RESPONSE_SENT session=" + sessionId + " peer=" + parsed.sender + " candidates=" + candidates.toJson())
+        logger.info("P2P_REPORT_RESPONSE_EMBEDDED_PENDING session=" + sessionId + " peer=" + parsed.sender + " candidates=" + candidates.toJson())
 
         // The responder must punch from its already-advertised listener socket too.
         // This overlaps the initiator's probes and opens both sides' NAT mappings.
