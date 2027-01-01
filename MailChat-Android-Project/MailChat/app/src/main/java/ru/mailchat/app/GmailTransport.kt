@@ -139,20 +139,33 @@ class GmailTransport(context: Context? = null) {
             }
         }
 
-        internal fun encodeUtAttachmentPayload(messageType: String, signedTransportText: String): ByteArray {
-            require(isUtFrameMessageType(messageType)) {
-                "Gmail UT adapter sends payload frames only; peer receipts are unsupported"
+        /** Encodes opaque UT frame bytes as the signed text carried by MC's Gmail envelope. */
+        internal fun encodeUtFramePayload(payloadBytes: ByteArray): String {
+            require(payloadBytes.isNotEmpty() && payloadBytes.size <= 2_100_000) {
+                "UT MIME payload size is invalid"
             }
-            return java.util.Base64.getUrlDecoder().decode(signedTransportText).also {
+            return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(payloadBytes)
+        }
+
+        /** Reverses the signed-text representation after MC envelope verification. */
+        internal fun decodeUtFramePayload(messageType: String, signedTransportText: String): ByteArray {
+            require(isUtFrameMessageType(messageType)) {
+                "Gmail UT adapter accepts payload frames only; peer receipts are unsupported"
+            }
+            val compact = signedTransportText.trim()
+            require(compact.isNotBlank()) { "Gmail UT payload text is empty" }
+            return java.util.Base64.getUrlDecoder().decode(compact).also {
                 require(it.isNotEmpty() && it.size <= 2_100_000) { "UT MIME payload size is invalid" }
             }
         }
 
+        internal fun encodeUtAttachmentPayload(messageType: String, signedTransportText: String): ByteArray =
+            decodeUtFramePayload(messageType, signedTransportText)
+
         internal fun decodeUtAttachmentPayload(messageType: String, payloadBytes: ByteArray): String {
             require(payloadBytes.isNotEmpty() && payloadBytes.size <= 2_100_000) { "UT MIME payload size is invalid" }
             return when {
-                isUtFrameMessageType(messageType) ->
-                    java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(payloadBytes)
+                isUtFrameMessageType(messageType) -> encodeUtFramePayload(payloadBytes)
                 messageType == "ut_receipt" -> String(payloadBytes, StandardCharsets.UTF_8).also { text ->
                     require(text.toByteArray(StandardCharsets.UTF_8).contentEquals(payloadBytes)) {
                         "Gmail UT receipt is not valid UTF-8"

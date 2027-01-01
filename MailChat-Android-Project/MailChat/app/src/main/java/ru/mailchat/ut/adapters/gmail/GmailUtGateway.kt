@@ -2,7 +2,6 @@ package ru.mailchat.ut.adapters.gmail
 
 import ru.mailchat.app.GmailTransport
 import ru.mailchat.ut.api.UtFrame
-import java.nio.charset.StandardCharsets
 
 fun interface GmailPeerIdentityResolver {
     fun nodeIdForAddress(emailAddress: String): String?
@@ -90,10 +89,9 @@ class GmailTransportUtGateway(
         require(frame.chunkCount == 1 && frame.chunkIndex == 0) {
             "Gmail accepts one complete MC message per email; UT fragmentation is disabled"
         }
-        val payloadText = String(frame.payload, StandardCharsets.UTF_8)
-        require(payloadText.toByteArray(StandardCharsets.UTF_8).contentEquals(frame.payload)) {
-            "Gmail UT payload must be valid UTF-8 MC envelope data"
-        }
+        // Gmail's signed MC envelope carries the exact opaque frame bytes as URL-safe Base64.
+        // GmailTransport decodes this text into the typed binary MIME attachment.
+        val payloadText = signedTransportTextFor(frame)
         return sendEnvelope(
             token = token,
             to = to,
@@ -145,6 +143,8 @@ class GmailTransportUtGateway(
     companion object {
         const val MESSAGE_TYPE_PAYLOAD = "ut_payload"
         const val MESSAGE_TYPE_FRAME = "ut_frame"
+        internal fun signedTransportTextFor(frame: UtFrame): String =
+            GmailTransport.encodeUtFramePayload(frame.payload)
         private val EMAIL_PATTERN = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
     }
 }
