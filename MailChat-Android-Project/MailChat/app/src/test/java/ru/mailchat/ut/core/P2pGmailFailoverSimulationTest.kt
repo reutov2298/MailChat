@@ -9,6 +9,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import ru.mailchat.ut.api.*
+import java.util.concurrent.atomic.AtomicLong
 
 class P2pGmailFailoverSimulationTest {
     @get:Rule val temporaryFolder = TemporaryFolder()
@@ -60,7 +61,8 @@ class P2pGmailFailoverSimulationTest {
         val outbox: FileUtOutboxStore,
         val transfer: OutboundTransfer,
         val p2p: VirtualAdapter,
-        val gmail: VirtualAdapter
+        val gmail: VirtualAdapter,
+        val clock: AtomicLong
     )
 
     private suspend fun createRun(
@@ -69,7 +71,7 @@ class P2pGmailFailoverSimulationTest {
             TransportError(TransportErrorCode.TEMPORARY, "simulated direct link loss")
         )
     ): Run {
-        val clock = 1_800_000_000_000L
+        val clock = AtomicLong(1_800_000_000_000L)
         val outbox = FileUtOutboxStore(java.io.File(temporaryFolder.newFolder(), "outbox"))
         val registry = UtAdapterRegistry()
         val p2p = VirtualAdapter(
@@ -84,7 +86,7 @@ class P2pGmailFailoverSimulationTest {
         // Register Gmail first to simulate the real registry order.
         registry.register(gmail)
         registry.register(p2p)
-        val endpoints = InMemoryUtEndpointDirectory { clock }
+        val endpoints = InMemoryUtEndpointDirectory { clock.get() }
         endpoints.put("peer-node-0001", AdapterEndpoint("gmail", "peer-node-0001", "peer@example.com"))
         endpoints.put("peer-node-0001", AdapterEndpoint("p2p.ip", "peer-session", "192.0.2.10:5000"))
         val planner = RoutePlanner(registry, endpoints, nowMs = { clock })
@@ -93,7 +95,7 @@ class P2pGmailFailoverSimulationTest {
             registry = registry,
             routePlanner = planner,
             localNodeId = "local-node-0001",
-            nowMs = { clock },
+            nowMs = { clock.get() },
             retryBaseDelayMs = 1L,
             retryMaxDelayMs = 1L,
             acknowledgementTimeoutMs = 10L
@@ -102,12 +104,12 @@ class P2pGmailFailoverSimulationTest {
             transferId = TransferId("p2p-fallback-0001"),
             recipientNodeId = "peer-node-0001",
             payload = "same logical message".toByteArray(),
-            createdAtMs = clock,
-            expiresAtMs = clock + 10_000L,
+            createdAtMs = clock.get(),
+            expiresAtMs = clock.get() + 10_000L,
             policy = DeliveryPolicy.FAILOVER
         )
         DefaultUtClient(outbox).submit(transfer)
-        return Run(coordinator, outbox, transfer, p2p, gmail)
+        return Run(coordinator, outbox, transfer, p2p, gmail, clock)
     }
 
     @Test
@@ -143,6 +145,29 @@ class P2pGmailFailoverSimulationTest {
             )
         )
         assertEquals(TransferState.COMPLETED, run.outbox.get(run.transfer.transferId)!!.state)
+    }
+
+    @Test
+    fun lostPeerAcknowledgementAfterDirectSendFallsBackToGmailAfterTimeout() = runBlocking {
+        val run = createRun(
+            p2pResult = AdapterSendResult.Accepted("link-level-ack")
+        )
+        val first = run.coordinator.dispatch(run.transfer.transferId)
+        assertTrue(first is DispatchOutcome.WaitingForAcknowledgement)
+        assertEquals(1, run.p2p.sends)
+        assertEquals(0, run.gmail.sends)
+
+        // The direct data path disappears after its link-level ACK; no durable
+        // PEER_UT_RECEIVED arrives. On the ACK deadline, FAILOVER must try Gmail.
+        run.clock.addAndGet(11L)
+        val second = run.coordinator.dispatch(run.transfer.transferId)
+
+        assertTrue(second is DispatchOutcome.Completed)
+        assertEquals(1, run.p2p.sends)
+        assertEquals(1, run.gmail.sends)
+        assertEquals(run.p2p.transferIds.single(), run.gmail.transferIds.single())
+        assertEquals(TransferState.COMPLETED, run.outbox.get(run.transfer.transferId)!!.state)
+        assertEquals("gmail", run.outbox.get(run.transfer.transferId)!!.selectedAdapterId)
     }
 
     @Test
