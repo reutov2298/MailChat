@@ -927,13 +927,14 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     }
 
     private suspend fun udpLoop(server: DatagramSocket) {
-        val buffer = ByteArray(McP2PUdpFragmentCodec.MAX_DATAGRAM_BYTES)
+        // Legacy MC-P2P-DATA diagnostics are single UDP datagrams (about 1.5 KiB).
+        // Keep enough room for a full UDP payload; MCF2 fragments are still validated
+        // independently against MAX_DATAGRAM_BYTES by McP2PUdpFragmentCodec.parse().
+        val buffer = ByteArray(McP2PUdpFragmentCodec.MAX_UDP_RECEIVE_BYTES)
         while (scope.isActive && !server.isClosed) {
             try {
                 val packet = DatagramPacket(buffer, buffer.size)
                 server.receive(packet)
-                if (packet.length > McP2PUdpFragmentCodec.MAX_DATAGRAM_BYTES) continue
-
                 val stunKey = stunTransactionKey(packet.data, packet.offset, packet.length)
                 if (stunKey != null) {
                     val pending = stunWaiters[stunKey]
