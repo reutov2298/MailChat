@@ -42,7 +42,7 @@ class GmailTwoPhoneSimulationTest {
         override fun sendFrame(token: String, to: String, frame: UtFrame): String {
             assertEquals("virtual-gmail-token", token)
             val from = emailByNode[frame.senderNodeId] ?: error("Unknown virtual sender node")
-            val signedTransportText = GmailTransport.encodeUtFramePayload(frame.payload)
+            val signedTransportText = GmailTransportUtGateway.signedTransportTextFor(frame)
             val mimeAttachment = GmailTransport.encodeUtAttachmentPayload("ut_payload", signedTransportText)
             val receivedSignedText = GmailTransport.decodeUtAttachmentPayload("ut_payload", mimeAttachment)
             val id = "virtual-gmail-" + (mails.size + 1)
