@@ -237,8 +237,12 @@ class MainActivity : ComponentActivity() {
     private var p2pUiSendBytesPerSecond by mutableLongStateOf(0L)
     private var p2pUiReceiveBytesPerSecond by mutableLongStateOf(0L)
     private data class ActiveP2PTest(val sessionId: String, val peerEmail: String, val startedAt: Long)
-    private data class P2PPeerPath(val sessionId: String, val peerEmail: String, val endpoint: InetSocketAddress, val transport: String)
+    private data class P2PPeerPath(
+        val sessionId: String, val peerEmail: String, val endpoint: InetSocketAddress,
+        val transport: String, val logicalSessionId: String = sessionId
+    )
     private var p2pPeerPath: P2PPeerPath? = null
+    private val p2pPeerPaths = ConcurrentHashMap<String, P2PPeerPath>()
     private var p2pRemoteCandidates by mutableStateOf<McP2PDiagnostics.Candidates?>(null)
     private var p2pLastBackupCandidateFingerprint = ""
     private var p2pAutoConnectSuppressedPeer = ""
@@ -1827,12 +1831,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun configureP2PDataChannel(
-        sessionId: String, peer: String, endpoint: InetSocketAddress, peerPublicKey: String
+        sessionId: String, peer: String, endpoint: InetSocketAddress, peerPublicKey: String,
+        logicalSessionId: String = sessionId
     ) {
         val own = accountEmail.ifBlank { repo.myEmail() }.trim().lowercase(Locale.ROOT)
         require(identity.trustedPeerPublicKey(peer) == peerPublicKey) { "P2P peer key is no longer pinned" }
         p2pDiagnostics.configureDirectDataChannel(
-            sessionId, own, peer, canonicalP2PChatId(own, peer), peerPublicKey, endpoint, identity.keyPair()
+            sessionId, own, peer, canonicalP2PChatId(own, peer), peerPublicKey, endpoint, identity.keyPair(),
+            logicalSessionId = logicalSessionId
         ) { frame -> persistIncomingP2PFrame(frame) }
         logger.info("P2P_DATA_CHANNEL_READY session=" + sessionId + " peer=" + peer + " endpoint=" + endpoint)
     }
