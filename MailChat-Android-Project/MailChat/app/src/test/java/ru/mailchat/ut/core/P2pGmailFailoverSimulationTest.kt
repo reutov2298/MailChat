@@ -63,13 +63,18 @@ class P2pGmailFailoverSimulationTest {
         val gmail: VirtualAdapter
     )
 
-    private suspend fun createRun(p2pAvailability: AdapterAvailability = AdapterAvailability.AVAILABLE): Run {
+    private suspend fun createRun(
+        p2pAvailability: AdapterAvailability = AdapterAvailability.AVAILABLE,
+        p2pResult: AdapterSendResult = AdapterSendResult.Rejected(
+            TransportError(TransportErrorCode.TEMPORARY, "simulated direct link loss")
+        )
+    ): Run {
         val clock = 1_800_000_000_000L
         val outbox = FileUtOutboxStore(java.io.File(temporaryFolder.newFolder(), "outbox"))
         val registry = UtAdapterRegistry()
         val p2p = VirtualAdapter(
             "p2p.ip", TransportFamily.IP_P2P,
-            AdapterSendResult.Rejected(TransportError(TransportErrorCode.TEMPORARY, "simulated direct link loss")),
+            p2pResult,
             p2pAvailability
         )
         val gmail = VirtualAdapter(
@@ -118,6 +123,26 @@ class P2pGmailFailoverSimulationTest {
         assertEquals(TransferState.COMPLETED, stored.state)
         assertEquals("gmail", stored.selectedAdapterId)
         assertEquals(listOf("gmail"), stored.acceptedAdapterIds)
+    }
+
+    @Test
+    fun healthyDirectLinkCarriesTheMessageWithoutSendingAnExtraGmailCopy() = runBlocking {
+        val run = createRun(
+            p2pResult = AdapterSendResult.Accepted("peer-ack")
+        )
+        val outcome = run.coordinator.dispatch(run.transfer.transferId)
+
+        assertTrue(outcome is DispatchOutcome.WaitingForAcknowledgement)
+        assertEquals(1, run.p2p.sends)
+        assertEquals(0, run.gmail.sends)
+        assertTrue(
+            run.coordinator.handleReceipt(
+                "p2p.ip",
+                "${run.transfer.transferId.value}-0000",
+                AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+            )
+        )
+        assertEquals(TransferState.COMPLETED, run.outbox.get(run.transfer.transferId)!!.state)
     }
 
     @Test
