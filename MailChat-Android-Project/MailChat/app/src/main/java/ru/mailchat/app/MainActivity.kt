@@ -2262,16 +2262,21 @@ class MainActivity : ComponentActivity() {
         logger.info("P2P_RESPONDER_TEST_FINISHED session=" + sessionId + " success=" +
             responderSuccessful.size + "/" + responderResults.size + " result=" +
             responderResults.joinToString("; ") { it.asLine() })
-        val udpSelected = responderSuccessful.firstOrNull { it.method.endsWith("/UDP") }
-        val selected = udpSelected ?: responderSuccessful.firstOrNull()
-        if (udpSelected != null) {
-            val endpoint = udpEndpointFor(udpSelected.method, requestCandidates)
-            if (endpoint != null) {
-                p2pPeerPath = P2PPeerPath(sessionId, parsed.sender.trim().lowercase(), endpoint, udpSelected.method)
-                val pinned = identity.trustedPeerPublicKey(parsed.sender)
-                    ?: throw IllegalStateException("Ключ инициатора не закреплён")
-                configureP2PDataChannel(sessionId, parsed.sender, endpoint, pinned)
-                logger.info("P2P_HANDSHAKE_UDP_RECEIVER_READY session=$sessionId peer=${parsed.sender} endpoint=$endpoint")
+        val udpSuccessful = responderSuccessful.filter { it.method.endsWith("/UDP") }
+        val selected = udpSuccessful.firstOrNull() ?: responderSuccessful.firstOrNull()
+        p2pPeerPaths.entries.removeIf { it.value.logicalSessionId == sessionId }
+        p2pPeerPath = null
+        if (udpSuccessful.isNotEmpty()) {
+            val pinned = identity.trustedPeerPublicKey(parsed.sender)
+                ?: throw IllegalStateException("Ключ инициатора не закреплён")
+            udpSuccessful.forEach { candidate ->
+                val endpoint = udpEndpointFor(candidate.method, requestCandidates) ?: return@forEach
+                val pathSessionId = p2pPathSessionId(sessionId, candidate.method, candidates, requestCandidates)
+                val path = P2PPeerPath(pathSessionId, parsed.sender.trim().lowercase(), endpoint, candidate.method, sessionId)
+                p2pPeerPaths[pathSessionId] = path
+                if (p2pPeerPath == null) p2pPeerPath = path
+                configureP2PDataChannel(pathSessionId, parsed.sender, endpoint, pinned, sessionId)
+                logger.info("P2P_STANDBY_PATH_READY logicalSession=$sessionId pathSession=$pathSessionId peer=${parsed.sender} transport=${candidate.method} endpoint=$endpoint")
             }
         }
         if (selected != null) {
@@ -2359,11 +2364,25 @@ class MainActivity : ComponentActivity() {
         }
         logger.info("P2P_TEST_FINISHED session=" + active.sessionId + " success=" + successful.size + "/" + results.size + " totalDurationMs=${System.currentTimeMillis() - active.startedAt}; " + p2pResults)
         responseStore.completeResponse(active.sessionId)
-        val udpSelected = successful.firstOrNull { it.method.endsWith("/UDP") }
-        val selected = udpSelected ?: successful.firstOrNull()
-        if (udpSelected != null) {
-            val endpoint = udpEndpointFor(udpSelected.method, peerCandidates)
-            if (endpoint != null) p2pPeerPath = P2PPeerPath(active.sessionId, active.peerEmail.trim().lowercase(), endpoint, udpSelected.method)
+        val udpSuccessful = successful.filter { it.method.endsWith("/UDP") }
+        val selected = udpSuccessful.firstOrNull() ?: successful.firstOrNull()
+        val localCandidates = p2pDiagnostics.currentCandidates()
+            ?: p2pDiagnostics.startListeners(networkDiagnostics.refreshNow(), active.sessionId, "initiator", diagnostics.installationId)
+        p2pPeerPaths.entries.removeIf { it.value.logicalSessionId == active.sessionId }
+        p2pPeerPath = null
+        if (udpSuccessful.isNotEmpty()) {
+            val pinned = identity.trustedPeerPublicKey(active.peerEmail)
+                ?: throw IllegalStateException("Ключ собеседника не закреплён")
+            udpSuccessful.forEach { candidate ->
+                val endpoint = udpEndpointFor(candidate.method, peerCandidates) ?: return@forEach
+                val pathSessionId = p2pPathSessionId(active.sessionId, candidate.method, localCandidates, peerCandidates)
+                val path = P2PPeerPath(pathSessionId, active.peerEmail.trim().lowercase(), endpoint, candidate.method, active.sessionId)
+                p2pPeerPaths[pathSessionId] = path
+                if (p2pPeerPath == null) p2pPeerPath = path
+                configureP2PDataChannel(pathSessionId, active.peerEmail, endpoint, pinned, active.sessionId)
+                logger.info("P2P_STANDBY_PATH_READY logicalSession=" + active.sessionId + " pathSession=" + pathSessionId +
+                    " peer=" + active.peerEmail + " transport=" + candidate.method + " endpoint=" + endpoint)
+            }
         }
         if (selected != null) {
             p2pUiTransport = selected.method
@@ -2371,9 +2390,17 @@ class MainActivity : ComponentActivity() {
             p2pUiPacketsSent = selected.packetsSent
             p2pUiPacketsReceived = selected.packetsAcked
             p2pUiLostPackets = (selected.packetsSent - selected.packetsAcked).coerceAtLeast(0)
-            if (selected.method == "IPv4/UDP" || selected.method == "IPv6/UDP") {
+            if (udpSuccessful.isNotEmpty()) {
                 launchP2PStabilityMonitor(active.sessionId, peerCandidates, selected.method, "initiator")
-                beginP2PHandshake(active.sessionId, active.peerEmail)
+                udpSuccessful.forEach { candidate ->
+                    if (candidate.method.endsWith("/UDP")) {
+                        val path = p2pPeerPaths.values.firstOrNull {
+                            it.logicalSessionId == active.sessionId && it.transport == candidate.method &&
+                                it.endpoint.port == udpEndpointFor(candidate.method, peerCandidates)?.port
+                        }
+                        if (path != null) beginP2PHandshake(path.sessionId, active.peerEmail)
+                    }
+                }
             } else {
                 p2pUiStage = "failed"
                 p2pUiStatus = "Прямой TCP-путь проверен, но защищённый P2P data-channel по TCP не реализован. Сессия не подключена."
