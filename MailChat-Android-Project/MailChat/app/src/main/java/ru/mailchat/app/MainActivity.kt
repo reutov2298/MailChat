@@ -103,6 +103,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import ru.mailchat.ut.api.AdapterAcknowledgementLevel
@@ -255,6 +257,8 @@ class MainActivity : ComponentActivity() {
     private var p2pIdleMonitorJob: Job? = null
     private val pendingP2PHandshakes = ConcurrentHashMap<String, McP2PHandshake.InitiatorState>()
     private val p2pIncomingMessageLock = Any()
+    // Serializes first-message P2P setup so concurrent sends cannot create competing sessions.
+    private val p2pPreparationMutex = Mutex()
     private data class PendingPeerTrust(val peerEmail: String, val publicKey: String, val previousPublicKey: String?)
     private var activeP2PTest: ActiveP2PTest? = null
     private var pendingPeerTrust by mutableStateOf<PendingPeerTrust?>(null)
@@ -1692,7 +1696,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun prepareP2PInBandSignal(peerEmail: String): String? {
+    private suspend fun prepareP2PInBandSignal(peerEmail: String): String? =
+        p2pPreparationMutex.withLock { prepareP2PInBandSignalLocked(peerEmail) }
+
+    private suspend fun prepareP2PInBandSignalLocked(peerEmail: String): String? {
         val peer = peerEmail.trim().lowercase(Locale.ROOT)
         val selection = UtAdapterSelectionStore(applicationContext, profileContext).load()
         if (!selection.p2pEnabled) return null
