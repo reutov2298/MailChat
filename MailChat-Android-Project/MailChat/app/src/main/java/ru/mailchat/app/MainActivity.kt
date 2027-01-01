@@ -679,7 +679,7 @@ class MainActivity : ComponentActivity() {
         val connected = p2pUiPeer.equals(peer, true) && p2pUiSessionId.isNotBlank() &&
             p2pDiagnostics.hasDirectDataChannel(p2pUiSessionId)
         val samePendingSession = p2pUiPeer.equals(peer, true) && p2pUiSessionId.isNotBlank() &&
-            p2pUiStage !in setOf("failed", "disconnected", "idle")
+            p2pUiStage !in setOf("failed", "disconnected", "idle", "connected")
         if (!connected && !samePendingSession) {
             p2pUiSessionId.takeIf { it.isNotBlank() }?.let { old ->
                 McP2PRuntime.cancelMonitor(profileContext, old)
@@ -753,6 +753,23 @@ class MainActivity : ComponentActivity() {
                 if (alreadyConnected) {
                     logger.info("P2P_CONNECTION_REQUEST_IGNORED_ALREADY_CONNECTED peer=" + parsed.sender + " localSession=" + p2pUiSessionId + " remoteSession=" + sessionId + " candidatesUpdated=true")
                     return@launch
+                }
+                val localPending = p2pUiPeer.equals(parsed.sender, true) &&
+                    p2pUiSessionId.isNotBlank() && activeP2PTest != null &&
+                    p2pUiStage !in setOf("failed", "disconnected", "idle", "connected")
+                if (localPending && p2pUiSessionId != sessionId) {
+                    val chosenSession = minOf(p2pUiSessionId, sessionId)
+                    if (chosenSession == p2pUiSessionId) {
+                        logger.info("P2P_SIMULTANEOUS_REQUEST_RESOLVED peer=" + parsed.sender + " chosenSession=" + chosenSession + " action=keep_initiator")
+                        return@launch
+                    }
+                    val abandoned = p2pUiSessionId
+                    McP2PRuntime.cancelMonitor(profileContext, abandoned)
+                    p2pDiagnostics.clearDirectDataChannel(abandoned)
+                    pendingP2PHandshakes.remove(abandoned)
+                    activeP2PTest = null
+                    p2pUiStage = "idle"
+                    logger.info("P2P_SIMULTANEOUS_REQUEST_RESOLVED peer=" + parsed.sender + " chosenSession=" + chosenSession + " action=adopt_remote")
                 }
                 val kind = metadata.optString("kind", "request")
                 val syntheticPayload = JSONObject().put("kind", if (kind == "response") "response" else "request")
