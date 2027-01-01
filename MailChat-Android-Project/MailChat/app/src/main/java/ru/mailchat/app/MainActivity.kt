@@ -1157,11 +1157,7 @@ class MainActivity : ComponentActivity() {
                                 DmtOfdmAudioAdapter.ADAPTER_ID -> "audio"
                                 else -> "ut"
                             }
-                            if (parsed.messageType in setOf(
-                                    "p2p_report_request", "p2p_report_response", "p2p_disconnect",
-                                    "p2p_handshake_offer", "p2p_handshake_response"
-                                )
-                            ) {
+                            if (McUtApplicationCodec.isP2pControlType(parsed.messageType)) {
                                 handleP2PControlEvent(parsed)
                                 if (!finalizeGmailIncomingTransfer(runtime, transfer)) {
                                     logger.warn("MC_UT_INBOX_LEFT_PENDING reason=GMAIL_HISTORY_FINALIZE_FAILED transferId=${transfer.transferId}")
