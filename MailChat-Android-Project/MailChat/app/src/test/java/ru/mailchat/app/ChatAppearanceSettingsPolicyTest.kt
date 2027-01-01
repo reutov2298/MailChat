@@ -9,7 +9,6 @@ class ChatAppearanceSettingsPolicyTest {
     @Test fun mainSettingsSectionsFollowApprovedOrder() {
         assertEquals(
             listOf(
-                MainSettingsSection.GOOGLE_ACCOUNT,
                 MainSettingsSection.UT,
                 MainSettingsSection.INTERFACE,
                 MainSettingsSection.LOGGING
