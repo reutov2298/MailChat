@@ -2527,6 +2527,7 @@ class MainActivity : ComponentActivity() {
         }
         val peer = peerEmail.trim().lowercase(Locale.ROOT)
         p2pIdleMonitorJob = lifecycleScope.launch {
+            var lastRecoveryProbeAt = System.currentTimeMillis()
             while (isActive && p2pUiSessionId == sessionId) {
                 delay(5_000L)
                 if (!p2pDiagnostics.hasDirectDataChannel(sessionId)) {
@@ -2544,6 +2545,14 @@ class MainActivity : ComponentActivity() {
                     logger.info("P2P_IDLE_TIMEOUT session=" + sessionId + " peer=" + peer + " idleMs=" + idleMs + " action=disconnect")
                     disconnectP2P(peer)
                     break
+                }
+                val now = System.currentTimeMillis()
+                val remoteCandidates = p2pRemoteCandidates
+                if (now - lastRecoveryProbeAt >= 60_000L && remoteCandidates != null) {
+                    lastRecoveryProbeAt = now
+                    val probes = p2pDiagnostics.testPeer(sessionId, remoteCandidates, "recovery-probe", diagnostics.installationId)
+                    logger.info("P2P_PERIODIC_RECOVERY_PROBE session=" + sessionId + " peer=" + peer +
+                        " candidates=" + probes.size + " verified=" + probes.count { it.success })
                 }
             }
         }
