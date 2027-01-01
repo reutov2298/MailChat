@@ -141,6 +141,42 @@ class GmailAdapterTest {
         adapter.shutdown()
     }
 
+    @Test fun pendingGmailMessageIdsAreRecoveredAfterProcessRestart() = runBlocking {
+        val pending = mutableMapOf<String, MutableList<String>>()
+        val finalized = mutableSetOf<String>()
+        val lifecycle = object : GmailMessageLifecycle {
+            private fun key(sender: String, transfer: String) = "$sender|$transfer"
+            override suspend fun onPersisted(gmailMessageIds: List<String>, mcLabelId: String) = Unit
+            override suspend fun onTransferPending(
+                senderNodeId: String, transferId: String, gmailMessageIds: List<String>
+            ) {
+                pending.getOrPut(key(senderNodeId, transferId)) { mutableListOf() }.addAll(gmailMessageIds)
+            }
+            override suspend fun pendingMessageIds(senderNodeId: String, transferId: String): List<String> =
+                pending[key(senderNodeId, transferId)].orEmpty().distinct()
+            override suspend fun onTransferPersisted(
+                senderNodeId: String, transferId: String, gmailMessageIds: List<String>, mcLabelId: String
+            ) {
+                pending.remove(key(senderNodeId, transferId))
+                finalized += key(senderNodeId, transferId)
+            }
+            override suspend fun isTransferPersisted(senderNodeId: String, transferId: String): Boolean =
+                key(senderNodeId, transferId) in finalized
+        }
+        val gateway = Gateway()
+        val endpoint = AdapterEndpoint(GmailAdapter.ADAPTER_ID, peerNode, "peer@example.com")
+        val firstProcess = adapter(gateway, lifecycle)
+        assertTrue(firstProcess.acceptIncomingFrame(endpoint, frame(), "gmail-message-123"))
+        firstProcess.shutdown()
+
+        val restartedProcess = adapter(gateway, lifecycle)
+        assertTrue(restartedProcess.markIncomingPersisted(peerNode, TransferId("gmail-ut-0001")))
+        assertEquals(listOf("gmail-message-123" to "MC_LABEL"), gateway.labeledMessages)
+        assertTrue(pending.isEmpty())
+        assertTrue(peerNode + "|gmail-ut-0001" in finalized)
+        restartedProcess.shutdown()
+    }
+
     @Test fun alreadyFinalizedTransferIsIdempotentlyAcceptedAfterProcessRestart() = runBlocking {
         val lifecycle = object : GmailMessageLifecycle {
             override suspend fun onPersisted(gmailMessageIds: List<String>, mcLabelId: String) = Unit
