@@ -695,11 +695,9 @@ class MainActivity : ComponentActivity() {
         val samePendingSession = p2pUiPeer.equals(peer, true) && p2pUiSessionId.isNotBlank() &&
             p2pUiStage !in setOf("failed", "disconnected", "idle", "connected")
         if (!connected && !samePendingSession) {
-            p2pUiSessionId.takeIf { it.isNotBlank() }?.let { old ->
-                McP2PRuntime.cancelMonitor(profileContext, old)
-                p2pDiagnostics.clearDirectDataChannel(old)
-            }
+            p2pUiSessionId.takeIf { it.isNotBlank() }?.let { old -> closeP2PLogicalSession(old) }
             pendingP2PHandshakes.clear()
+            p2pPeerPaths.clear()
             p2pPeerPath = null
             activeP2PTest = null
             val sessionId = UUID.randomUUID().toString()
@@ -794,10 +792,7 @@ class MainActivity : ComponentActivity() {
                         return@launch
                     }
                     val abandoned = p2pUiSessionId
-                    McP2PRuntime.cancelMonitor(profileContext, abandoned)
-                    p2pDiagnostics.clearDirectDataChannel(abandoned)
-                    pendingP2PHandshakes.remove(abandoned)
-                    activeP2PTest = null
+                    closeP2PLogicalSession(abandoned)
                     p2pUiStage = "idle"
                     logger.info("P2P_SIMULTANEOUS_REQUEST_RESOLVED peer=" + parsed.sender + " chosenSession=" + chosenSession + " action=adopt_remote")
                 }
