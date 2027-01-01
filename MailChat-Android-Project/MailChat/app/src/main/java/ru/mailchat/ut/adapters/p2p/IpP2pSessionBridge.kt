@@ -5,7 +5,8 @@ import ru.mailchat.app.McP2PDiagnostics
 data class IpP2pSession(
     val sessionId: String,
     val peerNodeId: String,
-    val peerAddress: String
+    val peerAddress: String,
+    val isPrimary: Boolean = true
 )
 
 /** The adapter sees authenticated sessions and opaque bytes, never MC message objects or keys. */
@@ -25,7 +26,7 @@ class McP2pDiagnosticsBridge(
 ) : IpP2pSessionBridge {
     override fun authenticatedSessions(): List<IpP2pSession> =
         diagnostics.authenticatedDirectSessions().map {
-            IpP2pSession(it.sessionId, it.peerNodeId, it.peerEmail)
+            IpP2pSession(it.sessionId, it.peerNodeId, it.peerEmail, it.isPrimary)
         }
 
     override fun registerHandler(
