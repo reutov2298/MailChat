@@ -2344,10 +2344,35 @@ class MainActivity : ComponentActivity() {
         val requestCandidates = McP2PDiagnostics.Candidates.fromJson(payload.optJSONObject("candidates") ?: JSONObject())
         val previousRemoteCandidateJson = p2pRemoteCandidates?.toJson()?.toString()
         val remoteCandidatesChanged = previousRemoteCandidateJson != requestCandidates.toJson().toString()
+        val existingSessionId = p2pUiSessionId
+        val competingLocalInitiator = p2pUiPeer.equals(parsed.sender, true) &&
+            existingSessionId.isNotBlank() && existingSessionId != sessionId &&
+            activeP2PTest?.sessionId == existingSessionId &&
+            !p2pDiagnostics.hasDirectDataChannel(existingSessionId)
+        if (competingLocalInitiator) {
+            val localEmail = accountEmail.ifBlank { repo.myEmail() }
+            if (McP2PSessionCollisionPolicy.shouldKeepLocalInitiator(localEmail, parsed.sender)) {
+                logger.warn("P2P_SIMULTANEOUS_INITIATION_COLLISION localSession=$existingSessionId remoteSession=$sessionId peer=${parsed.sender} action=keep_local_initiator")
+                return
+            }
+            p2pIdleMonitorJob?.cancel()
+            McP2PRuntime.cancelMonitor(profileContext, existingSessionId)
+            p2pDiagnostics.clearDirectDataChannel(existingSessionId)
+            p2pDiagnostics.stopListeners()
+            pendingP2PHandshakes.remove(existingSessionId)
+            p2pPeerPath = null
+            activeP2PTest = null
+            p2pLocalCandidates = null
+            p2pRemoteCandidates = null
+            pendingP2PInBandResponses.remove(parsed.sender.trim().lowercase(Locale.ROOT))
+            pendingP2PInBandControls.remove(parsed.sender.trim().lowercase(Locale.ROOT))
+            p2pLastProbeAtMs = 0L
+            p2pUiStage = "disconnected"
+            logger.warn("P2P_SIMULTANEOUS_INITIATION_COLLISION localSession=$existingSessionId remoteSession=$sessionId peer=${parsed.sender} action=accept_remote_initiator")
+        }
         p2pRemoteCandidates = requestCandidates
         p2pLastUserMessageAtMs = System.currentTimeMillis()
         p2pRemoteReport = requestReport
-        val existingSessionId = p2pUiSessionId
         if (p2pUiPeer.equals(parsed.sender, true) && existingSessionId.isNotBlank() &&
             existingSessionId != sessionId && p2pDiagnostics.hasDirectDataChannel(existingSessionId)
         ) {
