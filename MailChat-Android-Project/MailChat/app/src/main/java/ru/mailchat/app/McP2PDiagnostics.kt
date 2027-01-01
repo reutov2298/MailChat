@@ -276,6 +276,11 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     internal fun hasConfiguredDirectDataChannel(sessionId: String): Boolean =
         directDataChannels.containsKey(sessionId)
 
+    internal fun localUdp4EndpointForTest(): InetSocketAddress? =
+        udpServers.firstOrNull { it.localAddress is Inet4Address }?.let {
+            InetSocketAddress(it.localAddress, it.localPort)
+        }
+
     internal fun authenticatedDirectSessions(): List<DirectSessionInfo> =
         directDataChannels.values.filter { it.authenticated }.map { channel ->
             DirectSessionInfo(
@@ -618,7 +623,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         snapshot: McNetworkSnapshot,
         sessionId: String = "",
         role: String = "unknown",
-        installationId: String = ""
+        installationId: String = "",
+        performStun: Boolean = true
     ): Candidates {
         listenerMutex.lock()
         try {
@@ -660,7 +666,9 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 val udp6 = if (local6.isNotBlank()) createUdpListener(local6, activeNetwork) else null
 
                 // Both STUN providers are queried through the actual IPv4 P2P UDP socket.
-                val stun4 = udp4?.let { McStunBinding.probe(it, activeNetwork, addressFamily = 4) }.orEmpty()
+                val stun4 = if (performStun) {
+                    udp4?.let { McStunBinding.probe(it, activeNetwork, addressFamily = 4) }.orEmpty()
+                } else emptyList()
                 val mapped4 = stun4.firstNotNullOfOrNull { probe ->
                     val mapping = probe.mapping ?: return@firstNotNullOfOrNull null
                     val publicAddress = McP2PCandidateAddressPolicy.publicIpv4(mapping.address)
