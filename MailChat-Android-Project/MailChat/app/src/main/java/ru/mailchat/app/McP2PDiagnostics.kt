@@ -301,6 +301,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         channel.keepAliveJob?.cancel()
         channel.keepAliveJob = scope.launch(Dispatchers.IO) {
             var missed = 0
+            var standbyProbeCounter = 0
             trace("P2P_PEER_KEEPALIVE_STARTED session=$sessionId peer=${channel.peerEmail} intervalMs=$PEER_KEEPALIVE_INTERVAL_MS")
             while (isActive && directDataChannels[sessionId] === channel && channel.authenticated) {
                 delay(PEER_KEEPALIVE_INTERVAL_MS)
@@ -321,6 +322,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     missed = 0
                     channel.lastKeepAliveAckAtMs = System.currentTimeMillis()
                     trace("P2P_PEER_KEEPALIVE_ACK session=$sessionId rttMs=$elapsedMs lastAckAtMs=${channel.lastKeepAliveAckAtMs}")
+                    standbyProbeCounter++
+                    if (standbyProbeCounter % 3 == 0) probeStandbyPaths(channel)
                 } else {
                     missed++
                     trace("P2P_PEER_KEEPALIVE_MISSED session=$sessionId consecutiveMisses=$missed elapsedMs=$elapsedMs lastAckAtMs=${channel.lastKeepAliveAckAtMs}")
@@ -427,6 +430,23 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             false
         } finally {
             pendingDataAcks.remove(pendingKey, waiter)
+        }
+    }
+
+    private suspend fun probeStandbyPaths(channel: DirectDataChannel) {
+        val backups = channel.backupPeerEndpoints.toList()
+        if (backups.isEmpty() || directDataChannels[channel.sessionId] !== channel) return
+        backups.forEach { endpoint ->
+            if (directDataChannels[channel.sessionId] !== channel) return
+            val method = if (endpoint.address is Inet6Address) "IPv6/UDP" else "IPv4/UDP"
+            val result = probeUdp(
+                channel.sessionId, "standby", "runtime", method,
+                endpoint.address.hostAddress.orEmpty(), endpoint.port
+            )
+            trace(
+                "P2P_STANDBY_PATH_PROBE session=${channel.sessionId} endpoint=$endpoint " +
+                    "success=${result.success} rttMs=${result.rttMs ?: -1} reason=${result.reason}"
+            )
         }
     }
 
