@@ -1929,10 +1929,7 @@ class MainActivity : ComponentActivity() {
                     p2pAutoConnectSuppressedPeer = frame.sender.trim().lowercase(Locale.ROOT)
                     p2pIdleMonitorJob?.cancel()
                     p2pIdleMonitorJob = null
-                    McP2PRuntime.cancelMonitor(profileContext, logicalSessionId)
-                    p2pDiagnostics.clearDirectDataChannelsForLogicalSession(logicalSessionId)
-                    p2pPeerPaths.entries.removeIf { it.value.logicalSessionId == logicalSessionId }
-                    p2pPeerPath = null
+                    closeP2PLogicalSession(logicalSessionId)
                     p2pUiStage = "disconnected"
                     p2pUiStatus = "Собеседник завершил P2P-сессию по прямому каналу."
                     persistP2PUiState()
@@ -2397,13 +2394,8 @@ class MainActivity : ComponentActivity() {
             if (udpSuccessful.isNotEmpty()) {
                 launchP2PStabilityMonitor(active.sessionId, peerCandidates, selected.method, "initiator")
                 udpSuccessful.forEach { candidate ->
-                    if (candidate.method.endsWith("/UDP")) {
-                        val path = p2pPeerPaths.values.firstOrNull {
-                            it.logicalSessionId == active.sessionId && it.transport == candidate.method &&
-                                it.endpoint.port == udpEndpointFor(candidate.method, peerCandidates)?.port
-                        }
-                        if (path != null) beginP2PHandshake(path.sessionId, active.peerEmail)
-                    }
+                    val pathSessionId = p2pPathSessionId(active.sessionId, candidate.method, localCandidates, peerCandidates)
+                    beginP2PHandshake(pathSessionId, active.peerEmail)
                 }
             } else {
                 p2pUiStage = "failed"
