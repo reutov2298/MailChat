@@ -413,7 +413,12 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 }
                 for (endpoint in endpoints) {
                     if (directDataChannels[channel.sessionId] !== channel) return@withContext false
-                    val socket = udpSocketFor(endpoint.address) ?: continue
+                    var socket = udpSocketFor(endpoint.address)
+                    if (socket == null) {
+                        delay(100L)
+                        socket = udpSocketFor(endpoint.address)
+                    }
+                    if (socket == null) continue
                     try {
                         socket.send(DatagramPacket(packetBytes, packetBytes.size, endpoint))
                     } catch (sendError: Exception) {
@@ -793,8 +798,6 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             channel.standbyProbeJob?.cancel()
             channel.standbyProbeJob = null
         }
-        pendingDataAcks.values.forEach { it.completion.complete(false) }
-        pendingDataAcks.clear()
         tcpServers.forEach { runCatching { it.close() } }
         udpServers.forEach { runCatching { it.close() } }
         listenerJobs.forEach { it.cancel() }
