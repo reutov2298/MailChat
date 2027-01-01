@@ -1649,18 +1649,12 @@ class MainActivity : ComponentActivity() {
 
     private fun sendMessage(to: String, message: McMessage, messageType: String, done: (String?) -> Unit) {
         val acousticSessionActive = isAcousticSessionActiveFor(to)
-        val p2pSessionActive = !acousticSessionActive && messageType == "text" &&
+        val p2pSessionActive = !acousticSessionActive &&
             UtAdapterSelectionStore(applicationContext, profileContext).load().p2pEnabled &&
-            p2pUiPeer.equals(to, true) && McP2PConnectionStatePolicy.isActive(p2pUiStage)
-        if (p2pSessionActive) {
-            val channelReady = p2pDiagnostics.hasDirectDataChannel(p2pUiSessionId)
-            if (!McP2PConnectionStatePolicy.shouldSendDirect(p2pUiStage, channelReady)) {
-                logger.warn("P2P_CHAT_MESSAGE_BLOCKED messageId=" + message.protocolMessageId +
-                    " session=" + p2pUiSessionId + " stage=" + p2pUiStage + " dataChannelReady=" + channelReady)
-                done("P2P ещё устанавливает защищённый канал. Сообщение не отправлено.")
-                return
-            }
-        }
+            p2pUiPeer.equals(to, true) && p2pUiStage == "connected" &&
+            p2pDiagnostics.hasDirectDataChannel(p2pUiSessionId)
+        // While P2P is negotiating or unavailable, never block the chat: Gmail remains
+        // the primary route and the P2P request travels inside this same message.
         lifecycleScope.launch {
             try {
                 submitMessageViaUt(to, message, p2pSessionActive)
