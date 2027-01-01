@@ -144,7 +144,10 @@ object McUtApplicationCodec {
                 addProperty("p2pSignal", signal)
                 addProperty(
                     "p2pSignalSignature",
-                    sign(("MC-P2P-INBAND-v1\\n" + signal).toByteArray(Charsets.UTF_8))
+                    sign((
+                        "MC-P2P-INBAND-v1\\n" + message.protocolMessageId + "\\n" +
+                            message.version + "\\n" + signal
+                    ).toByteArray(Charsets.UTF_8))
                 )
             }
         }
@@ -269,7 +272,9 @@ object McUtApplicationCodec {
             require(p2pSignal.toByteArray(Charsets.UTF_8).size <= 32 * 1024) { "MC UT P2P in-band signal is too large" }
             require(McCrypto.verify(
                 key,
-                ("MC-P2P-INBAND-v1\\n" + p2pSignal).toByteArray(Charsets.UTF_8),
+                (
+                    "MC-P2P-INBAND-v1\\n" + messageId + "\\n" + messageVersion + "\\n" + p2pSignal
+                ).toByteArray(Charsets.UTF_8),
                 p2pSignalSignature
             )) { "MC UT P2P in-band signature verification failed" }
         }
