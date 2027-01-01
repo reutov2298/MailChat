@@ -1975,6 +1975,20 @@ class MainActivity : ComponentActivity() {
             require(frame.recipient.equals(accountEmail.ifBlank { repo.myEmail() }, true))
             val envelope = JSONObject(String(frame.payload, Charsets.UTF_8))
             require(envelope.optString("sessionId") == sessionId)
+            val source = verified.sourceEndpoint
+                ?: throw IllegalStateException("У handshake offer отсутствует UDP source endpoint")
+            val remoteCandidates = McP2PDiagnostics.Candidates.fromJson(
+                envelope.optJSONObject("candidates") ?: JSONObject()
+            )
+            p2pRemoteCandidates = remoteCandidates
+            val backupEndpoints = udpEndpointsForCandidates(remoteCandidates).filterNot { it == source }
+            val method = if (source.address.address.size == 16) "IPv6/UDP" else "IPv4/UDP"
+            p2pPeerPath = P2PPeerPath(
+                sessionId, frame.sender.trim().lowercase(Locale.ROOT), source, method, backupEndpoints
+            )
+            p2pUiTransport = method
+            p2pDiagnostics.updateDirectDataChannelBackups(sessionId, backupEndpoints)
+            logger.info("P2P_HANDSHAKE_OFFER_SOURCE_ACCEPTED session=$sessionId peer=${frame.sender} endpoint=$source backups=${backupEndpoints.size}")
             val offer = McP2PHandshakeCodec.decodeOffer(envelope.optString("offer"))
             require(offer.sessionId == sessionId && offer.initiator.equals(frame.sender, true) &&
                 offer.responder.equals(frame.recipient, true))
