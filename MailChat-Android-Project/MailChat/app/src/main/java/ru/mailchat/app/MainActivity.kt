@@ -2010,6 +2010,7 @@ class MainActivity : ComponentActivity() {
             }
             p2pUiStage = "connected"
             p2pUiStatus = "P2P: прямое соединение установлено. Личность собеседника подтверждена Ed25519."
+            activeP2PTest = null
             persistP2PUiState()
             logger.info("P2P_HANDSHAKE_SUCCEEDED transport=UDP role=responder session=" + sessionId + " peer=" + frame.sender)
             return true
