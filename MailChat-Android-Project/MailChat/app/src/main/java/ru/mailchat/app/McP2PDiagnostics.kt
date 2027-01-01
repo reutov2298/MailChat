@@ -208,6 +208,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     )
     private data class DirectDataChannel(
         val sessionId: String,
+        val logicalSessionId: String,
         val ownEmail: String,
         val peerEmail: String,
         val chatId: String,
@@ -222,6 +223,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     )
     internal data class DirectSessionInfo(
         val sessionId: String,
+        val logicalSessionId: String,
         val peerNodeId: String,
         val peerEmail: String,
         val peerEndpoint: InetSocketAddress
@@ -254,13 +256,15 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         peerPublicKey: String,
         peerEndpoint: InetSocketAddress,
         identity: java.security.KeyPair,
+        logicalSessionId: String = sessionId,
         onVerifiedFrame: suspend (McP2PFrameCodec.VerifiedFrame) -> Boolean
     ) {
         require(sessionId.length in 16..64)
         require(peerEndpoint.port in 1..65535 && !peerEndpoint.isUnresolved && !peerEndpoint.address.isAnyLocalAddress)
         require(peerPublicKey.isNotBlank())
         directDataChannels[sessionId] = DirectDataChannel(
-            sessionId, ownEmail.trim().lowercase(Locale.ROOT),
+            sessionId, logicalSessionId,
+            ownEmail.trim().lowercase(Locale.ROOT),
             peerEmail.trim().lowercase(Locale.ROOT), chatId.trim().lowercase(Locale.ROOT),
             peerPublicKey, peerEndpoint, identity, onVerifiedFrame
         )
@@ -268,12 +272,30 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     }
 
     internal fun hasDirectDataChannel(sessionId: String): Boolean =
-        directDataChannels[sessionId]?.authenticated == true
+        directDataChannels[sessionId]?.authenticated == true ||
+            directDataChannels.values.any { it.logicalSessionId == sessionId && it.authenticated }
+
+    internal fun clearDirectDataChannelsForLogicalSession(logicalSessionId: String): Int {
+        val matches = directDataChannels.values.filter { it.logicalSessionId == logicalSessionId }
+        matches.forEach { channel ->
+            channel.keepAliveJob?.cancel()
+            directDataChannels.remove(channel.sessionId, channel)
+            utFrameHandlers.remove(channel.sessionId)
+            pendingDataAcks.entries.filter { it.value.sessionId == channel.sessionId }.forEach { (id, pending) ->
+                pending.completion.complete(false)
+                pendingDataAcks.remove(id, pending)
+            }
+            trace("P2P_DATA_CHANNEL_CLOSED session=" + channel.sessionId + " logicalSession=" + logicalSessionId)
+        }
+        if (directDataChannels.isEmpty()) closeListeners()
+        return matches.size
+    }
 
     internal fun authenticatedDirectSessions(): List<DirectSessionInfo> =
         directDataChannels.values.filter { it.authenticated }.map { channel ->
             DirectSessionInfo(
                 channel.sessionId,
+                channel.logicalSessionId,
                 McUtNodeIdentity.fromPublicKey(channel.peerPublicKey),
                 channel.peerEmail,
                 channel.peerEndpoint
