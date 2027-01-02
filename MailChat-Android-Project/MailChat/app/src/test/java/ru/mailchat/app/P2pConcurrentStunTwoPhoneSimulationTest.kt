@@ -245,15 +245,19 @@ class P2pConcurrentStunTwoPhoneSimulationTest {
                         sessionId, emailA, emailB, chatId, publicB,
                         InetSocketAddress(host, portB.await()), identityA
                     ) { frame ->
-                        if (frame.frame.kind == "handshake_response") incomingResponse.send(frame)
-                        else false
+                        if (frame.frame.kind == "handshake_response") {
+                            incomingResponse.send(frame)
+                            true
+                        } else false
                     }
                     phoneB.configureDirectDataChannel(
                         sessionId, emailB, emailA, chatId, publicA,
                         InetSocketAddress(host, portA.await()), identityB
                     ) { frame ->
-                        if (frame.frame.kind == "handshake_offer") incomingOffer.send(frame)
-                        else false
+                        if (frame.frame.kind == "handshake_offer") {
+                            incomingOffer.send(frame)
+                            true
+                        } else false
                     }
                     val initiator = McP2PHandshake.createOffer(identityA, sessionId, emailA, emailB)
                     assertTrue(
