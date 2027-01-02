@@ -2689,6 +2689,7 @@ class MainActivity : ComponentActivity() {
         }
 
         // Gmail fallback and responder hole-punching have independent lifecycles.
+        // Do not move fallback back below responderProbeResult.await(): that await can consume the full punch window.
         // A definitive candidate-signal failure must not wait for the 15-second UDP probes.
         lifecycleScope.launch {
             val candidateSignalAcknowledged = candidateSignalDelivery.await()
