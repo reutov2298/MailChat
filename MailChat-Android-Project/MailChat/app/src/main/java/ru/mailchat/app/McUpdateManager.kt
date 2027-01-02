@@ -517,10 +517,12 @@ class McUpdateManager(context: Context) {
                     if (append) {
                         val parsedRange = McUpdateDownloadPolicy.parseContentRange(response.header("Content-Range"))!!
                         if (!McUpdateDownloadPolicy.receivedExpectedRangeEnd(parsedRange, downloadedBytes)) {
+                            if (downloadedBytes > parsedRange.endInclusive + 1L) destination.delete()
                             throw IOException("Размер принятого диапазона не совпадает с Content-Range")
                         }
                     }
                     if (rangeTotal > 0L && downloadedBytes != rangeTotal) {
+                        if (downloadedBytes > rangeTotal) destination.delete()
                         throw IOException("Загрузка APK неполная: получено $downloadedBytes из $rangeTotal байт")
                     }
                     onProgress(downloadedBytes, if (rangeTotal > 0L) rangeTotal else downloadedBytes)
