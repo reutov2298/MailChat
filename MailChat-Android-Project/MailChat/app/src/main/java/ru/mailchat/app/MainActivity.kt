@@ -2667,6 +2667,7 @@ class MainActivity : ComponentActivity() {
         p2pUiStatus = "Кандидаты собраны. Передаём их по UDP; Gmail-ответ будет отправлен только при необходимости."
         persistP2PUiState()
         val ownEmail = accountEmail.ifBlank { repo.myEmail() }
+        val candidateSignalSentAtMs = System.currentTimeMillis()
         val candidateSignalAcknowledged = runCatching {
             val wire = McP2PCandidateSignalCodec.encode(
                 sessionId, ownEmail, parsed.sender, candidates, System.currentTimeMillis(), identity.keyPair()
@@ -2747,7 +2748,7 @@ class MainActivity : ComponentActivity() {
                 persistP2PUiState()
                 activeP2PTest = null
             }
-            sendP2PFallbackIfNeeded(sessionId, parsed.sender, response.toString(), candidateSignalAcknowledged)
+            sendP2PFallbackIfNeeded(sessionId, parsed.sender, response.toString(), candidateSignalAcknowledged, candidateSignalSentAtMs)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -2766,17 +2767,19 @@ class MainActivity : ComponentActivity() {
         sessionId: String,
         peer: String,
         responsePayload: String,
-        candidateSignalAcknowledged: Boolean
+        candidateSignalAcknowledged: Boolean,
+        candidateSignalSentAtMs: Long
     ) {
-        // A delivered UDP candidate signal starts the reverse probe on A. Give that
-        // full punch window to complete the authenticated handshake before using Gmail.
+        // A delivered UDP candidate signal starts the reverse probe on A. Wait only
+        // for the remainder of its 15-second punch window, not an additional full window.
         if (candidateSignalAcknowledged) {
-            repeat(30) {
+            val deadline = candidateSignalSentAtMs + 15_000L
+            while (System.currentTimeMillis() < deadline) {
                 if (p2pDiagnostics.hasDirectDataChannel(sessionId)) {
                     logger.info("P2P_GMAIL_FALLBACK_SKIPPED session=$sessionId reason=direct_channel_authenticated")
                     return
                 }
-                delay(500L)
+                delay((deadline - System.currentTimeMillis()).coerceIn(1L, 500L))
             }
         }
         if (p2pDiagnostics.hasDirectDataChannel(sessionId)) {
@@ -2803,6 +2806,10 @@ class MainActivity : ComponentActivity() {
         require(createdAt > 0L && System.currentTimeMillis() - createdAt in 0L..300_000L) { "Ответный отчёт устарел" }
         if (p2pDiagnostics.hasDirectDataChannel(active.sessionId)) {
             logger.info("P2P_GMAIL_RESPONSE_IGNORED_ALREADY_CONNECTED session=${active.sessionId} peer=${parsed.sender}")
+            return
+        }
+        if (p2pReverseProbeSessions.contains(active.sessionId)) {
+            logger.info("P2P_GMAIL_RESPONSE_IGNORED_REVERSE_PROBE_ACTIVE session=${active.sessionId} peer=${parsed.sender}")
             return
         }
         val responseStore = McP2PSessionStore(this, profileContext)
