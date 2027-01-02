@@ -58,7 +58,6 @@ internal object McStunBinding {
         endpoints: List<Endpoint> = DEFAULT_ENDPOINTS
     ): List<Probe> {
         if (endpoints.isEmpty()) return emptyList()
-        val startedAt = System.nanoTime()
         val originalTimeout = socket.soTimeout
         data class Pending(
             val endpoint: Endpoint,
