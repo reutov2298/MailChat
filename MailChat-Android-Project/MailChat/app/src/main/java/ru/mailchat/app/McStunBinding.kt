@@ -83,9 +83,9 @@ internal object McStunBinding {
                     } else {
                         val transactionId = ByteArray(12).also { SecureRandom().nextBytes(it) }
                         val key = transactionId.joinToString("") { "%02x".format(it.toInt() and 0xff) }
-                        pending[key] = Pending(endpoint, target, transactionId, endpointStarted)
                         val request = createBindingRequest(transactionId)
                         socket.send(DatagramPacket(request, request.size, target, endpoint.port))
+                        pending[key] = Pending(endpoint, target, transactionId, endpointStarted)
                     }
                 } catch (e: java.net.UnknownHostException) {
                     results[endpoint] = result(endpoint, "", "dns_failed", null, endpointStarted,
@@ -96,7 +96,9 @@ internal object McStunBinding {
                 }
             }
 
-            val deadline = startedAt + PROBE_TIMEOUT_MS * 1_000_000L
+            // DNS and request transmission are measured per endpoint, but do not
+            // consume the shared response window before the last request is sent.
+            val deadline = System.nanoTime() + PROBE_TIMEOUT_MS * 1_000_000L
             val buffer = ByteArray(1024)
             while (pending.isNotEmpty()) {
                 val remainingMs = ((deadline - System.nanoTime()) / 1_000_000L).toInt()
