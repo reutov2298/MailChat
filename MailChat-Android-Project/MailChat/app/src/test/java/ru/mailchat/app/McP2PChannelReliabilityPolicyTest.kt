@@ -48,7 +48,7 @@ class McP2PChannelReliabilityPolicyTest {
     @Test
     fun actualNetworkLossClosesListenerSocketsCancelsJobsAndCompletesUdpWaiters() {
         val diagnostics = McP2PDiagnostics()
-        val network = Network(101)
+        val network = testNetwork(101L)
         val udp = DatagramSocket()
         val tcp = ServerSocket(0)
         val waiter = CompletableDeferred<SocketAddress>()
@@ -85,8 +85,8 @@ class McP2PChannelReliabilityPolicyTest {
     @Test
     fun lateLossForOldNetworkDoesNotCloseNewNetworkListener() {
         val diagnostics = McP2PDiagnostics()
-        val oldNetwork = Network(101)
-        val newNetwork = Network(202)
+        val oldNetwork = testNetwork(101L)
+        val newNetwork = testNetwork(202L)
         val udp = DatagramSocket()
         privateField<CopyOnWriteArrayList<DatagramSocket>>(diagnostics, "udpServers").add(udp)
         setPrivateField(diagnostics, "activeNetwork", newNetwork)
@@ -96,6 +96,9 @@ class McP2PChannelReliabilityPolicyTest {
         assertSame(newNetwork, privateField<Network?>(diagnostics, "activeNetwork"))
         diagnostics.shutdown()
     }
+
+    private fun testNetwork(netId: Long): Network =
+        Network.fromNetworkHandle((netId shl 32) or 0xcafed00dL)
 
     @Suppress("UNCHECKED_CAST")
     private fun <T> privateField(instance: Any, name: String): T {
