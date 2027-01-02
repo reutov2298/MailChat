@@ -146,7 +146,9 @@ jobs:
               case "$FILE" in
                 release-notes/current.json)
                   RUN_BUILD=true ;;
-                docs/**|*.md|.github/workflows/*) ;;
+                docs/**|*.md) ;;
+                .github/workflows/*)
+                  RUN_FULL=true ;;
                 MailChat-Android-Project/MailChat/app/build.gradle.kts)
                   RUN_BUILD=true
                   GRADLE_DIFF="$(git diff --unified=0 "$BASE" "$GITHUB_SHA" -- "$FILE" | grep -E '^[+-]' | grep -Ev '^(---|\+\+\+)' | grep -Ev '^[+-][[:space:]]*(versionCode = [0-9]+|versionName = "[^"]*")$' || true)"
