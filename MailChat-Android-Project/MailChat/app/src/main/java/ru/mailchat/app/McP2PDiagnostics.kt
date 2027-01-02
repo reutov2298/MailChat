@@ -939,6 +939,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     /** Invalidates only the listener bound to the exact Android Network reported lost by ConnectivityManager. */
     internal fun invalidateNetwork(
         lostNetwork: Network,
+        networkType: String = "unknown",
         sessionId: String = "",
         role: String = "system",
         installationId: String = ""
@@ -965,6 +966,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         if (!matched) {
             emit(sessionId, "P2P_NETWORK_LOST_IGNORED", role, installationId, result = "listener_bound_to_another_network",
                 extras = JSONObject().put("lostNetworkHandle", lostNetwork.networkHandle)
+                    .put("networkType", networkType)
                     .put("activeNetworkHandle", activeNetwork?.networkHandle ?: -1L)
                     .put("buildingNetworkHandle", listenerBuildNetwork?.networkHandle ?: -1L))
             return false
@@ -981,6 +983,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         emit(sessionId, "P2P_NETWORK_LOST_LISTENER_INVALIDATED", role, installationId,
             result = "network_lost", extras = JSONObject()
                 .put("lostNetworkHandle", lostNetwork.networkHandle)
+                .put("networkType", networkType)
                 .put("invalidatedGeneration", invalidatedGeneration)
                 .put("closedSessions", JSONArray(sessions))
                 .put("closedUdpSockets", closedUdpSockets)
