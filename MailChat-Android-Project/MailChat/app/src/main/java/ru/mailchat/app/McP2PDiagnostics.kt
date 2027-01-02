@@ -1440,38 +1440,51 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 result = "no_candidates", errorReason = "No usable peer endpoints")
             return@withContext results
         }
-        val udpEndpoints = endpoints.filter { it.first.endsWith("UDP") }
+        val udpEndpoints = McP2PCandidateProbePolicy.order(
+            hostCandidate = peer.hostIpv4.takeIf { it.isNotBlank() && peer.hostUdp4 in 1..65535 }
+                ?.let { McP2PCandidateProbePolicy.Candidate("IPv4/UDP", it, peer.hostUdp4, isHost = true) },
+            publicCandidates = buildList {
+                if (peer.ipv4.isNotBlank() && peer.udp4 in 1..65535 && localIpv4UdpAvailable) {
+                    add(McP2PCandidateProbePolicy.Candidate("IPv4/UDP", peer.ipv4, peer.udp4))
+                }
+                if (peer.ipv6.isNotBlank() && peer.udp6 in 1..65535 && localIpv6UdpAvailable) {
+                    add(McP2PCandidateProbePolicy.Candidate("IPv6/UDP", peer.ipv6, peer.udp6))
+                }
+            }
+        )
         val tcpEndpoints = endpoints.filter { it.first.endsWith("TCP") }
 
-        // Probe every advertised UDP candidate concurrently. Keep all successful
-        // endpoints as standby candidates; signed data ACKs authenticate promotion later.
-        val completedUdp = Channel<ProbeResult>(Channel.UNLIMITED)
-        val pendingUdp = udpEndpoints.map { (method, host, port) ->
-            async {
-                val result = probeUdp(sessionId, role, installationId, method, host, port)
-                completedUdp.send(result)
-                result
-            }
-        }
-        var remainingUdp = pendingUdp.size
-        while (remainingUdp > 0) {
-            val completed = completedUdp.receive()
-            remainingUdp--
+        // The signed active-network host candidate gets a short first opportunity.
+        // If it is not reachable, public UDP candidates are tried immediately after
+        // that bounded window. Stop at the first fully verified diagnostic path.
+        udpEndpoints.forEachIndexed { index, candidate ->
+            val timeoutMs = McP2PCandidateProbePolicy.timeoutMs(candidate)
+            emit(sessionId, "P2P_CANDIDATE_PROBE_SCHEDULED", role, installationId,
+                candidate.method, remoteEndpoint = candidate.endpoint,
+                result = if (candidate.isHost) "local_host_first" else "public_fallback",
+                extras = JSONObject().put("candidateIndex", index)
+                    .put("candidateKind", if (candidate.isHost) "host" else "public")
+                    .put("timeoutMs", timeoutMs))
+            val completed = probeUdp(
+                sessionId, role, installationId, candidate.method,
+                candidate.host, candidate.port, timeoutMs
+            )
             results += completed
+            emit(sessionId, "P2P_CANDIDATE_PROBE_FINISHED", role, installationId,
+                candidate.method, remoteEndpoint = candidate.endpoint,
+                durationMs = completed.rttMs,
+                result = if (completed.success) "verified" else "unreachable_or_unstable",
+                extras = JSONObject().put("candidateIndex", index)
+                    .put("candidateKind", if (candidate.isHost) "host" else "public")
+                    .put("packetsSent", completed.packetsSent)
+                    .put("packetsAcked", completed.packetsAcked)
+                    .put("packetLossPercent", completed.packetLossPercent ?: JSONObject.NULL))
             if (completed.success) {
                 emit(sessionId, "P2P_TRANSPORT_CANDIDATE_VERIFIED", role, installationId,
                     completed.method, completed.endpoint, result = "candidate_available")
-                // A verified UDP path is enough to start the authenticated data-channel
-                // handshake. Do not make connection establishment wait for unrelated
-                // advertised candidates that may sit behind restrictive NATs/firewalls.
-                if (McP2PTransportSelectionPolicy.shouldCancelRemaining(true)) {
-                    pendingUdp.forEach { pending -> if (!pending.isCompleted) pending.cancel() }
-                    break
-                }
+                break
             }
         }
-        pendingUdp.forEach { pending -> if (!pending.isCompleted) pending.cancel() }
-        completedUdp.close()
         // TCP remains diagnostic-only until the data adapter supports it. Avoid
         // delaying a working UDP session; probe TCP only when no UDP candidate works.
         if (results.none { it.success }) {
@@ -1568,7 +1581,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
 
     private suspend fun probeUdp(
         sessionId: String, role: String, installationId: String,
-        method: String, host: String, port: Int
+        method: String, host: String, port: Int,
+        punchWindowMs: Long = UDP_PUNCH_WINDOW_MS
     ): ProbeResult {
         val endpoint = host + ":" + port
         val started = System.nanoTime()
@@ -1593,26 +1607,26 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             emit(sessionId, "P2P_UDP_HOLE_PUNCH_STARTED", role, installationId, method, localEndpoint, endpoint,
                 result = "retry_burst",
                 extras = JSONObject().put("retryIntervalMs", UDP_PUNCH_RETRY_INTERVAL_MS)
-                    .put("windowMs", UDP_PUNCH_WINDOW_MS)
+                    .put("windowMs", punchWindowMs)
                     .put("sameAdvertisedListenerSocket", true))
             val handshakeStartedAt = System.nanoTime()
             val challenge = challenge(sessionId)
-            val handshakeResult = udpExchangeWithPunchBurst(socket, target, challenge, UDP_PUNCH_WINDOW_MS)
+            val handshakeResult = udpExchangeWithPunchBurst(socket, target, challenge, punchWindowMs)
                 ?: throw SocketTimeoutException("UDP hole-punch could not start")
             var observedPeerEndpoint = handshakeResult.peerSource as? InetSocketAddress
             emit(sessionId, if (handshakeResult.peerSource != null) "P2P_UDP_HOLE_PUNCH_SUCCEEDED" else "P2P_UDP_HOLE_PUNCH_FAILED",
                 role, installationId, method, localEndpoint, endpoint,
                 (System.nanoTime() - handshakeStartedAt) / 1_000_000L,
                 if (handshakeResult.peerSource != null) "echo_verified" else "no_peer_echo",
-                errorReason = if (handshakeResult.peerSource == null) "No peer echo within " + UDP_PUNCH_WINDOW_MS + "ms" else null,
+                errorReason = if (handshakeResult.peerSource == null) "No peer echo within " + punchWindowMs + "ms" else null,
                 extras = JSONObject().put("peerObservedSource", handshakeResult.peerSource?.toString() ?: JSONObject.NULL)
                     .put("sendAttempts", handshakeResult.sendAttempts)
                     .put("firstProbeDelayMs", handshakeResult.firstSendDelayMs ?: JSONObject.NULL)
                     .put("exchangeDurationMs", handshakeResult.durationMs)
-                    .put("windowMs", UDP_PUNCH_WINDOW_MS)
+                    .put("windowMs", punchWindowMs)
                     .put("sameAdvertisedListenerSocket", true))
             if (handshakeResult.peerSource == null) {
-                throw SocketTimeoutException("UDP hole-punch timed out after " + UDP_PUNCH_WINDOW_MS + "ms")
+                throw SocketTimeoutException("UDP hole-punch timed out after " + punchWindowMs + "ms")
             }
             emit(sessionId, "P2P_CONNECT_SUCCESS", role, installationId, method, localEndpoint, endpoint,
                 (System.nanoTime() - started) / 1_000_000L, "udp_echo_reached")
@@ -1693,7 +1707,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         server: DatagramSocket,
         target: InetSocketAddress,
         payload: String,
-        timeoutMs: Long
+        timeoutMs: Long,
+        onSent: () -> Unit = {}
     ): Pair<SocketAddress, Long>? {
         val waiting = CompletableDeferred<SocketAddress>()
         if (udpWaiters.putIfAbsent(payload, waiting) != null) {
@@ -1703,6 +1718,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         return try {
             val bytes = payload.toByteArray(Charsets.UTF_8)
             server.send(DatagramPacket(bytes, bytes.size, target))
+            onSent()
             val source = withTimeoutOrNull(timeoutMs) { waiting.await() } ?: return null
             source to ((System.nanoTime() - startedAt) / 1_000_000L)
         } finally {
@@ -1743,21 +1759,46 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             extras = JSONObject().put("durationMs", durationMs).put("intervalMs", STABILITY_INTERVAL_MS).put("probeTimeoutMs", STABILITY_PROBE_TIMEOUT_MS))
         while (scope.isActive && (System.nanoTime() - startedAt) / 1_000_000L < durationMs) {
             val probeStartedAt = System.nanoTime()
+            val packetId = sent + 1
             val payload = challenge(sessionId)
             val payloadBytes = payload.toByteArray(Charsets.UTF_8).size.toLong()
+            val sentAtMs = System.currentTimeMillis()
+            var sentOnWire = false
             sent++
             bytesSent += payloadBytes
             val reply = try {
-                udpExchangeOnce(socket, target, payload, STABILITY_PROBE_TIMEOUT_MS)
+                udpExchangeOnce(socket, target, payload, STABILITY_PROBE_TIMEOUT_MS) {
+                    sentOnWire = true
+                    emit(sessionId, "P2P_STABILITY_PROBE_SENT", role, installationId, method,
+                        socket.localSocketAddress?.toString(), target.toString(),
+                        result = "sent",
+                        extras = JSONObject().put("packetId", packetId)
+                            .put("sentAtMs", sentAtMs)
+                            .put("elapsedMs", (System.nanoTime() - startedAt) / 1_000_000L)
+                            .put("timeoutMs", STABILITY_PROBE_TIMEOUT_MS)
+                            .put("networkHandle", activeNetwork?.networkHandle ?: -1L))
+                }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                emit(sessionId, "P2P_STABILITY_PROBE_SEND_ERROR", role, installationId, method,
+                    socket.localSocketAddress?.toString(), target.toString(),
+                    result = "send_error", errorClass = e.javaClass.simpleName, errorReason = e.message,
+                    extras = JSONObject().put("packetId", packetId).put("sentAtMs", sentAtMs))
                 null
             }
             if (reply != null) {
                 received++
                 bytesReceived += payloadBytes
                 rtts += reply.second
+                emit(sessionId, "P2P_STABILITY_PROBE_RECEIVED", role, installationId, method,
+                    socket.localSocketAddress?.toString(), target.toString(), reply.second, "ack_received",
+                    extras = JSONObject().put("packetId", packetId)
+                        .put("sentAtMs", sentAtMs).put("receivedAtMs", System.currentTimeMillis())
+                        .put("elapsedMs", (System.nanoTime() - startedAt) / 1_000_000L)
+                        .put("peerObservedSource", reply.first.toString())
+                        .put("packetsSent", sent).put("packetsReceived", received)
+                        .put("packetsLost", lost))
                 if (!wasConnected) {
                     emit(sessionId, "P2P_CONNECTION_RECOVERED", role, installationId, method,
                         socket.localSocketAddress?.toString(), target.toString(), reply.second, "peer_echo_restored")
@@ -1765,6 +1806,18 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 wasConnected = true
             } else {
                 lost++
+                if (sentOnWire) {
+                    emit(sessionId, "P2P_STABILITY_PROBE_TIMEOUT", role, installationId, method,
+                        socket.localSocketAddress?.toString(), target.toString(),
+                        durationMs = (System.nanoTime() - probeStartedAt) / 1_000_000L,
+                        result = "timeout",
+                        extras = JSONObject().put("packetId", packetId)
+                            .put("sentAtMs", sentAtMs)
+                            .put("timeoutMs", STABILITY_PROBE_TIMEOUT_MS)
+                            .put("packetsSent", sent).put("packetsReceived", received)
+                            .put("packetsLost", lost)
+                            .put("networkHandle", activeNetwork?.networkHandle ?: -1L))
+                }
                 if (wasConnected) {
                     emit(sessionId, "P2P_CONNECTION_LOST", role, installationId, method,
                         socket.localSocketAddress?.toString(), target.toString(), result = "peer_echo_timeout")
@@ -1920,6 +1973,26 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     }
 }
 
+
+internal object McP2PCandidateProbePolicy {
+    data class Candidate(
+        val method: String,
+        val host: String,
+        val port: Int,
+        val isHost: Boolean = false
+    ) {
+        val endpoint: String get() = "$host:$port"
+    }
+
+    const val LOCAL_HOST_PROBE_WINDOW_MS = 2_000L
+
+    fun order(hostCandidate: Candidate?, publicCandidates: List<Candidate>): List<Candidate> =
+        (listOfNotNull(hostCandidate) + publicCandidates.filterNot { it.isHost })
+            .distinctBy { Triple(it.method, it.host, it.port) }
+
+    fun timeoutMs(candidate: Candidate): Long =
+        if (candidate.isHost) LOCAL_HOST_PROBE_WINDOW_MS else McP2PUdpPunchPolicy.PUNCH_WINDOW_MS
+}
 
 internal object McP2PTransportSelectionPolicy {
     fun shouldCancelRemaining(candidateVerified: Boolean): Boolean = candidateVerified
