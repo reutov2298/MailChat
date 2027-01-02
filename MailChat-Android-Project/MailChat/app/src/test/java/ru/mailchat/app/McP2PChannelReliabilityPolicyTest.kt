@@ -8,6 +8,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.net.DatagramSocket
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -15,6 +18,8 @@ import java.net.SocketAddress
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class McP2PChannelReliabilityPolicyTest {
     @Test
     fun oneOrTwoMissedDataFramesDoNotDestroyAuthenticatedChannel() {
