@@ -392,6 +392,7 @@ class McUpdateManager(context: Context) {
                 " errors=" + verification.errors.joinToString(";").take(500))
             throw SecurityException("Криптографическая подпись APK недействительна")
         }
+        logger.info("MC_UPDATE_APKSIG_VERIFIED build=" + expectedCode + " signerCount=" + verification.signerCertificates.size)
         val archiveSigners = verification.signerCertificates.map { certificate ->
             MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
                 .joinToString("") { "%02x".format(it) }
