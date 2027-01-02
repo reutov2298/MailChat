@@ -136,7 +136,17 @@ class P2pConcurrentStunTwoPhoneSimulationTest {
 
     @Test
     fun bothVirtualPhonesCompleteUdpProbesBeforeStunGatheringFinishes(): Unit = runBlocking {
-        val localIpv4 = Collections.list(NetworkInterface.getNetworkInterfaces())
+        // Prefer the IPv4 address selected by the OS routing table. In CI, the first
+        // site-local address may be a Docker bridge gateway that rewrites UDP sources.
+        val routedIpv4 = runCatching {
+            DatagramSocket().use { routeSocket ->
+                routeSocket.connect(InetSocketAddress(InetAddress.getByName("1.1.1.1"), 53))
+                (routeSocket.localAddress as? Inet4Address)
+                    ?.takeIf { !it.isLoopbackAddress && !it.isLinkLocalAddress && it.isSiteLocalAddress }
+                    ?.hostAddress
+            }
+        }.getOrNull()
+        val localIpv4 = routedIpv4 ?: Collections.list(NetworkInterface.getNetworkInterfaces())
             .flatMap { Collections.list(it.inetAddresses) }
             .filterIsInstance<Inet4Address>()
             .firstOrNull { !it.isLoopbackAddress && !it.isLinkLocalAddress && it.isSiteLocalAddress }
