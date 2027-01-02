@@ -2673,17 +2673,23 @@ class MainActivity : ComponentActivity() {
         persistP2PUiState()
         val ownEmail = accountEmail.ifBlank { repo.myEmail() }
         val candidateSignalSentAtMs = System.currentTimeMillis()
-        val candidateSignalAcknowledged = runCatching {
-            val wire = McP2PCandidateSignalCodec.encode(
-                sessionId, ownEmail, parsed.sender, candidates, System.currentTimeMillis(), identity.keyPair()
-            )
-            p2pDiagnostics.sendCandidateSignal(sessionId, requestCandidates, wire)
-        }.onFailure { error ->
-            logger.warn("P2P_CANDIDATE_SIGNAL_SEND_FAILED session=$sessionId reason=${error.javaClass.simpleName}")
-        }.getOrDefault(false)
+        val candidateSignalDelivery = CompletableDeferred<Boolean>()
+        lifecycleScope.launch(Dispatchers.IO) {
+            val acknowledged = runCatching {
+                val wire = McP2PCandidateSignalCodec.encode(
+                    sessionId, ownEmail, parsed.sender, candidates, System.currentTimeMillis(), identity.keyPair()
+                )
+                p2pDiagnostics.sendCandidateSignal(sessionId, requestCandidates, wire)
+            }.onFailure { error ->
+                logger.warn("P2P_CANDIDATE_SIGNAL_SEND_FAILED session=$sessionId reason=${error.javaClass.simpleName}")
+            }.getOrDefault(false)
+            candidateSignalDelivery.complete(acknowledged)
+            logger.info("P2P_CANDIDATE_SIGNAL_DELIVERY session=$sessionId acknowledged=$acknowledged")
+        }
 
         // Keep long UDP probing out of the sequential UT Inbox collector.
         lifecycleScope.launch {
+            val candidateSignalAcknowledged = candidateSignalDelivery.await()
             try {
             // The responder must punch from its already-advertised listener socket too.
             // This overlaps the initiator's probes and opens both sides' NAT mappings.
@@ -2763,7 +2769,7 @@ class MainActivity : ComponentActivity() {
                     p2pUiStatus = "Проверка P2P прервана: " + error.javaClass.simpleName
                     persistP2PUiState()
                 }
-                sendP2PFallbackIfNeeded(sessionId, parsed.sender, response.toString(), candidateSignalAcknowledged)
+                sendP2PFallbackIfNeeded(sessionId, parsed.sender, response.toString(), candidateSignalAcknowledged, candidateSignalSentAtMs)
             }
         }
     }
