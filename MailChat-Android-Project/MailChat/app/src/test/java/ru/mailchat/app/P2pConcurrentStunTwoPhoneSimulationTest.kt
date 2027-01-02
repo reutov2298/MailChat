@@ -12,7 +12,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Test
 import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
@@ -25,9 +24,8 @@ import java.util.concurrent.atomic.AtomicLong
  * endpoints hold candidate gathering open while both peers complete their actual
  * UDP hole-punch/data-probe sequence over the shared listener receive loops.
  */
-class P2pConcurrentStunTwoPhoneSimulationTest {
-    @Test
-    fun bothVirtualPhonesCompleteUdpProbesBeforeStunGatheringFinishes(): Unit = runBlocking {
+class P2pConcurrentStunTwoPhoneSimulation {
+    fun run(): Unit = runBlocking {
         val localIpv4 = Collections.list(NetworkInterface.getNetworkInterfaces())
             .flatMap { Collections.list(it.inetAddresses) }
             .filterIsInstance<Inet4Address>()

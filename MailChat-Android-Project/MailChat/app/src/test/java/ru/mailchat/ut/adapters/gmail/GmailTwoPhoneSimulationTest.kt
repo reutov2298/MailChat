@@ -248,9 +248,10 @@ class GmailTwoPhoneSimulationTest {
         // B returns its single signed report response. The Ed25519 handshake is
         // performed over the already verified direct UDP data channel, never Gmail.
         exchange(phoneA, phoneB, mailbox, "Первое сообщение A → B", 1L, p2pSignal = request)
+        assertEquals("Initiator may send only one Gmail report transfer", 1, mailbox.sentCount())
         exchange(phoneB, phoneA, mailbox, response, 1L, messageType = "p2p_report_response")
 
-        assertEquals("Only one Gmail report transfer is allowed from each phone", 2, mailbox.sentCount())
+        assertEquals("Responder may send only one Gmail report transfer", 2, mailbox.sentCount())
         phoneA.adapter.shutdown()
         phoneB.adapter.shutdown()
     }
