@@ -653,12 +653,20 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     }
 
 
+    /** Test seam for loopback two-phone and fake-STUN integration tests. */
+    internal fun attachUdpListenerForTesting(socket: DatagramSocket) {
+        require(!socket.isClosed)
+        socket.soTimeout = 100
+        udpServers += socket
+        listenerJobs += scope.launch { udpLoop(socket) }
+    }
+
     /**
      * Performs one STUN transaction through the already-running P2P UDP receive loop.
      * Each endpoint owns its transaction ID and timeout; concurrent requests safely
      * share the listener without concurrent DatagramSocket.receive() calls.
      */
-    private suspend fun probeStunOnListener(
+    internal suspend fun probeStunOnListener(
         socket: DatagramSocket,
         network: Network?,
         endpoint: McStunBinding.Endpoint,
