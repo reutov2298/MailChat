@@ -109,4 +109,36 @@ class McStunBindingTest {
         }
     }
 
+    @Test
+    fun acceptsFastResponseFromSecondStunEndpointWhileFirstIsSilent() {
+        val loopback = InetAddress.getByName("127.0.0.1")
+        java.net.DatagramSocket(0, loopback).use { silentGoogle ->
+            java.net.DatagramSocket(0, loopback).use { respondingCloudflare ->
+                java.net.DatagramSocket(0, loopback).use { p2pListener ->
+                    val responder = Thread {
+                        val request = java.net.DatagramPacket(ByteArray(128), 128)
+                        respondingCloudflare.receive(request)
+                        val tx = request.data.copyOfRange(request.offset + 8, request.offset + 20)
+                        val response = ipv4Response(tx, "203.0.113.9", 54321, xor = true)
+                        respondingCloudflare.send(
+                            java.net.DatagramPacket(response, response.size, request.address, request.port)
+                        )
+                    }.apply { isDaemon = true; start() }
+                    val probes = McStunBinding.probe(
+                        p2pListener, null, 4,
+                        listOf(
+                            McStunBinding.Endpoint("127.0.0.1", silentGoogle.localPort),
+                            McStunBinding.Endpoint("127.0.0.1", respondingCloudflare.localPort)
+                        )
+                    )
+                    responder.join(500L)
+
+                    assertEquals("timeout", probes[0].status)
+                    assertEquals("success", probes[1].status)
+                    assertEquals(McStunBinding.Mapping("203.0.113.9", 54321), probes[1].mapping)
+                }
+            }
+        }
+    }
+
 }
