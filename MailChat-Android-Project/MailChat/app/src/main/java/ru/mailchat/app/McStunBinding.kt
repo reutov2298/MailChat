@@ -46,63 +46,95 @@ internal object McStunBinding {
     private const val MAPPED_ADDRESS = 0x0001
     private const val PROBE_TIMEOUT_MS = 1800
 
+    /**
+     * Sends all STUN requests before receiving any response, then multiplexes replies
+     * by Transaction ID on the single P2P listener socket. A single shared deadline
+     * prevents two unavailable providers from adding two consecutive timeout windows.
+     */
     fun probe(
         socket: DatagramSocket,
         network: Network?,
         addressFamily: Int,
         endpoints: List<Endpoint> = DEFAULT_ENDPOINTS
     ): List<Probe> {
+        if (endpoints.isEmpty()) return emptyList()
+        val startedAt = System.nanoTime()
         val originalTimeout = socket.soTimeout
-        return try {
-            endpoints.map { endpoint -> probeOne(socket, network, addressFamily, endpoint) }
-        } finally {
-            runCatching { socket.soTimeout = originalTimeout }
-        }
-    }
+        data class Pending(
+            val endpoint: Endpoint,
+            val target: InetAddress,
+            val transactionId: ByteArray,
+            val startedNs: Long
+        )
+        val results = linkedMapOf<Endpoint, Probe>()
+        val pending = linkedMapOf<String, Pending>()
+        try {
+            endpoints.forEach { endpoint ->
+                val endpointStarted = System.nanoTime()
+                try {
+                    val addresses = if (network != null) network.getAllByName(endpoint.host)
+                        else InetAddress.getAllByName(endpoint.host)
+                    val target = addresses.firstOrNull {
+                        if (addressFamily == 6) it is Inet6Address else it is Inet4Address
+                    }
+                    if (target == null) {
+                        results[endpoint] = result(endpoint, "", "no_address_for_family", null,
+                            endpointStarted, "DNS не вернул адрес нужного семейства")
+                    } else {
+                        val transactionId = ByteArray(12).also { SecureRandom().nextBytes(it) }
+                        val key = transactionId.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                        pending[key] = Pending(endpoint, target, transactionId, endpointStarted)
+                        val request = createBindingRequest(transactionId)
+                        socket.send(DatagramPacket(request, request.size, target, endpoint.port))
+                    }
+                } catch (e: java.net.UnknownHostException) {
+                    results[endpoint] = result(endpoint, "", "dns_failed", null, endpointStarted,
+                        e.message ?: "DNS resolution failed")
+                } catch (e: Exception) {
+                    results[endpoint] = result(endpoint, "", "io_error", null, endpointStarted,
+                        e.javaClass.simpleName + ": " + (e.message ?: "ошибка сокета").take(160))
+                }
+            }
 
-    private fun probeOne(
-        socket: DatagramSocket,
-        network: Network?,
-        addressFamily: Int,
-        endpoint: Endpoint
-    ): Probe {
-        val started = System.nanoTime()
-        var resolved = ""
-        return try {
-            val addresses = if (network != null) network.getAllByName(endpoint.host)
-                else InetAddress.getAllByName(endpoint.host)
-            val target = addresses.firstOrNull {
-                if (addressFamily == 6) it is Inet6Address else it is Inet4Address
-            } ?: return result(endpoint, resolved, "no_address_for_family", null, started,
-                "DNS не вернул адрес нужного семейства")
-            resolved = target.hostAddress?.substringBefore('%').orEmpty()
-            val transactionId = ByteArray(12).also { SecureRandom().nextBytes(it) }
-            val request = createBindingRequest(transactionId)
-            socket.send(DatagramPacket(request, request.size, target, endpoint.port))
-
-            val deadline = System.nanoTime() + PROBE_TIMEOUT_MS * 1_000_000L
+            val deadline = startedAt + PROBE_TIMEOUT_MS * 1_000_000L
             val buffer = ByteArray(1024)
-            while (true) {
+            while (pending.isNotEmpty()) {
                 val remainingMs = ((deadline - System.nanoTime()) / 1_000_000L).toInt()
-                if (remainingMs <= 0) throw SocketTimeoutException("STUN response timeout")
+                if (remainingMs <= 0) break
                 socket.soTimeout = remainingMs.coerceAtLeast(1)
                 val packet = DatagramPacket(buffer, buffer.size)
-                socket.receive(packet)
-                if (packet.port != endpoint.port || packet.address != target) continue
-                val mapping = parseBindingSuccess(packet.data, packet.offset, packet.length, transactionId)
-                    ?: return result(endpoint, resolved, "invalid_response", null, started,
+                try {
+                    socket.receive(packet)
+                } catch (_: SocketTimeoutException) {
+                    break
+                }
+                val match = pending.entries.firstOrNull { (_, item) ->
+                    packet.port == item.endpoint.port && packet.address == item.target &&
+                        packet.length >= 20 &&
+                        item.transactionId.indices.all { i ->
+                            packet.data[packet.offset + 8 + i] == item.transactionId[i]
+                        }
+                } ?: continue
+                val (key, item) = match
+                val mapping = parseBindingSuccess(packet.data, packet.offset, packet.length, item.transactionId)
+                results[item.endpoint] = if (mapping == null) {
+                    result(item.endpoint, item.target.hostAddress?.substringBefore('%').orEmpty(),
+                        "invalid_response", null, item.startedNs,
                         "STUN-ответ не прошёл проверку типа, длины, Transaction ID или адресного атрибута")
-                return result(endpoint, resolved, "success", mapping, started)
+                } else {
+                    result(item.endpoint, item.target.hostAddress?.substringBefore('%').orEmpty(),
+                        "success", mapping, item.startedNs)
+                }
+                pending.remove(key)
             }
-            @Suppress("UNREACHABLE_CODE")
-            result(endpoint, resolved, "invalid_response", null, started, "Неожиданный конец проверки")
-        } catch (e: SocketTimeoutException) {
-            result(endpoint, resolved, "timeout", null, started, e.message ?: "Тайм-аут STUN")
-        } catch (e: java.net.UnknownHostException) {
-            result(endpoint, resolved, "dns_failed", null, started, e.message ?: "DNS resolution failed")
-        } catch (e: Exception) {
-            result(endpoint, resolved, "io_error", null, started,
-                e.javaClass.simpleName + ": " + (e.message ?: "ошибка сокета").take(160))
+            pending.values.forEach { item ->
+                results[item.endpoint] = result(item.endpoint,
+                    item.target.hostAddress?.substringBefore('%').orEmpty(),
+                    "timeout", null, item.startedNs, "STUN response timeout")
+            }
+            endpoints.mapNotNull(results::get)
+        } finally {
+            runCatching { socket.soTimeout = originalTimeout }
         }
     }
 
