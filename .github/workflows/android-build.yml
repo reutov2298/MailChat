@@ -44,6 +44,8 @@ jobs:
           set -euo pipefail
           BUILD_TOOLS="$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
           SIGNER="$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner"
+          CERT_211=""
+          CERT_212=""
           for BUILD in 211 212; do
             TAG="mc-v1.2.${BUILD}-build${BUILD}-test"
             APK="$RUNNER_TEMP/mc-build-${BUILD}.apk"
@@ -51,9 +53,17 @@ jobs:
               "https://github.com/reutov2298/MailChat-Releases/releases/download/$TAG/app-debug.apk" \
               --output "$APK"
             test -s "$APK"
-            echo "Published build $BUILD certificate:"
-            "$SIGNER" verify --verbose --print-certs "$APK" | grep -E "Signer #|certificate SHA-256 digest:"
+            CERT="$("$SIGNER" verify --verbose --print-certs "$APK" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+            test -n "$CERT"
+            echo "BUILD_${BUILD}_CERT_SHA256=$CERT"
+            if [ "$BUILD" = "211" ]; then CERT_211="$CERT"; else CERT_212="$CERT"; fi
           done
+          if [ "$CERT_211" = "$CERT_212" ]; then
+            echo "HISTORICAL_SIGNERS_MATCH=true"
+          else
+            echo "HISTORICAL_SIGNERS_MATCH=false"
+            echo "Build 211 and 212 were signed with different certificates."
+          fi
 
       - name: Verify diagnostics token and repository write access
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
