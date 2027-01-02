@@ -1653,6 +1653,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         const val PACKET_BYTES = 1024
         const val UDP_PUNCH_WINDOW_MS = McP2PUdpPunchPolicy.PUNCH_WINDOW_MS
         const val UDP_PUNCH_RETRY_INTERVAL_MS = McP2PUdpPunchPolicy.RETRY_INTERVAL_MS
+        private const val STUN_PROBE_TIMEOUT_MS = 1_800L
         const val UDP_DATA_ACK_TIMEOUT_MS = McP2PUdpPunchPolicy.DATA_ACK_TIMEOUT_MS
         const val STUN_KEEPALIVE_INTERVAL_MS = McP2PUdpPunchPolicy.STUN_KEEPALIVE_INTERVAL_MS
         const val STUN_KEEPALIVE_TIMEOUT_MS = McP2PUdpPunchPolicy.STUN_KEEPALIVE_TIMEOUT_MS
