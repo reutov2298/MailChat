@@ -65,6 +65,14 @@ class McP2PCandidateProbePolicyTest {
         assertTrue(ipv6.address is java.net.Inet6Address)
     }
 
+
+    @Test
+    fun parsesUnbracketedIpv6EndpointProducedByInetAddress() {
+        val endpoint = McP2PCandidateProbePolicy.parseEndpoint("2606:4700:4700:0:0:0:0:1111:42000")
+        assertEquals(42000, endpoint.port)
+        assertTrue(endpoint.address is java.net.Inet6Address)
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun rejectsSelectedEndpointWithoutValidPort() {
         McP2PCandidateProbePolicy.parseEndpoint("192.168.1.36:70000")
