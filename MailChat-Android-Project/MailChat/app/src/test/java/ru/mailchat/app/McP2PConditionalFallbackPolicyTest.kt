@@ -1,10 +1,12 @@
 package ru.mailchat.app
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class McP2PConditionalFallbackPolicyTest {
     @Test
@@ -75,7 +77,7 @@ class McP2PConditionalFallbackPolicyTest {
         ready.await()
         start.countDown()
         pool.shutdown()
-        while (!pool.isTerminated) Thread.yield()
+        assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS))
         assertEquals(1, results.count { it })
     }
 }
