@@ -1,25 +1,42 @@
-package ru.mailchat.app
-
+import android.content.ContextWrapper
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import ru.mailchat.ut.adapters.p2p.IpP2pAdapter
+import ru.mailchat.ut.adapters.p2p.McP2pDiagnosticsBridge
+import ru.mailchat.ut.api.AdapterAcknowledgementLevel
+import ru.mailchat.ut.api.AdapterContext
+import ru.mailchat.ut.api.AdapterEndpoint
+import ru.mailchat.ut.api.AdapterEvent
+import ru.mailchat.ut.api.AdapterSendResult
+import ru.mailchat.ut.api.UtFrame
 import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
+import java.security.KeyPair
+import java.util.Base64
 import java.util.Collections
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -29,6 +46,91 @@ import java.util.concurrent.atomic.AtomicLong
  */
 @RunWith(RobolectricTestRunner::class)
 class P2pConcurrentStunTwoPhoneSimulationTest {
+    private suspend fun exchangeUtMessage(
+        senderAdapter: IpP2pAdapter,
+        receiverAdapter: IpP2pAdapter,
+        senderEmail: String,
+        receiverEmail: String,
+        senderKeys: KeyPair,
+        senderPublicKey: String,
+        senderNodeId: String,
+        receiverNodeId: String,
+        endpoint: AdapterEndpoint,
+        text: String,
+        sequence: Long
+    ) = coroutineScope {
+        val nowMs = System.currentTimeMillis()
+        val protocolMessageId = UUID.randomUUID().toString()
+        val message = McMessage(
+            id = "local-$protocolMessageId",
+            chatId = receiverEmail,
+            sender = senderEmail,
+            recipient = receiverEmail,
+            text = text,
+            timestamp = nowMs / 1000L,
+            incoming = false,
+            sequence = sequence,
+            version = 1L,
+            protocolMessageId = protocolMessageId
+        )
+        val payload = McUtApplicationCodec.encode(
+            message = message,
+            sender = senderEmail,
+            recipient = receiverEmail,
+            senderPublicKey = senderPublicKey,
+            senderId = "android-virtual-" + senderEmail.substringBefore("@"),
+            senderName = senderEmail.substringBefore("@"),
+            senderAvatarUrl = ""
+        ) { bytes -> McCrypto.sign(senderKeys, bytes) }
+        val transferId = McUtApplicationCodec.transferIdFor(message)
+        val frame = UtFrame(
+            protocolVersion = 1,
+            transferId = transferId,
+            frameId = transferId.value + "-0000",
+            senderNodeId = senderNodeId,
+            recipientNodeId = receiverNodeId,
+            createdAtMs = nowMs,
+            expiresAtMs = nowMs + 24L * 60L * 60L * 1000L,
+            chunkIndex = 0,
+            chunkCount = 1,
+            payload = payload
+        )
+        val incoming = async(start = CoroutineStart.UNDISPATCHED) {
+            withTimeout(3_000L) {
+                receiverAdapter.observeEvents().first { it is AdapterEvent.IncomingFrame } as AdapterEvent.IncomingFrame
+            }
+        }
+        assertTrue(
+            "P2P sender did not accept UT frame $sequence",
+            senderAdapter.send(endpoint, frame) is AdapterSendResult.Accepted
+        )
+        val received = incoming.await()
+        assertEquals(transferId, received.frame.transferId)
+        assertEquals(senderNodeId, received.frame.senderNodeId)
+        assertEquals(receiverNodeId, received.frame.recipientNodeId)
+        val decoded = McUtApplicationCodec.decode(received.frame.payload, receiverEmail, senderPublicKey)
+        assertEquals(text, decoded.text)
+        assertEquals(senderEmail, decoded.sender)
+        assertEquals(receiverEmail, decoded.recipient)
+
+        val receipt = async(start = CoroutineStart.UNDISPATCHED) {
+            withTimeout(3_000L) {
+                senderAdapter.observeEvents().first {
+                    it is AdapterEvent.ReceiptObserved &&
+                        it.frameId == frame.frameId &&
+                        it.level == AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+                } as AdapterEvent.ReceiptObserved
+            }
+        }
+        assertTrue(
+            "P2P receiver could not send PEER_UT_RECEIVED for $sequence",
+            receiverAdapter.sendReceipt(
+                received.endpoint, frame.frameId, AdapterAcknowledgementLevel.PEER_UT_RECEIVED
+            )
+        )
+        assertEquals(frame.frameId, receipt.await().frameId)
+    }
+
     @Test
     fun bothVirtualPhonesCompleteUdpProbesBeforeStunGatheringFinishes(): Unit = runBlocking {
         val localIpv4 = Collections.list(NetworkInterface.getNetworkInterfaces())
@@ -125,6 +227,100 @@ class P2pConcurrentStunTwoPhoneSimulationTest {
                     assertFalse("Phone B STUN gathering unexpectedly finished before peer probes", gatherB.isCompleted)
 
                     withTimeout(4_000L) { awaitAll(gatherA, gatherB) }
+
+                    // Continue over the same UDP sockets: exchange a pinned Ed25519
+                    // handshake, then six signed MC UT messages with peer receipts.
+                    val emailA = "phone-a@example.com"
+                    val emailB = "phone-b@example.com"
+                    val identityA = McCrypto.generate()
+                    val identityB = McCrypto.generate()
+                    val publicA = McCrypto.publicKey(identityA)
+                    val publicB = McCrypto.publicKey(identityB)
+                    val chatId = listOf(emailA, emailB).sorted().first()
+                    val incomingOffer = Channel<McP2PFrameCodec.VerifiedFrame>(Channel.UNLIMITED)
+                    val incomingResponse = Channel<McP2PFrameCodec.VerifiedFrame>(Channel.UNLIMITED)
+                    phoneA.configureDirectDataChannel(
+                        sessionId, emailA, emailB, chatId, publicB,
+                        InetSocketAddress(host, portB.await()), identityA
+                    ) { frame ->
+                        if (frame.frame.kind == "handshake_response") incomingResponse.send(frame)
+                        else false
+                    }
+                    phoneB.configureDirectDataChannel(
+                        sessionId, emailB, emailA, chatId, publicA,
+                        InetSocketAddress(host, portA.await()), identityB
+                    ) { frame ->
+                        if (frame.frame.kind == "handshake_offer") incomingOffer.send(frame)
+                        else false
+                    }
+                    val initiator = McP2PHandshake.createOffer(identityA, sessionId, emailA, emailB)
+                    assertTrue(
+                        "Initiator handshake offer was not ACKed over UDP",
+                        phoneA.sendDirectDataFrame(
+                            sessionId, "handshake_offer", UUID.randomUUID().toString(),
+                            McP2PHandshakeCodec.encodeOffer(initiator.offer).toByteArray(Charsets.UTF_8)
+                        )
+                    )
+                    val offerFrame = withTimeout(3_000L) { incomingOffer.receive() }
+                    assertEquals(publicA, offerFrame.senderPublicKey)
+                    val offer = McP2PHandshakeCodec.decodeOffer(String(offerFrame.frame.payload, Charsets.UTF_8))
+                    val responder = McP2PHandshake.acceptOffer(offer, publicA, identityB)
+                    assertTrue(
+                        "Responder handshake response was not ACKed over UDP",
+                        phoneB.sendDirectDataFrame(
+                            sessionId, "handshake_response", UUID.randomUUID().toString(),
+                            McP2PHandshakeCodec.encodeResponse(responder.response).toByteArray(Charsets.UTF_8)
+                        )
+                    )
+                    val responseFrame = withTimeout(3_000L) { incomingResponse.receive() }
+                    assertEquals(publicB, responseFrame.senderPublicKey)
+                    val response = McP2PHandshakeCodec.decodeResponse(
+                        String(responseFrame.frame.payload, Charsets.UTF_8)
+                    )
+                    McP2PHandshake.finishInitiator(initiator, response, publicB)
+                    assertTrue(phoneA.markDirectDataChannelAuthenticated(sessionId))
+                    assertTrue(phoneB.markDirectDataChannelAuthenticated(sessionId))
+
+                    val nodeA = McUtNodeIdentity.fromPublicKey(publicA)
+                    val nodeB = McUtNodeIdentity.fromPublicKey(publicB)
+                    val adapterA = IpP2pAdapter(
+                        nodeA, McP2pDiagnosticsBridge(phoneA), sessionScanIntervalMs = 100L
+                    )
+                    val adapterB = IpP2pAdapter(
+                        nodeB, McP2pDiagnosticsBridge(phoneB), sessionScanIntervalMs = 100L
+                    )
+                    adapterA.initialize(AdapterContext(ContextWrapper(null)))
+                    adapterB.initialize(AdapterContext(ContextWrapper(null)))
+                    adapterA.startReceiving()
+                    adapterB.startReceiving()
+                    delay(200L)
+                    val endpointA = AdapterEndpoint(IpP2pAdapter.ADAPTER_ID, sessionId, emailB)
+                    val endpointB = AdapterEndpoint(IpP2pAdapter.ADAPTER_ID, sessionId, emailA)
+                    val schedule = listOf("A", "B", "B", "A", "A", "B")
+                    var sequenceA = 0L
+                    var sequenceB = 0L
+                    try {
+                        for (sender in schedule) {
+                            if (sender == "A") {
+                                sequenceA++
+                                exchangeUtMessage(
+                                    adapterA, adapterB, emailA, emailB, identityA, publicA,
+                                    nodeA, nodeB, endpointA, "A → B / " + sequenceA, sequenceA
+                                )
+                            } else {
+                                sequenceB++
+                                exchangeUtMessage(
+                                    adapterB, adapterA, emailB, emailA, identityB, publicB,
+                                    nodeB, nodeA, endpointB, "B → A / " + sequenceB, sequenceB
+                                )
+                            }
+                        }
+                    } finally {
+                        adapterA.shutdown()
+                        adapterB.shutdown()
+                    }
+                    assertEquals("Phone A must deliver three UT messages", 3L, sequenceA)
+                    assertEquals("Phone B must deliver three UT messages", 3L, sequenceB)
                 } finally {
                     ioScope.cancel()
                     phoneA.shutdown()
