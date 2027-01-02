@@ -17,6 +17,8 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -60,6 +62,8 @@ class McUpdateManager(context: Context) {
         private const val KEY_INSTALL_EXPECTED_BUILD = "install_expected_build"
         private const val CHANNEL_ID = "mc_updates"
         private const val NOTIFICATION_ID = 7301
+        // Shared by every McUpdateManager instance in this application process.
+        private val UPDATE_MUTEX = Mutex()
     }
 
     private val app = context.applicationContext
@@ -122,7 +126,7 @@ class McUpdateManager(context: Context) {
     suspend fun checkAndDownload(
         source: String = "manual",
         onDownloadProgress: suspend (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> }
-    ): McUpdateResult? = withContext(Dispatchers.IO) {
+    ): McUpdateResult? = withContext(Dispatchers.IO) { UPDATE_MUTEX.withLock {
         val checkStartedAt = System.currentTimeMillis()
         logger.info("MC_UPDATE_CHECK_START source=" + source + " installedVersion=" + BuildConfig.VERSION_NAME + " installedBuild=" + BuildConfig.VERSION_CODE)
         val releases = mutableListOf<JSONObject>()
@@ -251,11 +255,11 @@ class McUpdateManager(context: Context) {
         }
         val updateDir = File(app.filesDir, "updates").apply { mkdirs() }
         val temp = File(updateDir, "mc-update-${latest.versionCode}.apk.part")
-        val finalApk = File(updateDir, "mc-update.apk")
+        val finalApk = File(updateDir, "mc-update-${latest.versionCode}.apk")
         val downloadStartedAt = System.currentTimeMillis()
         logger.info("MC_UPDATE_DOWNLOAD_START build=" + latest.versionCode)
         val downloadedAsset = try {
-            downloadAssetToFile(latest.apkAssetUrl, temp, onDownloadProgress)
+            downloadAssetToFile(latest.apkAssetUrl, temp, latest.sha256, onDownloadProgress)
         } catch (e: Exception) {
             // Keep the version-specific partial file: the next check resumes it with HTTP Range.
             throw IOException("Этап: скачивание APK build " + latest.versionCode + ": " + e.message, e)
@@ -269,7 +273,11 @@ class McUpdateManager(context: Context) {
             throw SecurityException("SHA-256 APK не совпадает с манифестом. Установка отменена.")
         }
         verifyPackageAndSignature(temp, latest.versionCode, latest.versionName)
-        if (finalApk.exists()) finalApk.delete()
+        // The temporary APK has passed both integrity and package-signature validation.
+        // Only now may an older artifact for this build be replaced.
+        if (finalApk.exists() && !finalApk.delete()) {
+            throw IOException("Не удалось заменить предыдущий файл обновления")
+        }
         if (!temp.renameTo(finalApk)) {
             temp.delete()
             throw IOException("Не удалось сохранить загруженное обновление")
@@ -281,7 +289,7 @@ class McUpdateManager(context: Context) {
         prefs.edit().putString(KEY_PENDING_UPDATE, encodePending(result)).apply()
         logger.info("MC_UPDATE_PENDING_SAVED version=" + result.latestVersionName + " build=" + result.latestVersionCode + " bytes=" + finalApk.length() + " elapsedMs=" + (System.currentTimeMillis() - checkStartedAt))
         result
-    }
+    } }
 
     fun pendingUpdate(): McUpdateResult? {
         val raw = prefs.getString(KEY_PENDING_UPDATE, null) ?: return null
@@ -384,11 +392,13 @@ class McUpdateManager(context: Context) {
         }
         val installedSigners = signerDigests(installed)
         val archiveSigners = signerDigests(archive)
+        val installedSignerSha256 = installedSigners.sorted().joinToString(",")
+        val archiveSignerSha256 = archiveSigners.sorted().joinToString(",")
         if (installedSigners.isEmpty() || archiveSigners != installedSigners) {
-            logger.error("MC_UPDATE_SIGNATURE_CHECK build=" + expectedCode + " passed=false")
+            logger.error("MC_UPDATE_SIGNATURE_CHECK build=" + expectedCode + " passed=false installedSignerSha256=" + installedSignerSha256 + " archiveSignerSha256=" + archiveSignerSha256)
             throw SecurityException("Подпись APK не совпадает с установленной MC. Установка отменена.")
         }
-        logger.info("MC_UPDATE_SIGNATURE_CHECK build=" + expectedCode + " passed=true")
+        logger.info("MC_UPDATE_SIGNATURE_CHECK build=" + expectedCode + " passed=true installedSignerSha256=" + installedSignerSha256 + " archiveSignerSha256=" + archiveSignerSha256)
         logger.info("MC_UPDATE_APK_VALIDATION_COMPLETE version=" + expectedName + " build=" + expectedCode)
     }
 
@@ -430,6 +440,7 @@ class McUpdateManager(context: Context) {
     private suspend fun downloadAssetToFile(
         url: String,
         destination: File,
+        expectedSha256: String,
         onProgress: suspend (downloadedBytes: Long, totalBytes: Long) -> Unit
     ): DownloadedAsset {
         val maxAttempts = 5
@@ -465,14 +476,19 @@ class McUpdateManager(context: Context) {
                     val rangeTotal: Long
                     if (append) {
                         val contentRange = response.header("Content-Range")
-                            ?: throw IOException("Сервер вернул 206 без Content-Range")
-                        val match = Regex("bytes (\\d+)-(\\d+)/(\\d+|\\*)").matchEntire(contentRange)
-                            ?: throw IOException("Некорректный Content-Range: " + contentRange)
-                        val rangeStart = match.groupValues[1].toLong()
-                        if (rangeStart != existingBytes) {
-                            throw IOException("Смещение Content-Range не совпадает с локальной частью")
+                        val match = contentRange?.let { Regex("bytes (\\d+)-(\\d+)/(\\d+|\\*)").matchEntire(it) }
+                        if (match == null) {
+                            destination.delete()
+                            throw IOException("Некорректный или отсутствующий Content-Range; частичная загрузка сброшена")
                         }
+                        val rangeStart = match.groupValues[1].toLong()
+                        val rangeEnd = match.groupValues[2].toLong()
                         rangeTotal = match.groupValues[3].takeIf { it != "*" }?.toLong() ?: -1L
+                        if (rangeStart != existingBytes || rangeEnd < rangeStart ||
+                            (rangeTotal > 0L && (rangeEnd >= rangeTotal || existingBytes >= rangeTotal))) {
+                            destination.delete()
+                            throw IOException("Границы Content-Range некорректны; частичная загрузка сброшена")
+                        }
                     } else {
                         // Some servers ignore Range and return 200; safely restart instead of appending.
                         rangeTotal = body.contentLength()
@@ -505,6 +521,12 @@ class McUpdateManager(context: Context) {
                         }
                     }
                     if (downloadedBytes <= 0L) throw IOException("GitHub вернул пустой файл")
+                    if (append) {
+                        val expectedEnd = response.header("Content-Range")!!.substringAfter("-").substringBefore("/").toLong()
+                        if (downloadedBytes != expectedEnd + 1L) {
+                            throw IOException("Размер принятого диапазона не совпадает с Content-Range")
+                        }
+                    }
                     if (rangeTotal > 0L && downloadedBytes != rangeTotal) {
                         throw IOException("Загрузка APK неполная: получено $downloadedBytes из $rangeTotal байт")
                     }
@@ -520,10 +542,12 @@ class McUpdateManager(context: Context) {
                             digest.update(buffer, 0, count)
                         }
                     }
-                    return DownloadedAsset(
-                        destination.length(),
-                        digest.digest().joinToString("") { "%02x".format(it) }
-                    )
+                    val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
+                    if (!actualSha256.equals(expectedSha256, true)) {
+                        destination.delete()
+                        throw IOException("SHA-256 загруженного APK не совпал; повреждённая частичная загрузка удалена для повтора")
+                    }
+                    return DownloadedAsset(destination.length(), actualSha256)
                 }
             } catch (e: IOException) {
                 lastFailure = e
