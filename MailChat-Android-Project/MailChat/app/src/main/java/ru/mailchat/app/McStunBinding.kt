@@ -68,8 +68,7 @@ internal object McStunBinding {
         )
         val results = linkedMapOf<Endpoint, Probe>()
         val pending = linkedMapOf<String, Pending>()
-        try {
-            endpoints.forEach { endpoint ->
+        endpoints.forEach { endpoint ->
                 val endpointStarted = System.nanoTime()
                 try {
                     val addresses = if (network != null) network.getAllByName(endpoint.host)
