@@ -58,8 +58,8 @@ class McP2PNetworkTwoPhoneSimulationTest {
     @Test
     fun independentStunServersAreMultiplexedConcurrentlyOnOneP2pSocket() = runBlocking {
         val listener = DatagramSocket(null).apply { reuseAddress = false; bind(InetSocketAddress(loopback, 0)) }
-        val serverA = DatagramSocket(0, loopback)
-        val serverB = DatagramSocket(0, loopback)
+        val serverA = DatagramSocket(0, loopback).apply { soTimeout = 3_000 }
+        val serverB = DatagramSocket(0, loopback).apply { soTimeout = 3_000 }
         val diagnostics = McP2PDiagnostics()
         diagnostics.attachUdpListenerForTesting(listener)
 
