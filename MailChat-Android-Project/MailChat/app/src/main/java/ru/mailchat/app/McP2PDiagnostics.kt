@@ -1137,28 +1137,30 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         }
         val bytes = payload.toByteArray(Charsets.UTF_8)
         val attempts = AtomicInteger(0)
-        val sender = scope.launch {
-            val startedAt = System.nanoTime()
-            while (isActive && McP2PUdpPunchPolicy.shouldRetry(
-                    waiting.isCompleted,
-                    (System.nanoTime() - startedAt) / 1_000_000L,
-                    timeoutMs
-                )
-            ) {
-                runCatching {
-                    server.send(DatagramPacket(bytes, bytes.size, target))
-                    attempts.incrementAndGet()
+        return coroutineScope {
+            val sender = launch {
+                val startedAt = System.nanoTime()
+                while (isActive && McP2PUdpPunchPolicy.shouldRetry(
+                        waiting.isCompleted,
+                        (System.nanoTime() - startedAt) / 1_000_000L,
+                        timeoutMs
+                    )
+                ) {
+                    runCatching {
+                        server.send(DatagramPacket(bytes, bytes.size, target))
+                        attempts.incrementAndGet()
+                    }
+                    val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+                    delay(McP2PUdpPunchPolicy.retryIntervalMs(elapsedMs))
                 }
-                val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
-                delay(McP2PUdpPunchPolicy.retryIntervalMs(elapsedMs))
             }
-        }
-        return try {
-            val source = withTimeoutOrNull(timeoutMs) { waiting.await() }
-            UdpExchangeResult(source, attempts.get())
-        } finally {
-            sender.cancel()
-            udpWaiters.remove(payload, waiting)
+            try {
+                val source = withTimeoutOrNull(timeoutMs) { waiting.await() }
+                UdpExchangeResult(source, attempts.get())
+            } finally {
+                sender.cancel()
+                udpWaiters.remove(payload, waiting)
+            }
         }
     }
 
