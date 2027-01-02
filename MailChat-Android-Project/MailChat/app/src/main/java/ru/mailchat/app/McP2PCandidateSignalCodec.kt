@@ -41,7 +41,7 @@ internal object McP2PCandidateSignalCodec {
         val normalizedSender = sender.trim().lowercase()
         val normalizedRecipient = recipient.trim().lowercase()
         require(normalizedSender.isNotBlank() && normalizedRecipient.isNotBlank() &&
-            normalizedSender != normalizedized(normalizedRecipient)) { "Invalid P2P signal peers" }
+            normalizedSender != normalizedRecipient) { "Invalid P2P signal peers" }
         val nonce = UUID.randomUUID().toString()
         val canonical = canonical(sessionId, normalizedSender, normalizedRecipient, createdAtMs, nonce, candidates)
         val signature = McCrypto.sign(keyPair, canonical.toByteArray(Charsets.UTF_8))
@@ -105,6 +105,4 @@ internal object McP2PCandidateSignalCodec {
         candidates.tcp6.toString(), candidates.udp6.toString()
     ).joinToString("\n")
 
-    private fun normalized(value: String): String = value.trim().lowercase()
-    private fun normalizedized(value: String): String = normalized(value)
 }
