@@ -660,7 +660,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         sessionId: String = "",
         role: String = "unknown",
         installationId: String = "",
-        onListenersReady: (() -> Unit)? = null
+        onListenersReady: (() -> Unit)? = null,
+        stunEndpoints: List<McStunBinding.Endpoint> = McStunBinding.DEFAULT_ENDPOINTS
     ): Candidates {
         listenerMutex.lock()
         try {
@@ -717,7 +718,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 onListenersReady?.invoke()
 
                 // STUN responses and peer punch packets are demultiplexed by udpLoop.
-                val stun4 = udp4?.let { probeStunOnListener(it, activeNetwork, 4) }.orEmpty()
+                val stun4 = udp4?.let { probeStunOnListener(it, activeNetwork, 4, stunEndpoints) }.orEmpty()
                 val mapped4 = stun4.firstNotNullOfOrNull { probe ->
                     val mapping = probe.mapping ?: return@firstNotNullOfOrNull null
                     val publicAddress = McP2PCandidateAddressPolicy.publicIpv4(mapping.address)
@@ -892,6 +893,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                         if (mapping == null) "timeout_or_invalid" else "success", mapping,
                         (System.nanoTime() - started).coerceAtLeast(0L) / 1_000_000L,
                         if (mapping == null) "STUN response timeout or invalid response" else "")
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     McStunBinding.Probe(endpoint, target?.hostAddress?.substringBefore('%').orEmpty(),
                         "io_error", null, (System.nanoTime() - started).coerceAtLeast(0L) / 1_000_000L,
@@ -902,6 +905,12 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             }
         }.awaitAll()
     }
+
+    internal fun udpListenerLocalPort(addressFamily: Int): Int =
+        udpServers.firstOrNull { server ->
+            !server.isClosed && if (addressFamily == 6) server.localAddress is Inet6Address
+            else server.localAddress is Inet4Address
+        }?.localPort ?: 0
 
     private fun createUdpListener(localAddress: String, network: Network?): DatagramSocket? = runCatching {
         DatagramSocket(null).also { socket ->
