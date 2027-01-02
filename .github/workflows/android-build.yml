@@ -130,6 +130,7 @@ jobs:
           RUN_GMAIL=false
           RUN_P2P=false
           RUN_UPDATE=false
+          RUN_BUILD=false
           if [ "$GITHUB_EVENT_NAME" = "push" ]; then
             BASE="${{ github.event.before }}"
           elif [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
@@ -139,11 +140,15 @@ jobs:
           fi
           if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             RUN_FULL=true
+            RUN_BUILD=true
           else
             while IFS= read -r -d '' FILE; do
               case "$FILE" in
-                release-notes/current.json|docs/**|*.md) ;;
+                release-notes/current.json)
+                  RUN_BUILD=true ;;
+                docs/**|*.md|.github/workflows/*) ;;
                 MailChat-Android-Project/MailChat/app/build.gradle.kts)
+                  RUN_BUILD=true
                   GRADLE_DIFF="$(git diff --unified=0 "$BASE" "$GITHUB_SHA" -- "$FILE" | grep -E '^[+-]' | grep -Ev '^(---|\+\+\+)' | grep -Ev '^[+-][[:space:]]*(versionCode = [0-9]+|versionName = "[^"]*")$' || true)"
                   if [ -n "$GRADLE_DIFF" ]; then RUN_FULL=true; fi
                   ;;
@@ -155,9 +160,11 @@ jobs:
                   RUN_DIAGNOSTICS=true ;;
                 *McUpdate*.kt|MailChat-Android-Project/MailChat/app/src/main/java/*/update/*|MailChat-Android-Project/MailChat/app/src/test/java/*/update/*)
                   RUN_UPDATE=true ;;
-                .github/workflows/*|MailChat-Android-Project/MailChat/app/src/*)
-                  RUN_FULL=true ;;
-                *) RUN_FULL=true ;;
+                MailChat-Android-Project/MailChat/app/src/*)
+                  RUN_FULL=true
+                  RUN_BUILD=true ;;
+                *) RUN_FULL=true
+                   RUN_BUILD=true ;;
               esac
             done < <(git diff --name-only -z "$BASE" "$GITHUB_SHA")
           fi
@@ -176,6 +183,7 @@ jobs:
             echo "run_p2p=$RUN_P2P"
             echo "run_update=$RUN_UPDATE"
             echo "run_any=$RUN_ANY"
+            echo "run_build=$RUN_BUILD"
           } >> "$GITHUB_OUTPUT"
           echo "Test scope: full=$RUN_FULL diagnostics=$RUN_DIAGNOSTICS gmail=$RUN_GMAIL p2p=$RUN_P2P updater=$RUN_UPDATE"
 
@@ -227,7 +235,7 @@ jobs:
       # reserved for shared/core, cross-component, unknown or workflow changes.
 
       - name: Build signed MC test APK
-        if: (github.event_name != 'pull_request' || github.head_ref == 'feature/ut-acoustic-16-high-frequency-beacon-20261221')
+        if: steps.test-scope.outputs.run_build == 'true' && (github.event_name != 'pull_request' || github.head_ref == 'feature/ut-acoustic-16-high-frequency-beacon-20261221')
         env:
           GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
           DIAGNOSTICS_GITHUB_TOKEN: ${{ secrets.DIAGNOSTICS_GITHUB_TOKEN }}
@@ -237,7 +245,7 @@ jobs:
         run: gradle assembleDebug
 
       - name: Verify APK identity and signature
-        if: (github.event_name != 'pull_request' || github.head_ref == 'feature/ut-acoustic-16-high-frequency-beacon-20261221')
+        if: steps.test-scope.outputs.run_build == 'true' && (github.event_name != 'pull_request' || github.head_ref == 'feature/ut-acoustic-16-high-frequency-beacon-20261221')
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -287,7 +295,7 @@ jobs:
           gh release upload "$TAG" "$COMPAT" --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: Prepare update manifest
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test/ut-acoustic-audio-cues-build185' || github.ref == 'refs/heads/test/ut-acoustic-carrier-history-build190')
+        if: steps.test-scope.outputs.run_build == 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test/ut-acoustic-audio-cues-build185' || github.ref == 'refs/heads/test/ut-acoustic-carrier-history-build190')
         run: |
           set -euo pipefail
           APK="app/build/outputs/apk/debug/app-debug.apk"
@@ -304,7 +312,7 @@ jobs:
              app/build/outputs/apk/debug/mc-update.json
 
       - name: Publish APK and update manifest to public releases repository
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: steps.test-scope.outputs.run_build == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
         run: |
