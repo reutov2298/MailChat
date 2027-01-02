@@ -705,6 +705,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             } finally {
                 stunWaiters.remove(key, waiter)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: java.net.UnknownHostException) {
             val elapsed = (System.nanoTime() - started) / 1_000_000L
             trace("P2P_STUN_DNS_RESULT session=${sessionId} endpoint=${endpoint} durationMs=${elapsed} status=failed")
