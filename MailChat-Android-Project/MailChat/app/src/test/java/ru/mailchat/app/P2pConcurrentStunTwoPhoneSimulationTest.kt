@@ -1,3 +1,5 @@
+package ru.mailchat.app
+
 import android.content.ContextWrapper
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
