@@ -218,6 +218,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     private val listenerMutex = Mutex()
     private val udpWaiters = ConcurrentHashMap<String, CompletableDeferred<SocketAddress>>()
     private val candidateSignalHandlers = ConcurrentHashMap<String, suspend (String, InetSocketAddress) -> Unit>()
+    private val peerProbeHandlers = ConcurrentHashMap<String, suspend (InetSocketAddress) -> Unit>()
     private val stunWaiters = ConcurrentHashMap<String, StunWaiter>()
     private data class PendingDataAck(
         val sessionId: String,
@@ -328,6 +329,19 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         candidateSignalHandlers.remove(sessionId)
     }
 
+    /** Called when the peer's session-scoped UDP punch reaches this listener. */
+    internal fun registerPeerProbeHandler(
+        sessionId: String,
+        handler: suspend (source: InetSocketAddress) -> Unit
+    ) {
+        require(sessionId.isNotBlank())
+        peerProbeHandlers[sessionId] = handler
+    }
+
+    internal fun unregisterPeerProbeHandler(sessionId: String) {
+        peerProbeHandlers.remove(sessionId)
+    }
+
     internal fun markDirectDataChannelAuthenticated(sessionId: String): Boolean {
         val channel = directDataChannels[sessionId] ?: return false
         channel.authenticated = true
@@ -389,6 +403,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         current.standbyProbeJob?.cancel()
         utFrameHandlers.remove(sessionId)
         candidateSignalHandlers.remove(sessionId)
+        peerProbeHandlers.remove(sessionId)
         pendingDataAcks.entries.filter { it.value.sessionId == sessionId }.forEach { (id, pending) ->
             pending.completion.complete(false)
             pendingDataAcks.remove(id, pending)
@@ -954,6 +969,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         directDataChannels.clear()
         utFrameHandlers.clear()
         candidateSignalHandlers.clear()
+        peerProbeHandlers.clear()
         pendingDataAcks.values.forEach { it.completion.complete(false) }
         pendingDataAcks.clear()
         closeListenerSocketsPreservingSessions()
@@ -1070,6 +1086,20 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     if (waiting != null) {
                         waiting.complete(packet.socketAddress)
                     } else {
+                        if (value.startsWith("MC-P2P|")) {
+                            val sessionId = value.removePrefix("MC-P2P|").substringBefore('|')
+                            val source = packet.socketAddress as? InetSocketAddress
+                            if (source != null) {
+                                peerProbeHandlers[sessionId]?.let { handler ->
+                                    scope.launch(Dispatchers.IO) {
+                                        runCatching { handler(source) }
+                                            .onFailure { failure ->
+                                                trace("P2P_PEER_PROBE_HANDLER_FAILED session=$sessionId reason=${failure.javaClass.simpleName}")
+                                            }
+                                    }
+                                }
+                            }
+                        }
                         val bytes = value.toByteArray(Charsets.UTF_8)
                         server.send(DatagramPacket(bytes, bytes.size, packet.socketAddress))
                     }
