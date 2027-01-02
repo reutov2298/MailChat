@@ -3,8 +3,11 @@ package ru.mailchat.app
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 import java.util.UUID
 
+@RunWith(RobolectricTestRunner::class)
 class McP2PCandidateSignalCodecTest {
     private val senderKeys = McCrypto.generate()
     private val candidates = McP2PDiagnostics.Candidates(
