@@ -56,8 +56,12 @@ class McP2PCandidateSignalCodecTest {
     fun rejectsTamperingAndWrongPinnedKey() {
         val now = 1_800_000_000_000L
         val wire = encoded(now)
-        val changed = wire.replace("198.51.100.10", "198.51.100.11")
-        assertThrows(Exception::class.java) {
+        val encoded = wire.substringAfter("MC-P2P-CANDIDATES|")
+        val json = String(java.util.Base64.getDecoder().decode(encoded), Charsets.UTF_8)
+        val changedJson = json.replace("\\"udp4\\":42000", "\\"udp4\\":42001")
+        val changed = "MC-P2P-CANDIDATES|" + java.util.Base64.getEncoder()
+            .encodeToString(changedJson.toByteArray(Charsets.UTF_8))
+        assertThrows(IllegalArgumentException::class.java) {
             McP2PCandidateSignalCodec.verify(
                 changed, sessionId, "a@example.com", "b@example.com",
                 McCrypto.publicKey(senderKeys), now
