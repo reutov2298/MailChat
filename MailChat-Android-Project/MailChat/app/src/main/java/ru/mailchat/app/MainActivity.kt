@@ -2781,6 +2781,7 @@ class MainActivity : ComponentActivity() {
             val deadline = candidateSignalSentAtMs + 15_000L
             while (System.currentTimeMillis() < deadline) {
                 if (p2pDiagnostics.hasDirectDataChannel(sessionId)) {
+                    McP2PSessionStore(this, profileContext).completeRequest(sessionId)
                     logger.info("P2P_GMAIL_FALLBACK_SKIPPED session=$sessionId reason=direct_channel_authenticated")
                     return
                 }
@@ -2788,6 +2789,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (p2pDiagnostics.hasDirectDataChannel(sessionId)) {
+            McP2PSessionStore(this, profileContext).completeRequest(sessionId)
             logger.info("P2P_GMAIL_FALLBACK_SKIPPED session=$sessionId reason=direct_channel_authenticated")
             return
         }
