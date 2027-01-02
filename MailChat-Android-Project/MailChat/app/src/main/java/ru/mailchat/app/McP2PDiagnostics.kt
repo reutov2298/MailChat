@@ -1342,7 +1342,10 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             emit(sessionId, "P2P_UDP_ECHO_CHECK_BEGIN", role, installationId, method, localEndpoint, endpoint, result = "started")
             emit(sessionId, "P2P_UDP_HOLE_PUNCH_STARTED", role, installationId, method, localEndpoint, endpoint,
                 result = "retry_burst",
-                extras = JSONObject().put("retryIntervalMs", UDP_PUNCH_RETRY_INTERVAL_MS)
+                extras = JSONObject()
+                    .put("fastRetryIntervalMs", McP2PUdpPunchPolicy.FAST_RETRY_INTERVAL_MS)
+                    .put("fastRetryWindowMs", McP2PUdpPunchPolicy.FAST_RETRY_WINDOW_MS)
+                    .put("steadyRetryIntervalMs", McP2PUdpPunchPolicy.RETRY_INTERVAL_MS)
                     .put("windowMs", UDP_PUNCH_WINDOW_MS)
                     .put("sameAdvertisedListenerSocket", true))
             val handshakeStartedAt = System.nanoTime()
