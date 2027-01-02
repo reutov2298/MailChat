@@ -54,4 +54,20 @@ class McP2PCandidateProbePolicyTest {
         assertTrue(McP2PCandidateProbePolicy.timeoutMs(host) < McP2PCandidateProbePolicy.timeoutMs(publicV4))
         assertFalse(McP2PCandidateProbePolicy.timeoutMs(host) <= 0L)
     }
+    @Test
+    fun parsesSelectedIpv4AndIpv6EndpointsWithoutLosingPort() {
+        val ipv4 = McP2PCandidateProbePolicy.parseEndpoint("192.168.1.36:50173")
+        assertEquals("192.168.1.36", ipv4.address.hostAddress)
+        assertEquals(50173, ipv4.port)
+
+        val ipv6 = McP2PCandidateProbePolicy.parseEndpoint("[2606:4700:4700::1111]:42000")
+        assertEquals(42000, ipv6.port)
+        assertTrue(ipv6.address is java.net.Inet6Address)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsSelectedEndpointWithoutValidPort() {
+        McP2PCandidateProbePolicy.parseEndpoint("192.168.1.36:70000")
+    }
+
 }
