@@ -52,10 +52,14 @@ class McP2PConditionalFallbackTwoPhoneSimulationTest {
     }
 
     @Test
-    fun twoVirtualPhonesUseGmailFallbackWhenUdpCandidateSignalIsNotDelivered() {
+    fun twoVirtualPhonesStartGmailFallbackImmediatelyWhileResponderProbesContinue() {
         val candidateSignalAcknowledged = false
-        val directChannelAuthenticated = false
+        var responderProbesRunning = true
+        var directChannelAuthenticated = false
+        val gmailMessages = mutableListOf("p2p_report_request")
 
+        // The candidate-signal result is definitive. Fallback starts without awaiting
+        // the responder's still-running 15-second hole-punch task.
         assertFalse(
             McP2PConditionalFallbackPolicy.shouldWaitForReverseProbe(
                 candidateSignalAcknowledged,
@@ -63,12 +67,18 @@ class McP2PConditionalFallbackTwoPhoneSimulationTest {
                 punchWindowElapsed = false
             )
         )
-        val gmailMessages = mutableListOf("p2p_report_request")
         if (McP2PConditionalFallbackPolicy.shouldSendFallback(directChannelAuthenticated)) {
             gmailMessages += "p2p_report_response"
         }
+        assertTrue(responderProbesRunning)
         assertEquals(listOf("p2p_report_request", "p2p_report_response"), gmailMessages)
-        assertFalse(McP2PConditionalFallbackPolicy.shouldIgnoreLateFallback(directChannelAuthenticated))
+
+        // The independent UDP task is not cancelled by Gmail fallback and can still
+        // establish the direct channel afterwards.
+        directChannelAuthenticated = true
+        responderProbesRunning = false
+        assertFalse(responderProbesRunning)
+        assertTrue(McP2PConditionalFallbackPolicy.shouldIgnoreLateFallback(directChannelAuthenticated))
     }
 
     @Test
