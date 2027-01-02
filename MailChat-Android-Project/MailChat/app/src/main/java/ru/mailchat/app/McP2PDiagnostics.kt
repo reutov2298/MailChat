@@ -1740,12 +1740,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         val fallbackHost = if (method == "IPv4/UDP") peer.ipv4 else peer.ipv6
         val fallbackPort = if (method == "IPv4/UDP") peer.udp4 else peer.udp6
         val selected = selectedEndpoint?.let { raw ->
-            val separator = raw.lastIndexOf(':')
-            require(separator > 0) { "Invalid selected UDP endpoint" }
-            val host = raw.substring(0, separator).removePrefix("[").removeSuffix("]")
-            val port = raw.substring(separator + 1).toIntOrNull()
-                ?.takeIf { it in 1..65535 } ?: throw IllegalArgumentException("Invalid selected UDP port")
-            InetSocketAddress(InetAddress.getByName(host), port)
+            McP2PCandidateProbePolicy.parseEndpoint(raw)
         }
         val address = selected?.address ?: InetAddress.getByName(fallbackHost)
         val port = selected?.port ?: fallbackPort
@@ -2006,6 +2001,15 @@ internal object McP2PCandidateProbePolicy {
 
     fun timeoutMs(candidate: Candidate): Long =
         if (candidate.isHost) LOCAL_HOST_PROBE_WINDOW_MS else McP2PUdpPunchPolicy.PUNCH_WINDOW_MS
+
+    fun parseEndpoint(raw: String): InetSocketAddress {
+        val separator = raw.lastIndexOf(':')
+        require(separator > 0) { "Invalid selected UDP endpoint" }
+        val host = raw.substring(0, separator).removePrefix("[").removeSuffix("]")
+        val port = raw.substring(separator + 1).toIntOrNull()
+            ?.takeIf { it in 1..65535 } ?: throw IllegalArgumentException("Invalid selected UDP port")
+        return InetSocketAddress(InetAddress.getByName(host), port)
+    }
 }
 
 internal object McP2PTransportSelectionPolicy {
