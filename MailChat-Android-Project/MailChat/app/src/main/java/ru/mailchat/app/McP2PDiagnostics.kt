@@ -659,7 +659,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         snapshot: McNetworkSnapshot,
         sessionId: String = "",
         role: String = "unknown",
-        installationId: String = ""
+        installationId: String = "",
+        onListenersReady: (() -> Unit)? = null
     ): Candidates {
         listenerMutex.lock()
         try {
@@ -672,6 +673,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 candidates?.takeIf { candidateFingerprint == fingerprint }?.let { existing ->
                     emit(sessionId, "P2P_CANDIDATES_COLLECTED", role, installationId, result = "reused",
                         extras = JSONObject().put("candidates", existing.toJson()))
+                    onListenersReady?.invoke()
                     return@withContext existing
                 }
 
@@ -709,8 +711,13 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 }.getOrNull() else null
                 val udp6 = if (local6.isNotBlank()) createUdpListener(local6, activeNetwork) else null
 
-                // Both STUN providers are queried through the actual IPv4 P2P UDP socket.
-                val stun4 = udp4?.let { McStunBinding.probe(it, activeNetwork, addressFamily = 4) }.orEmpty()
+                // Shared receive loops must be active before STUN or peer probes.
+                udp4?.let { it.soTimeout = 1000; udpServers += it; listenerJobs += scope.launch { udpLoop(it) } }
+                udp6?.let { it.soTimeout = 1000; udpServers += it; listenerJobs += scope.launch { udpLoop(it) } }
+                onListenersReady?.invoke()
+
+                // STUN responses and peer punch packets are demultiplexed by udpLoop.
+                val stun4 = udp4?.let { probeStunOnListener(it, activeNetwork, 4) }.orEmpty()
                 val mapped4 = stun4.firstNotNullOfOrNull { probe ->
                     val mapping = probe.mapping ?: return@firstNotNullOfOrNull null
                     val publicAddress = McP2PCandidateAddressPolicy.publicIpv4(mapping.address)
@@ -736,9 +743,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 )
 
                 tcp4?.let { tcpServers += it; listenerJobs += scope.launch { acceptLoop(it) } }
-                udp4?.let { it.soTimeout = 1000; udpServers += it; listenerJobs += scope.launch { udpLoop(it) } }
                 tcp6?.let { tcpServers += it; listenerJobs += scope.launch { acceptLoop(it) } }
-                udp6?.let { it.soTimeout = 1000; udpServers += it; listenerJobs += scope.launch { udpLoop(it) } }
                 val keepAliveProbe = stun4.firstOrNull {
                     it.mapping != null && it.serverAddress.isNotBlank()
                 }
@@ -845,6 +850,56 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         } finally {
             listenerMutex.unlock()
         }
+    }
+
+    /**
+     * Resolve, send and await each STUN provider independently through the shared
+     * UDP listener. This leaves its receive loop free for concurrent peer probes.
+     */
+    private suspend fun probeStunOnListener(
+        socket: DatagramSocket,
+        network: Network?,
+        addressFamily: Int,
+        endpoints: List<McStunBinding.Endpoint> = McStunBinding.DEFAULT_ENDPOINTS
+    ): List<McStunBinding.Probe> = coroutineScope {
+        endpoints.map { endpoint ->
+            async(Dispatchers.IO) {
+                val started = System.nanoTime()
+                var target: InetAddress? = null
+                var waiter: StunWaiter? = null
+                var key = ""
+                try {
+                    val addresses = if (network != null) network.getAllByName(endpoint.host)
+                        else InetAddress.getAllByName(endpoint.host)
+                    target = addresses.firstOrNull {
+                        if (addressFamily == 6) it is Inet6Address else it is Inet4Address
+                    }
+                    if (target == null) {
+                        return@async McStunBinding.Probe(endpoint, "", "no_address_for_family", null,
+                            (System.nanoTime() - started).coerceAtLeast(0L) / 1_000_000L,
+                            "DNS не вернул адрес нужного семейства")
+                    }
+                    val transactionId = ByteArray(12).also { SecureRandom().nextBytes(it) }
+                    key = transactionId.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                    val completion = CompletableDeferred<McStunBinding.Mapping?>()
+                    waiter = StunWaiter(transactionId, InetSocketAddress(target, endpoint.port), completion)
+                    check(stunWaiters.putIfAbsent(key, waiter!!) == null) { "Duplicate STUN transaction ID" }
+                    val request = McStunBinding.createBindingRequest(transactionId)
+                    socket.send(DatagramPacket(request, request.size, target, endpoint.port))
+                    val mapping = withTimeoutOrNull(1800L) { completion.await() }
+                    McStunBinding.Probe(endpoint, target!!.hostAddress?.substringBefore('%').orEmpty(),
+                        if (mapping == null) "timeout_or_invalid" else "success", mapping,
+                        (System.nanoTime() - started).coerceAtLeast(0L) / 1_000_000L,
+                        if (mapping == null) "STUN response timeout or invalid response" else "")
+                } catch (e: Exception) {
+                    McStunBinding.Probe(endpoint, target?.hostAddress?.substringBefore('%').orEmpty(),
+                        "io_error", null, (System.nanoTime() - started).coerceAtLeast(0L) / 1_000_000L,
+                        e.javaClass.simpleName + ": " + (e.message ?: "ошибка сокета").take(160))
+                } finally {
+                    if (key.isNotBlank()) waiter?.let { stunWaiters.remove(key, it) }
+                }
+            }
+        }.awaitAll()
     }
 
     private fun createUdpListener(localAddress: String, network: Network?): DatagramSocket? = runCatching {

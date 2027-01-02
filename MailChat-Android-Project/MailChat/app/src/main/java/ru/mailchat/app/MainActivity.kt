@@ -95,6 +95,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -2175,7 +2176,13 @@ class MainActivity : ComponentActivity() {
             configureP2PDataChannel(sessionId, parsed.sender, path.endpoint, pinned, path.backupEndpoints)
             val responseEnvelope = JSONObject().put("sessionId", sessionId)
                 .put("response", McP2PHandshakeCodec.encodeResponse(responder.response))
-            sendP2PEvent(parsed.sender, responseEnvelope.toString(), "p2p_handshake_response")
+            val responseSent = p2pDiagnostics.sendDirectDataFrame(
+                sessionId, "handshake_response", UUID.randomUUID().toString(),
+                responseEnvelope.toString().toByteArray(Charsets.UTF_8)
+            )
+            require(responseSent && p2pDiagnostics.hasDirectDataChannel(sessionId)) {
+                "Ответ Ed25519 handshake не доставлен по прямому UDP-каналу"
+            }
             p2pDiagnostics.markDirectDataChannelAuthenticated(sessionId)
             p2pUiStage = "connected"
             p2pUiStatus = "P2P-канал аутентифицирован ключами Ed25519. Текст передаётся открыто."
@@ -2472,7 +2479,25 @@ class MainActivity : ComponentActivity() {
         p2pUiLostPackets = 0
         p2pStatus = "Получен запрос от " + parsed.sender + ". Формируем ответный сетевой отчёт..."
         val snapshot = networkDiagnostics.refreshNow()
-        val candidates = p2pDiagnostics.startListeners(snapshot, sessionId, "responder", diagnostics.installationId)
+        val responderProbeResult = CompletableDeferred<List<McP2PDiagnostics.ProbeResult>>()
+        val candidates = p2pDiagnostics.startListeners(
+            snapshot, sessionId, "responder", diagnostics.installationId,
+            onListenersReady = {
+                lifecycleScope.launch {
+                    try {
+                        p2pUiStage = "probing"
+                        p2pUiStatus = "UDP listener готов. Начинаем пробы параллельно со сбором STUN-кандидатов."
+                        p2pLastProbeAtMs = System.currentTimeMillis()
+                        logger.info("P2P_RESPONDER_PROBES_BEGIN_EARLY session=" + sessionId)
+                        responderProbeResult.complete(
+                            p2pDiagnostics.testPeer(sessionId, requestCandidates, "responder", diagnostics.installationId)
+                        )
+                    } catch (error: Exception) {
+                        responderProbeResult.completeExceptionally(error)
+                    }
+                }
+            }
+        )
         p2pLocalCandidates = candidates
         val localReport = snapshot.toReport() + "\n\n" + p2pDiagnostics.localSocketReport()
         logger.info("P2P_LOCAL_REPORT_BEGIN session=${sessionId} source=responder chars=${localReport.length}\n${localReport}\nP2P_LOCAL_REPORT_END session=${sessionId}")
@@ -2499,12 +2524,9 @@ class MainActivity : ComponentActivity() {
             p2pUiStage = "probing"
             p2pUiStatus = "Ответ отправлен. Проверяем прямые UDP/TCP-кандидаты второго устройства."
             persistP2PUiState()
-            val responderProbeStartedAt = System.currentTimeMillis()
-            p2pLastProbeAtMs = responderProbeStartedAt
-            logger.info("P2P_RESPONDER_PROBES_BEGIN session=" + sessionId + " candidates=" + requestCandidates.toJson())
-            val responderResults = p2pDiagnostics.testPeer(
-                sessionId, requestCandidates, "responder", diagnostics.installationId
-            )
+            val responderProbeStartedAt = p2pLastProbeAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+            logger.info("P2P_RESPONDER_PROBES_AWAIT session=" + sessionId + " candidates=" + requestCandidates.toJson())
+            val responderResults = responderProbeResult.await()
             responderResults.forEachIndexed { index, result ->
                 logger.info("P2P_RESPONDER_PROBE_RESULT session=" + sessionId + " index=" + (index + 1) +
                     " method=" + result.method + " endpoint=" + result.endpoint + " success=" + result.success +
