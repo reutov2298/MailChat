@@ -6,10 +6,8 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import com.android.apksig.ApkVerifier
 import android.net.Uri
-import android.os.Build
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -398,23 +396,28 @@ class McUpdateManager(context: Context) {
                 .joinToString("") { "%02x".format(it) }
         }.toSet()
 
-        val installedFlags = if (Build.VERSION.SDK_INT >= 28) {
-            PackageManager.GET_SIGNING_CERTIFICATES
-        } else {
-            @Suppress("DEPRECATION")
-            PackageManager.GET_SIGNATURES
+        // Verify the installed base APK with the same parser. Do not depend on
+        // signingInfo/signatures fields supplied by device-specific PackageManager.
+        val installedApk = File(app.applicationInfo.sourceDir)
+        if (!installedApk.isFile) {
+            logger.error("MC_UPDATE_INSTALLED_APK_MISSING pathAvailable=false")
+            throw SecurityException("Не удалось проверить подпись установленной MC")
         }
-        @Suppress("DEPRECATION")
-        val installed = app.packageManager.getPackageInfo(app.packageName, installedFlags)
-        val installedSignatures = if (Build.VERSION.SDK_INT >= 28) {
-            installed.signingInfo?.apkContentsSigners ?: installed.signatures
-        } else {
-            installed.signatures
+        val installedVerification = try {
+            ApkVerifier.Builder(installedApk).build().verify()
+        } catch (e: Exception) {
+            logger.error("MC_UPDATE_INSTALLED_APKSIG_ERROR type=" + e.javaClass.simpleName)
+            throw SecurityException("Не удалось проверить подпись установленной MC", e)
         }
-        val installedSigners = installedSignatures?.map { signature ->
-            MessageDigest.getInstance("SHA-256").digest(signature.toByteArray())
+        if (!installedVerification.isVerified) {
+            logger.error("MC_UPDATE_INSTALLED_APKSIG_REJECTED errors=" +
+                installedVerification.errors.joinToString(";").take(500))
+            throw SecurityException("Подпись установленной MC недействительна")
+        }
+        val installedSigners = installedVerification.signerCertificates.map { certificate ->
+            MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
                 .joinToString("") { "%02x".format(it) }
-        }?.toSet().orEmpty()
+        }.toSet()
 
         val installedSignerSha256 = installedSigners.sorted().joinToString(",")
         val archiveSignerSha256 = archiveSigners.sorted().joinToString(",")
