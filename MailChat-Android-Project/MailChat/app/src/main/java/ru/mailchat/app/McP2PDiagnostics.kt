@@ -1041,8 +1041,12 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
 
                 val value = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
                 if (value.startsWith("MC-P2P-CANDIDATES|")) {
-                    val source = packet.socketAddress as? InetSocketAddress
-                    if (source != null) {
+                    val waiting = udpWaiters.remove(value)
+                    if (waiting != null) {
+                        waiting.complete(packet.socketAddress)
+                    } else {
+                        val source = packet.socketAddress as? InetSocketAddress
+                        if (source != null) {
                         // The session handler verifies signature, pinned peer, recipient and session.
                         // Echoing the exact datagram confirms reachability to the sender.
                         val sessionId = runCatching {
@@ -1059,6 +1063,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                         }
                         val bytes = value.toByteArray(Charsets.UTF_8)
                         server.send(DatagramPacket(bytes, bytes.size, packet.socketAddress))
+                        }
                     }
                 } else if (value.startsWith("MC-P2P|") || value.startsWith("MC-P2P-DATA|")) {
                     val waiting = udpWaiters.remove(value)
@@ -1144,6 +1149,65 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 else -> false
             }
         }
+
+    /**
+     * Sends the signed candidate envelope through the already-advertised listener sockets.
+     * The peer echoes the exact envelope; this confirms delivery without introducing
+     * another transport or changing the P2P data-channel handshake.
+     */
+    internal suspend fun sendCandidateSignal(
+        sessionId: String,
+        peer: Candidates,
+        wire: String,
+        timeoutMs: Long = 5_000L
+    ): Boolean = withContext(Dispatchers.IO) {
+        require(wire.startsWith("MC-P2P-CANDIDATES|"))
+        val targets = buildList {
+            if (peer.ipv4.isNotBlank() && peer.udp4 in 1..65535) {
+                runCatching { InetAddress.getByName(peer.ipv4) }.getOrNull()?.let {
+                    add(InetSocketAddress(it, peer.udp4))
+                }
+            }
+            if (peer.ipv6.isNotBlank() && peer.udp6 in 1..65535) {
+                runCatching { InetAddress.getByName(peer.ipv6) }.getOrNull()?.let {
+                    add(InetSocketAddress(it, peer.udp6))
+                }
+            }
+        }.distinct()
+        if (targets.isEmpty()) {
+            trace("P2P_CANDIDATE_SIGNAL_NO_TARGETS session=$sessionId")
+            return@withContext false
+        }
+        val sockets = targets.mapNotNull { target -> udpSocketFor(target.address)?.let { it to target } }
+        if (sockets.isEmpty()) {
+            trace("P2P_CANDIDATE_SIGNAL_NO_LOCAL_SOCKET session=$sessionId targets=${targets.size}")
+            return@withContext false
+        }
+        val waiting = CompletableDeferred<SocketAddress>()
+        if (udpWaiters.putIfAbsent(wire, waiting) != null) {
+            throw IllegalStateException("Duplicate UDP candidate signal")
+        }
+        val bytes = wire.toByteArray(Charsets.UTF_8)
+        val startedNs = System.nanoTime()
+        var attempts = 0
+        try {
+            while (!waiting.isCompleted && (System.nanoTime() - startedNs) / 1_000_000L < timeoutMs) {
+                sockets.forEach { (socket, target) ->
+                    runCatching {
+                        socket.send(DatagramPacket(bytes, bytes.size, target))
+                        attempts++
+                    }
+                }
+                if (!waiting.isCompleted) delay(UDP_PUNCH_RETRY_INTERVAL_MS)
+            }
+            val source = withTimeoutOrNull(1L) { waiting.await() }
+            val acknowledged = source != null
+            trace("P2P_CANDIDATE_SIGNAL_SENT session=$sessionId acknowledged=$acknowledged attempts=$attempts durationMs=${(System.nanoTime() - startedNs) / 1_000_000L} peerSource=${source ?: "none"}")
+            acknowledged
+        } finally {
+            udpWaiters.remove(wire, waiting)
+        }
+    }
 
     private suspend fun udpExchangeWithPunchBurst(
         server: DatagramSocket,
