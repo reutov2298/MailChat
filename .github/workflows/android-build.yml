@@ -265,14 +265,20 @@ jobs:
           test -n "$BUILD_TOOLS" || { echo "Android build-tools are not installed"; exit 1; }
           "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --verbose "$APK"
           BADGING="$("$ANDROID_HOME/build-tools/$BUILD_TOOLS/aapt" dump badging "$APK")"
-          echo "$BADGING" | grep -q "package: name='ru.mailchat.app'"
+          echo "$BADGING" | grep -q "package: name='ru.mailchat.app'" || { echo "APK package mismatch; expected ru.mailchat.app"; exit 1; }
           EXPECTED_VERSION_NAME="$(jq -r .versionName "$GITHUB_WORKSPACE/release-notes/current.json")"
           EXPECTED_VERSION_CODE="$(jq -r .versionCode "$GITHUB_WORKSPACE/release-notes/current.json")"
-          echo "$BADGING" | grep -q "versionName='$EXPECTED_VERSION_NAME'"
+          ACTUAL_VERSION_NAME="$(echo "$BADGING" | sed -n "s/.*versionName='\\([^']*\\)'.*/\\1/p" | head -1)"
           VERSION_CODE="$(echo "$BADGING" | sed -n "s/.*versionCode='\\([0-9][0-9]*\\)'.*/\\1/p" | head -1)"
-          test -n "$VERSION_CODE" && test "$VERSION_CODE" -eq "$EXPECTED_VERSION_CODE"
-          ACTUAL="$("$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --print-certs "$APK" | sed -n 's/.* certificate SHA-256 digest: //p' | head -1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
-          EXPECTED="$(keytool -list -v -keystore "$RUNNER_TEMP/mc-release.jks" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" | sed -n 's/.*SHA256: //p' | head -1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+          echo "APK package=ru.mailchat.app versionName=$ACTUAL_VERSION_NAME versionCode=$VERSION_CODE"
+          echo "Expected versionName=$EXPECTED_VERSION_NAME versionCode=$EXPECTED_VERSION_CODE"
+          test "$ACTUAL_VERSION_NAME" = "$EXPECTED_VERSION_NAME" || { echo "APK versionName mismatch"; exit 1; }
+          test -n "$VERSION_CODE" && test "$VERSION_CODE" -eq "$EXPECTED_VERSION_CODE" || { echo "APK versionCode mismatch"; exit 1; }
+          ACTUAL="$("$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --print-certs "$APK" | sed -n 's/.*certificate SHA-256 digest: *//p' | head -1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+          EXPECTED="$(keytool -list -v -keystore "$RUNNER_TEMP/mc-release.jks" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" | sed -n 's/.*SHA256: *//p' | head -1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+          echo "APK signing certificate SHA-256=$ACTUAL"
+          echo "Keystore signing certificate SHA-256=$EXPECTED"
+          test -n "$ACTUAL" || { echo "Could not read APK signing certificate"; exit 1; }
           test -n "$EXPECTED" || { echo "Could not read signing certificate from keystore"; exit 1; }
           test "$ACTUAL" = "$EXPECTED" || { echo "Signing certificate mismatch"; exit 1; }
           if [ -n "${MC_HISTORICAL_CERT_SHA256:-}" ]; then
