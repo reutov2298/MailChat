@@ -3610,6 +3610,7 @@ class MainActivity : ComponentActivity() {
                         packetsSent = p2pUiPacketsSent, packetsReceived = p2pUiPacketsReceived,
                         lostPackets = p2pUiLostPackets, bytesSent = p2pUiBytesSent, bytesReceived = p2pUiBytesReceived,
                         sendBytesPerSecond = p2pUiSendBytesPerSecond, receiveBytesPerSecond = p2pUiReceiveBytesPerSecond,
+                        events = p2pUiEvents,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
@@ -4463,20 +4464,6 @@ class MainActivity : ComponentActivity() {
                             chatMessageFontSizeSp = chatMessageFontSizeSp,
                             onRefresh = { syncNow(source = "жест обновления переписки") },
                             onNetworkReport = { networkDiagnostics.report() },
-                            p2pSessionId = if (p2pUiPeer.equals(email, true)) p2pUiSessionId else "",
-                            p2pStage = p2pUiStage,
-                            p2pMonitorStatus = p2pUiStatus,
-                            p2pEvents = p2pUiEvents,
-                            p2pStartedAt = p2pUiStartedAt,
-                            p2pTransport = p2pUiTransport,
-                            p2pRttMs = p2pUiRttMs,
-                            p2pPacketsSent = p2pUiPacketsSent,
-                            p2pPacketsReceived = p2pUiPacketsReceived,
-                            p2pLostPackets = p2pUiLostPackets,
-                            p2pBytesSent = p2pUiBytesSent,
-                            p2pBytesReceived = p2pUiBytesReceived,
-                            p2pSendBytesPerSecond = p2pUiSendBytesPerSecond,
-                            p2pReceiveBytesPerSecond = p2pUiReceiveBytesPerSecond,
                             onStartP2P = { startP2PTest(it) },
                             onOpenAcousticMonitor = {
                                 acousticMonitorVisible = true
@@ -5650,9 +5637,14 @@ class MainActivity : ComponentActivity() {
         sessionId: String, stage: String, status: String, startedAt: Long,
         transport: String, rttMs: Long?, packetsSent: Int, packetsReceived: Int,
         lostPackets: Int, bytesSent: Long, bytesReceived: Long,
-        sendBytesPerSecond: Long, receiveBytesPerSecond: Long, modifier: Modifier = Modifier
+        sendBytesPerSecond: Long, receiveBytesPerSecond: Long, events: List<String>,
+        modifier: Modifier = Modifier
     ) {
         var collapsed by remember(sessionId) { mutableStateOf(true) }
+        val eventListState = rememberLazyListState()
+        LaunchedEffect(sessionId, events.size, collapsed) {
+            if (!collapsed && events.isNotEmpty()) eventListState.scrollToItem(events.lastIndex)
+        }
         val active = stage in setOf("preparing", "waiting_peer", "request_received", "responding", "probing", "handshaking", "stability")
         val connected = stage == "connected"
         val failed = stage in setOf("failed", "disconnected")
@@ -5750,6 +5742,49 @@ class MainActivity : ComponentActivity() {
                         P2PMetric("ТРАФИК ↓", formatP2PBytes(bytesReceived))
                     }
                     Text("Скорость и объём — диагностические UDP-пакеты, не пользовательские сообщения.", color = Color(0xFF91A9BA), fontSize = 9.sp)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "ХОД СОЕДИНЕНИЯ", color = Color(0xFF9FB8C7), fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold, letterSpacing = 1.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text("${events.size} событий", color = Color(0xFF8299AA), fontSize = 9.sp)
+                    }
+                    if (events.isEmpty()) {
+                        Surface(color = Color(0xFF102331), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                "Сетевые события появятся здесь автоматически",
+                                modifier = Modifier.padding(12.dp), color = Color(0xFF9FB8C7), fontSize = 11.sp
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            state = eventListState,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp, max = 156.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF0D202D))
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                        ) {
+                            items(events.takeLast(120)) { event ->
+                                val time = event.substringBefore("  ").take(12)
+                                val details = event.substringAfter("  ", event)
+                                Row(
+                                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Box(
+                                        Modifier.padding(top = 4.dp).size(6.dp)
+                                            .clip(CircleShape).background(accent)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                        Text(time, color = Color(0xFF7FA5BA), fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(details, color = Color(0xFFD4E1E9), fontSize = 10.sp, lineHeight = 14.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Text("ID " + sessionId.take(8), color = Color(0xFF8299AA), fontSize = 9.sp)
                 }
             }
@@ -5787,20 +5822,6 @@ class MainActivity : ComponentActivity() {
         chatMessageFontSizeSp: Int,
         onRefresh: () -> Unit,
         onNetworkReport: () -> String,
-        p2pSessionId: String,
-        p2pStage: String,
-        p2pMonitorStatus: String,
-        p2pEvents: List<String>,
-        p2pStartedAt: Long,
-        p2pTransport: String,
-        p2pRttMs: Long?,
-        p2pPacketsSent: Int,
-        p2pPacketsReceived: Int,
-        p2pLostPackets: Int,
-        p2pBytesSent: Long,
-        p2pBytesReceived: Long,
-        p2pSendBytesPerSecond: Long,
-        p2pReceiveBytesPerSecond: Long,
         onStartP2P: (String) -> Unit,
         onOpenAcousticMonitor: () -> Unit,
         audioAdapterEnabled: Boolean,
@@ -5835,13 +5856,6 @@ class MainActivity : ComponentActivity() {
             }
         }
         var scrollAfterSend by remember(chat.email) { mutableStateOf(false) }
-        var p2pLogExpanded by remember(p2pSessionId) { mutableStateOf(false) }
-        val p2pLogState = rememberLazyListState()
-        LaunchedEffect(p2pSessionId, p2pEvents.size, p2pLogExpanded) {
-            if (p2pLogExpanded && p2pEvents.isNotEmpty()) {
-                p2pLogState.scrollToItem(p2pEvents.lastIndex)
-            }
-        }
         val orderedMessages = remember(chat.messages) {
             chat.messages.sortedWith(compareBy<McMessage> { it.orderTimestamp }.thenBy { it.sequence }.thenBy { it.id })
         }
@@ -6054,58 +6068,6 @@ class MainActivity : ComponentActivity() {
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = composerBottomPadding + keyboardComposerGap)
             ) {
-            if (p2pSessionId.isNotBlank() && p2pStage !in setOf("idle", "disconnected")) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                    color = Color(0xFF173344),
-                    shape = RoundedCornerShape(14.dp),
-                    shadowElevation = 3.dp
-                ) {
-                    Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(7.dp).clip(CircleShape).background(
-                                if (p2pStage == "connected") Color(0xFF55D68B) else Color(0xFFFFC56B)
-                            ))
-                            Spacer(Modifier.width(7.dp))
-                            Text(
-                                "P2P  ${p2pStage.uppercase(Locale.ROOT)}  ·  ${p2pSessionId.take(8)}",
-                                color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f), maxLines = 1
-                            )
-                            TextButton(
-                                onClick = { p2pLogExpanded = !p2pLogExpanded },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                            ) { Text(if (p2pLogExpanded) "Свернуть" else "Журнал", fontSize = 11.sp) }
-                        }
-                        Text(
-                            p2pMonitorStatus.ifBlank { "Подготовка прямого соединения" },
-                            color = Color(0xFFD4E1E9), fontSize = 10.sp, maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            "${p2pTransport.ifBlank { "UDP — поиск пути" }} · RTT ${p2pRttMs?.let { "${it} мс" } ?: "—"} · TX ${p2pPacketsSent} · RX ${p2pPacketsReceived} · потери ${p2pLostPackets}",
-                            color = Color(0xFF9FB8C7), fontSize = 9.sp, maxLines = 1
-                        )
-                        Text(
-                            "Время ${if (p2pStartedAt > 0L) "${((System.currentTimeMillis() - p2pStartedAt).coerceAtLeast(0L) / 1000L)}с" else "—"} · данные ${formatP2PBytes(p2pBytesSent)}/${formatP2PBytes(p2pBytesReceived)} · скорость ${formatP2PRate(p2pSendBytesPerSecond)}/${formatP2PRate(p2pReceiveBytesPerSecond)}",
-                            color = Color(0xFF8DA8B8), fontSize = 9.sp, maxLines = 1
-                        )
-                        if (p2pLogExpanded) {
-                            Spacer(Modifier.height(5.dp))
-                            LazyColumn(
-                                state = p2pLogState,
-                                modifier = Modifier.fillMaxWidth().heightIn(max = 170.dp)
-                                    .background(Color(0xFF102633), RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 7.dp, vertical = 5.dp)
-                            ) {
-                                items(p2pEvents.takeLast(120)) { event ->
-                                    Text(event, color = Color(0xFFBED0DA), fontSize = 9.sp, lineHeight = 12.sp)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
             if (editingMessage != null) {
                 Row(Modifier.fillMaxWidth().padding(bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Редактирование сообщения", modifier = Modifier.weight(1f), color = Blue, fontSize = 12.sp)
