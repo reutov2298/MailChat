@@ -244,9 +244,13 @@ class P2pConcurrentStunTwoPhoneSimulationTest {
                     val chatId = listOf(emailA, emailB).sorted().first()
                     val incomingOffer = Channel<McP2PFrameCodec.VerifiedFrame>(Channel.UNLIMITED)
                     val incomingResponse = Channel<McP2PFrameCodec.VerifiedFrame>(Channel.UNLIMITED)
+                    val endpointSeenByA = probeResults[0].first { it.method == "IPv4/UDP" && it.success }
+                        .peerObservedEndpoint ?: InetSocketAddress(host, portB.await())
+                    val endpointSeenByB = probeResults[1].first { it.method == "IPv4/UDP" && it.success }
+                        .peerObservedEndpoint ?: InetSocketAddress(host, portA.await())
                     phoneA.configureDirectDataChannel(
                         sessionId, emailA, emailB, chatId, publicB,
-                        InetSocketAddress(host, portB.await()), identityA
+                        endpointSeenByA, identityA
                     ) { frame ->
                         if (frame.frame.kind == "handshake_response") {
                             incomingResponse.send(frame)
@@ -255,7 +259,7 @@ class P2pConcurrentStunTwoPhoneSimulationTest {
                     }
                     phoneB.configureDirectDataChannel(
                         sessionId, emailB, emailA, chatId, publicA,
-                        InetSocketAddress(host, portA.await()), identityB
+                        endpointSeenByB, identityB
                     ) { frame ->
                         if (frame.frame.kind == "handshake_offer") {
                             incomingOffer.send(frame)

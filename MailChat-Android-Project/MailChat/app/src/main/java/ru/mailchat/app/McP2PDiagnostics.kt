@@ -186,7 +186,9 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         val bytesSent: Int,
         val bytesAcked: Int,
         val throughputKbps: Double?,
-        val packetLossPercent: Int?
+        val packetLossPercent: Int?,
+        /** Actual source endpoint observed in the successful UDP echo; may differ from the advertised candidate behind NAT. */
+        val peerObservedEndpoint: InetSocketAddress? = null
     ) {
         fun asLine(): String {
             val speed = throughputKbps?.let { String.format(Locale.US, "%.1f Кбит/с", it) } ?: "—"
@@ -1289,7 +1291,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             val speed = bytesAcked * 8.0 / elapsed
             ProbeResult(method, endpoint, packetsAcked == PACKET_COUNT, (System.nanoTime() - started) / 1_000_000L,
                 "TCP transfer ACK=" + packetsAcked + "/" + PACKET_COUNT,
-                packetsSent, packetsAcked, bytesSent, bytesAcked, speed, loss(packetsSent, packetsAcked))
+                packetsSent, packetsAcked, bytesSent, bytesAcked, speed, loss(packetsSent, packetsAcked),
+                observedPeerEndpoint)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1337,6 +1340,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             val challenge = challenge(sessionId)
             val handshakeResult = udpExchangeWithPunchBurst(socket, target, challenge, UDP_PUNCH_WINDOW_MS)
                 ?: throw SocketTimeoutException("UDP hole-punch could not start")
+            var observedPeerEndpoint = handshakeResult.peerSource as? InetSocketAddress
             emit(sessionId, if (handshakeResult.peerSource != null) "P2P_UDP_HOLE_PUNCH_SUCCEEDED" else "P2P_UDP_HOLE_PUNCH_FAILED",
                 role, installationId, method, localEndpoint, endpoint,
                 (System.nanoTime() - handshakeStartedAt) / 1_000_000L,
@@ -1381,6 +1385,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     throw SocketTimeoutException("UDP ACK timeout packet=" + packetId +
                         " after " + UDP_DATA_ACK_TIMEOUT_MS + "ms")
                 }
+                observedPeerEndpoint = ackResult.peerSource as? InetSocketAddress ?: observedPeerEndpoint
                 if (!validDataFrame(frame, sessionId, packetId)) {
                     throw IllegalStateException("UDP frame/checksum validation failed packet=" + packetId)
                 }

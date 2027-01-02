@@ -2582,10 +2582,11 @@ class MainActivity : ComponentActivity() {
             val udpSelected = responderSuccessful.firstOrNull { it.method.endsWith("/UDP") }
             val selected = udpSelected ?: responderSuccessful.firstOrNull()
             if (udpSelected != null) {
-                val endpoint = udpEndpointFor(udpSelected.method, requestCandidates)
+                val endpoint = udpSelected.peerObservedEndpoint
+                    ?: udpEndpointFor(udpSelected.method, requestCandidates)
                 if (endpoint != null) {
                     val backupEndpoints = responderSuccessful
-                        .mapNotNull { udpEndpointFor(it.method, requestCandidates) }
+                        .mapNotNull { it.peerObservedEndpoint ?: udpEndpointFor(it.method, requestCandidates) }
                         .filterNot { it == endpoint }
                         .distinct()
                     p2pPeerPath = P2PPeerPath(
@@ -2704,10 +2705,11 @@ class MainActivity : ComponentActivity() {
             val udpSelected = successful.firstOrNull { it.method.endsWith("/UDP") }
             val selected = udpSelected ?: successful.firstOrNull()
             if (udpSelected != null) {
-                val endpoint = udpEndpointFor(udpSelected.method, peerCandidates)
+                val endpoint = udpSelected.peerObservedEndpoint
+                    ?: udpEndpointFor(udpSelected.method, peerCandidates)
                 if (endpoint != null) {
                     val backupEndpoints = successful
-                        .mapNotNull { udpEndpointFor(it.method, peerCandidates) }
+                        .mapNotNull { it.peerObservedEndpoint ?: udpEndpointFor(it.method, peerCandidates) }
                         .filterNot { it == endpoint }
                         .distinct()
                     p2pPeerPath = P2PPeerPath(
