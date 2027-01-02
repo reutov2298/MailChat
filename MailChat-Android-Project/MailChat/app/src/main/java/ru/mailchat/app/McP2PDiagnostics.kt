@@ -1759,6 +1759,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         var lastSampleBytesReceived = 0L
         var lastSampleAt = startedAt
         var probeSequence = 0
+        var sendErrors = 0
         emit(sessionId, "P2P_STABILITY_TEST_STARTED", role, installationId, method,
             socket.localSocketAddress?.toString(), target.toString(), result = "started",
             extras = JSONObject().put("durationMs", durationMs).put("intervalMs", STABILITY_INTERVAL_MS)
@@ -1790,6 +1791,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                sendErrors++
                 emit(sessionId, "P2P_STABILITY_PROBE_SEND_ERROR", role, installationId, method,
                     socket.localSocketAddress?.toString(), target.toString(),
                     result = "send_error", errorClass = e.javaClass.simpleName, errorReason = e.message,
@@ -1807,7 +1809,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                         .put("elapsedMs", (System.nanoTime() - startedAt) / 1_000_000L)
                         .put("peerObservedSource", reply.first.toString())
                         .put("packetsSent", sent).put("packetsReceived", received)
-                        .put("packetsLost", lost))
+                        .put("packetsLost", lost)
+                        .put("networkHandle", activeNetwork?.networkHandle ?: -1L))
                 if (!wasConnected) {
                     emit(sessionId, "P2P_CONNECTION_RECOVERED", role, installationId, method,
                         socket.localSocketAddress?.toString(), target.toString(), reply.second, "peer_echo_restored")
@@ -1862,6 +1865,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             extras = JSONObject().put("durationMs", final.elapsedMs).put("packetsSent", sent)
                 .put("packetsReceived", received).put("lostPackets", lost)
                 .put("packetLossPercent", final.packetLossPercent)
+                .put("sendErrors", sendErrors)
                 .put("diagnosticBytesSent", bytesSent).put("diagnosticBytesReceived", bytesReceived))
         final
     }
