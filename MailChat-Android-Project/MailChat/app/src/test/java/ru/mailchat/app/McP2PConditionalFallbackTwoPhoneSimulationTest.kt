@@ -4,9 +4,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 import java.util.UUID
 
 /** In-memory two-phone signaling simulation; physical UDP/NAT remains a separate test. */
+@RunWith(RobolectricTestRunner::class)
 class McP2PConditionalFallbackTwoPhoneSimulationTest {
     private val sessionId = UUID.randomUUID().toString()
     private val keysB = McCrypto.generate()
