@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import java.net.*
+import java.util.concurrent.ConcurrentHashMap
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
@@ -99,7 +100,8 @@ class McNetworkDiagnostics(context: Context) {
     val state: StateFlow<McNetworkSnapshot> = mutableState.asStateFlow()
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var allNetworksCallback: ConnectivityManager.NetworkCallback? = null
-    @Volatile private var networkLostListener: ((Network) -> Unit)? = null
+    @Volatile private var networkLostListener: ((Network, String) -> Unit)? = null
+    private val observedNetworkTypes = ConcurrentHashMap<Long, String>()
     private var refreshJob: Job? = null
     private var pollingJob: Job? = null
 
@@ -117,9 +119,18 @@ class McNetworkDiagnostics(context: Context) {
             .onFailure { mutableState.value = mutableState.value.copy(restrictions = "Не удалось отслеживать сеть: " + it.javaClass.simpleName) }
         if (allNetworksCallback == null) {
             val lossCallback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    observedNetworkTypes[network.networkHandle] =
+                        describeNetworkType(connectivity.getNetworkCapabilities(network))
+                }
+                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                    observedNetworkTypes[network.networkHandle] = describeNetworkType(capabilities)
+                }
                 override fun onLost(network: Network) {
+                    val type = observedNetworkTypes.remove(network.networkHandle)
+                        ?: describeNetworkType(connectivity.getNetworkCapabilities(network))
                     scheduleRefresh()
-                    networkLostListener?.invoke(network)
+                    networkLostListener?.invoke(network, type)
                 }
             }
             allNetworksCallback = lossCallback
@@ -141,7 +152,17 @@ class McNetworkDiagnostics(context: Context) {
         }
     }
 
-    fun setNetworkLostListener(listener: ((Network) -> Unit)?) {
+    private fun describeNetworkType(capabilities: NetworkCapabilities?): String = when {
+        capabilities == null -> "unknown"
+        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
+        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Cellular"
+        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH) -> "Bluetooth"
+        else -> "other"
+    }
+
+    fun setNetworkLostListener(listener: ((Network, String) -> Unit)?) {
         networkLostListener = listener
     }
 
