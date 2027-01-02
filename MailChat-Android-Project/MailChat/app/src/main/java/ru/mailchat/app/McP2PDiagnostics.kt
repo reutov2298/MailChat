@@ -1732,14 +1732,24 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         method: String,
         role: String,
         installationId: String,
+        selectedEndpoint: String? = null,
         durationMs: Long = STABILITY_DURATION_MS,
         onSample: (StabilitySnapshot) -> Unit = {}
     ): StabilitySnapshot = withContext(Dispatchers.IO) {
         require(method == "IPv4/UDP" || method == "IPv6/UDP") { "Unsupported UDP monitor transport: $method" }
-        val host = if (method == "IPv4/UDP") peer.ipv4 else peer.ipv6
-        val port = if (method == "IPv4/UDP") peer.udp4 else peer.udp6
-        require(host.isNotBlank() && port in 1..65535) { "Selected UDP candidate is unavailable" }
-        val address = InetAddress.getByName(host)
+        val fallbackHost = if (method == "IPv4/UDP") peer.ipv4 else peer.ipv6
+        val fallbackPort = if (method == "IPv4/UDP") peer.udp4 else peer.udp6
+        val selected = selectedEndpoint?.let { raw ->
+            val separator = raw.lastIndexOf(':')
+            require(separator > 0) { "Invalid selected UDP endpoint" }
+            val host = raw.substring(0, separator).removePrefix("[").removeSuffix("]")
+            val port = raw.substring(separator + 1).toIntOrNull()
+                ?.takeIf { it in 1..65535 } ?: throw IllegalArgumentException("Invalid selected UDP port")
+            InetSocketAddress(InetAddress.getByName(host), port)
+        }
+        val address = selected?.address ?: InetAddress.getByName(fallbackHost)
+        val port = selected?.port ?: fallbackPort
+        require(port in 1..65535) { "Selected UDP candidate is unavailable" }
         val socket = udpSocketFor(address) ?: throw java.net.SocketException("Selected P2P listener socket is closed")
         val target = InetSocketAddress(address, port)
         val startedAt = System.nanoTime()
@@ -1756,7 +1766,10 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         var probeSequence = 0
         emit(sessionId, "P2P_STABILITY_TEST_STARTED", role, installationId, method,
             socket.localSocketAddress?.toString(), target.toString(), result = "started",
-            extras = JSONObject().put("durationMs", durationMs).put("intervalMs", STABILITY_INTERVAL_MS).put("probeTimeoutMs", STABILITY_PROBE_TIMEOUT_MS))
+            extras = JSONObject().put("durationMs", durationMs).put("intervalMs", STABILITY_INTERVAL_MS)
+                .put("probeTimeoutMs", STABILITY_PROBE_TIMEOUT_MS)
+                .put("selectedEndpoint", target.toString())
+                .put("selectedEndpointExplicit", selectedEndpoint != null))
         while (scope.isActive && (System.nanoTime() - startedAt) / 1_000_000L < durationMs) {
             val probeStartedAt = System.nanoTime()
             probeSequence++
