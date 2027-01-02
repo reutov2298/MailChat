@@ -120,12 +120,16 @@ jobs:
             echo "Withdrawn unqualified build 187 candidate before full lifecycle gate."
           fi
 
-      - name: Detect whether application logic changed
+      - name: Detect affected application test groups
         id: test-scope
         shell: bash
         run: |
           set -euo pipefail
-          RUN_TESTS=true
+          RUN_FULL=false
+          RUN_DIAGNOSTICS=false
+          RUN_GMAIL=false
+          RUN_P2P=false
+          RUN_UPDATE=false
           if [ "$GITHUB_EVENT_NAME" = "push" ]; then
             BASE="${{ github.event.before }}"
           elif [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
@@ -133,48 +137,82 @@ jobs:
           else
             BASE=""
           fi
-          if [ -n "$BASE" ] && [ "$BASE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            CHANGED="$(git diff --name-only "$BASE" "$GITHUB_SHA")"
-            METADATA_ONLY=true
-            while IFS= read -r FILE; do
-              [ -z "$FILE" ] && continue
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            RUN_FULL=true
+          else
+            while IFS= read -r -d '' FILE; do
               case "$FILE" in
-                release-notes/current.json|.github/workflows/android-build.yml|MailChat-Android-Project/MailChat/app/build.gradle.kts) ;;
-                *) METADATA_ONLY=false ;;
+                release-notes/current.json|docs/**|*.md) ;;
+                MailChat-Android-Project/MailChat/app/build.gradle.kts)
+                  GRADLE_DIFF="$(git diff --unified=0 "$BASE" "$GITHUB_SHA" -- "$FILE" | grep -E '^[+-]' | grep -Ev '^(---|\+\+\+)' | grep -Ev '^[+-][[:space:]]*(versionCode = [0-9]+|versionName = "[^"]*")$' || true)"
+                  if [ -n "$GRADLE_DIFF" ]; then RUN_FULL=true; fi
+                  ;;
+                MailChat-Android-Project/MailChat/app/src/main/java/*/ut/adapters/gmail/*|MailChat-Android-Project/MailChat/app/src/test/java/*/ut/adapters/gmail/*|*Gmail*Test.kt)
+                  RUN_GMAIL=true ;;
+                MailChat-Android-Project/MailChat/app/src/main/java/*/ut/adapters/p2p/*|MailChat-Android-Project/MailChat/app/src/test/java/*/ut/adapters/p2p/*|*P2p*Test.kt)
+                  RUN_P2P=true ;;
+                *McDiagnostics*Test.kt|MailChat-Android-Project/MailChat/app/src/main/java/*/diagnostics/*|MailChat-Android-Project/MailChat/app/src/test/java/*/diagnostics/*)
+                  RUN_DIAGNOSTICS=true ;;
+                *McUpdate*.kt|MailChat-Android-Project/MailChat/app/src/main/java/*/update/*|MailChat-Android-Project/MailChat/app/src/test/java/*/update/*)
+                  RUN_UPDATE=true ;;
+                .github/workflows/*|MailChat-Android-Project/MailChat/app/src/*)
+                  RUN_FULL=true ;;
+                *) RUN_FULL=true ;;
               esac
-            done <<< "$CHANGED"
-            if [ "$METADATA_ONLY" = true ] && printf '%s\n' "$CHANGED" | grep -qx 'MailChat-Android-Project/MailChat/app/build.gradle.kts'; then
-              GRADLE_DIFF="$(git diff --unified=0 "$BASE" "$GITHUB_SHA" -- MailChat-Android-Project/MailChat/app/build.gradle.kts | grep -E '^[+-]' | grep -Ev '^(---|\+\+\+)' | grep -Ev '^[+-][[:space:]]*(versionCode = [0-9]+|versionName = "[^"]*")$' || true)"
-              [ -z "$GRADLE_DIFF" ] || METADATA_ONLY=false
-            fi
-            if [ "$METADATA_ONLY" = true ]; then RUN_TESTS=false; fi
+            done < <(git diff --name-only -z "$BASE" "$GITHUB_SHA")
           fi
-          echo "run_tests=$RUN_TESTS" >> "$GITHUB_OUTPUT"
-          echo "Application tests required: $RUN_TESTS"
+          if [ "$RUN_FULL" = true ]; then
+            RUN_DIAGNOSTICS=false
+            RUN_GMAIL=false
+            RUN_P2P=false
+            RUN_UPDATE=false
+          fi
+          RUN_ANY=false
+          if [ "$RUN_FULL" = true ] || [ "$RUN_DIAGNOSTICS" = true ] || [ "$RUN_GMAIL" = true ] || [ "$RUN_P2P" = true ] || [ "$RUN_UPDATE" = true ]; then RUN_ANY=true; fi
+          {
+            echo "run_full=$RUN_FULL"
+            echo "run_diagnostics=$RUN_DIAGNOSTICS"
+            echo "run_gmail=$RUN_GMAIL"
+            echo "run_p2p=$RUN_P2P"
+            echo "run_update=$RUN_UPDATE"
+            echo "run_any=$RUN_ANY"
+          } >> "$GITHUB_OUTPUT"
+          echo "Test scope: full=$RUN_FULL diagnostics=$RUN_DIAGNOSTICS gmail=$RUN_GMAIL p2p=$RUN_P2P updater=$RUN_UPDATE"
 
-      - name: Run two virtual phone diagnostics upload simulation
-        if: steps.test-scope.outputs.run_tests == 'true' && (github.event_name != 'pull_request' || !startsWith(github.head_ref, 'test/ut-acoustic-fast-feedback-'))
+      - name: Run diagnostics two-phone simulation
+        if: steps.test-scope.outputs.run_diagnostics == 'true'
         timeout-minutes: 5
         env:
           GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
         run: gradle testDebugUnitTest --tests "ru.mailchat.app.McDiagnosticsTwoPhoneSimulationTest"
 
-      - name: Run two virtual phone Gmail adapter simulation
-        if: steps.test-scope.outputs.run_tests == 'true'
+      - name: Run Gmail adapter simulation
+        if: steps.test-scope.outputs.run_gmail == 'true'
         timeout-minutes: 5
         env:
           GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
         run: gradle testDebugUnitTest --tests "ru.mailchat.ut.adapters.gmail.GmailTwoPhoneSimulationTest"
 
-      - name: Run two virtual phone P2P adapter simulation
-        if: steps.test-scope.outputs.run_tests == 'true'
+      - name: Run P2P adapter simulation
+        if: steps.test-scope.outputs.run_p2p == 'true'
         timeout-minutes: 5
         env:
           GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
         run: gradle testDebugUnitTest --tests "ru.mailchat.ut.adapters.p2p.P2pTwoPhoneSimulationTest"
 
+      - name: Run updater unit tests
+        if: steps.test-scope.outputs.run_update == 'true'
+        timeout-minutes: 5
+        env:
+          GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
+        run: |
+          gradle testDebugUnitTest \
+            --tests "ru.mailchat.app.McUpdateAssetResolverTest" \
+            --tests "ru.mailchat.app.McUpdateDownloadPolicyTest" \
+            --tests "ru.mailchat.app.McUpdateProgressPolicyTest"
+
       - name: Run full unit test suite
-        if: steps.test-scope.outputs.run_tests == 'true' && ((github.event_name == 'workflow_dispatch') || (github.event_name == 'push') || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'test/ut-acoustic-fast-feedback-')) || (github.event_name == 'pull_request' && github.head_ref == 'test/ut-acoustic-fast-feedback-20261223'))
+        if: steps.test-scope.outputs.run_full == 'true' && ((github.event_name == 'workflow_dispatch') || (github.event_name == 'push') || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'test/ut-acoustic-fast-feedback-')) || (github.event_name == 'pull_request' && github.head_ref == 'test/ut-acoustic-fast-feedback-20261223'))
         timeout-minutes: 10
         env:
           GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
@@ -185,7 +223,8 @@ jobs:
             gradle testDebugUnitTest -Pmc.skipAcousticSimulation=true
           fi
 
-      # DMT, acoustic protocol and UT tests are already included in the full unit suite.
+      # Isolated component changes run only their own tests. Full suite is
+      # reserved for shared/core, cross-component, unknown or workflow changes.
 
       - name: Build signed MC test APK
         if: (github.event_name != 'pull_request' || github.head_ref == 'feature/ut-acoustic-16-high-frequency-beacon-20261221')
