@@ -10,7 +10,6 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import ru.mailchat.app.P2pConcurrentStunTwoPhoneSimulation
 import ru.mailchat.app.McCrypto
 import ru.mailchat.app.McMessage
 import ru.mailchat.app.McUtApplicationCodec
@@ -174,11 +173,6 @@ class P2pTwoPhoneSimulationTest {
             )
         )
         assertEquals(frame.frameId, receipt.await().frameId)
-    }
-
-    @Test
-    fun twoVirtualPhonesCompleteUdpProbesWhileStunGatheringIsPending() {
-        P2pConcurrentStunTwoPhoneSimulation().run()
     }
 
     @Test

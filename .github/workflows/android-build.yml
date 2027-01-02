@@ -212,7 +212,10 @@ jobs:
         timeout-minutes: 5
         env:
           GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
-        run: gradle testDebugUnitTest --tests "ru.mailchat.ut.adapters.p2p.P2pTwoPhoneSimulationTest"
+        run: |
+          gradle testDebugUnitTest \
+            --tests "ru.mailchat.ut.adapters.p2p.P2pTwoPhoneSimulationTest" \
+            --tests "ru.mailchat.app.P2pConcurrentStunTwoPhoneSimulationTest"
 
       - name: Run updater unit tests
         if: steps.test-scope.outputs.run_update == 'true'
