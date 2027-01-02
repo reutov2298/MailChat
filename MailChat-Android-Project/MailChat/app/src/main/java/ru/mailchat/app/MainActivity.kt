@@ -2313,7 +2313,7 @@ class MainActivity : ComponentActivity() {
             p2pUiPacketsReceived = selected.packetsAcked
             p2pUiLostPackets = (selected.packetsSent - selected.packetsAcked).coerceAtLeast(0)
             p2pStatus = "Обратный прямой путь подтверждён: ${selected.method}"
-            launchP2PStabilityMonitor(sessionId, peerCandidates, selected.method, "initiator")
+            launchP2PStabilityMonitor(sessionId, peerCandidates, selected.method, "initiator", selected.endpoint)
             beginP2PHandshake(sessionId, peer)
         } else {
             p2pStatus = "Обратный прямой путь не подтверждён. Ожидаем резервный Gmail-ответ."
@@ -2820,7 +2820,7 @@ class MainActivity : ComponentActivity() {
                     p2pUiPacketsReceived = selected.packetsAcked
                     p2pUiLostPackets = (selected.packetsSent - selected.packetsAcked).coerceAtLeast(0)
                     if (selected.method == "IPv4/UDP" || selected.method == "IPv6/UDP") {
-                        launchP2PStabilityMonitor(sessionId, requestCandidates, selected.method, "responder")
+                        launchP2PStabilityMonitor(sessionId, requestCandidates, selected.method, "responder", selected.endpoint)
                     } else {
                         p2pUiStage = "failed"
                         p2pUiStatus = "Прямой TCP-путь проверен, но защищённый P2P data-channel по TCP не реализован. Сессия не подключена."
@@ -2997,7 +2997,7 @@ class MainActivity : ComponentActivity() {
                 p2pUiPacketsReceived = selected.packetsAcked
                 p2pUiLostPackets = (selected.packetsSent - selected.packetsAcked).coerceAtLeast(0)
                 if (selected.method == "IPv4/UDP" || selected.method == "IPv6/UDP") {
-                    launchP2PStabilityMonitor(active.sessionId, peerCandidates, selected.method, "initiator")
+                    launchP2PStabilityMonitor(active.sessionId, peerCandidates, selected.method, "initiator", selected.endpoint)
                     beginP2PHandshake(active.sessionId, active.peerEmail)
                 } else {
                     p2pUiStage = "failed"
@@ -3030,7 +3030,8 @@ class MainActivity : ComponentActivity() {
         sessionId: String,
         peerCandidates: McP2PDiagnostics.Candidates,
         method: String,
-        role: String
+        role: String,
+        selectedEndpoint: String
     ) {
         p2pUiStage = "stability"
         p2pUiStatus = "Прямой UDP-путь подтверждён. Проверяем 20 секунд; пакет раз в секунду. Защищённый канал устанавливается отдельно."
@@ -3038,7 +3039,8 @@ class MainActivity : ComponentActivity() {
         McP2PRuntime.launchMonitor(profileContext, sessionId) {
             try {
                 val stability = p2pDiagnostics.monitorUdpPeer(
-                    sessionId, peerCandidates, method, role, diagnostics.installationId
+                    sessionId, peerCandidates, method, role, diagnostics.installationId,
+                    selectedEndpoint = selectedEndpoint
                 ) { sample ->
                     runOnUiThread {
                         if (p2pUiSessionId == sessionId) {
