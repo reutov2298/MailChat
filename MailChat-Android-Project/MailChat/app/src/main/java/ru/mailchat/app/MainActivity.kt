@@ -2637,11 +2637,17 @@ class MainActivity : ComponentActivity() {
             .put("candidates", candidates.toJson())
         logger.info("P2P_REPORT_RESPONSE_PREPARED session=${sessionId} peer=${parsed.sender} reportChars=${localReport.length} candidates=${candidates.toJson()}")
         p2pUiStage = "responding"
-        p2pUiStatus = "Отправляем ответ P2P через Gmail. Прямые UDP-пробы запускаются параллельно."
+        p2pUiStatus = "Кандидаты собраны. Передаём их по UDP; Gmail-ответ будет отправлен только при необходимости."
         persistP2PUiState()
-        sendP2PEvent(parsed.sender, response.toString(), "p2p_report_response")
-        McP2PSessionStore(this, profileContext).completeRequest(sessionId)
-        logger.info("P2P_REPORT_RESPONSE_SENT_IMMEDIATELY session=$sessionId peer=${parsed.sender} candidates=$candidates")
+        val ownEmail = accountEmail.ifBlank { repo.myEmail() }
+        val candidateSignalAcknowledged = runCatching {
+            val wire = McP2PCandidateSignalCodec.encode(
+                sessionId, ownEmail, parsed.sender, candidates, System.currentTimeMillis(), identity.keyPair()
+            )
+            p2pDiagnostics.sendCandidateSignal(sessionId, requestCandidates, wire)
+        }.onFailure { error ->
+            logger.warn("P2P_CANDIDATE_SIGNAL_SEND_FAILED session=$sessionId reason=${error.javaClass.simpleName}")
+        }.getOrDefault(false)
 
         // Keep long UDP probing out of the sequential UT Inbox collector.
         lifecycleScope.launch {
@@ -2706,10 +2712,11 @@ class MainActivity : ComponentActivity() {
                 }
             } else {
                 p2pUiStage = "failed"
-                p2pUiStatus = "Ответ отправлен, но прямой путь не подтверждён."
+                p2pUiStatus = "Прямой путь пока не подтверждён."
                 persistP2PUiState()
                 activeP2PTest = null
             }
+            sendP2PFallbackIfNeeded(sessionId, parsed.sender, response.toString(), candidateSignalAcknowledged)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -2719,8 +2726,35 @@ class MainActivity : ComponentActivity() {
                     p2pUiStatus = "Проверка P2P прервана: " + error.javaClass.simpleName
                     persistP2PUiState()
                 }
+                sendP2PFallbackIfNeeded(sessionId, parsed.sender, response.toString(), candidateSignalAcknowledged)
             }
         }
+    }
+
+    private suspend fun sendP2PFallbackIfNeeded(
+        sessionId: String,
+        peer: String,
+        responsePayload: String,
+        candidateSignalAcknowledged: Boolean
+    ) {
+        // A delivered UDP candidate signal starts the reverse probe on A. Give that
+        // full punch window to complete the authenticated handshake before using Gmail.
+        if (candidateSignalAcknowledged) {
+            repeat(30) {
+                if (p2pDiagnostics.hasDirectDataChannel(sessionId)) {
+                    logger.info("P2P_GMAIL_FALLBACK_SKIPPED session=$sessionId reason=direct_channel_authenticated")
+                    return
+                }
+                delay(500L)
+            }
+        }
+        if (p2pDiagnostics.hasDirectDataChannel(sessionId)) {
+            logger.info("P2P_GMAIL_FALLBACK_SKIPPED session=$sessionId reason=direct_channel_authenticated")
+            return
+        }
+        sendP2PEvent(peer, responsePayload, "p2p_report_response")
+        McP2PSessionStore(this, profileContext).completeRequest(sessionId)
+        logger.info("P2P_GMAIL_FALLBACK_SENT session=$sessionId peer=$peer candidateSignalAcknowledged=$candidateSignalAcknowledged")
     }
 
     private suspend fun handleP2PReportResponse(parsed: McProtocol.Parsed) {
@@ -2736,6 +2770,10 @@ class MainActivity : ComponentActivity() {
         require(payload.optString("sessionId") == active.sessionId) { "ID сессии в отчёте не совпадает с запросом" }
         val createdAt = payload.optLong("createdAt", 0L)
         require(createdAt > 0L && System.currentTimeMillis() - createdAt in 0L..300_000L) { "Ответный отчёт устарел" }
+        if (p2pDiagnostics.hasDirectDataChannel(active.sessionId)) {
+            logger.info("P2P_GMAIL_RESPONSE_IGNORED_ALREADY_CONNECTED session=${active.sessionId} peer=${parsed.sender}")
+            return
+        }
         val responseStore = McP2PSessionStore(this, profileContext)
         if (!responseStore.claimResponse(active.sessionId, "foreground")) {
             logger.info("P2P_DUPLICATE_RESPONSE_IGNORED session=" + active.sessionId + " messageId=" + parsed.messageId)
