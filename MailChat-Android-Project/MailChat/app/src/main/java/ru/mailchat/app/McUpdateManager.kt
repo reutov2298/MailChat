@@ -552,10 +552,12 @@ class McUpdateManager(context: Context) {
                 Thread.sleep(1000L shl (attempt - 1))
             }
         }
-        throw IOException(
-            "Не удалось завершить загрузку после $maxAttempts попыток; корректная частичная загрузка сохранена, повреждённый файл удалён",
-            lastFailure
-        )
+        val finalMessage = if (lastFailure?.message?.contains("SHA-256", ignoreCase = true) == true) {
+            "SHA-256 APK не совпадает с манифестом после $maxAttempts попыток. Повреждённый файл удалён, установка отменена."
+        } else {
+            "Не удалось завершить загрузку после $maxAttempts попыток; корректная частичная загрузка сохранена, повреждённый файл удалён"
+        }
+        throw IOException(finalMessage, lastFailure)
     }
 
     private fun encodePending(result: McUpdateResult): String {
