@@ -257,6 +257,7 @@ class MainActivity : ComponentActivity() {
     private val pendingP2PInBandControls = ConcurrentHashMap<String, String>()
     private val p2pReverseProbeSessions = ConcurrentHashMap.newKeySet<String>()
     private val p2pCandidateSignalNonces = ConcurrentHashMap.newKeySet<String>()
+    private val p2pFallbackSessionGate = McP2PFallbackSessionGate()
     private var p2pLastUserMessageAtMs = 0L
     private var p2pLastProbeAtMs = 0L
     private var p2pIdleMonitorJob: Job? = null
@@ -2687,79 +2688,99 @@ class MainActivity : ComponentActivity() {
             logger.info("P2P_CANDIDATE_SIGNAL_DELIVERY session=$sessionId acknowledged=$acknowledged")
         }
 
-        // Keep long UDP probing out of the sequential UT Inbox collector.
+        // Gmail fallback and responder hole-punching have independent lifecycles.
+        // A definitive candidate-signal failure must not wait for the 15-second UDP probes.
         lifecycleScope.launch {
             val candidateSignalAcknowledged = candidateSignalDelivery.await()
+            logger.info(
+                "P2P_CANDIDATE_SIGNAL_FALLBACK_TRIGGER session=$sessionId acknowledged=$candidateSignalAcknowledged " +
+                    "probeState=${if (responderProbeResult.isCompleted) "COMPLETED" else "RUNNING"}"
+            )
             try {
-            // The responder must punch from its already-advertised listener socket too.
-            // This overlaps the initiator's probes and opens both sides' NAT mappings.
-            p2pUiStage = "probing"
-            p2pUiStatus = "Ответ отправлен. Проверяем прямые UDP/TCP-кандидаты второго устройства."
-            persistP2PUiState()
-            val responderProbeStartedAt = p2pLastProbeAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
-            logger.info("P2P_RESPONDER_PROBES_AWAIT session=" + sessionId + " candidates=" + requestCandidates.toJson())
-            val responderResults = responderProbeResult.await()
-            responderResults.forEachIndexed { index, result ->
-                logger.info("P2P_RESPONDER_PROBE_RESULT session=" + sessionId + " index=" + (index + 1) +
-                    " method=" + result.method + " endpoint=" + result.endpoint + " success=" + result.success +
-                    " rttMs=" + (result.rttMs ?: -1) + " reason=" + result.reason)
+                sendP2PFallbackIfNeeded(
+                    sessionId,
+                    parsed.sender,
+                    response.toString(),
+                    candidateSignalAcknowledged,
+                    candidateSignalSentAtMs,
+                    responderProbeResult
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                logger.error("P2P_GMAIL_FALLBACK_FAILED session=$sessionId reason=${error.javaClass.simpleName}")
             }
-            logger.info("P2P_RESPONDER_PROBES_END session=" + sessionId + " count=" + responderResults.size +
-                " durationMs=" + (System.currentTimeMillis() - responderProbeStartedAt))
-            val responderSuccessful = responderResults.filter { it.success }
-            p2pStatus = if (responderSuccessful.isNotEmpty()) {
-                "Ответчик подтвердил прямой путь: " + responderSuccessful.joinToString { it.method }
-            } else {
-                "Отчёт отправлен. Ответчик не подтвердил входящий прямой путь."
-            }
-            logger.info("P2P_RESPONDER_TEST_FINISHED session=" + sessionId + " success=" +
-                responderSuccessful.size + "/" + responderResults.size + " result=" +
-                responderResults.joinToString("; ") { it.asLine() })
-            val udpSelected = responderSuccessful.firstOrNull { it.method.endsWith("/UDP") }
-            val selected = udpSelected ?: responderSuccessful.firstOrNull()
-            if (udpSelected != null) {
-                val endpoint = udpSelected.peerObservedEndpoint
-                    ?: udpEndpointFor(udpSelected.method, requestCandidates)
-                if (endpoint != null) {
-                    val backupEndpoints = responderSuccessful
-                        .mapNotNull { it.peerObservedEndpoint ?: udpEndpointFor(it.method, requestCandidates) }
-                        .filterNot { it == endpoint }
-                        .distinct()
-                    if (p2pPeerPath?.sessionId != sessionId) {
-                        p2pPeerPath = P2PPeerPath(
-                            sessionId, parsed.sender.trim().lowercase(Locale.ROOT), endpoint, udpSelected.method, backupEndpoints
-                        )
-                        val pinned = identity.trustedPeerPublicKey(parsed.sender)
-                            ?: throw IllegalStateException("Ключ инициатора не закреплён")
-                        configureP2PDataChannel(sessionId, parsed.sender, endpoint, pinned, backupEndpoints)
-                    } else {
-                        p2pDiagnostics.updateDirectDataChannelBackups(sessionId, backupEndpoints)
-                    }
-                    logger.info("P2P_HANDSHAKE_UDP_RECEIVER_READY session=$sessionId peer=${parsed.sender} endpoint=$endpoint backups=${backupEndpoints.size}")
+        }
+
+        // Keep the 15-second UDP punch running even when Gmail fallback starts.
+        lifecycleScope.launch {
+            try {
+                p2pUiStage = "probing"
+                p2pUiStatus = "Ответ отправлен. Проверяем прямые UDP/TCP-кандидаты второго устройства."
+                persistP2PUiState()
+                val responderProbeStartedAt = p2pLastProbeAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+                logger.info("P2P_RESPONDER_PROBES_AWAIT session=$sessionId candidates=" + requestCandidates.toJson())
+                val responderResults = responderProbeResult.await()
+                responderResults.forEachIndexed { index, result ->
+                    logger.info("P2P_RESPONDER_PROBE_RESULT session=$sessionId index=${index + 1}" +
+                        " method=${result.method} endpoint=${result.endpoint} success=${result.success}" +
+                        " rttMs=${result.rttMs ?: -1} reason=${result.reason}")
                 }
-            }
-            if (selected != null) {
-                p2pUiTransport = selected.method
-                p2pUiRttMs = selected.rttMs
-                p2pUiPacketsSent = selected.packetsSent
-                p2pUiPacketsReceived = selected.packetsAcked
-                p2pUiLostPackets = (selected.packetsSent - selected.packetsAcked).coerceAtLeast(0)
-                if (selected.method == "IPv4/UDP" || selected.method == "IPv6/UDP") {
-                    launchP2PStabilityMonitor(sessionId, requestCandidates, selected.method, "responder")
+                logger.info("P2P_RESPONDER_PROBES_END session=$sessionId count=${responderResults.size}" +
+                    " durationMs=${System.currentTimeMillis() - responderProbeStartedAt}")
+                val responderSuccessful = responderResults.filter { it.success }
+                p2pStatus = if (responderSuccessful.isNotEmpty()) {
+                    "Ответчик подтвердил прямой путь: " + responderSuccessful.joinToString { it.method }
+                } else {
+                    "Отчёт отправлен. Ответчик не подтвердил входящий прямой путь."
+                }
+                logger.info("P2P_RESPONDER_TEST_FINISHED session=$sessionId success=" +
+                    responderSuccessful.size + "/${responderResults.size} result=" +
+                    responderResults.joinToString("; ") { it.asLine() })
+                val udpSelected = responderSuccessful.firstOrNull { it.method.endsWith("/UDP") }
+                val selected = udpSelected ?: responderSuccessful.firstOrNull()
+                if (udpSelected != null) {
+                    val endpoint = udpSelected.peerObservedEndpoint
+                        ?: udpEndpointFor(udpSelected.method, requestCandidates)
+                    if (endpoint != null) {
+                        val backupEndpoints = responderSuccessful
+                            .mapNotNull { it.peerObservedEndpoint ?: udpEndpointFor(it.method, requestCandidates) }
+                            .filterNot { it == endpoint }
+                            .distinct()
+                        if (p2pPeerPath?.sessionId != sessionId) {
+                            p2pPeerPath = P2PPeerPath(
+                                sessionId, parsed.sender.trim().lowercase(Locale.ROOT), endpoint, udpSelected.method, backupEndpoints
+                            )
+                            val pinned = identity.trustedPeerPublicKey(parsed.sender)
+                                ?: throw IllegalStateException("Ключ инициатора не закреплён")
+                            configureP2PDataChannel(sessionId, parsed.sender, endpoint, pinned, backupEndpoints)
+                        } else {
+                            p2pDiagnostics.updateDirectDataChannelBackups(sessionId, backupEndpoints)
+                        }
+                        logger.info("P2P_HANDSHAKE_UDP_RECEIVER_READY session=$sessionId peer=${parsed.sender} endpoint=$endpoint backups=${backupEndpoints.size}")
+                    }
+                }
+                if (selected != null) {
+                    p2pUiTransport = selected.method
+                    p2pUiRttMs = selected.rttMs
+                    p2pUiPacketsSent = selected.packetsSent
+                    p2pUiPacketsReceived = selected.packetsAcked
+                    p2pUiLostPackets = (selected.packetsSent - selected.packetsAcked).coerceAtLeast(0)
+                    if (selected.method == "IPv4/UDP" || selected.method == "IPv6/UDP") {
+                        launchP2PStabilityMonitor(sessionId, requestCandidates, selected.method, "responder")
+                    } else {
+                        p2pUiStage = "failed"
+                        p2pUiStatus = "Прямой TCP-путь проверен, но защищённый P2P data-channel по TCP не реализован. Сессия не подключена."
+                        logger.warn("P2P_TCP_PATH_NOT_PRODUCTION_CHANNEL session=$sessionId peer=${parsed.sender}")
+                        persistP2PUiState()
+                        activeP2PTest = null
+                    }
                 } else {
                     p2pUiStage = "failed"
-                    p2pUiStatus = "Прямой TCP-путь проверен, но защищённый P2P data-channel по TCP не реализован. Сессия не подключена."
-                    logger.warn("P2P_TCP_PATH_NOT_PRODUCTION_CHANNEL session=" + sessionId + " peer=" + parsed.sender)
+                    p2pUiStatus = "Прямой путь пока не подтверждён."
                     persistP2PUiState()
                     activeP2PTest = null
                 }
-            } else {
-                p2pUiStage = "failed"
-                p2pUiStatus = "Прямой путь пока не подтверждён."
-                persistP2PUiState()
-                activeP2PTest = null
-            }
-            sendP2PFallbackIfNeeded(sessionId, parsed.sender, response.toString(), candidateSignalAcknowledged, candidateSignalSentAtMs)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -2769,7 +2790,6 @@ class MainActivity : ComponentActivity() {
                     p2pUiStatus = "Проверка P2P прервана: " + error.javaClass.simpleName
                     persistP2PUiState()
                 }
-                sendP2PFallbackIfNeeded(sessionId, parsed.sender, response.toString(), candidateSignalAcknowledged, candidateSignalSentAtMs)
             }
         }
     }
@@ -2779,10 +2799,11 @@ class MainActivity : ComponentActivity() {
         peer: String,
         responsePayload: String,
         candidateSignalAcknowledged: Boolean,
-        candidateSignalSentAtMs: Long
+        candidateSignalSentAtMs: Long,
+        responderProbeResult: CompletableDeferred<List<McP2PDiagnostics.ProbeResult>>
     ) {
-        // A delivered UDP candidate signal starts the reverse probe on A. Wait only
-        // for the remainder of its 15-second punch window, not an additional full window.
+        // If UDP candidate delivery failed definitively, send Gmail now. If it was
+        // acknowledged, preserve the existing reverse-probe window.
         val deadline = candidateSignalSentAtMs + 15_000L
         while (McP2PConditionalFallbackPolicy.shouldWaitForReverseProbe(
                 candidateSignalAcknowledged,
@@ -2792,14 +2813,27 @@ class MainActivity : ComponentActivity() {
         ) {
             delay((deadline - System.currentTimeMillis()).coerceIn(1L, 500L))
         }
-        if (!McP2PConditionalFallbackPolicy.shouldSendFallback(
-                p2pDiagnostics.hasDirectDataChannel(sessionId)
-            )
-        ) {
-            McP2PSessionStore(this, profileContext).completeRequest(sessionId)
-            logger.info("P2P_GMAIL_FALLBACK_SKIPPED session=$sessionId reason=direct_channel_authenticated")
+
+        if (!p2pFallbackSessionGate.claim(sessionId)) {
+            logger.info("P2P_GMAIL_FALLBACK_SKIPPED session=$sessionId reason=duplicate_callback")
             return
         }
+        if (p2pUiSessionId != sessionId) {
+            logger.info("P2P_GMAIL_FALLBACK_SKIPPED session=$sessionId reason=stale_session activeSession=$p2pUiSessionId")
+            return
+        }
+        val authenticated = p2pDiagnostics.hasDirectDataChannel(sessionId)
+        if (!McP2PConditionalFallbackPolicy.shouldSendFallback(authenticated)) {
+            McP2PSessionStore(this, profileContext).completeRequest(sessionId)
+            logger.info("P2P_GMAIL_FALLBACK_SKIPPED session=$sessionId reason=direct_channel_authenticated probeState=${if (responderProbeResult.isCompleted) "COMPLETED" else "RUNNING"}")
+            return
+        }
+
+        logger.info(
+            "P2P_GMAIL_FALLBACK_START session=$sessionId peer=$peer " +
+                "candidateSignalAcknowledged=$candidateSignalAcknowledged directAuthenticated=$authenticated " +
+                "probeState=${if (responderProbeResult.isCompleted) "COMPLETED" else "RUNNING"}"
+        )
         sendP2PEvent(peer, responsePayload, "p2p_report_response")
         McP2PSessionStore(this, profileContext).completeRequest(sessionId)
         logger.info("P2P_GMAIL_FALLBACK_SENT session=$sessionId peer=$peer candidateSignalAcknowledged=$candidateSignalAcknowledged")
