@@ -1,8 +1,19 @@
 package ru.mailchat.app
 
+import android.net.Network
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.DatagramSocket
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.SocketAddress
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 
 class McP2PChannelReliabilityPolicyTest {
     @Test
@@ -30,12 +41,67 @@ class McP2PChannelReliabilityPolicyTest {
     }
 
     @Test
-    fun actualBoundNetworkLossInvalidatesListenerRegardlessOfActiveSessionCount() {
-        assertTrue(McP2PListenerLifecyclePolicy.matchesBoundNetwork(101L, 101L))
-        assertFalse(McP2PListenerLifecyclePolicy.matchesBoundNetwork(202L, 101L))
-        assertFalse(McP2PListenerLifecyclePolicy.matchesBoundNetwork(null, 101L))
-        assertFalse(McP2PListenerLifecyclePolicy.shouldReuseExistingListener(
-            hasCandidates = true, boundNetworkLost = true
-        ))
+    fun actualNetworkLossClosesListenerSocketsCancelsJobsAndCompletesUdpWaiters() {
+        val diagnostics = McP2PDiagnostics()
+        val network = Network(101)
+        val udp = DatagramSocket()
+        val tcp = ServerSocket(0)
+        val waiter = CompletableDeferred<SocketAddress>()
+        val listenerJob = Job()
+
+        privateField<CopyOnWriteArrayList<DatagramSocket>>(diagnostics, "udpServers").add(udp)
+        privateField<CopyOnWriteArrayList<ServerSocket>>(diagnostics, "tcpServers").add(tcp)
+        privateField<CopyOnWriteArrayList<Job>>(diagnostics, "listenerJobs").add(listenerJob)
+        privateField<ConcurrentHashMap<String, CompletableDeferred<SocketAddress>>>(diagnostics, "udpWaiters")["probe"] = waiter
+        privateField<ConcurrentHashMap<String, suspend (String, InetSocketAddress) -> Unit>>(
+            diagnostics, "candidateSignalHandlers"
+        )["session"] = { _, _ -> }
+        privateField<ConcurrentHashMap<String, suspend (InetSocketAddress) -> Unit>>(
+            diagnostics, "peerProbeHandlers"
+        )["session"] = {}
+        setPrivateField(diagnostics, "activeNetwork", network)
+
+        assertTrue(diagnostics.invalidateNetwork(network, networkType = "Wi-Fi"))
+        assertTrue(udp.isClosed)
+        assertTrue(tcp.isClosed)
+        assertTrue(listenerJob.isCancelled)
+        assertTrue(waiter.isCompleted)
+        assertTrue(privateField<ConcurrentHashMap<String, suspend (String, InetSocketAddress) -> Unit>>(
+            diagnostics, "candidateSignalHandlers"
+        ).isEmpty())
+        assertTrue(privateField<ConcurrentHashMap<String, suspend (InetSocketAddress) -> Unit>>(
+            diagnostics, "peerProbeHandlers"
+        ).isEmpty())
+        assertEquals(null, privateField<Network?>(diagnostics, "activeNetwork"))
+        assertFalse(diagnostics.invalidateNetwork(network, networkType = "Wi-Fi"))
+        diagnostics.shutdown()
+    }
+
+    @Test
+    fun lateLossForOldNetworkDoesNotCloseNewNetworkListener() {
+        val diagnostics = McP2PDiagnostics()
+        val oldNetwork = Network(101)
+        val newNetwork = Network(202)
+        val udp = DatagramSocket()
+        privateField<CopyOnWriteArrayList<DatagramSocket>>(diagnostics, "udpServers").add(udp)
+        setPrivateField(diagnostics, "activeNetwork", newNetwork)
+
+        assertFalse(diagnostics.invalidateNetwork(oldNetwork, networkType = "Wi-Fi"))
+        assertFalse(udp.isClosed)
+        assertSame(newNetwork, privateField<Network?>(diagnostics, "activeNetwork"))
+        diagnostics.shutdown()
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> privateField(instance: Any, name: String): T {
+        val field = instance.javaClass.getDeclaredField(name)
+        field.isAccessible = true
+        return field.get(instance) as T
+    }
+
+    private fun setPrivateField(instance: Any, name: String, value: Any?) {
+        val field = instance.javaClass.getDeclaredField(name)
+        field.isAccessible = true
+        field.set(instance, value)
     }
 }
