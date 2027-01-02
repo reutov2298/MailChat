@@ -2158,6 +2158,32 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun registerP2PPeerProbeHandler(
+        sessionId: String,
+        peer: String,
+        advertisedCandidates: McP2PDiagnostics.Candidates
+    ) {
+        val pinned = identity.trustedPeerPublicKey(peer) ?: return
+        val expectedAddresses = listOf(advertisedCandidates.ipv4, advertisedCandidates.ipv6)
+            .filter { it.isNotBlank() }
+            .mapNotNull { value -> runCatching { InetAddress.getByName(value) }.getOrNull() }
+        p2pDiagnostics.registerPeerProbeHandler(sessionId) { source ->
+            // The UDP source port may differ under NAT, but its address must match
+            // an address advertised in the signed/authenticated Gmail invitation.
+            if (expectedAddresses.none { it == source.address }) {
+                logger.warn("P2P_PEER_PROBE_SOURCE_REJECTED session=$sessionId peer=$peer source=$source reason=address_not_advertised")
+                return@registerPeerProbeHandler
+            }
+            if (p2pPeerPath?.sessionId == sessionId) return@registerPeerProbeHandler
+            val method = if (source.address is java.net.Inet6Address) "IPv6/UDP" else "IPv4/UDP"
+            val backups = udpEndpointsForCandidates(advertisedCandidates).filterNot { it == source }
+            p2pPeerPath = P2PPeerPath(sessionId, peer.trim().lowercase(Locale.ROOT), source, method, backups)
+            configureP2PDataChannel(sessionId, peer, source, pinned, backups)
+            logger.info("P2P_PEER_UDP_SOURCE_OBSERVED session=$sessionId peer=$peer endpoint=$source channelPrepared=true")
+        }
+        logger.info("P2P_PEER_PROBE_HANDLER_REGISTERED session=$sessionId peer=$peer")
+    }
+
     private fun registerP2PCandidateSignalHandler(sessionId: String, peer: String) {
         val own = accountEmail.ifBlank { repo.myEmail() }.trim().lowercase(Locale.ROOT)
         val remote = peer.trim().lowercase(Locale.ROOT)
@@ -2626,6 +2652,7 @@ class MainActivity : ComponentActivity() {
             }
         )
         p2pLocalCandidates = candidates
+        registerP2PPeerProbeHandler(sessionId, parsed.sender, requestCandidates)
         val localReport = snapshot.toReport() + "\n\n" + p2pDiagnostics.localSocketReport()
         logger.info("P2P_LOCAL_REPORT_BEGIN session=${sessionId} source=responder chars=${localReport.length}\n${localReport}\nP2P_LOCAL_REPORT_END session=${sessionId}")
         logger.info("P2P_LOCAL_CANDIDATES session=${sessionId} candidates=${candidates.toJson()}")
@@ -2686,12 +2713,16 @@ class MainActivity : ComponentActivity() {
                         .mapNotNull { it.peerObservedEndpoint ?: udpEndpointFor(it.method, requestCandidates) }
                         .filterNot { it == endpoint }
                         .distinct()
-                    p2pPeerPath = P2PPeerPath(
-                        sessionId, parsed.sender.trim().lowercase(), endpoint, udpSelected.method, backupEndpoints
-                    )
-                    val pinned = identity.trustedPeerPublicKey(parsed.sender)
-                        ?: throw IllegalStateException("Ключ инициатора не закреплён")
-                    configureP2PDataChannel(sessionId, parsed.sender, endpoint, pinned, backupEndpoints)
+                    if (p2pPeerPath?.sessionId != sessionId) {
+                        p2pPeerPath = P2PPeerPath(
+                            sessionId, parsed.sender.trim().lowercase(Locale.ROOT), endpoint, udpSelected.method, backupEndpoints
+                        )
+                        val pinned = identity.trustedPeerPublicKey(parsed.sender)
+                            ?: throw IllegalStateException("Ключ инициатора не закреплён")
+                        configureP2PDataChannel(sessionId, parsed.sender, endpoint, pinned, backupEndpoints)
+                    } else {
+                        p2pDiagnostics.updateDirectDataChannelBackups(sessionId, backupEndpoints)
+                    }
                     logger.info("P2P_HANDSHAKE_UDP_RECEIVER_READY session=$sessionId peer=${parsed.sender} endpoint=$endpoint backups=${backupEndpoints.size}")
                 }
             }
