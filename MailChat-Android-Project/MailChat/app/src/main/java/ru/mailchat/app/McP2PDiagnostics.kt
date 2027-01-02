@@ -871,23 +871,24 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 try {
                     val addresses = if (network != null) network.getAllByName(endpoint.host)
                         else InetAddress.getAllByName(endpoint.host)
-                    target = addresses.firstOrNull {
+                    val resolved = addresses.firstOrNull {
                         if (addressFamily == 6) it is Inet6Address else it is Inet4Address
                     }
-                    if (target == null) {
+                    if (resolved == null) {
                         return@async McStunBinding.Probe(endpoint, "", "no_address_for_family", null,
                             (System.nanoTime() - started).coerceAtLeast(0L) / 1_000_000L,
                             "DNS не вернул адрес нужного семейства")
                     }
+                    target = resolved
                     val transactionId = ByteArray(12).also { SecureRandom().nextBytes(it) }
                     key = transactionId.joinToString("") { "%02x".format(it.toInt() and 0xff) }
                     val completion = CompletableDeferred<McStunBinding.Mapping?>()
-                    waiter = StunWaiter(transactionId, InetSocketAddress(target, endpoint.port), completion)
+                    waiter = StunWaiter(transactionId, InetSocketAddress(resolved, endpoint.port), completion)
                     check(stunWaiters.putIfAbsent(key, waiter!!) == null) { "Duplicate STUN transaction ID" }
                     val request = McStunBinding.createBindingRequest(transactionId)
-                    socket.send(DatagramPacket(request, request.size, target, endpoint.port))
+                    socket.send(DatagramPacket(request, request.size, resolved, endpoint.port))
                     val mapping = withTimeoutOrNull(1800L) { completion.await() }
-                    McStunBinding.Probe(endpoint, target!!.hostAddress?.substringBefore('%').orEmpty(),
+                    McStunBinding.Probe(endpoint, resolved.hostAddress?.substringBefore('%').orEmpty(),
                         if (mapping == null) "timeout_or_invalid" else "success", mapping,
                         (System.nanoTime() - started).coerceAtLeast(0L) / 1_000_000L,
                         if (mapping == null) "STUN response timeout or invalid response" else "")
