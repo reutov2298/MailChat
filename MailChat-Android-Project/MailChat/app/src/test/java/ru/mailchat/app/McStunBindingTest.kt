@@ -85,4 +85,28 @@ class McStunBindingTest {
             .putShort((if (xor) 0x0020 else 0x0001).toShort()).putShort(8)
             .put(0).put(1).putShort(encodedPort.toShort()).put(encoded).array()
     }
+    @Test
+    fun twoSilentStunEndpointsShareOneTimeoutWindow() {
+        val loopback = InetAddress.getByName("127.0.0.1")
+        java.net.DatagramSocket(0, loopback).use { silentGoogle ->
+            java.net.DatagramSocket(0, loopback).use { silentCloudflare ->
+                java.net.DatagramSocket(0, loopback).use { p2pListener ->
+                    val endpoints = listOf(
+                        McStunBinding.Endpoint("127.0.0.1", silentGoogle.localPort),
+                        McStunBinding.Endpoint("127.0.0.1", silentCloudflare.localPort)
+                    )
+                    val started = System.nanoTime()
+                    val probes = McStunBinding.probe(p2pListener, null, 4, endpoints)
+                    val elapsedMs = (System.nanoTime() - started) / 1_000_000L
+
+                    assertEquals(2, probes.size)
+                    assertTrue(probes.all { it.status == "timeout" })
+                    // Two silent servers must consume one shared 1800 ms deadline,
+                    // not two consecutive 1800 ms windows.
+                    assertTrue("STUN took ${elapsedMs}ms", elapsedMs < 3_000L)
+                }
+            }
+        }
+    }
+
 }
