@@ -2195,6 +2195,11 @@ class MainActivity : ComponentActivity() {
             val verified = McP2PCandidateSignalCodec.verify(
                 wire, sessionId, remote, own, pinned
             )
+            if (p2pDiagnostics.hasDirectDataChannel(sessionId)) {
+                p2pDiagnostics.updateDirectDataChannelBackups(sessionId, udpEndpointsForCandidates(verified.candidates))
+                logger.info("P2P_CANDIDATE_SIGNAL_IGNORED_ALREADY_CONNECTED session=$sessionId peer=$remote")
+                return@registerCandidateSignalHandler
+            }
             val nonceKey = "$sessionId:${verified.nonce}"
             if (!p2pCandidateSignalNonces.add(nonceKey)) {
                 logger.info("P2P_CANDIDATE_SIGNAL_DUPLICATE session=$sessionId peer=$remote source=$source")
