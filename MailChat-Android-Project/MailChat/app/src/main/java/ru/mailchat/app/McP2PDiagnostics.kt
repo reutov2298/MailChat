@@ -709,11 +709,12 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         val generation = listenerGeneration.get()
         try {
             synchronized(listenerStateLock) {
-                if (networkInvalidationInProgress) throw java.net.SocketException("P2P network invalidation in progress")
+                if (networkInvalidationInProgress || listenerGeneration.get() != generation) {
+                    throw java.net.SocketException("P2P network invalidation in progress")
+                }
                 if (requestedNetwork != null && invalidatedNetworkHandles.contains(requestedNetwork.networkHandle)) {
                     throw java.net.SocketException("P2P network_lost: snapshot refers to an invalidated Android Network")
                 }
-                listenerBuildNetwork = requestedNetwork
             }
             return withContext(Dispatchers.IO) {
                 val fingerprint = listOf(
@@ -742,6 +743,12 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                         extras = JSONObject().put("candidates", existing!!.toJson()))
                     onListenersReady?.invoke()
                     return@withContext existing
+                }
+                synchronized(listenerStateLock) {
+                    if (networkInvalidationInProgress || listenerGeneration.get() != generation ||
+                        (requestedNetwork != null && invalidatedNetworkHandles.contains(requestedNetwork.networkHandle))
+                    ) throw java.net.SocketException("P2P network_lost before listener creation")
+                    listenerBuildNetwork = requestedNetwork
                 }
                 if (directDataChannels.isEmpty()) closeListeners()
                 synchronized(listenerStateLock) {
