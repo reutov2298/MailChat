@@ -17,6 +17,7 @@ class McRepository(
 
     companion object {
         private val locksByStore = java.util.concurrent.ConcurrentHashMap<String, RepositoryLocks>()
+        private const val STATUS_RECEIPTS_KEY = "pending_status_receipts_v1"
     }
 
     /** The null/legacy path deliberately keeps the exact pre-profiles preference file. */
@@ -846,16 +847,18 @@ class McRepository(
         if (messageIndex < 0) return@synchronized DeliveryStateUpdateResult.NOT_FOUND
         val message = chat.messages[messageIndex]
         if (eventTimeMs <= message.statusUpdatedAtMs) return@synchronized DeliveryStateUpdateResult.STALE
-        if (message.transport.isNotBlank() && message.transport != "ut" && message.transport != transport) {
-            return@synchronized DeliveryStateUpdateResult.REJECTED
-        }
+        // Authenticated application receipts may travel over a different transport
+        // than the original message (P2P first, Gmail piggyback fallback).
+        if (!source.startsWith("MC_") &&
+            message.transport.isNotBlank() && message.transport != "ut" && message.transport != transport
+        ) return@synchronized DeliveryStateUpdateResult.REJECTED
         if (!McUtDeliveryStatePolicy.allowsTransition(message.state, nextState, source)) {
             return@synchronized DeliveryStateUpdateResult.REJECTED
         }
         val updatedMessages = chat.messages.toMutableList()
         updatedMessages[messageIndex] = message.copy(
             state = nextState,
-            transport = transport,
+            transport = if (source.startsWith("MC_")) message.transport else transport,
             statusUpdatedAtMs = eventTimeMs
         )
         current[chatIndex] = chat.copy(messages = updatedMessages)
@@ -948,22 +951,122 @@ class McRepository(
     }
 
     /**
-     * Mark all currently stored incoming messages in a conversation as read.
-     * Message IDs make this idempotent and prevent duplicate syncs from changing the count.
+     * Marks only the incoming message IDs actually visible in the open conversation.
+     * Returns the newly-read messages so the caller can queue individual READ receipts.
      */
-    fun markChatRead(chatEmail: String): Boolean {
-        val chat = chats().firstOrNull { it.email.equals(chatEmail.trim(), true) } ?: return false
+    fun markMessagesRead(chatEmail: String, messageIds: Set<String>): List<McMessage> = synchronized(syncLock) {
+        if (messageIds.isEmpty()) return@synchronized emptyList()
+        val chat = chats().firstOrNull { it.email.equals(chatEmail.trim(), true) }
+            ?: return@synchronized emptyList()
         val readIds = prefs.getStringSet("read_message_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
-        val before = readIds.size
-        chat.messages
-            .filter { it.incoming && !it.deleted && !it.isProcessingError }
-            .forEach { readIds.add(readMessageKey(chat.email, it.id)) }
-        if (readIds.size == before) return false
-        check(prefs.edit().putStringSet("read_message_ids", readIds).commit()) {
-            "Не удалось сохранить статус прочтения сообщений"
+        val newlyRead = chat.messages.filter { message ->
+            message.id in messageIds && message.incoming && !message.deleted &&
+                !message.isProcessingError && readMessageKey(chat.email, message.id) !in readIds
         }
-        return true
+        if (newlyRead.isEmpty()) return@synchronized emptyList()
+
+        // Commit the local read marker and its outbound READ receipt atomically. A crash
+        // between two separate writes must never leave a read message without a queued receipt.
+        newlyRead.forEach { readIds.add(readMessageKey(chat.email, it.id)) }
+        val pending = readPendingStatusReceipts().toMutableList()
+        val now = System.currentTimeMillis()
+        newlyRead.forEach { message ->
+            val receipt = McStatusReceipt(
+                chatEmail = chat.email,
+                messageId = message.protocolMessageId,
+                messageVersion = message.version,
+                state = McStatusReceiptState.READ,
+                eventTimeMs = now
+            )
+            val index = pending.indexOfFirst { it.stableKey() == receipt.stableKey() }
+            if (index >= 0) {
+                if (pending[index].state.ordinal < receipt.state.ordinal) pending[index] = receipt
+            } else pending.add(receipt)
+        }
+        check(prefs.edit()
+            .putStringSet("read_message_ids", readIds)
+            .putString(STATUS_RECEIPTS_KEY, encodeStatusReceipts(pending))
+            .commit()) {
+            "Не удалось атомарно сохранить прочтение и очередь подтверждений"
+        }
+        newlyRead
     }
+
+    /** Persist the strongest pending status for each exact message version. */
+    fun enqueueStatusReceipt(receipt: McStatusReceipt): Boolean = synchronized(syncLock) {
+        require(receipt.chatEmail.isNotBlank() && receipt.messageId.isNotBlank() &&
+            receipt.messageVersion > 0L && receipt.eventTimeMs > 0L)
+        val all = readPendingStatusReceipts().toMutableList()
+        val index = all.indexOfFirst { it.stableKey() == receipt.stableKey() }
+        if (index >= 0) {
+            val current = all[index]
+            if (current.state.ordinal >= receipt.state.ordinal) return@synchronized false
+            all[index] = receipt
+        } else all.add(receipt)
+        check(prefs.edit().putString(STATUS_RECEIPTS_KEY, encodeStatusReceipts(all)).commit()) {
+            "Не удалось сохранить очередь подтверждений сообщений"
+        }
+        true
+    }
+
+    fun pendingStatusReceipts(chatEmail: String? = null): List<McStatusReceipt> = synchronized(syncLock) {
+        val all = readPendingStatusReceipts()
+        if (chatEmail.isNullOrBlank()) all
+        else all.filter { it.chatEmail.equals(chatEmail.trim(), true) }
+    }
+
+    /** Remove only receipts no stronger than the version actually transmitted. */
+    fun acknowledgeStatusReceipts(receipts: Collection<McStatusReceipt>): Int = synchronized(syncLock) {
+        if (receipts.isEmpty()) return@synchronized 0
+        val sent = receipts.associateBy { it.stableKey() }
+        val all = readPendingStatusReceipts()
+        val remaining = all.filter { queued ->
+            val delivered = sent[queued.stableKey()]
+            delivered == null || queued.state.ordinal > delivered.state.ordinal
+        }
+        val removed = all.size - remaining.size
+        if (removed > 0) {
+            check(prefs.edit().putString(STATUS_RECEIPTS_KEY, encodeStatusReceipts(remaining)).commit()) {
+                "Не удалось обновить очередь подтверждений сообщений"
+            }
+        }
+        removed
+    }
+
+    private fun readPendingStatusReceipts(): List<McStatusReceipt> {
+        val array = runCatching { JSONArray(prefs.getString(STATUS_RECEIPTS_KEY, "[]")) }.getOrNull()
+            ?: return emptyList()
+        return buildList {
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: continue
+                val receipt = runCatching {
+                    McStatusReceipt(
+                        chatEmail = item.getString("chatEmail"),
+                        messageId = item.getString("messageId"),
+                        messageVersion = item.getLong("messageVersion"),
+                        state = McStatusReceiptState.valueOf(item.getString("state")),
+                        eventTimeMs = item.getLong("eventTimeMs")
+                    )
+                }.getOrNull() ?: continue
+                if (receipt.chatEmail.isNotBlank() && receipt.messageId.isNotBlank() &&
+                    receipt.messageVersion > 0L && receipt.eventTimeMs > 0L
+                ) add(receipt)
+            }
+        }
+    }
+
+    private fun encodeStatusReceipts(receipts: List<McStatusReceipt>): String =
+        JSONArray().apply {
+            receipts.forEach { receipt ->
+                put(JSONObject()
+                    .put("chatEmail", receipt.chatEmail)
+                    .put("messageId", receipt.messageId)
+                    .put("messageVersion", receipt.messageVersion)
+                    .put("state", receipt.state.name)
+                    .put("eventTimeMs", receipt.eventTimeMs))
+            }
+        }.toString()
+
 
     fun lastChat(): String = prefs.getString("last_chat", "").orEmpty()
 

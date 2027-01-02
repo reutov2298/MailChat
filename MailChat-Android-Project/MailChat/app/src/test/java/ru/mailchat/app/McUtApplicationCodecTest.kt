@@ -160,6 +160,40 @@ class McUtApplicationCodecTest {
     }
 
     @Test
+    fun signedStatusReceiptBundlePiggybacksInsideTheUserEnvelope() {
+        val source = message("ordinary Gmail or P2P user message")
+        val receipt = McStatusReceipt(
+            chatEmail = recipient,
+            messageId = UUID.randomUUID().toString(),
+            messageVersion = 3L,
+            state = McStatusReceiptState.READ,
+            eventTimeMs = System.currentTimeMillis()
+        )
+        val payload = McUtApplicationCodec.encode(
+            message = source,
+            sender = sender,
+            recipient = recipient,
+            senderPublicKey = publicKey,
+            senderId = "android-test",
+            senderName = "Sender",
+            senderAvatarUrl = "",
+            statusReceipts = listOf(receipt)
+        ) { bytes -> McCrypto.sign(pair, bytes) }
+
+        val decoded = McUtApplicationCodec.decode(payload, recipient, publicKey)
+        assertEquals(1, decoded.statusReceipts.size)
+        assertEquals(receipt.messageId, decoded.statusReceipts.single().messageId)
+        assertEquals(McStatusReceiptState.READ, decoded.statusReceipts.single().state)
+        assertEquals(source.protocolMessageId, decoded.messageId)
+
+        val tampered = JsonParser.parseString(String(payload, Charsets.UTF_8)).asJsonObject
+        tampered.getAsJsonArray("statusReceipts").get(0).asJsonObject.addProperty("state", "DELIVERED")
+        assertThrows(IllegalArgumentException::class.java) {
+            McUtApplicationCodec.decode(tampered.toString().toByteArray(Charsets.UTF_8), recipient, publicKey)
+        }
+    }
+
+    @Test
     fun modifiedPayloadIsRejectedBySignatureVerification() {
         val json = JsonParser.parseString(String(encode(message()), Charsets.UTF_8)).asJsonObject
         json.addProperty("textBase64", Base64.getUrlEncoder().withoutPadding().encodeToString("tampered".toByteArray(Charsets.UTF_8)))

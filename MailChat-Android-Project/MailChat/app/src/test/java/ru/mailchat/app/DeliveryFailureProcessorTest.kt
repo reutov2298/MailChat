@@ -99,7 +99,13 @@ class DeliveryFailureProcessorTest {
             DeliveryState.FAILED, "RECIPIENT_NOT_FOUND"
         ))
         assertTrue(DeliveryFailureProcessor.shouldApply(
-            DeliveryState.SENT_TO_GMAIL, ""
+            DeliveryState.SENT, ""
+        ))
+        assertFalse(DeliveryFailureProcessor.shouldApply(
+            DeliveryState.DELIVERED, ""
+        ))
+        assertFalse(DeliveryFailureProcessor.shouldApply(
+            DeliveryState.READ, ""
         ))
     }
 

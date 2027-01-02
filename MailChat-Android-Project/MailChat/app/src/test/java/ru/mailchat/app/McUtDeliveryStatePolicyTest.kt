@@ -8,13 +8,13 @@ import org.junit.Test
 import ru.mailchat.ut.api.TransferState
 
 class McUtDeliveryStatePolicyTest {
-    @Test fun completedP2pMeansPeerUtInboxReceivedNotMcDelivered() {
-        assertEquals(DeliveryState.PEER_UT_RECEIVED,
+    @Test fun completedP2pMapsToUnifiedSentState() {
+        assertEquals(DeliveryState.SENT,
             McUtDeliveryStatePolicy.toDeliveryState(TransferState.COMPLETED, McUtDeliveryStatePolicy.P2P_ADAPTER_ID))
     }
 
-    @Test fun completedGmailRetainsGmailAcceptedState() {
-        assertEquals(DeliveryState.SENT_TO_GMAIL,
+    @Test fun completedGmailMapsToUnifiedSentState() {
+        assertEquals(DeliveryState.SENT,
             McUtDeliveryStatePolicy.toDeliveryState(TransferState.COMPLETED, McUtDeliveryStatePolicy.GMAIL_ADAPTER_ID))
     }
 
@@ -29,12 +29,12 @@ class McUtDeliveryStatePolicyTest {
 
     @Test fun submitCallbackPreservesCommittedP2pStatus() {
         assertTrue(McUtDeliveryStatePolicy.shouldPreserveSubmitCallback(
-            DeliveryState.PEER_UT_RECEIVED, "p2p", 1234L, true))
+            DeliveryState.SENT, "p2p", 1234L, true))
     }
 
     @Test fun submitCallbackPreservesCommittedGmailStatus() {
         assertTrue(McUtDeliveryStatePolicy.shouldPreserveSubmitCallback(
-            DeliveryState.SENT_TO_GMAIL, "gmail", 1234L, true))
+            DeliveryState.SENT, "gmail", 1234L, true))
     }
 
     @Test fun successfulUtSubmitPreservesQueuedMarker() {
@@ -59,25 +59,36 @@ class McUtDeliveryStatePolicyTest {
 
     @Test fun latePositiveGmailReceiptCanRecoverFailedState() {
         assertTrue(McUtDeliveryStatePolicy.allowsTransition(
-            DeliveryState.FAILED, DeliveryState.SENT_TO_GMAIL, "UT_TRANSFER_EVENT"))
+            DeliveryState.FAILED, DeliveryState.SENT, "UT_TRANSFER_EVENT"))
     }
 
     @Test fun onlyMcReceiptCanPromoteTransportReceiptToDelivered() {
         assertFalse(McUtDeliveryStatePolicy.allowsTransition(
-            DeliveryState.PEER_UT_RECEIVED, DeliveryState.DELIVERED, "UT_TRANSFER_EVENT"))
+            DeliveryState.SENT, DeliveryState.DELIVERED, "UT_TRANSFER_EVENT"))
         assertTrue(McUtDeliveryStatePolicy.allowsTransition(
-            DeliveryState.PEER_UT_RECEIVED, DeliveryState.DELIVERED, "MC_RECEIPT"))
+            DeliveryState.SENT, DeliveryState.DELIVERED, "MC_RECEIPT"))
     }
 
     @Test fun latePositiveReceiptCanRecoverFailedState() {
         assertTrue(McUtDeliveryStatePolicy.allowsTransition(
-            DeliveryState.FAILED, DeliveryState.PEER_UT_RECEIVED, "UT_TRANSFER_EVENT"))
+            DeliveryState.FAILED, DeliveryState.SENT, "UT_TRANSFER_EVENT"))
         assertTrue(McUtDeliveryStatePolicy.allowsTransition(
             DeliveryState.FAILED, DeliveryState.DELIVERED, "MC_RECEIPT"))
     }
 
+    @Test fun readRequiresAnAuthenticatedReadReceiptAndIsTerminal() {
+        assertFalse(McUtDeliveryStatePolicy.allowsTransition(
+            DeliveryState.DELIVERED, DeliveryState.READ, "MC_RECEIPT"))
+        assertTrue(McUtDeliveryStatePolicy.allowsTransition(
+            DeliveryState.DELIVERED, DeliveryState.READ, "MC_READ_RECEIPT"))
+        assertFalse(McUtDeliveryStatePolicy.allowsTransition(
+            DeliveryState.READ, DeliveryState.DELIVERED, "MC_RECEIPT"))
+        assertFalse(McUtDeliveryStatePolicy.allowsTransition(
+            DeliveryState.READ, DeliveryState.FAILED, "UT_TRANSFER_EVENT"))
+    }
+
     @Test fun duplicateStateIsNotAValidTransition() {
         assertFalse(McUtDeliveryStatePolicy.allowsTransition(
-            DeliveryState.PEER_UT_RECEIVED, DeliveryState.PEER_UT_RECEIVED, "UT_TRANSFER_EVENT"))
+            DeliveryState.SENT, DeliveryState.SENT, "UT_TRANSFER_EVENT"))
     }
 }

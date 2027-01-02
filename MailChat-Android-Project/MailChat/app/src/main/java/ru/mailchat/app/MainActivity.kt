@@ -255,6 +255,9 @@ class MainActivity : ComponentActivity() {
     private var p2pRemoteCandidates: McP2PDiagnostics.Candidates? = null
     private val pendingP2PInBandResponses = ConcurrentHashMap<String, String>()
     private val pendingP2PInBandControls = ConcurrentHashMap<String, String>()
+    private val pendingStatusReceiptTransfers = ConcurrentHashMap<String, List<McStatusReceipt>>()
+    private val pendingP2PStatusReceiptKeys = ConcurrentHashMap.newKeySet<String>()
+    private val pendingP2PStatusReceiptTransferIds = ConcurrentHashMap.newKeySet<String>()
     private val p2pReverseProbeSessions = ConcurrentHashMap.newKeySet<String>()
     private val p2pCandidateSignalNonces = ConcurrentHashMap.newKeySet<String>()
     private val p2pFallbackSessionGate = McP2PFallbackSessionGate()
@@ -807,6 +810,9 @@ class MainActivity : ComponentActivity() {
         }
         val sender = (accountEmail.ifBlank { repo.myEmail() }).trim().lowercase(Locale.ROOT)
         require(sender.isNotBlank()) { "Не определён аккаунт MC отправителя" }
+        val queuedStatusReceipts = if (adapterId == IpP2pAdapter.ADAPTER_ID ||
+            adapterId == GmailAdapter.ADAPTER_ID
+        ) repo.pendingStatusReceipts(peerEmail).take(128) else emptyList()
         val payload = McUtApplicationCodec.encode(
             message = message,
             sender = sender,
@@ -818,17 +824,23 @@ class MainActivity : ComponentActivity() {
             senderEncryptionPublicKey = identity.encryptionPublicKey(),
             encryptContent = encryptionEnabled,
             recipientEncryptionPublicKey = recipientEncryptionPublicKey,
-            p2pSignal = p2pSignal
+            p2pSignal = p2pSignal,
+            statusReceipts = queuedStatusReceipts
         ) { bytes -> McCrypto.sign(identity.keyPair(), bytes) }
         val transferId = McUtApplicationCodec.transferIdFor(message)
-        // Persist the UT ownership marker before dispatch: a fast peer receipt may arrive
-        // while submit() is still running, and must never be overwritten by a late QUEUED save.
+        if (queuedStatusReceipts.isNotEmpty()) {
+            // The same signed status bundle rides inside this user message on whichever
+            // transport wins. It is never dispatched as a separate Gmail email.
+            pendingStatusReceiptTransfers[transferId.value] = queuedStatusReceipts
+        }
+        // Persist the UT ownership marker before dispatch: a fast transport completion may arrive
+        // while submit() is still running, and must never be overwritten by a late SENDING save.
         val current = repo.chats()
         val updated = current.map { chat ->
             if (!chat.email.equals(peerEmail, true)) chat else chat.copy(
                 messages = chat.messages.map { item ->
                     if (item.protocolMessageId == message.protocolMessageId && item.version == message.version)
-                        item.copy(state = DeliveryState.QUEUED, transport = "ut", statusUpdatedAtMs = 0L)
+                        item.copy(state = DeliveryState.SENDING, transport = "ut", statusUpdatedAtMs = 0L)
                     else item
                 }
             )
@@ -969,54 +981,105 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun sendUtImportReceipt(
+    private suspend fun sendPendingStatusReceiptsViaP2P(
         runtime: ru.mailchat.ut.core.UtRuntime,
-        incoming: ru.mailchat.ut.api.IncomingTransfer,
-        parsed: McProtocol.Parsed
+        peerEmail: String,
+        peerNodeId: String
     ) {
+        val peer = peerEmail.trim().lowercase(Locale.ROOT)
+        if (peer.isBlank() || peerNodeId.isBlank() ||
+            !UtAdapterSelectionStore(applicationContext, profileContext).load().p2pEnabled ||
+            !p2pUiPeer.equals(peer, true) ||
+            !p2pDiagnostics.hasDirectDataChannel(p2pUiSessionId)
+        ) return
+        val pending = repo.pendingStatusReceipts(peer)
+        if (pending.isEmpty()) return
         val own = (accountEmail.ifBlank { repo.myEmail() }).trim().lowercase(Locale.ROOT)
-        val peer = parsed.sender.trim().lowercase(Locale.ROOT)
-        val receiptId = McUtApplicationCodec.receiptMessageIdFor(parsed.messageId, parsed.messageVersion)
-        val receiptText = JSONObject()
-            .put("messageId", parsed.messageId)
-            .put("messageVersion", parsed.messageVersion)
-            .toString()
-        val receiptMessage = McMessage(
-            id = receiptId,
-            chatId = peer,
-            sender = own,
-            recipient = peer,
-            text = receiptText,
-            timestamp = System.currentTimeMillis() / 1000L,
-            incoming = false,
-            sequence = repo.nextSequence(peer, own),
-            version = 2L,
-            protocolMessageId = receiptId
-        )
-        val payload = McUtApplicationCodec.encode(
-            message = receiptMessage,
-            sender = own,
-            recipient = peer,
-            senderPublicKey = identity.publicKey(),
-            senderId = "android-${Build.MODEL}",
-            senderName = repo.ownProfileName(),
-            senderAvatarUrl = repo.ownProfileAvatar(),
-            messageTypeOverride = "receipt",
-            senderEncryptionPublicKey = identity.encryptionPublicKey(),
-            sign = { bytes -> McCrypto.sign(identity.keyPair(), bytes) }
-        )
-        val receiptTransferId = McUtApplicationCodec.transferIdFor(receiptMessage, "receipt")
-        runtime.submit(
-            OutboundTransfer(
-                transferId = receiptTransferId,
-                recipientNodeId = incoming.senderNodeId,
-                payload = payload,
-                priority = TransferPriority.HIGH,
-                policy = DeliveryPolicy.SINGLE,
-                preferredAdapterId = incoming.adapterId
+        pending.forEach { receipt ->
+            if (!pendingP2PStatusReceiptKeys.add(receipt.stableKey())) return@forEach
+            val receiptId = McUtApplicationCodec.receiptMessageIdFor(
+                receipt.messageId, receipt.messageVersion, receipt.state
             )
-        )
-        logger.info("MC_UT_IMPORT_RECEIPT_QUEUED transferId=$receiptTransferId messageId=${parsed.messageId} version=${parsed.messageVersion} adapter=${incoming.adapterId}")
+            val receiptText = JSONObject()
+                .put("messageId", receipt.messageId)
+                .put("messageVersion", receipt.messageVersion)
+                .put("status", receipt.state.name)
+                .put("eventTimeMs", receipt.eventTimeMs)
+                .toString()
+            val receiptMessage = McMessage(
+                id = receiptId,
+                chatId = peer,
+                sender = own,
+                recipient = peer,
+                text = receiptText,
+                timestamp = receipt.eventTimeMs / 1000L,
+                incoming = false,
+                sequence = receipt.eventTimeMs.coerceAtLeast(1L),
+                version = 2L,
+                protocolMessageId = receiptId
+            )
+            val payload = McUtApplicationCodec.encode(
+                message = receiptMessage,
+                sender = own,
+                recipient = peer,
+                senderPublicKey = identity.publicKey(),
+                senderId = "android-${Build.MODEL}",
+                senderName = repo.ownProfileName(),
+                senderAvatarUrl = repo.ownProfileAvatar(),
+                messageTypeOverride = "receipt",
+                senderEncryptionPublicKey = identity.encryptionPublicKey(),
+                sign = { bytes -> McCrypto.sign(identity.keyPair(), bytes) }
+            )
+            // A retry gets a fresh UT transfer identity while preserving the stable
+            // application receipt identity inside the signed payload.
+            val receiptTransferId = ru.mailchat.ut.api.TransferId(UUID.randomUUID().toString())
+            pendingStatusReceiptTransfers[receiptTransferId.value] = listOf(receipt)
+            pendingP2PStatusReceiptTransferIds.add(receiptTransferId.value)
+            try {
+                runtime.submit(
+                    OutboundTransfer(
+                        transferId = receiptTransferId,
+                        recipientNodeId = peerNodeId,
+                        payload = payload,
+                        priority = TransferPriority.HIGH,
+                        policy = DeliveryPolicy.SINGLE,
+                        preferredAdapterId = IpP2pAdapter.ADAPTER_ID
+                    )
+                )
+                logger.info("MC_STATUS_RECEIPT_P2P_QUEUED transferId=$receiptTransferId messageId=${receipt.messageId} version=${receipt.messageVersion} status=${receipt.state}")
+            } catch (cancelled: CancellationException) {
+                pendingStatusReceiptTransfers.remove(receiptTransferId.value)
+                pendingP2PStatusReceiptTransferIds.remove(receiptTransferId.value)
+                pendingP2PStatusReceiptKeys.remove(receipt.stableKey())
+                throw cancelled
+            } catch (error: Exception) {
+                pendingStatusReceiptTransfers.remove(receiptTransferId.value)
+                pendingP2PStatusReceiptTransferIds.remove(receiptTransferId.value)
+                pendingP2PStatusReceiptKeys.remove(receipt.stableKey())
+                logger.warn("MC_STATUS_RECEIPT_P2P_SUBMIT_FAILED messageId=${receipt.messageId} status=${receipt.state} type=${error.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun applyEmbeddedStatusReceipts(parsed: McProtocol.Parsed, transport: String) {
+        parsed.statusReceipts.forEach { receipt ->
+            val nextState = when (receipt.state) {
+                McStatusReceiptState.DELIVERED -> DeliveryState.DELIVERED
+                McStatusReceiptState.READ -> DeliveryState.READ
+            }
+            val source = if (receipt.state == McStatusReceiptState.READ) "MC_READ_RECEIPT" else "MC_RECEIPT"
+            val result = repo.applyDeliveryState(
+                chatEmail = parsed.sender,
+                protocolMessageId = receipt.messageId,
+                messageVersion = receipt.messageVersion,
+                nextState = nextState,
+                transport = transport,
+                eventTimeMs = System.currentTimeMillis(),
+                source = source
+            )
+            logger.info("MC_STATUS_RECEIPT_APPLIED messageId=${receipt.messageId} version=${receipt.messageVersion} status=${receipt.state} via=$transport result=$result")
+        }
+        if (parsed.statusReceipts.isNotEmpty()) runOnUiThread { chats = repo.chats() }
     }
 
     private suspend fun finalizeGmailIncomingTransfer(
@@ -1301,6 +1364,7 @@ class MainActivity : ComponentActivity() {
                                 DmtOfdmAudioAdapter.ADAPTER_ID -> "audio"
                                 else -> "ut"
                             }
+                            applyEmbeddedStatusReceipts(parsed, transport)
                             if (McUtApplicationCodec.isP2pControlType(parsed.messageType)) {
                                 handleP2PControlEvent(parsed)
                                 if (!finalizeGmailIncomingTransfer(runtime, transfer)) {
@@ -1314,28 +1378,38 @@ class MainActivity : ComponentActivity() {
                                 val receipt = JSONObject(parsed.text)
                                 val originalMessageId = receipt.getString("messageId")
                                 val originalVersion = receipt.getLong("messageVersion")
+                                val receiptState = runCatching {
+                                    McStatusReceiptState.valueOf(receipt.optString("status", "DELIVERED"))
+                                }.getOrNull() ?: throw IllegalArgumentException("Invalid MC receipt status")
+                                val expectedReceiptId = McUtApplicationCodec.receiptMessageIdFor(
+                                    originalMessageId, originalVersion, receiptState
+                                )
                                 require(
                                     originalMessageId.isNotBlank() &&
                                         originalVersion > 0L &&
                                         parsed.messageVersion == 2L &&
-                                        parsed.messageId == McUtApplicationCodec.receiptMessageIdFor(originalMessageId, originalVersion) &&
+                                        parsed.messageId == expectedReceiptId &&
                                         parsed.chatId.equals(accountEmail.ifBlank { repo.myEmail() }, true)
                                 ) {
                                     "Invalid MC import receipt"
                                 }
+                                val nextReceiptState = if (receiptState == McStatusReceiptState.READ)
+                                    DeliveryState.READ else DeliveryState.DELIVERED
+                                val receiptSource = if (receiptState == McStatusReceiptState.READ)
+                                    "MC_READ_RECEIPT" else "MC_RECEIPT"
                                 val result = repo.applyDeliveryState(
                                     chatEmail = parsed.sender,
                                     protocolMessageId = originalMessageId,
                                     messageVersion = originalVersion,
-                                    nextState = DeliveryState.DELIVERED,
+                                    nextState = nextReceiptState,
                                     transport = transport,
                                     eventTimeMs = System.currentTimeMillis(),
-                                    source = "MC_RECEIPT"
+                                    source = receiptSource
                                 )
                                 if (result != DeliveryStateUpdateResult.APPLIED) {
-                                    logger.warn("message_status_transition_rejected source=MC_RECEIPT messageId=$originalMessageId version=$originalVersion result=$result")
+                                    logger.warn("message_status_transition_rejected source=$receiptSource messageId=$originalMessageId version=$originalVersion result=$result")
                                 } else {
-                                    logger.info("message_status_transition source=MC_RECEIPT messageId=$originalMessageId version=$originalVersion state=DELIVERED transport=$transport")
+                                    logger.info("message_status_transition source=$receiptSource messageId=$originalMessageId version=$originalVersion state=$nextReceiptState transport=$transport")
                                 }
                                 if (!finalizeGmailIncomingTransfer(runtime, transfer)) {
                                     logger.warn("MC_UT_INBOX_LEFT_PENDING reason=GMAIL_HISTORY_FINALIZE_FAILED transferId=${transfer.transferId}")
@@ -1349,6 +1423,17 @@ class MainActivity : ComponentActivity() {
                                 val incomingResult = processIncomingUtMessageBeforeSignal(
                                     importAndPublish = {
                                         val imported = repo.importUtMessage(parsed, transport)
+                                        if (parsed.messageType in setOf("text", "edit", "delete")) {
+                                            repo.enqueueStatusReceipt(
+                                                McStatusReceipt(
+                                                    chatEmail = parsed.sender,
+                                                    messageId = parsed.messageId,
+                                                    messageVersion = parsed.messageVersion,
+                                                    state = McStatusReceiptState.DELIVERED,
+                                                    eventTimeMs = System.currentTimeMillis()
+                                                )
+                                            )
+                                        }
                                         runOnUiThread {
                                             chats = repo.chats()
                                             if (imported && parsed.messageType == "text") playIncomingSound()
@@ -1412,9 +1497,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     },
                                     finalize = {
-                                        if (transfer.adapterId != GmailAdapter.ADAPTER_ID) {
-                                            sendUtImportReceipt(runtime, transfer, parsed)
-                                        }
+                                        sendPendingStatusReceiptsViaP2P(runtime, parsed.sender, transfer.senderNodeId)
                                         finalizeGmailIncomingTransfer(runtime, transfer)
                                     },
                                     acknowledge = {
@@ -1698,6 +1781,18 @@ class MainActivity : ComponentActivity() {
                 utEventsJob = launch {
                     runtime.transferEvents().collect { event ->
                         if (event !is TransferEvent.StateChanged) return@collect
+                        if (event.state == TransferState.COMPLETED) {
+                            val isP2PStatusTransfer = pendingP2PStatusReceiptTransferIds.remove(event.transferId.value)
+                            pendingStatusReceiptTransfers.remove(event.transferId.value)?.let { receipts ->
+                                val removed = repo.acknowledgeStatusReceipts(receipts)
+                                if (isP2PStatusTransfer) receipts.forEach { pendingP2PStatusReceiptKeys.remove(it.stableKey()) }
+                                logger.info("MC_STATUS_RECEIPT_QUEUE_ACK transferId=${event.transferId} count=$removed")
+                            }
+                        } else if (event.state in setOf(TransferState.FAILED, TransferState.EXPIRED)) {
+                            val isP2PStatusTransfer = pendingP2PStatusReceiptTransferIds.remove(event.transferId.value)
+                            val receipts = pendingStatusReceiptTransfers.remove(event.transferId.value).orEmpty()
+                            if (isP2PStatusTransfer) receipts.forEach { pendingP2PStatusReceiptKeys.remove(it.stableKey()) }
+                        }
                         val target = repo.chats().firstNotNullOfOrNull { chat ->
                             chat.messages.firstOrNull { item ->
                                 !item.incoming && McUtApplicationCodec.transferIdFor(item) == event.transferId
@@ -2084,6 +2179,9 @@ class MainActivity : ComponentActivity() {
             p2pUiStage = "connected"
             p2pUiStatus = "P2P: прямое соединение установлено. Личность собеседника подтверждена Ed25519."
             persistP2PUiState()
+            (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)?.let { runtime ->
+                sendPendingStatusReceiptsViaP2P(runtime, frame.sender, McUtNodeIdentity.fromPublicKey(pinned))
+            }
             logger.info("P2P_HANDSHAKE_SUCCEEDED transport=UDP role=responder session=" + sessionId + " peer=" + frame.sender)
             return true
         }
@@ -2114,6 +2212,9 @@ class MainActivity : ComponentActivity() {
             p2pUiStage = "connected"
             p2pUiStatus = "P2P: прямое соединение установлено. Личность собеседника подтверждена Ed25519."
             persistP2PUiState()
+            (application as? McApplication)?.ensureUtRuntimeStarted(profileContext)?.let { runtime ->
+                sendPendingStatusReceiptsViaP2P(runtime, frame.sender, McUtNodeIdentity.fromPublicKey(pinned))
+            }
             logger.info("P2P_HANDSHAKE_SUCCEEDED transport=UDP role=initiator session=" + sessionId + " peer=" + frame.sender)
             return true
         }
@@ -3639,12 +3740,6 @@ class MainActivity : ComponentActivity() {
         val logListState = rememberLazyListState()
         val logLines = remember(logText) { logText.lineSequence().filter { it.isNotBlank() }.toList() }
         val selectedChat = chats.firstOrNull { selected != null && it.email.equals(selected, true) }
-        // Opening a conversation marks its current incoming messages as read.
-        // This effect also catches messages arriving while the conversation is already open.
-        LaunchedEffect(selected, chats) {
-            val activeEmail = selected ?: return@LaunchedEffect
-            if (repo.markChatRead(activeEmail)) chats = repo.chats()
-        }
         val layoutDirection = LocalLayoutDirection.current
 
         LaunchedEffect(logs) {
@@ -4758,18 +4853,33 @@ class MainActivity : ComponentActivity() {
                                 setAcousticMonitorSampling(acousticMonitorSamplingEnabled(true, audioSettings.enabled), "composer_open")
                             },
                             audioAdapterEnabled = audioSettings.enabled,
+                            onMessagesVisible = { visibleMessageIds ->
+                                if (appForeground && selected?.equals(email, true) == true) {
+                                    val newlyRead = repo.markMessagesRead(email, visibleMessageIds)
+                                    if (newlyRead.isNotEmpty()) {
+                                        chats = repo.chats()
+                                        lifecycleScope.launch {
+                                            val app = application as? McApplication ?: return@launch
+                                            val runtime = app.ensureUtRuntimeStarted(profileContext) ?: return@launch
+                                            val peerNodeId = identity.trustedPeerPublicKey(email)
+                                                ?.let(McUtNodeIdentity::fromPublicKey) ?: return@launch
+                                            sendPendingStatusReceiptsViaP2P(runtime, email, peerNodeId)
+                                        }
+                                    }
+                                }
+                            },
                             onSend = { body, editing ->
                                 val outgoing = if (editing == null) {
                                     McMessage(
                                         chatId = email.lowercase(), sender = accountEmail, recipient = email,
-                                        text = body, incoming = false, state = DeliveryState.QUEUED,
+                                        text = body, incoming = false, state = DeliveryState.SENDING,
                                         sequence = repo.nextSequence(email.lowercase(), accountEmail)
                                     )
                                 } else editing.copy(
                                     text = body, timestamp = System.currentTimeMillis() / 1000L,
                                     version = editing.version + 1L, deleted = false,
                                     sequence = repo.sequenceForMutation(email.lowercase(), accountEmail, editing.protocolMessageId, editing.sequence),
-                                    state = DeliveryState.QUEUED,
+                                    state = DeliveryState.SENDING,
                                     statusUpdatedAtMs = 0L
                                 )
                                 val updatedChats = chats.map { currentChat ->
@@ -4778,7 +4888,7 @@ class MainActivity : ComponentActivity() {
                                         else currentChat.messages.map { if (it.protocolMessageId == editing.protocolMessageId) it.copy(
                                             text = outgoing.text, timestamp = outgoing.timestamp, version = outgoing.version,
                                             deleted = false, sequence = outgoing.sequence,
-                                            state = if (it.incoming) DeliveryState.DELIVERED else DeliveryState.QUEUED,
+                                            state = if (it.incoming) DeliveryState.DELIVERED else DeliveryState.SENDING,
                                             statusUpdatedAtMs = if (it.incoming) it.statusUpdatedAtMs else 0L
                                         ) else it }
                                         currentChat.copy(messages = repo.orderedMessages(messages))
@@ -4802,7 +4912,7 @@ class MainActivity : ComponentActivity() {
                                                         )
                                                     ) item
                                                     else persistedFailure ?: item.copy(
-                                                        state = if (error == null) DeliveryState.SENT_TO_GMAIL else DeliveryState.FAILED,
+                                                        state = if (error == null) DeliveryState.SENT else DeliveryState.FAILED,
                                                         transport = if (error == null && item.transport != "ut") "gmail" else item.transport,
                                                         statusUpdatedAtMs = System.currentTimeMillis()
                                                     )
@@ -4814,7 +4924,7 @@ class MainActivity : ComponentActivity() {
                                     chats = repo.chats()
                                     val actualTransport = chats.firstOrNull { it.email.equals(email, true) }
                                         ?.messages?.firstOrNull { it.protocolMessageId == outgoing.protocolMessageId && it.version == outgoing.version }?.transport
-                                    status = error ?: when (actualTransport) { "ut" -> "Передано в UT; ожидается подтверждение транспорта"; "p2p" -> "Доставлено P2P"; else -> "Принято Gmail" }
+                                    status = error ?: when (actualTransport) { "ut" -> "Передано в UT; ожидается подтверждение транспорта"; "p2p" -> "Отправлено через P2P"; else -> "Принято Gmail; ожидается подтверждение доставки" }
                                     authChanged++
                                 }
                             },
@@ -4822,7 +4932,7 @@ class MainActivity : ComponentActivity() {
                                 val deleted = target.copy(
                                     text = "", version = target.version + 1L, deleted = true,
                                     sequence = repo.sequenceForMutation(email.lowercase(), accountEmail, target.protocolMessageId, target.sequence),
-                                    state = DeliveryState.QUEUED,
+                                    state = DeliveryState.SENDING,
                                     statusUpdatedAtMs = 0L
                                 )
                                 chats = chats.map { currentChat ->
@@ -4831,7 +4941,7 @@ class MainActivity : ComponentActivity() {
                                             if (item.protocolMessageId == target.protocolMessageId) item.copy(
                                                 text = "", version = deleted.version, deleted = true,
                                                 sequence = deleted.sequence,
-                                                state = if (item.incoming) DeliveryState.DELIVERED else DeliveryState.QUEUED,
+                                                state = if (item.incoming) DeliveryState.DELIVERED else DeliveryState.SENDING,
                                                 statusUpdatedAtMs = if (item.incoming) item.statusUpdatedAtMs else 0L
                                             ) else item
                                         })
@@ -4853,7 +4963,7 @@ class MainActivity : ComponentActivity() {
                                                         )
                                                     ) item
                                                     else persistedFailure ?: item.copy(
-                                                        state = if (error == null) DeliveryState.SENT_TO_GMAIL else DeliveryState.FAILED,
+                                                        state = if (error == null) DeliveryState.SENT else DeliveryState.FAILED,
                                                         transport = if (error == null && item.transport != "ut") "gmail" else item.transport,
                                                         statusUpdatedAtMs = System.currentTimeMillis()
                                                     )
@@ -6111,6 +6221,7 @@ class MainActivity : ComponentActivity() {
         onOpenAcousticMonitor: () -> Unit,
         audioAdapterEnabled: Boolean,
         onSend: (String, McMessage?) -> Unit,
+        onMessagesVisible: (Set<String>) -> Unit,
         onDeleteMessage: (McMessage) -> Unit
     ) {
         var draft by remember(chat.email) { mutableStateOf(TextFieldValue("")) }
@@ -6143,6 +6254,17 @@ class MainActivity : ComponentActivity() {
         var scrollAfterSend by remember(chat.email) { mutableStateOf(false) }
         val orderedMessages = remember(chat.messages) {
             chat.messages.sortedWith(compareBy<McMessage> { it.orderTimestamp }.thenBy { it.sequence }.thenBy { it.id })
+        }
+        LaunchedEffect(chat.email, orderedMessages) {
+            snapshotFlow {
+                listState.layoutInfo.visibleItemsInfo.mapNotNull { item ->
+                    orderedMessages.getOrNull(item.index)
+                }.filter { message ->
+                    message.incoming && !message.deleted && !message.isProcessingError
+                }.map { it.id }.toSet()
+            }.collect { visibleIds ->
+                if (visibleIds.isNotEmpty()) onMessagesVisible(visibleIds)
+            }
         }
         var knownIncomingMessageIds by remember(chat.email) {
             mutableStateOf(chat.messages.filter { it.incoming }.map { it.id }.toSet())
@@ -6213,7 +6335,7 @@ class MainActivity : ComponentActivity() {
                                 .pointerInput(message.id, message.deleted, message.incoming) {
                                     detectTapGestures(onLongPress = { localPoint ->
                                         val canOpen = !message.deleted && !message.isProcessingError && (message.incoming ||
-                                            message.state in setOf(DeliveryState.SENT_TO_GMAIL, DeliveryState.PEER_UT_RECEIVED, DeliveryState.DELIVERED))
+                                            message.state in setOf(DeliveryState.SENT, DeliveryState.SENT_TO_GMAIL, DeliveryState.PEER_UT_RECEIVED, DeliveryState.DELIVERED, DeliveryState.READ))
                                         if (canOpen) {
                                             actionMenuPosition = messageCoordinates?.localToWindow(localPoint)?.round() ?: IntOffset.Zero
                                             actionMessage = message
@@ -6297,28 +6419,27 @@ class MainActivity : ComponentActivity() {
                                         )
                                         if (!message.incoming) {
                                             Spacer(Modifier.width(4.dp))
-                                            val statusColor = if (message.state == DeliveryState.FAILED) Color(0xFFFF6262) else Color(0xFF55D68B)
                                             val statusIconModifier = Modifier.size(14.dp)
                                             when (message.state) {
-                                                DeliveryState.QUEUED -> Icon(
-                                                    Icons.Filled.Schedule, contentDescription = "Ожидает отправки",
-                                                    modifier = statusIconModifier, tint = statusColor
+                                                DeliveryState.QUEUED, DeliveryState.SENDING -> Icon(
+                                                    Icons.Filled.Schedule, contentDescription = "Отправляется",
+                                                    modifier = statusIconModifier, tint = Color(0xFF9AA7B2)
                                                 )
-                                                DeliveryState.SENT_TO_GMAIL -> Icon(
-                                                    Icons.Filled.Check, contentDescription = "Принято Gmail",
-                                                    modifier = statusIconModifier, tint = statusColor
-                                                )
-                                                DeliveryState.PEER_UT_RECEIVED -> Icon(
-                                                    Icons.Filled.DoneAll, contentDescription = "Получено транспортом на устройстве",
-                                                    modifier = statusIconModifier, tint = statusColor
+                                                DeliveryState.SENT, DeliveryState.SENT_TO_GMAIL, DeliveryState.PEER_UT_RECEIVED -> Icon(
+                                                    Icons.Filled.Check, contentDescription = "Отправлено",
+                                                    modifier = statusIconModifier, tint = Color(0xFF9AA7B2)
                                                 )
                                                 DeliveryState.DELIVERED -> Icon(
-                                                    Icons.Filled.DoneAll, contentDescription = "Доставлено в MC",
-                                                    modifier = statusIconModifier, tint = statusColor
+                                                    Icons.Filled.DoneAll, contentDescription = "Доставлено",
+                                                    modifier = statusIconModifier, tint = Color(0xFF9AA7B2)
+                                                )
+                                                DeliveryState.READ -> Icon(
+                                                    Icons.Filled.DoneAll, contentDescription = "Прочитано",
+                                                    modifier = statusIconModifier, tint = Color(0xFF55D68B)
                                                 )
                                                 DeliveryState.FAILED -> Icon(
-                                                    Icons.Filled.ErrorOutline, contentDescription = "Ошибка доставки",
-                                                    modifier = statusIconModifier, tint = statusColor
+                                                    Icons.Filled.ErrorOutline, contentDescription = "Ошибка отправки",
+                                                    modifier = statusIconModifier, tint = Color(0xFFFF6262)
                                                 )
                                             }
                                         }

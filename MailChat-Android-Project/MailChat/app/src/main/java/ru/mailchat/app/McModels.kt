@@ -2,7 +2,21 @@ package ru.mailchat.app
 
 import java.util.UUID
 
-enum class DeliveryState { QUEUED, SENT_TO_GMAIL, PEER_UT_RECEIVED, DELIVERED, FAILED }
+enum class DeliveryState { QUEUED, SENDING, SENT, SENT_TO_GMAIL, PEER_UT_RECEIVED, DELIVERED, READ, FAILED }
+
+enum class McStatusReceiptState { DELIVERED, READ }
+
+data class McStatusReceipt(
+    /** Local conversation key; omitted from the wire envelope and reconstructed from its sender. */
+    val chatEmail: String,
+    val messageId: String,
+    val messageVersion: Long,
+    val state: McStatusReceiptState,
+    val eventTimeMs: Long
+) {
+    fun stableKey(): String =
+        "${chatEmail.trim().lowercase(java.util.Locale.ROOT)}|$messageId|$messageVersion"
+}
 
 enum class DeliveryStateUpdateResult { APPLIED, STALE, REJECTED, NOT_FOUND }
 

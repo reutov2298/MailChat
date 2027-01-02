@@ -2,7 +2,7 @@ package ru.mailchat.app
 
 import ru.mailchat.ut.api.TransferState
 
-/** Maps UT receipts to precise user-visible MC delivery states. */
+/** Maps transport events and authenticated MC receipts to the five user-visible states. */
 object McUtDeliveryStatePolicy {
     const val GMAIL_ADAPTER_ID = "gmail"
     const val P2P_ADAPTER_ID = "p2p.ip"
@@ -10,44 +10,53 @@ object McUtDeliveryStatePolicy {
 
     fun toDeliveryState(state: TransferState, adapterId: String?): DeliveryState? =
         when (state) {
+            // Adapter completion means the selected transport accepted the complete transfer.
+            // MC application delivery is reported separately after Inbox import and persistence.
             TransferState.COMPLETED -> when (adapterId) {
-                GMAIL_ADAPTER_ID -> DeliveryState.SENT_TO_GMAIL
-                P2P_ADAPTER_ID, AUDIO_ADAPTER_ID -> DeliveryState.PEER_UT_RECEIVED
+                GMAIL_ADAPTER_ID, P2P_ADAPTER_ID, AUDIO_ADAPTER_ID -> DeliveryState.SENT
                 else -> null
             }
             TransferState.FAILED, TransferState.EXPIRED -> DeliveryState.FAILED
             else -> null
         }
 
-    /** Preserve a status already committed by UT or a legacy P2P application ACK. */
     fun shouldPreserveSubmitCallback(
         state: DeliveryState,
         transport: String,
         statusUpdatedAtMs: Long,
         sendSucceeded: Boolean
     ): Boolean =
-        state in setOf(DeliveryState.SENT_TO_GMAIL, DeliveryState.PEER_UT_RECEIVED, DeliveryState.DELIVERED) ||
-            (statusUpdatedAtMs > 0L && state != DeliveryState.QUEUED) ||
+        state in setOf(
+            DeliveryState.SENT, DeliveryState.SENT_TO_GMAIL, DeliveryState.PEER_UT_RECEIVED,
+            DeliveryState.DELIVERED, DeliveryState.READ
+        ) ||
+            (statusUpdatedAtMs > 0L && state !in setOf(DeliveryState.QUEUED, DeliveryState.SENDING)) ||
             (sendSucceeded && transport == "ut")
 
-    /** Reject stale/semantically impossible status changes before persisting them. */
-    fun allowsTransition(
-        current: DeliveryState,
-        next: DeliveryState,
-        source: String
-    ): Boolean {
-        if (current == next || current == DeliveryState.DELIVERED) return false
+    /** Reject stale events and prevent status regression across transport changes. */
+    fun allowsTransition(current: DeliveryState, next: DeliveryState, source: String): Boolean {
+        if (current == next || current == DeliveryState.READ) return false
+        if (next == DeliveryState.READ) {
+            return source == "MC_READ_RECEIPT" &&
+                current in setOf(
+                    DeliveryState.QUEUED, DeliveryState.SENDING, DeliveryState.SENT,
+                    DeliveryState.SENT_TO_GMAIL, DeliveryState.PEER_UT_RECEIVED,
+                    DeliveryState.DELIVERED, DeliveryState.FAILED
+                )
+        }
         if (next == DeliveryState.DELIVERED) {
-            return source == "MC_RECEIPT" ||
-                (source == "LEGACY_P2P_ACK" && current == DeliveryState.QUEUED)
+            return source == "MC_RECEIPT" &&
+                current != DeliveryState.READ
         }
         return when (next) {
-            DeliveryState.SENT_TO_GMAIL ->
-                current == DeliveryState.QUEUED || current == DeliveryState.FAILED
-            DeliveryState.PEER_UT_RECEIVED ->
-                current == DeliveryState.QUEUED || current == DeliveryState.FAILED
-            DeliveryState.FAILED -> current == DeliveryState.QUEUED
-            DeliveryState.QUEUED, DeliveryState.DELIVERED -> false
+            DeliveryState.SENT, DeliveryState.SENT_TO_GMAIL, DeliveryState.PEER_UT_RECEIVED ->
+                current in setOf(
+                    DeliveryState.QUEUED, DeliveryState.SENDING, DeliveryState.FAILED,
+                    DeliveryState.SENT_TO_GMAIL, DeliveryState.PEER_UT_RECEIVED
+                )
+            DeliveryState.FAILED ->
+                current in setOf(DeliveryState.QUEUED, DeliveryState.SENDING)
+            DeliveryState.QUEUED, DeliveryState.SENDING, DeliveryState.DELIVERED, DeliveryState.READ -> false
         }
     }
 }

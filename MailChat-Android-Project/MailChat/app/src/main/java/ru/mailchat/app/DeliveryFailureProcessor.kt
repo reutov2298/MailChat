@@ -72,7 +72,8 @@ internal object DeliveryFailureProcessor {
             reference.messageId.isNotBlank() && reference.version > 0L
 
     fun shouldApply(currentState: DeliveryState, currentErrorCode: String): Boolean =
-        !(currentState == DeliveryState.FAILED && currentErrorCode == "RECIPIENT_NOT_FOUND")
+        currentState !in setOf(DeliveryState.DELIVERED, DeliveryState.READ) &&
+            !(currentState == DeliveryState.FAILED && currentErrorCode == "RECIPIENT_NOT_FOUND")
 
     fun isNonexistentRecipient(failure: Failure): Boolean {
         if (failure.status.equals("5.1.1", ignoreCase = true)) return true

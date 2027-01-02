@@ -22,7 +22,8 @@ object McProtocol {
         val senderPublicKey: String = "",
         val senderEncryptionPublicKey: String = "",
         val isEncrypted: Boolean = false,
-        val p2pSignal: String = ""
+        val p2pSignal: String = "",
+        val statusReceipts: List<McStatusReceipt> = emptyList()
     )
 
     data class Verification(

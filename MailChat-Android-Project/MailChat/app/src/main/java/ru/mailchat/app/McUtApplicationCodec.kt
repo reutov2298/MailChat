@@ -2,6 +2,7 @@ package ru.mailchat.app
 
 import com.google.gson.Gson
 import com.google.gson.JsonObject
+import com.google.gson.JsonArray
 import com.google.gson.JsonParser
 import java.security.KeyFactory
 import java.security.PublicKey
@@ -35,10 +36,14 @@ object McUtApplicationCodec {
         return ru.mailchat.ut.api.TransferId(uuid.toString())
     }
 
-    fun receiptMessageIdFor(messageId: String, messageVersion: Long): String {
+    fun receiptMessageIdFor(
+        messageId: String,
+        messageVersion: Long,
+        state: McStatusReceiptState = McStatusReceiptState.DELIVERED
+    ): String {
         require(messageId.isNotBlank() && messageVersion > 0L)
         return java.util.UUID.nameUUIDFromBytes(
-            "mc-import-receipt:$messageId:$messageVersion".toByteArray(Charsets.UTF_8)
+            "mc-import-receipt:$messageId:$messageVersion:${state.name}".toByteArray(Charsets.UTF_8)
         ).toString()
     }
 
@@ -55,6 +60,7 @@ object McUtApplicationCodec {
         encryptContent: Boolean = false,
         recipientEncryptionPublicKey: String? = null,
         p2pSignal: String? = null,
+        statusReceipts: List<McStatusReceipt> = emptyList(),
         sign: (ByteArray) -> String
     ): ByteArray {
         require(message.protocolMessageId.isNotBlank())
@@ -149,6 +155,27 @@ object McUtApplicationCodec {
                             message.version + "\\n" + signal
                     ).toByteArray(Charsets.UTF_8))
                 )
+            }
+            val validReceipts = statusReceipts
+                .filter { it.messageId.isNotBlank() && it.messageVersion > 0L && it.eventTimeMs > 0L }
+                .distinctBy { it.stableKey() }
+                .take(128)
+                .sortedWith(compareBy<McStatusReceipt> { it.messageId }.thenBy { it.messageVersion }.thenBy { it.state.name })
+            if (validReceipts.isNotEmpty()) {
+                val receiptArray = JsonArray()
+                validReceipts.forEach { receipt ->
+                    receiptArray.add(JsonObject().apply {
+                        addProperty("messageId", receipt.messageId)
+                        addProperty("messageVersion", receipt.messageVersion)
+                        addProperty("state", receipt.state.name)
+                        addProperty("eventTimeMs", receipt.eventTimeMs)
+                    })
+                }
+                val receiptCanonical = statusReceiptsCanonical(
+                    message.protocolMessageId, message.version, gson.toJson(receiptArray)
+                )
+                add("statusReceipts", receiptArray)
+                addProperty("statusReceiptsSignature", sign(receiptCanonical.toByteArray(Charsets.UTF_8)))
             }
         }
         return gson.toJson(json).toByteArray(Charsets.UTF_8)
@@ -286,12 +313,42 @@ object McUtApplicationCodec {
             )) { "MC UT X25519 identity signature verification failed" }
         }
 
+        val statusReceipts = json.getAsJsonArray("statusReceipts")?.let { array ->
+            require(array.size() <= 128) { "Too many MC status receipts" }
+            if (array.size() == 0) emptyList() else {
+                val signature = required("statusReceiptsSignature")
+                val canonicalReceipts = gson.toJson(array)
+                val canonical = statusReceiptsCanonical(messageId, messageVersion, canonicalReceipts)
+                require(McCrypto.verify(decodePublicKey(publicKey), canonical.toByteArray(Charsets.UTF_8), signature)) {
+                    "MC status receipt signature verification failed"
+                }
+                array.map { element ->
+                    val item = element.asJsonObject
+                    val originalId = item.get("messageId")?.asString.orEmpty()
+                    val originalVersion = item.get("messageVersion")?.asLong ?: 0L
+                    val state = runCatching {
+                        McStatusReceiptState.valueOf(item.get("state")?.asString.orEmpty())
+                    }.getOrNull() ?: throw IllegalArgumentException("Invalid MC status receipt state")
+                    val eventTime = item.get("eventTimeMs")?.asLong ?: 0L
+                    require(originalId.isNotBlank() && originalVersion > 0L && eventTime > 0L) {
+                        "Invalid MC status receipt identity"
+                    }
+                    McStatusReceipt(sender, originalId, originalVersion, state, eventTime)
+                }
+            }
+        } ?: emptyList()
+        require((statusReceipts.isEmpty()) == (json.get("statusReceiptsSignature") == null)) {
+            "MC status receipt signature is incomplete"
+        }
         return McProtocol.Parsed(
             messageId, chatId, sender, recipient, text, timestamp, sequence,
             messageVersion, type, senderName, senderAvatar, publicKey, senderEncryptionPublicKey, encrypted,
-            p2pSignal
+            p2pSignal, statusReceipts
         )
     }
+
+    private fun statusReceiptsCanonical(messageId: String, messageVersion: Long, receiptsJson: String): String =
+        "MC-STATUS-RECEIPTS-v1\n$messageId\n$messageVersion\n$receiptsJson"
 
     private fun encryptionAad(
         input: McProtocol.CanonicalInput,
