@@ -655,7 +655,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
      * Opens listeners on the active Android network and gathers STUN mappings
      * on the exact UDP/IPv4 listener socket that will subsequently serve P2P.
      */
-    suspend fun startListeners(
+    internal suspend fun startListeners(
         snapshot: McNetworkSnapshot,
         sessionId: String = "",
         role: String = "unknown",
