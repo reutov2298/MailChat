@@ -416,6 +416,27 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        networkDiagnostics.setNetworkLostListener { lostNetwork ->
+            val sessionId = p2pUiSessionId
+            val invalidated = p2pDiagnostics.invalidateNetwork(
+                lostNetwork, sessionId, p2pUiRole.ifBlank { "system" }, diagnostics.installationId
+            )
+            if (invalidated) runOnUiThread {
+                p2pIdleMonitorJob?.cancel()
+                if (sessionId.isNotBlank()) McP2PRuntime.cancelMonitor(profileContext, sessionId)
+                pendingP2PHandshakes.remove(sessionId)
+                completedP2PHandshakeResponses.remove(sessionId)
+                p2pCandidateSignalNonces.clear()
+                p2pPeerPath = null
+                activeP2PTest = null
+                p2pLocalCandidates = null
+                p2pRemoteCandidates = null
+                p2pUiStage = "disconnected"
+                p2pUiStatus = "Сеть, через которую работал P2P, потеряна. Старый listener закрыт; при следующей попытке будет создан новый."
+                persistP2PUiState()
+                logger.warn("P2P_NETWORK_LOST_UI_RESET session=" + sessionId + " networkHandle=" + lostNetwork.networkHandle)
+            }
+        }
         updateManager = McUpdateManager(this)
         updateManager.pendingUpdate()?.let {
             updateDownloadReady = true
