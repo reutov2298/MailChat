@@ -255,6 +255,8 @@ class MainActivity : ComponentActivity() {
     private var p2pRemoteCandidates: McP2PDiagnostics.Candidates? = null
     private val pendingP2PInBandResponses = ConcurrentHashMap<String, String>()
     private val pendingP2PInBandControls = ConcurrentHashMap<String, String>()
+    private val p2pReverseProbeSessions = ConcurrentHashMap.newKeySet<String>()
+    private val p2pCandidateSignalNonces = ConcurrentHashMap.newKeySet<String>()
     private var p2pLastUserMessageAtMs = 0L
     private var p2pLastProbeAtMs = 0L
     private var p2pIdleMonitorJob: Job? = null
@@ -1820,6 +1822,7 @@ class MainActivity : ComponentActivity() {
             if (p2pIdleMonitorJob?.isActive != true) startP2PIdleMonitor(peer, sessionId)
         }
 
+        registerP2PCandidateSignalHandler(sessionId, peer)
         val report = snapshot.toReport() + "\n\n" + p2pDiagnostics.localSocketReport()
         val candidates = p2pLocalCandidates?.toJson() ?: JSONObject()
         val request = JSONObject()
@@ -2152,6 +2155,94 @@ class MainActivity : ComponentActivity() {
             logger.error("P2P_CHAT_MESSAGE_REJECTED messageId=" + frame.messageId + " reason=" + e.javaClass.simpleName)
             false
         }
+        }
+    }
+
+    private fun registerP2PCandidateSignalHandler(sessionId: String, peer: String) {
+        val own = accountEmail.ifBlank { repo.myEmail() }.trim().lowercase(Locale.ROOT)
+        val remote = peer.trim().lowercase(Locale.ROOT)
+        val pinned = identity.trustedPeerPublicKey(remote) ?: run {
+            logger.warn("P2P_CANDIDATE_SIGNAL_HANDLER_NOT_REGISTERED session=$sessionId reason=peer_key_not_pinned")
+            return
+        }
+        p2pDiagnostics.registerCandidateSignalHandler(sessionId) { wire, source ->
+            val verified = McP2PCandidateSignalCodec.verify(
+                wire, sessionId, remote, own, pinned
+            )
+            val nonceKey = "$sessionId:${verified.nonce}"
+            if (!p2pCandidateSignalNonces.add(nonceKey)) {
+                logger.info("P2P_CANDIDATE_SIGNAL_DUPLICATE session=$sessionId peer=$remote source=$source")
+                return@registerCandidateSignalHandler
+            }
+            if (!p2pReverseProbeSessions.add(sessionId)) {
+                logger.info("P2P_CANDIDATE_SIGNAL_ALREADY_PROBING session=$sessionId peer=$remote")
+                return@registerCandidateSignalHandler
+            }
+            logger.info("P2P_CANDIDATE_SIGNAL_VERIFIED session=$sessionId peer=$remote source=$source candidates=${verified.candidates.toJson()}")
+            lifecycleScope.launch {
+                try {
+                    runInitiatorCandidateProbes(sessionId, remote, verified.candidates, "udp_candidate_signal")
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    p2pReverseProbeSessions.remove(sessionId)
+                    logger.error("P2P_CANDIDATE_REVERSE_PROBE_FAILED session=$sessionId reason=${error.javaClass.simpleName}")
+                }
+            }
+        }
+        logger.info("P2P_CANDIDATE_SIGNAL_HANDLER_REGISTERED session=$sessionId peer=$remote")
+    }
+
+    private suspend fun runInitiatorCandidateProbes(
+        sessionId: String,
+        peer: String,
+        peerCandidates: McP2PDiagnostics.Candidates,
+        source: String
+    ) {
+        if (p2pUiSessionId != sessionId || !p2pUiPeer.equals(peer, true)) {
+            p2pReverseProbeSessions.remove(sessionId)
+            logger.info("P2P_CANDIDATE_REVERSE_PROBE_IGNORED_STALE session=$sessionId peer=$peer")
+            return
+        }
+        p2pRemoteCandidates = peerCandidates
+        p2pDiagnostics.updateDirectDataChannelBackups(sessionId, udpEndpointsForCandidates(peerCandidates))
+        p2pUiStage = "probing"
+        p2pUiStatus = "Получены и проверены UDP-кандидаты. Запускаем обратные пробы без ожидания Gmail."
+        persistP2PUiState()
+        p2pLastProbeAtMs = System.currentTimeMillis()
+        val startedAt = System.currentTimeMillis()
+        logger.info("P2P_REVERSE_PROBES_BEGIN session=$sessionId source=$source candidates=${peerCandidates.toJson()}")
+        val results = p2pDiagnostics.testPeer(sessionId, peerCandidates, "initiator", diagnostics.installationId)
+        results.forEachIndexed { index, result ->
+            logger.info("P2P_REVERSE_PROBE_RESULT session=$sessionId index=${index + 1} method=${result.method} endpoint=${result.endpoint} success=${result.success} rttMs=${result.rttMs ?: -1} reason=${result.reason}")
+        }
+        val successful = results.filter { it.success }
+        logger.info("P2P_REVERSE_PROBES_END session=$sessionId success=${successful.size}/${results.size} durationMs=${System.currentTimeMillis() - startedAt}")
+        p2pResults = results.joinToString("\n") { it.asLine() }.ifBlank { "Нет кандидатов для прямой проверки" }
+        val udpSelected = successful.firstOrNull { it.method.endsWith("/UDP") }
+        val selected = udpSelected ?: successful.firstOrNull()
+        if (udpSelected != null) {
+            val endpoint = udpSelected.peerObservedEndpoint ?: udpEndpointFor(udpSelected.method, peerCandidates)
+            if (endpoint != null) {
+                val backups = successful.mapNotNull { it.peerObservedEndpoint ?: udpEndpointFor(it.method, peerCandidates) }
+                    .filterNot { it == endpoint }.distinct()
+                p2pPeerPath = P2PPeerPath(sessionId, peer, endpoint, udpSelected.method, backups)
+                logger.info("P2P_REVERSE_PATH_SELECTED session=$sessionId endpoint=$endpoint backups=${backups.size}")
+            }
+        }
+        if (selected != null && udpSelected != null) {
+            p2pUiTransport = selected.method
+            p2pUiRttMs = selected.rttMs
+            p2pUiPacketsSent = selected.packetsSent
+            p2pUiPacketsReceived = selected.packetsAcked
+            p2pUiLostPackets = (selected.packetsSent - selected.packetsAcked).coerceAtLeast(0)
+            p2pStatus = "Обратный прямой путь подтверждён: ${selected.method}"
+            launchP2PStabilityMonitor(sessionId, peerCandidates, selected.method, "initiator")
+            beginP2PHandshake(sessionId, peer)
+        } else {
+            p2pStatus = "Обратный прямой путь не подтверждён. Ожидаем резервный Gmail-ответ."
+            p2pReverseProbeSessions.remove(sessionId)
+            logger.warn("P2P_REVERSE_PATH_NOT_CONFIRMED session=$sessionId source=$source")
         }
     }
 
