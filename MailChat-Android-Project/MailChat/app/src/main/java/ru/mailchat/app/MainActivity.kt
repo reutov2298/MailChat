@@ -2313,7 +2313,7 @@ class MainActivity : ComponentActivity() {
             p2pUiPacketsReceived = selected.packetsAcked
             p2pUiLostPackets = (selected.packetsSent - selected.packetsAcked).coerceAtLeast(0)
             p2pStatus = "Обратный прямой путь подтверждён: ${selected.method}"
-            launchP2PStabilityMonitor(sessionId, peerCandidates, selected.method, "initiator", selected.endpoint)
+            launchP2PStabilityMonitor(sessionId, peerCandidates, selected.method, "initiator", selectedP2PMonitorEndpoint(sessionId, selected))
             beginP2PHandshake(sessionId, peer)
         } else {
             p2pStatus = "Обратный прямой путь не подтверждён. Ожидаем резервный Gmail-ответ."
@@ -2820,7 +2820,7 @@ class MainActivity : ComponentActivity() {
                     p2pUiPacketsReceived = selected.packetsAcked
                     p2pUiLostPackets = (selected.packetsSent - selected.packetsAcked).coerceAtLeast(0)
                     if (selected.method == "IPv4/UDP" || selected.method == "IPv6/UDP") {
-                        launchP2PStabilityMonitor(sessionId, requestCandidates, selected.method, "responder", selected.endpoint)
+                        launchP2PStabilityMonitor(sessionId, requestCandidates, selected.method, "responder", selectedP2PMonitorEndpoint(sessionId, selected))
                     } else {
                         p2pUiStage = "failed"
                         p2pUiStatus = "Прямой TCP-путь проверен, но защищённый P2P data-channel по TCP не реализован. Сессия не подключена."
@@ -2997,7 +2997,7 @@ class MainActivity : ComponentActivity() {
                 p2pUiPacketsReceived = selected.packetsAcked
                 p2pUiLostPackets = (selected.packetsSent - selected.packetsAcked).coerceAtLeast(0)
                 if (selected.method == "IPv4/UDP" || selected.method == "IPv6/UDP") {
-                    launchP2PStabilityMonitor(active.sessionId, peerCandidates, selected.method, "initiator", selected.endpoint)
+                    launchP2PStabilityMonitor(active.sessionId, peerCandidates, selected.method, "initiator", selectedP2PMonitorEndpoint(active.sessionId, selected))
                     beginP2PHandshake(active.sessionId, active.peerEmail)
                 } else {
                     p2pUiStage = "failed"
@@ -3024,6 +3024,17 @@ class MainActivity : ComponentActivity() {
                 activeP2PTest = null
             }
         }
+    }
+
+    private fun selectedP2PMonitorEndpoint(
+        sessionId: String,
+        selected: McP2PDiagnostics.ProbeResult
+    ): String {
+        val endpoint = p2pPeerPath?.takeIf { it.sessionId == sessionId }?.endpoint
+            ?: selected.peerObservedEndpoint
+        return endpoint?.let {
+            (it.address?.hostAddress ?: it.hostString) + ":" + it.port
+        } ?: selected.endpoint
     }
 
     private fun launchP2PStabilityMonitor(
