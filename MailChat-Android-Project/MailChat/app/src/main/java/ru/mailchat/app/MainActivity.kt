@@ -416,9 +416,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        networkDiagnostics.setNetworkLostListener { lostNetwork ->
+        networkDiagnostics.setNetworkLostListener { lostNetwork, networkType ->
             val invalidated = p2pDiagnostics.invalidateNetwork(
-                lostNetwork, installationId = diagnostics.installationId
+                lostNetwork, networkType = networkType, installationId = diagnostics.installationId
             )
             if (invalidated) runOnUiThread {
                 val sessionId = p2pUiSessionId
@@ -434,7 +434,7 @@ class MainActivity : ComponentActivity() {
                 p2pUiStage = "disconnected"
                 p2pUiStatus = "Сеть, через которую работал P2P, потеряна. Старый listener закрыт; при следующей попытке будет создан новый."
                 persistP2PUiState()
-                logger.warn("P2P_NETWORK_LOST_UI_RESET session=" + sessionId + " networkHandle=" + lostNetwork.networkHandle)
+                logger.warn("P2P_NETWORK_LOST_UI_RESET session=" + sessionId + " networkType=" + networkType + " networkHandle=" + lostNetwork.networkHandle)
             }
         }
         updateManager = McUpdateManager(this)
