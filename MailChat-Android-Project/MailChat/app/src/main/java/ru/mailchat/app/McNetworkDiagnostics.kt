@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -97,6 +98,8 @@ class McNetworkDiagnostics(context: Context) {
     private val mutableState = MutableStateFlow(McNetworkSnapshot())
     val state: StateFlow<McNetworkSnapshot> = mutableState.asStateFlow()
     private var callback: ConnectivityManager.NetworkCallback? = null
+    private var allNetworksCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var networkLostListener: ((Network) -> Unit)? = null
     private var refreshJob: Job? = null
     private var pollingJob: Job? = null
 
@@ -112,6 +115,23 @@ class McNetworkDiagnostics(context: Context) {
         callback = networkCallback
         runCatching { connectivity.registerDefaultNetworkCallback(networkCallback) }
             .onFailure { mutableState.value = mutableState.value.copy(restrictions = "Не удалось отслеживать сеть: " + it.javaClass.simpleName) }
+        if (allNetworksCallback == null) {
+            val lossCallback = object : ConnectivityManager.NetworkCallback() {
+                override fun onLost(network: Network) {
+                    scheduleRefresh()
+                    networkLostListener?.invoke(network)
+                }
+            }
+            allNetworksCallback = lossCallback
+            runCatching {
+                connectivity.registerNetworkCallback(NetworkRequest.Builder().clearCapabilities().build(), lossCallback)
+            }.onFailure {
+                allNetworksCallback = null
+                mutableState.value = mutableState.value.copy(
+                    restrictions = "Не удалось отслеживать потерю всех сетей: " + it.javaClass.simpleName
+                )
+            }
+        }
         scheduleRefresh()
         pollingJob = scope.launch {
             while (isActive) {
@@ -119,6 +139,10 @@ class McNetworkDiagnostics(context: Context) {
                 scheduleRefresh()
             }
         }
+    }
+
+    fun setNetworkLostListener(listener: ((Network) -> Unit)?) {
+        networkLostListener = listener
     }
 
     @Synchronized
@@ -131,8 +155,12 @@ class McNetworkDiagnostics(context: Context) {
         refreshJob = null
     }
 
+    @Synchronized
     fun close() {
         stop()
+        allNetworksCallback?.let { runCatching { connectivity.unregisterNetworkCallback(it) } }
+        allNetworksCallback = null
+        networkLostListener = null
         scope.cancel()
     }
 
