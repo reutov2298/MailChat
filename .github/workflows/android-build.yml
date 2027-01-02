@@ -38,6 +38,23 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
+      - name: Compare published build 211 and 212 signing certificates
+        if: github.ref == 'refs/heads/fix/update-download-race-build213' && github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS="$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          SIGNER="$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner"
+          for BUILD in 211 212; do
+            TAG="mc-v1.2.${BUILD}-build${BUILD}-test"
+            APK="$RUNNER_TEMP/mc-build-${BUILD}.apk"
+            curl --fail --location --silent --show-error --retry 3 \
+              "https://github.com/reutov2298/MailChat-Releases/releases/download/$TAG/app-debug.apk" \
+              --output "$APK"
+            test -s "$APK"
+            echo "Published build $BUILD certificate:"
+            "$SIGNER" verify --verbose --print-certs "$APK" | grep -E "Signer #|certificate SHA-256 digest:"
+          done
+
       - name: Verify diagnostics token and repository write access
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
