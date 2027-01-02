@@ -27,7 +27,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class P2pConcurrentStunTwoPhoneSimulationTest {
     @Test
-    fun bothVirtualPhonesCompleteUdpProbesBeforeStunGatheringFinishes() = runBlocking {
+    fun bothVirtualPhonesCompleteUdpProbesBeforeStunGatheringFinishes(): Unit = runBlocking {
         val localIpv4 = Collections.list(NetworkInterface.getNetworkInterfaces())
             .flatMap { Collections.list(it.inetAddresses) }
             .filterIsInstance<Inet4Address>()
