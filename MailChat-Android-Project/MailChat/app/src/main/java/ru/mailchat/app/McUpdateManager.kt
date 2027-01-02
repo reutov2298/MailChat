@@ -470,7 +470,7 @@ class McUpdateManager(context: Context) {
                     }
 
                     val body = response.body ?: throw IOException("GitHub вернул пустой файл")
-                    val append = response.code == 206
+                    val append = McUpdateDownloadPolicy.shouldAppend(response.code)
                     val rangeTotal: Long
                     if (append) {
                         val contentRange = McUpdateDownloadPolicy.parseContentRange(response.header("Content-Range"))
