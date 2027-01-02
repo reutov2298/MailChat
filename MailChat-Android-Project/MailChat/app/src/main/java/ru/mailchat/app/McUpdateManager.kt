@@ -62,8 +62,6 @@ class McUpdateManager(context: Context) {
         private const val KEY_INSTALL_EXPECTED_BUILD = "install_expected_build"
         private const val CHANNEL_ID = "mc_updates"
         private const val NOTIFICATION_ID = 7301
-        // Shared by every McUpdateManager instance in this application process.
-        private val UPDATE_MUTEX = Mutex()
     }
 
     private val app = context.applicationContext
@@ -126,7 +124,7 @@ class McUpdateManager(context: Context) {
     suspend fun checkAndDownload(
         source: String = "manual",
         onDownloadProgress: suspend (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> }
-    ): McUpdateResult? = withContext(Dispatchers.IO) { UPDATE_MUTEX.withLock {
+    ): McUpdateResult? = withContext(Dispatchers.IO) { McUpdateOperationGate.mutex.withLock {
         val checkStartedAt = System.currentTimeMillis()
         logger.info("MC_UPDATE_CHECK_START source=" + source + " installedVersion=" + BuildConfig.VERSION_NAME + " installedBuild=" + BuildConfig.VERSION_CODE)
         val releases = mutableListOf<JSONObject>()
@@ -475,20 +473,16 @@ class McUpdateManager(context: Context) {
                     val append = response.code == 206
                     val rangeTotal: Long
                     if (append) {
-                        val contentRange = response.header("Content-Range")
-                        val match = contentRange?.let { Regex("bytes (\\d+)-(\\d+)/(\\d+|\\*)").matchEntire(it) }
-                        if (match == null) {
+                        val contentRange = McUpdateDownloadPolicy.parseContentRange(response.header("Content-Range"))
+                        if (contentRange == null) {
                             destination.delete()
                             throw IOException("Некорректный или отсутствующий Content-Range; частичная загрузка сброшена")
                         }
-                        val rangeStart = match.groupValues[1].toLong()
-                        val rangeEnd = match.groupValues[2].toLong()
-                        rangeTotal = match.groupValues[3].takeIf { it != "*" }?.toLong() ?: -1L
-                        if (rangeStart != existingBytes || rangeEnd < rangeStart ||
-                            (rangeTotal > 0L && (rangeEnd >= rangeTotal || existingBytes >= rangeTotal))) {
+                        if (!McUpdateDownloadPolicy.isValidResumeRange(contentRange, existingBytes)) {
                             destination.delete()
-                            throw IOException("Границы Content-Range некорректны; частичная загрузка сброшена")
+                            throw IOException("Некорректный или отсутствующий Content-Range; частичная загрузка сброшена")
                         }
+                        rangeTotal = contentRange.totalBytes ?: -1L
                     } else {
                         // Some servers ignore Range and return 200; safely restart instead of appending.
                         rangeTotal = body.contentLength()
@@ -522,8 +516,8 @@ class McUpdateManager(context: Context) {
                     }
                     if (downloadedBytes <= 0L) throw IOException("GitHub вернул пустой файл")
                     if (append) {
-                        val expectedEnd = response.header("Content-Range")!!.substringAfter("-").substringBefore("/").toLong()
-                        if (downloadedBytes != expectedEnd + 1L) {
+                        val parsedRange = McUpdateDownloadPolicy.parseContentRange(response.header("Content-Range"))!!
+                        if (!McUpdateDownloadPolicy.receivedExpectedRangeEnd(parsedRange, downloadedBytes)) {
                             throw IOException("Размер принятого диапазона не совпадает с Content-Range")
                         }
                     }
