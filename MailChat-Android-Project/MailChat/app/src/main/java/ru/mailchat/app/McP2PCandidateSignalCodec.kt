@@ -6,6 +6,7 @@ import java.security.KeyPair
 import java.security.PublicKey
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
+import java.util.Locale
 import java.util.UUID
 
 /**
@@ -38,7 +39,7 @@ internal object McP2PCandidateSignalCodec {
         keyPair: KeyPair
     ): String {
         require(runCatching { UUID.fromString(sessionId) }.isSuccess) { "Invalid P2P session ID" }
-        val normalizedSender = sender.trim().lowercase()
+        val normalizedSender = sender.trim().lowercase(Locale.ROOT)
         val normalizedRecipient = recipient.trim().lowercase()
         require(normalizedSender.isNotBlank() && normalizedRecipient.isNotBlank() &&
             normalizedSender != normalizedRecipient) { "Invalid P2P signal peers" }
