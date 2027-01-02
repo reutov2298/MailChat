@@ -1439,7 +1439,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             return@withContext results
         }
         val udpEndpoints = McP2PCandidateProbePolicy.order(
-            hostCandidate = peer.hostIpv4.takeIf { it.isNotBlank() && peer.hostUdp4 in 1..65535 }
+            hostCandidate = peer.hostIpv4.takeIf { it.isNotBlank() && peer.hostUdp4 in 1..65535 && localIpv4UdpAvailable }
                 ?.let { McP2PCandidateProbePolicy.Candidate("IPv4/UDP", it, peer.hostUdp4, isHost = true) },
             publicCandidates = buildList {
                 if (peer.ipv4.isNotBlank() && peer.udp4 in 1..65535 && localIpv4UdpAvailable) {
@@ -1456,6 +1456,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         // If it is not reachable, public UDP candidates are tried immediately after
         // that bounded window. Stop at the first fully verified diagnostic path.
         udpEndpoints.forEachIndexed { index, candidate ->
+            val candidateStartedNs = System.nanoTime()
             val timeoutMs = McP2PCandidateProbePolicy.timeoutMs(candidate)
             emit(sessionId, "P2P_CANDIDATE_PROBE_SCHEDULED", role, installationId,
                 candidate.method, remoteEndpoint = candidate.endpoint,
@@ -1470,7 +1471,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             results += completed
             emit(sessionId, "P2P_CANDIDATE_PROBE_FINISHED", role, installationId,
                 candidate.method, remoteEndpoint = candidate.endpoint,
-                durationMs = completed.rttMs,
+                durationMs = (System.nanoTime() - candidateStartedNs) / 1_000_000L,
                 result = if (completed.success) "verified" else "unreachable_or_unstable",
                 extras = JSONObject().put("candidateIndex", index)
                     .put("candidateKind", if (candidate.isHost) "host" else "public")
@@ -1752,21 +1753,23 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         var lastSampleBytesSent = 0L
         var lastSampleBytesReceived = 0L
         var lastSampleAt = startedAt
+        var probeSequence = 0
         emit(sessionId, "P2P_STABILITY_TEST_STARTED", role, installationId, method,
             socket.localSocketAddress?.toString(), target.toString(), result = "started",
             extras = JSONObject().put("durationMs", durationMs).put("intervalMs", STABILITY_INTERVAL_MS).put("probeTimeoutMs", STABILITY_PROBE_TIMEOUT_MS))
         while (scope.isActive && (System.nanoTime() - startedAt) / 1_000_000L < durationMs) {
             val probeStartedAt = System.nanoTime()
-            val packetId = sent + 1
+            probeSequence++
+            val packetId = probeSequence
             val payload = challenge(sessionId)
             val payloadBytes = payload.toByteArray(Charsets.UTF_8).size.toLong()
             val sentAtMs = System.currentTimeMillis()
             var sentOnWire = false
-            sent++
-            bytesSent += payloadBytes
             val reply = try {
                 udpExchangeOnce(socket, target, payload, STABILITY_PROBE_TIMEOUT_MS) {
                     sentOnWire = true
+                    sent++
+                    bytesSent += payloadBytes
                     emit(sessionId, "P2P_STABILITY_PROBE_SENT", role, installationId, method,
                         socket.localSocketAddress?.toString(), target.toString(),
                         result = "sent",
@@ -1803,8 +1806,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 }
                 wasConnected = true
             } else {
-                lost++
                 if (sentOnWire) {
+                    lost++
                     emit(sessionId, "P2P_STABILITY_PROBE_TIMEOUT", role, installationId, method,
                         socket.localSocketAddress?.toString(), target.toString(),
                         durationMs = (System.nanoTime() - probeStartedAt) / 1_000_000L,
