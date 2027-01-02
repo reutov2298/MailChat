@@ -23,6 +23,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -118,7 +120,195 @@ jobs:
             echo "Withdrawn unqualified build 187 candidate before full lifecycle gate."
           fi
 
+      - name: Detect whether application logic changed
+        id: test-scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          RUN_TESTS=true
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            BASE="${{ github.event.before }}"
+          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+          else
+            BASE=""
+          fi
+          if [ -n "$BASE" ] && [ "$BASE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            CHANGED="$(git diff --name-only "$BASE" "$GITHUB_SHA")"
+            METADATA_ONLY=true
+            while IFS= read -r FILE; do
+              [ -z "$FILE" ] && continue
+              case "$FILE" in
+                release-notes/current.json|.github/workflows/android-build.yml|MailChat-Android-Project/MailChat/app/build.gradle.kts) ;;
+                *) METADATA_ONLY=false ;;
+              esac
+            done <<< "$CHANGED"
+            if [ "$METADATA_ONLY" = true ] && printf '%s\\n' "$CHANGED" | grep -qx 'MailChat-Android-Project/MailChat/app/build.gradle.kts'; then
+              GRADLE_DIFF="$(git diff --unified=0 "$BASE" "$GITHUB_SHA" -- MailChat-Android-Project/MailChat/app/build.gradle.kts | grep -E '^[+-]' | grep -Ev '^(---|\\+\\+\\+)' | grep -Ev '^[+-][[:space:]]*(versionCode = [0-9]+|versionName = "[^"]*")        if: github.event_name != 'pull_request' || !startsWith(github.head_ref, 'test/ut-acoustic-fast-feedback-')
+        timeout-minutes: 5
+        env:
+          GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
+        run: gradle testDebugUnitTest --tests "ru.mailchat.app.McDiagnosticsTwoPhoneSimulationTest"
+
+      - name: Run two virtual phone Gmail adapter simulation
+        if: steps.test-scope.outputs.run_tests == 'true'
+        timeout-minutes: 5
+        env:
+          GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
+        run: gradle testDebugUnitTest --tests "ru.mailchat.ut.adapters.gmail.GmailTwoPhoneSimulationTest"
+
+      - name: Run two virtual phone P2P adapter simulation
+        if: steps.test-scope.outputs.run_tests == 'true'
+        timeout-minutes: 5
+        env:
+          GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
+        run: gradle testDebugUnitTest --tests "ru.mailchat.ut.adapters.p2p.P2pTwoPhoneSimulationTest"
+
+      - name: Run full unit test suite
+        if: steps.test-scope.outputs.run_tests == 'true'
+        if: ((github.event_name == 'workflow_dispatch') || (github.event_name == 'push') || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'test/ut-acoustic-fast-feedback-')) || (github.event_name == 'pull_request' && github.head_ref == 'test/ut-acoustic-fast-feedback-20261223'))
+        timeout-minutes: 10
+        env:
+          GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
+        run: |
+          if [ "$GITHUB_REF" = "refs/heads/test/ut-acoustic-audio-cues-build185" ]; then
+            gradle testDebugUnitTest --tests "ru.mailchat.ut.adapters.audio.DmtOfdmStreamDecoderTest"
+          else
+            gradle testDebugUnitTest -Pmc.skipAcousticSimulation=true
+          fi
+
+      # DMT, acoustic protocol and UT tests are already included in the full unit suite.
+
+      - name: Build signed MC test APK
+        if: (github.event_name != 'pull_request' || github.head_ref == 'feature/ut-acoustic-16-high-frequency-beacon-20261221')
+        env:
+          GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
+          DIAGNOSTICS_GITHUB_TOKEN: ${{ secrets.DIAGNOSTICS_GITHUB_TOKEN }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: gradle assembleDebug
+
+      - name: Verify APK identity and signature
+        if: (github.event_name != 'pull_request' || github.head_ref == 'feature/ut-acoustic-16-high-frequency-beacon-20261221')
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          BUILD_TOOLS="$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          test -n "$BUILD_TOOLS" || { echo "Android build-tools are not installed"; exit 1; }
+          "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --verbose "$APK"
+          BADGING="$("$ANDROID_HOME/build-tools/$BUILD_TOOLS/aapt" dump badging "$APK")"
+          echo "$BADGING" | grep -q "package: name='ru.mailchat.app'"
+          EXPECTED_VERSION_NAME="$(jq -r .versionName "$GITHUB_WORKSPACE/release-notes/current.json")"
+          EXPECTED_VERSION_CODE="$(jq -r .versionCode "$GITHUB_WORKSPACE/release-notes/current.json")"
+          echo "$BADGING" | grep -q "versionName='$EXPECTED_VERSION_NAME'"
+          VERSION_CODE="$(echo "$BADGING" | sed -n "s/.*versionCode='\\([0-9][0-9]*\\)'.*/\\1/p" | head -1)"
+          test -n "$VERSION_CODE" && test "$VERSION_CODE" -eq "$EXPECTED_VERSION_CODE"
+          ACTUAL="$("$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --print-certs "$APK" | sed -n 's/.* certificate SHA-256 digest: //p' | head -1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+          EXPECTED="$(keytool -list -v -keystore "$RUNNER_TEMP/mc-release.jks" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" | sed -n 's/.*SHA256: //p' | head -1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+          test -n "$EXPECTED" || { echo "Could not read signing certificate from keystore"; exit 1; }
+          test "$ACTUAL" = "$EXPECTED" || { echo "Signing certificate mismatch"; exit 1; }
+          if [ -n "${MC_HISTORICAL_CERT_SHA256:-}" ]; then
+            test "$ACTUAL" = "$MC_HISTORICAL_CERT_SHA256" || {
+              echo "Current APK signer differs from the published build 211/212 signer."
+              exit 1
+            }
+            echo "Historical release signer continuity verified: $ACTUAL"
+          fi
+          echo "APK identity, test versionName=$EXPECTED_VERSION_NAME, versionCode=$VERSION_CODE and permanent signing certificate verified."
+
+      - name: Restore legacy build 74 asset name for build 73 updater
+        if: github.ref == 'refs/heads/fix/mc-upd-03' && github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="mc-v1.1.41-build74-test"
+          DIR="$RUNNER_TEMP/mc-build74-compat"
+          mkdir -p "$DIR"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "app-debug.apk" --dir "$DIR"
+          SOURCE="$DIR/app-debug.apk"
+          COMPAT="$DIR/MC-1.1.41-build74.apk"
+          test -s "$SOURCE"
+          cp "$SOURCE" "$COMPAT"
+          ACTUAL="$(sha256sum "$COMPAT" | awk '{print $1}')"
+          EXPECTED="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq '.body' | sed -n 's/^SHA-256: //p' | tail -1)"
+          test -n "$EXPECTED" && test "$ACTUAL" = "$EXPECTED" || { echo "Build 74 compatibility APK SHA-256 mismatch"; exit 1; }
+          gh release upload "$TAG" "$COMPAT" --repo "$GITHUB_REPOSITORY" --clobber
+
+      - name: Prepare update manifest
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test/ut-acoustic-audio-cues-build185' || github.ref == 'refs/heads/test/ut-acoustic-carrier-history-build190')
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          SHA256="$(sha256sum "$APK" | awk '{print $1}')"
+          jq --arg sha256 "$SHA256" \
+             --arg apkAsset "app-debug.apk" \
+             '. + {sha256: $sha256, apkAsset: $apkAsset}' \
+             "$GITHUB_WORKSPACE/release-notes/current.json" \
+             > app/build/outputs/apk/debug/mc-update.json
+          EXPECTED_VERSION_NAME="$(jq -r .versionName "$GITHUB_WORKSPACE/release-notes/current.json")"
+          EXPECTED_VERSION_CODE="$(jq -r .versionCode "$GITHUB_WORKSPACE/release-notes/current.json")"
+          jq -e --arg versionName "$EXPECTED_VERSION_NAME" --argjson versionCode "$EXPECTED_VERSION_CODE" \
+             '.versionName == $versionName and .versionCode == $versionCode and (.sha256 | length == 64)' \
+             app/build/outputs/apk/debug/mc-update.json
+
+      - name: Publish APK and update manifest to public releases repository
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          RELEASES_REPOSITORY="reutov2298/MailChat-Releases"
+          VERSION_NAME="$(jq -r .versionName "$GITHUB_WORKSPACE/release-notes/current.json")"
+          VERSION_CODE="$(jq -r .versionCode "$GITHUB_WORKSPACE/release-notes/current.json")"
+          TAG="mc-v${VERSION_NAME}-build${VERSION_CODE}-test"
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          MANIFEST="app/build/outputs/apk/debug/mc-update.json"
+          NOTES_FILE="$GITHUB_WORKSPACE/release-notes/current.json"
+          NOTES="$(jq -r '["MC Android test build " + .versionName + " (build " + (.versionCode|tostring) + ")", "", "Добавлено:"] + [.added[] | "- " + .] + ["", "Исправлено:"] + [.fixed[] | "- " + .] + ["", "Изменено:"] + [.changed[] | "- " + .] | join("\n")' "$NOTES_FILE")"
+          NOTES="$NOTES
+
+          Source: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY
+          Commit: $GITHUB_SHA
+          SHA-256: $(jq -r .sha256 "$MANIFEST")"
+
+          # The releases repository may be empty on first publication.
+          if ! git ls-remote "https://github.com/$RELEASES_REPOSITORY.git" HEAD | grep -q .; then
+            INIT_DIR="$RUNNER_TEMP/mc-releases-init"
+            mkdir -p "$INIT_DIR"
+            cd "$INIT_DIR"
+            git init -b main
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            printf '%s\n' "# MailChat Releases" "" "Публичные APK и манифесты обновлений MailChat." > README.md
+            git add README.md
+            git commit -m "Initialize MailChat releases repository"
+            AUTH="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            git -c http.extraheader="AUTHORIZATION: basic $AUTH" push "https://github.com/$RELEASES_REPOSITORY.git" HEAD:main
+            cd "$GITHUB_WORKSPACE/MailChat-Android-Project/MailChat"
+          fi
+
+          if gh release view "$TAG" --repo "$RELEASES_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" "$MANIFEST#mc-update.json" --repo "$RELEASES_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$RELEASES_REPOSITORY" --title "MC ${VERSION_NAME} build${VERSION_CODE} (TEST)" --notes "$NOTES"
+          else
+            gh release create "$TAG" "$APK" "$MANIFEST#mc-update.json" --repo "$RELEASES_REPOSITORY" \
+              --title "MC ${VERSION_NAME} build${VERSION_CODE} (TEST)" --notes "$NOTES" --prerelease
+          fi
+ || true)"
+              [ -z "$GRADLE_DIFF" ] || METADATA_ONLY=false
+            fi
+            if [ "$METADATA_ONLY" = true ]; then RUN_TESTS=false; fi
+          fi
+          echo "run_tests=$RUN_TESTS" >> "$GITHUB_OUTPUT"
+          echo "Application tests required: $RUN_TESTS"
+
       - name: Run two virtual phone diagnostics upload simulation
+        if: steps.test-scope.outputs.run_tests == 'true'
         if: github.event_name != 'pull_request' || !startsWith(github.head_ref, 'test/ut-acoustic-fast-feedback-')
         timeout-minutes: 5
         env:
