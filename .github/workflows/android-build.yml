@@ -155,13 +155,17 @@ jobs:
                   if [ -n "$GRADLE_DIFF" ]; then RUN_FULL=true; fi
                   ;;
                 MailChat-Android-Project/MailChat/app/src/main/java/*/ut/adapters/gmail/*|MailChat-Android-Project/MailChat/app/src/test/java/*/ut/adapters/gmail/*|*Gmail*Test.kt)
-                  RUN_GMAIL=true ;;
+                  RUN_GMAIL=true
+                  RUN_BUILD=true ;;
                 MailChat-Android-Project/MailChat/app/src/main/java/*/ut/adapters/p2p/*|MailChat-Android-Project/MailChat/app/src/test/java/*/ut/adapters/p2p/*|*P2p*Test.kt)
-                  RUN_P2P=true ;;
+                  RUN_P2P=true
+                  RUN_BUILD=true ;;
                 *McDiagnostics*Test.kt|MailChat-Android-Project/MailChat/app/src/main/java/*/diagnostics/*|MailChat-Android-Project/MailChat/app/src/test/java/*/diagnostics/*)
-                  RUN_DIAGNOSTICS=true ;;
+                  RUN_DIAGNOSTICS=true
+                  RUN_BUILD=true ;;
                 *McUpdate*.kt|MailChat-Android-Project/MailChat/app/src/main/java/*/update/*|MailChat-Android-Project/MailChat/app/src/test/java/*/update/*)
-                  RUN_UPDATE=true ;;
+                  RUN_UPDATE=true
+                  RUN_BUILD=true ;;
                 MailChat-Android-Project/MailChat/app/src/*)
                   RUN_FULL=true
                   RUN_BUILD=true ;;
