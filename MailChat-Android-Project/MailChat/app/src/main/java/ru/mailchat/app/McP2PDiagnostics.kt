@@ -1291,8 +1291,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             val speed = bytesAcked * 8.0 / elapsed
             ProbeResult(method, endpoint, packetsAcked == PACKET_COUNT, (System.nanoTime() - started) / 1_000_000L,
                 "TCP transfer ACK=" + packetsAcked + "/" + PACKET_COUNT,
-                packetsSent, packetsAcked, bytesSent, bytesAcked, speed, loss(packetsSent, packetsAcked),
-                observedPeerEndpoint)
+                packetsSent, packetsAcked, bytesSent, bytesAcked, speed, loss(packetsSent, packetsAcked))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1399,7 +1398,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             val speed = bytesAcked * 8.0 / elapsed
             ProbeResult(method, endpoint, packetsAcked == PACKET_COUNT, dataRttMs,
                 "UDP transfer ACK=" + packetsAcked + "/" + PACKET_COUNT,
-                packetsSent, packetsAcked, bytesSent, bytesAcked, speed, loss(packetsSent, packetsAcked))
+                packetsSent, packetsAcked, bytesSent, bytesAcked, speed, loss(packetsSent, packetsAcked),
+                observedPeerEndpoint)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
