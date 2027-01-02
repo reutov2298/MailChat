@@ -142,7 +142,11 @@ internal object McP2PChannelReliabilityPolicy {
 }
 
 internal object McP2PListenerLifecyclePolicy {
-    fun shouldDeferNetworkRebind(activeSessionCount: Int): Boolean = activeSessionCount > 0
+    fun shouldReuseExistingListener(hasCandidates: Boolean, boundNetworkLost: Boolean): Boolean =
+        hasCandidates && !boundNetworkLost
+
+    fun matchesBoundNetwork(boundNetworkHandle: Long?, lostNetworkHandle: Long?): Boolean =
+        boundNetworkHandle != null && lostNetworkHandle != null && boundNetworkHandle == lostNetworkHandle
 }
 
 /**
@@ -257,6 +261,9 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     @Volatile private var candidates: Candidates? = null
     @Volatile private var candidateFingerprint: String? = null
     @Volatile private var activeNetwork: Network? = null
+    @Volatile private var listenerBuildNetwork: Network? = null
+    private val listenerGeneration = AtomicLong(0L)
+    private val invalidatedNetworkHandles = ConcurrentHashMap.newKeySet<Long>()
     @Volatile private var lastLocalSocketReport: String = "P2P listener не запущен"
 
     fun localSocketReport(): String = lastLocalSocketReport
@@ -696,36 +703,42 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         stunEndpoints: List<McStunBinding.Endpoint> = McStunBinding.DEFAULT_ENDPOINTS
     ): Candidates {
         listenerMutex.lock()
+        val requestedNetwork = snapshot.androidNetwork
+        val generation = listenerGeneration.get()
+        listenerBuildNetwork = requestedNetwork
         try {
             return withContext(Dispatchers.IO) {
                 val fingerprint = listOf(
-                    snapshot.androidNetwork?.networkHandle ?: -1L,
+                    requestedNetwork?.networkHandle ?: -1L,
                     snapshot.interfaceName, snapshot.localIpv4, snapshot.localIpv6,
                     snapshot.publicIpv4
                 ).joinToString("|")
-                candidates?.takeIf { candidateFingerprint == fingerprint }?.let { existing ->
+                if (requestedNetwork != null && invalidatedNetworkHandles.contains(requestedNetwork.networkHandle)) {
+                    throw java.net.SocketException("P2P network_lost: snapshot refers to an invalidated Android Network")
+                }
+                val existing = candidates
+                if (McP2PListenerLifecyclePolicy.shouldReuseExistingListener(
+                        hasCandidates = existing != null,
+                        boundNetworkLost = activeNetwork == null
+                    )
+                ) {
+                    if (candidateFingerprint != fingerprint) {
+                        emit(sessionId, "P2P_DEFAULT_NETWORK_CHANGED_LISTENER_RETAINED", role, installationId,
+                            result = "bound_network_still_active",
+                            extras = JSONObject().put("boundNetworkHandle", activeNetwork?.networkHandle ?: -1L)
+                                .put("requestedNetworkHandle", requestedNetwork?.networkHandle ?: -1L)
+                                .put("listenerFingerprint", candidateFingerprint ?: "unknown")
+                                .put("requestedFingerprint", fingerprint))
+                    }
                     emit(sessionId, "P2P_CANDIDATES_COLLECTED", role, installationId, result = "reused",
-                        extras = JSONObject().put("candidates", existing.toJson()))
+                        extras = JSONObject().put("candidates", existing!!.toJson()))
                     onListenersReady?.invoke()
                     return@withContext existing
                 }
-
-                if (McP2PListenerLifecyclePolicy.shouldDeferNetworkRebind(directDataChannels.size)) {
-                    val existing = candidates
-                    if (existing != null) {
-                        // Keep the sockets and NAT mappings used by authenticated sessions alive.
-                        // A new interface is adopted after the last active session releases them.
-                        emit(sessionId, "P2P_NETWORK_CHANGE_DEFERRED", role, installationId,
-                            result = "active_sessions_keep_existing_listener",
-                            extras = JSONObject().put("activeSessions", directDataChannels.size)
-                                .put("oldFingerprint", candidateFingerprint ?: "unknown")
-                                .put("newFingerprint", fingerprint))
-                        return@withContext existing
-                    }
-                }
                 if (directDataChannels.isEmpty()) closeListeners()
-                activeNetwork = snapshot.androidNetwork
+                activeNetwork = requestedNetwork
                 candidateFingerprint = fingerprint
+                ensureListenerGeneration(generation, requestedNetwork)
 
                 val local4 = McP2PCandidateAddressPolicy.localIpv4(snapshot.localIpv4)
                 val direct4 = McP2PCandidateAddressPolicy.directTcpIpv4(local4, snapshot.publicIpv4)
@@ -744,13 +757,17 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 }.getOrNull() else null
                 val udp6 = if (local6.isNotBlank()) createUdpListener(local6, activeNetwork) else null
 
-                // Shared receive loops must be active before STUN or peer probes.
+                // Register sockets before the first suspend point so network loss can close all of them.
+                tcp4?.let { tcpServers += it }
+                tcp6?.let { tcpServers += it }
                 udp4?.let { it.soTimeout = 1000; udpServers += it; listenerJobs += scope.launch { udpLoop(it) } }
                 udp6?.let { it.soTimeout = 1000; udpServers += it; listenerJobs += scope.launch { udpLoop(it) } }
+                ensureListenerGeneration(generation, requestedNetwork)
                 onListenersReady?.invoke()
 
                 // STUN responses and peer punch packets are demultiplexed by udpLoop.
-                val stun4 = udp4?.let { probeStunOnListener(it, activeNetwork, 4, stunEndpoints) }.orEmpty()
+                val stun4 = udp4?.let { probeStunOnListener(it, requestedNetwork, 4, stunEndpoints) }.orEmpty()
+                ensureListenerGeneration(generation, requestedNetwork)
                 val mapped4 = stun4.firstNotNullOfOrNull { probe ->
                     val mapping = probe.mapping ?: return@firstNotNullOfOrNull null
                     val publicAddress = McP2PCandidateAddressPolicy.publicIpv4(mapping.address)
@@ -775,8 +792,9 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     udp6 = udp6?.localPort ?: 0
                 )
 
-                tcp4?.let { tcpServers += it; listenerJobs += scope.launch { acceptLoop(it) } }
-                tcp6?.let { tcpServers += it; listenerJobs += scope.launch { acceptLoop(it) } }
+                ensureListenerGeneration(generation, requestedNetwork)
+                tcp4?.let { listenerJobs += scope.launch { acceptLoop(it) } }
+                tcp6?.let { listenerJobs += scope.launch { acceptLoop(it) } }
                 val keepAliveProbe = stun4.firstOrNull {
                     it.mapping != null && it.serverAddress.isNotBlank()
                 }
@@ -831,6 +849,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     "STUN P2P socket mapping consistency: " + mappingConsistency
                 ).joinToString("\n")
 
+                ensureListenerGeneration(generation, requestedNetwork)
                 candidates = result
                 emit(sessionId, "P2P_CANDIDATES_COLLECTED", role, installationId, result = "ready",
                     extras = JSONObject()
@@ -881,8 +900,49 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 result
             }
         } finally {
+            if (listenerBuildNetwork == requestedNetwork) listenerBuildNetwork = null
             listenerMutex.unlock()
         }
+    }
+
+    private fun ensureListenerGeneration(expectedGeneration: Long, requestedNetwork: Network?) {
+        if (listenerGeneration.get() != expectedGeneration || activeNetwork != requestedNetwork ||
+            (requestedNetwork != null && invalidatedNetworkHandles.contains(requestedNetwork.networkHandle))
+        ) {
+            throw java.net.SocketException("P2P network_lost: listener generation changed")
+        }
+    }
+
+    /** Invalidates only the listener bound to the exact Android Network reported lost by ConnectivityManager. */
+    internal fun invalidateNetwork(
+        lostNetwork: Network,
+        sessionId: String = "",
+        role: String = "system",
+        installationId: String = ""
+    ): Boolean {
+        invalidatedNetworkHandles.add(lostNetwork.networkHandle)
+        val matchesActive = McP2PListenerLifecyclePolicy.matchesBoundNetwork(
+            activeNetwork?.networkHandle, lostNetwork.networkHandle
+        )
+        val matchesBuild = McP2PListenerLifecyclePolicy.matchesBoundNetwork(
+            listenerBuildNetwork?.networkHandle, lostNetwork.networkHandle
+        )
+        if (!matchesActive && !matchesBuild) {
+            emit(sessionId, "P2P_NETWORK_LOST_IGNORED", role, installationId, result = "listener_bound_to_another_network",
+                extras = JSONObject().put("lostNetworkHandle", lostNetwork.networkHandle)
+                    .put("activeNetworkHandle", activeNetwork?.networkHandle ?: -1L)
+                    .put("buildingNetworkHandle", listenerBuildNetwork?.networkHandle ?: -1L))
+            return false
+        }
+        val invalidatedGeneration = listenerGeneration.incrementAndGet()
+        val sessions = directDataChannels.keys.toList()
+        closeListeners()
+        emit(sessionId, "P2P_NETWORK_LOST_LISTENER_INVALIDATED", role, installationId,
+            result = "network_lost", extras = JSONObject()
+                .put("lostNetworkHandle", lostNetwork.networkHandle)
+                .put("invalidatedGeneration", invalidatedGeneration)
+                .put("closedSessions", JSONArray(sessions)))
+        return true
     }
 
     /**
@@ -973,6 +1033,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         pendingDataAcks.values.forEach { it.completion.complete(false) }
         pendingDataAcks.clear()
         closeListenerSocketsPreservingSessions()
+        activeNetwork = null
     }
 
     /** Rebinds local sockets after a network change without discarding the authenticated peer session. */
@@ -990,10 +1051,12 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         tcpServers.clear()
         udpServers.clear()
         listenerJobs.clear()
+        udpWaiters.values.forEach { it.completeExceptionally(java.net.SocketException("P2P listener closed")) }
+        udpWaiters.clear()
+        stunWaiters.values.forEach { it.completion.complete(null) }
+        stunWaiters.clear()
         candidates = null
         candidateFingerprint = null
-        udpWaiters.clear()
-        stunWaiters.clear()
         lastLocalSocketReport = "P2P listener не запущен"
     }
 
