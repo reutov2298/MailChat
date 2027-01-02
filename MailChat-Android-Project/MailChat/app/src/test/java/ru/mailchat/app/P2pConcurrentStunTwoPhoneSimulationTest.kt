@@ -39,6 +39,7 @@ import java.security.KeyPair
 import java.util.Base64
 import java.util.Collections
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -150,8 +151,10 @@ class P2pConcurrentStunTwoPhoneSimulationTest {
                     McStunBinding.Endpoint("127.0.0.1", silentStunA.localPort),
                     McStunBinding.Endpoint("127.0.0.1", silentStunB.localPort)
                 )
-                val phoneA = McP2PDiagnostics()
-                val phoneB = McP2PDiagnostics()
+                val traceA = CopyOnWriteArrayList<String>()
+                val traceB = CopyOnWriteArrayList<String>()
+                val phoneA = McP2PDiagnostics { traceA.add(it) }
+                val phoneB = McP2PDiagnostics { traceB.add(it) }
                 val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
                 val portA = CompletableDeferred<Int>()
                 val portB = CompletableDeferred<Int>()
@@ -260,12 +263,15 @@ class P2pConcurrentStunTwoPhoneSimulationTest {
                         } else false
                     }
                     val initiator = McP2PHandshake.createOffer(identityA, sessionId, emailA, emailB)
+                    val offerSent = phoneA.sendDirectDataFrame(
+                        sessionId, "handshake_offer", UUID.randomUUID().toString(),
+                        McP2PHandshakeCodec.encodeOffer(initiator.offer).toByteArray(Charsets.UTF_8)
+                    )
                     assertTrue(
-                        "Initiator handshake offer was not ACKed over UDP",
-                        phoneA.sendDirectDataFrame(
-                            sessionId, "handshake_offer", UUID.randomUUID().toString(),
-                            McP2PHandshakeCodec.encodeOffer(initiator.offer).toByteArray(Charsets.UTF_8)
-                        )
+                        "Initiator handshake offer was not ACKed over UDP. " +
+                            "A=${phoneA.localSocketReport()} trace=${traceA.takeLast(16).joinToString(" || ")}; " +
+                            "B=${phoneB.localSocketReport()} trace=${traceB.takeLast(16).joinToString(" || ")}",
+                        offerSent
                     )
                     val offerFrame = withTimeout(3_000L) { incomingOffer.receive() }
                     assertEquals(publicA, offerFrame.senderPublicKey)
