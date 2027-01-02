@@ -9,11 +9,7 @@ import java.util.UUID
 /** In-memory two-phone signaling simulation; physical UDP/NAT remains a separate test. */
 class McP2PConditionalFallbackTwoPhoneSimulationTest {
     private val sessionId = UUID.randomUUID().toString()
-    private val keysA = McCrypto.generate()
     private val keysB = McCrypto.generate()
-    private val candidatesA = McP2PDiagnostics.Candidates(
-        "198.51.100.10", "", 0, 41000, 0, 0
-    )
     private val candidatesB = McP2PDiagnostics.Candidates(
         "203.0.113.20", "", 0, 42000, 0, 0
     )
@@ -34,7 +30,9 @@ class McP2PConditionalFallbackTwoPhoneSimulationTest {
         )
         assertEquals(candidatesB, received.candidates)
 
-        // Virtual B observes A's reverse punch and the signed handshake completes.
+        // The Gmail history contains the mandatory first request only. B observes
+        // A's reverse punch and the signed handshake completes before fallback.
+        val gmailMessages = mutableListOf("p2p_report_request")
         val directChannelAuthenticated = true
         assertFalse(
             McP2PConditionalFallbackPolicy.shouldWaitForReverseProbe(
@@ -43,7 +41,10 @@ class McP2PConditionalFallbackTwoPhoneSimulationTest {
                 punchWindowElapsed = false
             )
         )
-        assertFalse(McP2PConditionalFallbackPolicy.shouldSendFallback(directChannelAuthenticated))
+        if (McP2PConditionalFallbackPolicy.shouldSendFallback(directChannelAuthenticated)) {
+            gmailMessages += "p2p_report_response"
+        }
+        assertEquals(listOf("p2p_report_request"), gmailMessages)
         assertTrue(McP2PConditionalFallbackPolicy.shouldIgnoreLateFallback(directChannelAuthenticated))
     }
 
@@ -59,7 +60,11 @@ class McP2PConditionalFallbackTwoPhoneSimulationTest {
                 punchWindowElapsed = false
             )
         )
-        assertTrue(McP2PConditionalFallbackPolicy.shouldSendFallback(directChannelAuthenticated))
+        val gmailMessages = mutableListOf("p2p_report_request")
+        if (McP2PConditionalFallbackPolicy.shouldSendFallback(directChannelAuthenticated)) {
+            gmailMessages += "p2p_report_response"
+        }
+        assertEquals(listOf("p2p_report_request", "p2p_report_response"), gmailMessages)
         assertFalse(McP2PConditionalFallbackPolicy.shouldIgnoreLateFallback(directChannelAuthenticated))
     }
 
