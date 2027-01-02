@@ -970,6 +970,9 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             return false
         }
         val sessions = directDataChannels.keys.toList()
+        val closedUdpSockets = udpServers.size
+        val closedTcpSockets = tcpServers.size
+        val cancelledListenerJobs = listenerJobs.size
         try {
             closeListeners()
         } finally {
@@ -979,7 +982,10 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             result = "network_lost", extras = JSONObject()
                 .put("lostNetworkHandle", lostNetwork.networkHandle)
                 .put("invalidatedGeneration", invalidatedGeneration)
-                .put("closedSessions", JSONArray(sessions)))
+                .put("closedSessions", JSONArray(sessions))
+                .put("closedUdpSockets", closedUdpSockets)
+                .put("closedTcpSockets", closedTcpSockets)
+                .put("cancelledListenerJobs", cancelledListenerJobs))
         return true
     }
 
