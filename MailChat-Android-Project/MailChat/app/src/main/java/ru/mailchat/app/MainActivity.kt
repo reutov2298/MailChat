@@ -417,11 +417,11 @@ class MainActivity : ComponentActivity() {
             }
         }
         networkDiagnostics.setNetworkLostListener { lostNetwork ->
-            val sessionId = p2pUiSessionId
             val invalidated = p2pDiagnostics.invalidateNetwork(
-                lostNetwork, sessionId, p2pUiRole.ifBlank { "system" }, diagnostics.installationId
+                lostNetwork, installationId = diagnostics.installationId
             )
             if (invalidated) runOnUiThread {
+                val sessionId = p2pUiSessionId
                 p2pIdleMonitorJob?.cancel()
                 if (sessionId.isNotBlank()) McP2PRuntime.cancelMonitor(profileContext, sessionId)
                 pendingP2PHandshakes.remove(sessionId)
