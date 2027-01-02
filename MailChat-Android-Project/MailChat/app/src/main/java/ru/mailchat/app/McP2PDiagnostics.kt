@@ -3,6 +3,7 @@ package ru.mailchat.app
 import android.net.Network
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CoroutineScope
@@ -1455,7 +1456,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         // The signed active-network host candidate gets a short first opportunity.
         // If it is not reachable, public UDP candidates are tried immediately after
         // that bounded window. Stop at the first fully verified diagnostic path.
-        udpEndpoints.forEachIndexed { index, candidate ->
+        for ((index, candidate) in udpEndpoints.withIndex()) {
             val candidateStartedNs = System.nanoTime()
             val timeoutMs = McP2PCandidateProbePolicy.timeoutMs(candidate)
             emit(sessionId, "P2P_CANDIDATE_PROBE_SCHEDULED", role, installationId,
