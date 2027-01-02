@@ -5,7 +5,7 @@
 Следующая сборка: versionCode/build не ниже 222  
 Репозиторий: `reutov2298/MailChat`  
 Целевая ветка: `main`  
-Статус: подготовлено к согласованию; код не изменён
+Статус: выполнено; build 222 опубликован
 
 ## 1. Основание и подтверждённая проблема
 
@@ -152,3 +152,25 @@
 9. После физического теста сопоставить логи обоих телефонов по build, sessionId и Network/listener lifecycle событиям.
 
 Работать в существующей ветке `main`. Новые ветки не создавать. До отдельного согласования не расширять задачу до полной multi-network реализации.
+
+## 9. Фактическое выполнение
+
+ТЗ реализовано в `main`. Итоговый исходный commit: `4c598f7bbdbf61e6fb78b9381a70a564a9426315`.
+
+Реализация:
+- Добавлен отдельный `ConnectivityManager.NetworkCallback` для всех Android Network без ограничения по транспорту; отслеживаются VPN, Wi-Fi, Cellular, Ethernet и другие типы.
+- Для каждой наблюдаемой сети сохраняется тип транспорта; события потери логируют тип и networkHandle.
+- Потеря сети, к которой привязан listener или выполняется его создание, атомарно увеличивает generation, инвалидирует listener и закрывает старые TCP/UDP-сокеты.
+- Отменяются listener jobs, завершаются STUN и UDP waiters, очищаются кандидаты, fingerprint, session-scoped candidate-signal/peer-probe handlers и pending ACK; активные прямые каналы сбрасываются без миграции на новый сокет.
+- Добавлена защита от гонок при создании listener и от запоздавшего `onLost` старой сети. Простая смена default network не закрывает listener, пока его собственная Network остаётся доступной.
+- Callback потери сетей остаётся зарегистрированным при уходе Activity в фон и снимается при уничтожении Activity.
+
+Проверки и выпуск:
+- Полный `testDebugUnitTest`: PASS.
+- Дополнительно добавлены Robolectric lifecycle-тесты фактического закрытия UDP/TCP-сокетов, отмены listener job, завершения UDP waiter, очистки обработчиков и игнорирования запоздавшего события старой сети.
+- APK: `ru.mailchat.app`, versionName `1.2.222`, versionCode `222`.
+- Проверка постоянного сертификата подписи и идентичности APK: PASS.
+- GitHub Actions run `3932` (ID `53271506360`): SUCCESS; Test Release опубликован.
+
+Релиз: https://github.com/reutov2298/MailChat-Releases/releases/tag/mc-v1.2.222-build222-test  
+APK: https://github.com/reutov2298/MailChat-Releases/releases/download/mc-v1.2.222-build222-test/app-debug.apk
