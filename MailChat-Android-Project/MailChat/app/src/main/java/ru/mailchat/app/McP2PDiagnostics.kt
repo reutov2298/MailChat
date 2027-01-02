@@ -262,6 +262,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     @Volatile private var candidateFingerprint: String? = null
     @Volatile private var activeNetwork: Network? = null
     @Volatile private var listenerBuildNetwork: Network? = null
+    private val listenerStateLock = Any()
+    @Volatile private var networkInvalidationInProgress = false
     private val listenerGeneration = AtomicLong(0L)
     private val invalidatedNetworkHandles = ConcurrentHashMap.newKeySet<Long>()
     @Volatile private var lastLocalSocketReport: String = "P2P listener не запущен"
@@ -705,8 +707,14 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         listenerMutex.lock()
         val requestedNetwork = snapshot.androidNetwork
         val generation = listenerGeneration.get()
-        listenerBuildNetwork = requestedNetwork
         try {
+            synchronized(listenerStateLock) {
+                if (networkInvalidationInProgress) throw java.net.SocketException("P2P network invalidation in progress")
+                if (requestedNetwork != null && invalidatedNetworkHandles.contains(requestedNetwork.networkHandle)) {
+                    throw java.net.SocketException("P2P network_lost: snapshot refers to an invalidated Android Network")
+                }
+                listenerBuildNetwork = requestedNetwork
+            }
             return withContext(Dispatchers.IO) {
                 val fingerprint = listOf(
                     requestedNetwork?.networkHandle ?: -1L,
@@ -736,8 +744,13 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     return@withContext existing
                 }
                 if (directDataChannels.isEmpty()) closeListeners()
-                activeNetwork = requestedNetwork
-                candidateFingerprint = fingerprint
+                synchronized(listenerStateLock) {
+                    if (networkInvalidationInProgress || listenerGeneration.get() != generation ||
+                        (requestedNetwork != null && invalidatedNetworkHandles.contains(requestedNetwork.networkHandle))
+                    ) throw java.net.SocketException("P2P network_lost: listener generation changed before bind")
+                    activeNetwork = requestedNetwork
+                    candidateFingerprint = fingerprint
+                }
                 ensureListenerGeneration(generation, requestedNetwork)
 
                 val local4 = McP2PCandidateAddressPolicy.localIpv4(snapshot.localIpv4)
@@ -900,17 +913,20 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 result
             }
         } finally {
-            if (listenerBuildNetwork == requestedNetwork) listenerBuildNetwork = null
+            synchronized(listenerStateLock) {
+                if (listenerBuildNetwork == requestedNetwork) listenerBuildNetwork = null
+            }
             listenerMutex.unlock()
         }
     }
 
     private fun ensureListenerGeneration(expectedGeneration: Long, requestedNetwork: Network?) {
-        if (listenerGeneration.get() != expectedGeneration || activeNetwork != requestedNetwork ||
-            (requestedNetwork != null && invalidatedNetworkHandles.contains(requestedNetwork.networkHandle))
-        ) {
-            throw java.net.SocketException("P2P network_lost: listener generation changed")
+        val valid = synchronized(listenerStateLock) {
+            !networkInvalidationInProgress && listenerGeneration.get() == expectedGeneration &&
+                activeNetwork == requestedNetwork &&
+                (requestedNetwork == null || !invalidatedNetworkHandles.contains(requestedNetwork.networkHandle))
         }
+        if (!valid) throw java.net.SocketException("P2P network_lost: listener generation changed")
     }
 
     /** Invalidates only the listener bound to the exact Android Network reported lost by ConnectivityManager. */
@@ -920,23 +936,38 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         role: String = "system",
         installationId: String = ""
     ): Boolean {
-        invalidatedNetworkHandles.add(lostNetwork.networkHandle)
-        val matchesActive = McP2PListenerLifecyclePolicy.matchesBoundNetwork(
-            activeNetwork?.networkHandle, lostNetwork.networkHandle
-        )
-        val matchesBuild = McP2PListenerLifecyclePolicy.matchesBoundNetwork(
-            listenerBuildNetwork?.networkHandle, lostNetwork.networkHandle
-        )
-        if (!matchesActive && !matchesBuild) {
+        val invalidatedGeneration: Long
+        val matched = synchronized(listenerStateLock) {
+            invalidatedNetworkHandles.add(lostNetwork.networkHandle)
+            val matchesActive = McP2PListenerLifecyclePolicy.matchesBoundNetwork(
+                activeNetwork?.networkHandle, lostNetwork.networkHandle
+            )
+            val matchesBuild = McP2PListenerLifecyclePolicy.matchesBoundNetwork(
+                listenerBuildNetwork?.networkHandle, lostNetwork.networkHandle
+            )
+            if (matchesActive || matchesBuild) {
+                networkInvalidationInProgress = true
+                invalidatedGeneration = listenerGeneration.incrementAndGet()
+                activeNetwork = null
+                true
+            } else {
+                invalidatedGeneration = listenerGeneration.get()
+                false
+            }
+        }
+        if (!matched) {
             emit(sessionId, "P2P_NETWORK_LOST_IGNORED", role, installationId, result = "listener_bound_to_another_network",
                 extras = JSONObject().put("lostNetworkHandle", lostNetwork.networkHandle)
                     .put("activeNetworkHandle", activeNetwork?.networkHandle ?: -1L)
                     .put("buildingNetworkHandle", listenerBuildNetwork?.networkHandle ?: -1L))
             return false
         }
-        val invalidatedGeneration = listenerGeneration.incrementAndGet()
         val sessions = directDataChannels.keys.toList()
-        closeListeners()
+        try {
+            closeListeners()
+        } finally {
+            synchronized(listenerStateLock) { networkInvalidationInProgress = false }
+        }
         emit(sessionId, "P2P_NETWORK_LOST_LISTENER_INVALIDATED", role, installationId,
             result = "network_lost", extras = JSONObject()
                 .put("lostNetworkHandle", lostNetwork.networkHandle)
@@ -1033,7 +1064,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         pendingDataAcks.values.forEach { it.completion.complete(false) }
         pendingDataAcks.clear()
         closeListenerSocketsPreservingSessions()
-        activeNetwork = null
+        synchronized(listenerStateLock) { activeNetwork = null }
     }
 
     /** Rebinds local sockets after a network change without discarding the authenticated peer session. */
