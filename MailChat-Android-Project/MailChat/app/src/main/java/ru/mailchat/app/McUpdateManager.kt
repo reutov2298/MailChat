@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import com.android.apksig.ApkVerifier
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -371,37 +372,62 @@ class McUpdateManager(context: Context) {
 
     private fun verifyPackageAndSignature(apk: File, expectedCode: Int, expectedName: String) {
         logger.info("MC_UPDATE_APK_VALIDATION_START build=" + expectedCode + " bytes=" + apk.length())
-        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
-        @Suppress("DEPRECATION")
-        val archive = app.packageManager.getPackageArchiveInfo(apk.absolutePath, flags)
+        val archive = app.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
             ?: throw SecurityException("Загруженный файл не является корректным APK")
         if (archive.packageName != app.packageName) throw SecurityException("APK предназначен для другого приложения")
         val archiveCode = androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(archive)
         if (archiveCode != expectedCode.toLong()) throw SecurityException("Номер сборки APK не совпадает с манифестом обновления")
         if (archiveCode <= BuildConfig.VERSION_CODE.toLong()) throw SecurityException("Версия APK не новее установленной")
         if (archive.versionName != expectedName) throw SecurityException("Версия APK не совпадает с манифестом обновления")
-        @Suppress("DEPRECATION")
-        val installed = app.packageManager.getPackageInfo(app.packageName, flags)
-        fun signerDigests(info: android.content.pm.PackageInfo): Set<String> {
-            val signatures = if (Build.VERSION.SDK_INT >= 28) {
-                info.signingInfo?.apkContentsSigners
-            } else {
-                @Suppress("DEPRECATION")
-                info.signatures
-            }
-            return signatures?.map { signer ->
-                MessageDigest.getInstance("SHA-256").digest(signer.toByteArray()).joinToString("") { "%02x".format(it) }
-            }?.toSet().orEmpty()
+
+        // Verify APK Signing Block directly, independent of PackageManager archive metadata.
+        val verification = try {
+            ApkVerifier.Builder(apk).build().verify()
+        } catch (e: Exception) {
+            logger.error("MC_UPDATE_APKSIG_ERROR build=" + expectedCode + " type=" + e.javaClass.simpleName)
+            throw SecurityException("Не удалось проверить криптографическую подпись APK", e)
         }
-        val installedSigners = signerDigests(installed)
-        val archiveSigners = signerDigests(archive)
+        if (!verification.isVerified) {
+            logger.error("MC_UPDATE_APKSIG_REJECTED build=" + expectedCode +
+                " errors=" + verification.errors.joinToString(";").take(500))
+            throw SecurityException("Криптографическая подпись APK недействительна")
+        }
+        val archiveSigners = verification.signerCertificates.map { certificate ->
+            MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
+                .joinToString("") { "%02x".format(it) }
+        }.toSet()
+
+        val installedFlags = if (Build.VERSION.SDK_INT >= 28) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+        @Suppress("DEPRECATION")
+        val installed = app.packageManager.getPackageInfo(app.packageName, installedFlags)
+        val installedSignatures = if (Build.VERSION.SDK_INT >= 28) {
+            installed.signingInfo?.apkContentsSigners ?: installed.signatures
+        } else {
+            installed.signatures
+        }
+        val installedSigners = installedSignatures?.map { signature ->
+            MessageDigest.getInstance("SHA-256").digest(signature.toByteArray())
+                .joinToString("") { "%02x".format(it) }
+        }?.toSet().orEmpty()
+
         val installedSignerSha256 = installedSigners.sorted().joinToString(",")
         val archiveSignerSha256 = archiveSigners.sorted().joinToString(",")
-        if (installedSigners.isEmpty() || archiveSigners != installedSigners) {
-            logger.error("MC_UPDATE_SIGNATURE_CHECK build=" + expectedCode + " passed=false installedSignerSha256=" + installedSignerSha256 + " archiveSignerSha256=" + archiveSignerSha256)
+        if (installedSigners.isEmpty() || archiveSigners.isEmpty() || archiveSigners != installedSigners) {
+            logger.error("MC_UPDATE_SIGNATURE_CHECK build=" + expectedCode +
+                " passed=false installedSignerSha256=" + installedSignerSha256 +
+                " archiveSignerSha256=" + archiveSignerSha256 +
+                " verifier=apksig sdk=" + Build.VERSION.SDK_INT)
             throw SecurityException("Подпись APK не совпадает с установленной MC. Установка отменена.")
         }
-        logger.info("MC_UPDATE_SIGNATURE_CHECK build=" + expectedCode + " passed=true installedSignerSha256=" + installedSignerSha256 + " archiveSignerSha256=" + archiveSignerSha256)
+        logger.info("MC_UPDATE_SIGNATURE_CHECK build=" + expectedCode +
+            " passed=true installedSignerSha256=" + installedSignerSha256 +
+            " archiveSignerSha256=" + archiveSignerSha256 +
+            " verifier=apksig sdk=" + Build.VERSION.SDK_INT)
         logger.info("MC_UPDATE_APK_VALIDATION_COMPLETE version=" + expectedName + " build=" + expectedCode)
     }
 
