@@ -240,6 +240,8 @@ class MainActivity : ComponentActivity() {
     private var p2pUiBytesReceived by mutableLongStateOf(0L)
     private var p2pUiSendBytesPerSecond by mutableLongStateOf(0L)
     private var p2pUiReceiveBytesPerSecond by mutableLongStateOf(0L)
+    private var p2pUiEvents by mutableStateOf<List<String>>(emptyList())
+    private var p2pUiEventSessionId by mutableStateOf("")
     private data class ActiveP2PTest(val sessionId: String, val peerEmail: String, val startedAt: Long)
     private data class P2PPeerPath(
         val sessionId: String,
@@ -376,7 +378,41 @@ class MainActivity : ComponentActivity() {
         )
         diagnostics = McDiagnostics(this)
         networkDiagnostics = McNetworkDiagnostics(this)
-        p2pDiagnostics = McP2PRuntime.diagnostics(profileContext) { logger.info(it) }
+        p2pDiagnostics = McP2PRuntime.diagnostics(profileContext) { traceLine ->
+            logger.info(traceLine)
+            val trace = runCatching {
+                JSONObject(traceLine.removePrefix("P2P_TRACE ").trim())
+            }.getOrNull()
+            if (trace != null) {
+                val session = trace.optString("sessionId")
+                val timestamp = trace.optString("timestamp").substringAfter('T').take(12)
+                val event = trace.optString("event")
+                val role = trace.optString("role")
+                val transport = trace.optString("transport").takeUnless { it == "null" || it.isBlank() }
+                val result = trace.optString("result").takeUnless { it == "null" || it.isBlank() }
+                val endpoint = trace.optString("remoteEndpoint").takeUnless { it == "null" || it.isBlank() }
+                val duration = trace.optLong("durationMs", -1L)
+                val reason = trace.optString("errorReason").takeUnless { it == "null" || it.isBlank() }
+                val candidates = trace.optJSONObject("candidates")?.let { " candidates=$it" }.orEmpty()
+                val details = buildString {
+                    append(event)
+                    if (role.isNotBlank()) append(" role=").append(role)
+                    if (transport != null) append(" transport=").append(transport)
+                    if (result != null) append(" result=").append(result)
+                    if (duration >= 0L) append(" ").append(duration).append("ms")
+                    if (endpoint != null) append(" peer=").append(endpoint)
+                    if (reason != null) append(" reason=").append(reason)
+                    append(candidates)
+                }.take(420)
+                runOnUiThread {
+                    if (session.isNotBlank() && p2pUiEventSessionId != session) {
+                        p2pUiEventSessionId = session
+                        p2pUiEvents = emptyList()
+                    }
+                    p2pUiEvents = (p2pUiEvents + (timestamp + "  " + details)).takeLast(120)
+                }
+            }
+        }
         updateManager = McUpdateManager(this)
         updateManager.pendingUpdate()?.let {
             updateDownloadReady = true
@@ -4428,6 +4464,7 @@ class MainActivity : ComponentActivity() {
                             p2pSessionId = if (p2pUiPeer.equals(email, true)) p2pUiSessionId else "",
                             p2pStage = p2pUiStage,
                             p2pMonitorStatus = p2pUiStatus,
+                            p2pEvents = p2pUiEvents,
                             p2pStartedAt = p2pUiStartedAt,
                             p2pTransport = p2pUiTransport,
                             p2pRttMs = p2pUiRttMs,
@@ -5751,6 +5788,7 @@ class MainActivity : ComponentActivity() {
         p2pSessionId: String,
         p2pStage: String,
         p2pMonitorStatus: String,
+        p2pEvents: List<String>,
         p2pStartedAt: Long,
         p2pTransport: String,
         p2pRttMs: Long?,
@@ -5795,6 +5833,13 @@ class MainActivity : ComponentActivity() {
             }
         }
         var scrollAfterSend by remember(chat.email) { mutableStateOf(false) }
+        var p2pLogExpanded by remember(p2pSessionId) { mutableStateOf(false) }
+        val p2pLogState = rememberLazyListState()
+        LaunchedEffect(p2pSessionId, p2pEvents.size, p2pLogExpanded) {
+            if (p2pLogExpanded && p2pEvents.isNotEmpty()) {
+                p2pLogState.scrollToItem(p2pEvents.lastIndex)
+            }
+        }
         val orderedMessages = remember(chat.messages) {
             chat.messages.sortedWith(compareBy<McMessage> { it.orderTimestamp }.thenBy { it.sequence }.thenBy { it.id })
         }
@@ -6007,6 +6052,54 @@ class MainActivity : ComponentActivity() {
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = composerBottomPadding + keyboardComposerGap)
             ) {
+            if (p2pSessionId.isNotBlank() && p2pStage !in setOf("idle", "disconnected")) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                    color = Color(0xFF173344),
+                    shape = RoundedCornerShape(14.dp),
+                    shadowElevation = 3.dp
+                ) {
+                    Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(
+                                if (p2pStage == "connected") Color(0xFF55D68B) else Color(0xFFFFC56B)
+                            ))
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                "P2P  ${p2pStage.uppercase(Locale.ROOT)}  ·  ${p2pSessionId.take(8)}",
+                                color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f), maxLines = 1
+                            )
+                            TextButton(
+                                onClick = { p2pLogExpanded = !p2pLogExpanded },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                            ) { Text(if (p2pLogExpanded) "Свернуть" else "Журнал", fontSize = 11.sp) }
+                        }
+                        Text(
+                            p2pMonitorStatus.ifBlank { "Подготовка прямого соединения" },
+                            color = Color(0xFFD4E1E9), fontSize = 10.sp, maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            "${p2pTransport.ifBlank { "UDP — поиск пути" }} · RTT ${p2pRttMs?.let { "${it} мс" } ?: "—"} · TX ${p2pPacketsSent} · RX ${p2pPacketsReceived} · потери ${p2pLostPackets}",
+                            color = Color(0xFF9FB8C7), fontSize = 9.sp, maxLines = 1
+                        )
+                        if (p2pLogExpanded) {
+                            Spacer(Modifier.height(5.dp))
+                            LazyColumn(
+                                state = p2pLogState,
+                                modifier = Modifier.fillMaxWidth().heightIn(max = 170.dp)
+                                    .background(Color(0xFF102633), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 7.dp, vertical = 5.dp)
+                            ) {
+                                items(p2pEvents.takeLast(120)) { event ->
+                                    Text(event, color = Color(0xFFBED0DA), fontSize = 9.sp, lineHeight = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if (editingMessage != null) {
                 Row(Modifier.fillMaxWidth().padding(bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Редактирование сообщения", modifier = Modifier.weight(1f), color = Blue, fontSize = 12.sp)
