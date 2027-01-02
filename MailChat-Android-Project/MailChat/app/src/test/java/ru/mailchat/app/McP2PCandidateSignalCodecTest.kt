@@ -58,7 +58,7 @@ class McP2PCandidateSignalCodecTest {
         val wire = encoded(now)
         val encoded = wire.substringAfter("MC-P2P-CANDIDATES|")
         val json = String(java.util.Base64.getDecoder().decode(encoded), Charsets.UTF_8)
-        val changedJson = json.replace("\\"udp4\\":42000", "\\"udp4\\":42001")
+        val changedJson = json.replace("\"udp4\":42000", "\"udp4\":42001")
         val changed = "MC-P2P-CANDIDATES|" + java.util.Base64.getEncoder()
             .encodeToString(changedJson.toByteArray(Charsets.UTF_8))
         assertThrows(IllegalArgumentException::class.java) {
