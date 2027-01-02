@@ -20,9 +20,22 @@ class McP2PChannelReliabilityPolicyTest {
     }
 
     @Test
-    fun networkRebindWaitsUntilAllAuthenticatedSessionsAreReleased() {
-        assertTrue(McP2PListenerLifecyclePolicy.shouldDeferNetworkRebind(1))
-        assertTrue(McP2PListenerLifecyclePolicy.shouldDeferNetworkRebind(2))
-        assertFalse(McP2PListenerLifecyclePolicy.shouldDeferNetworkRebind(0))
+    fun existingListenerIsRetainedWhenDefaultNetworkChangesButBoundNetworkIsNotLost() {
+        assertTrue(McP2PListenerLifecyclePolicy.shouldReuseExistingListener(
+            hasCandidates = true, boundNetworkLost = false
+        ))
+        assertFalse(McP2PListenerLifecyclePolicy.shouldReuseExistingListener(
+            hasCandidates = false, boundNetworkLost = false
+        ))
+    }
+
+    @Test
+    fun actualBoundNetworkLossInvalidatesListenerRegardlessOfActiveSessionCount() {
+        assertTrue(McP2PListenerLifecyclePolicy.matchesBoundNetwork(101L, 101L))
+        assertFalse(McP2PListenerLifecyclePolicy.matchesBoundNetwork(202L, 101L))
+        assertFalse(McP2PListenerLifecyclePolicy.matchesBoundNetwork(null, 101L))
+        assertFalse(McP2PListenerLifecyclePolicy.shouldReuseExistingListener(
+            hasCandidates = true, boundNetworkLost = true
+        ))
     }
 }
