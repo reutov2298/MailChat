@@ -16,7 +16,7 @@ import java.util.UUID
  */
 internal object McP2PCandidateSignalCodec {
     private const val PREFIX = "MC-P2P-CANDIDATES|"
-    private const val VERSION = 1
+    private const val VERSION = 2
     private const val MAX_WIRE_BYTES = 1200
     private const val MAX_AGE_MS = 300_000L
     private const val MAX_FUTURE_SKEW_MS = 30_000L
@@ -103,7 +103,7 @@ internal object McP2PCandidateSignalCodec {
     ): String = listOf(
         VERSION.toString(), sessionId, sender, recipient, createdAtMs.toString(), nonce,
         candidates.ipv4, candidates.ipv6, candidates.tcp4.toString(), candidates.udp4.toString(),
-        candidates.tcp6.toString(), candidates.udp6.toString()
+        candidates.tcp6.toString(), candidates.udp6.toString(), candidates.hostIpv4, candidates.hostUdp4.toString()
     ).joinToString("\n")
 
 }

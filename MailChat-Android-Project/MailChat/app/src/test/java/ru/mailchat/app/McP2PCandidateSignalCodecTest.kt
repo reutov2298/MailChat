@@ -16,7 +16,9 @@ class McP2PCandidateSignalCodecTest {
         tcp4 = 0,
         udp4 = 42000,
         tcp6 = 0,
-        udp6 = 0
+        udp6 = 0,
+        hostIpv4 = "192.168.1.20",
+        hostUdp4 = 42001
     )
     private val sessionId = UUID.randomUUID().toString()
 
@@ -61,7 +63,7 @@ class McP2PCandidateSignalCodecTest {
         val wire = encoded(now)
         val encoded = wire.substringAfter("MC-P2P-CANDIDATES|")
         val json = String(java.util.Base64.getDecoder().decode(encoded), Charsets.UTF_8)
-        val changedJson = json.replace("\"udp4\":42000", "\"udp4\":42001")
+        val changedJson = json.replace("\"hostUdp4\":42001", "\"hostUdp4\":42002")
         val changed = "MC-P2P-CANDIDATES|" + java.util.Base64.getEncoder()
             .encodeToString(changedJson.toByteArray(Charsets.UTF_8))
         assertThrows(IllegalArgumentException::class.java) {

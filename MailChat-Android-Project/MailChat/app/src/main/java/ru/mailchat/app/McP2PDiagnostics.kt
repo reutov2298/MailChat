@@ -160,12 +160,16 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         val tcp4: Int,
         val udp4: Int,
         val tcp6: Int,
-        val udp6: Int
+        val udp6: Int,
+        /** Active-network IPv4 host candidate; separate from STUN/public mapping. */
+        val hostIpv4: String = "",
+        val hostUdp4: Int = 0
     ) {
         fun toJson(): JSONObject = JSONObject()
             .put("ipv4", ipv4).put("ipv6", ipv6)
             .put("tcp4", tcp4).put("udp4", udp4)
             .put("tcp6", tcp6).put("udp6", udp6)
+            .put("hostIpv4", hostIpv4).put("hostUdp4", hostUdp4)
 
         companion object {
             fun fromJson(json: JSONObject) = Candidates(
@@ -174,7 +178,9 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 json.optInt("tcp4", 0).coerceIn(0, 65535),
                 json.optInt("udp4", 0).coerceIn(0, 65535),
                 json.optInt("tcp6", 0).coerceIn(0, 65535),
-                json.optInt("udp6", 0).coerceIn(0, 65535)
+                json.optInt("udp6", 0).coerceIn(0, 65535),
+                McP2PCandidateAddressPolicy.localIpv4(json.optString("hostIpv4").take(64)),
+                json.optInt("hostUdp4", 0).coerceIn(0, 65535)
             )
         }
     }
@@ -809,7 +815,9 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                     tcp4 = tcp4Port,
                     udp4 = udp4Port,
                     tcp6 = tcp6?.localPort ?: 0,
-                    udp6 = udp6?.localPort ?: 0
+                    udp6 = udp6?.localPort ?: 0,
+                    hostIpv4 = local4.takeIf { udp4 != null }.orEmpty(),
+                    hostUdp4 = udp4?.localPort ?: 0
                 )
 
                 ensureListenerGeneration(generation, requestedNetwork)
@@ -1303,6 +1311,12 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     ): Boolean = withContext(Dispatchers.IO) {
         require(wire.startsWith("MC-P2P-CANDIDATES|"))
         val targets = buildList {
+            // On a shared LAN, try the peer's active-network host candidate first.
+            if (peer.hostIpv4.isNotBlank() && peer.hostUdp4 in 1..65535) {
+                runCatching { InetAddress.getByName(peer.hostIpv4) }.getOrNull()?.let {
+                    add(InetSocketAddress(it, peer.hostUdp4))
+                }
+            }
             if (peer.ipv4.isNotBlank() && peer.udp4 in 1..65535) {
                 runCatching { InetAddress.getByName(peer.ipv4) }.getOrNull()?.let {
                     add(InetSocketAddress(it, peer.udp4))
@@ -1402,19 +1416,25 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     ): List<ProbeResult> = withContext(Dispatchers.IO) {
         val startedAt = System.nanoTime()
         val results = mutableListOf<ProbeResult>()
-        val localIpv4UdpAvailable = peer.ipv4.takeIf { it.isNotBlank() }
-            ?.let { runCatching { InetAddress.getByName(it) }.getOrNull() }
-            ?.let { udpSocketFor(it) != null } == true
+        val localIpv4UdpAvailable = sequenceOf(peer.hostIpv4, peer.ipv4)
+            .filter { it.isNotBlank() }
+            .mapNotNull { runCatching { InetAddress.getByName(it) }.getOrNull() }
+            .any { udpSocketFor(it) != null }
         val localIpv6UdpAvailable = peer.ipv6.takeIf { it.isNotBlank() }
             ?.let { runCatching { InetAddress.getByName(it) }.getOrNull() as? Inet6Address }
             ?.let { udpSocketFor(it) != null } == true
         // UDP is attempted only when this phone also has a listener bound for that family.
         val endpoints = buildList {
-            if (peer.ipv4.isNotBlank() && peer.udp4 > 0 && localIpv4UdpAvailable) add(Triple("IPv4/UDP", peer.ipv4, peer.udp4))
+            if (peer.hostIpv4.isNotBlank() && peer.hostUdp4 > 0 && localIpv4UdpAvailable) {
+                add(Triple("IPv4/UDP", peer.hostIpv4, peer.hostUdp4))
+            }
+            if (peer.ipv4.isNotBlank() && peer.udp4 > 0 && localIpv4UdpAvailable) {
+                add(Triple("IPv4/UDP", peer.ipv4, peer.udp4))
+            }
             if (peer.ipv6.isNotBlank() && peer.udp6 > 0 && localIpv6UdpAvailable) add(Triple("IPv6/UDP", peer.ipv6, peer.udp6))
             if (peer.ipv4.isNotBlank() && peer.tcp4 > 0) add(Triple("IPv4/TCP", peer.ipv4, peer.tcp4))
             if (peer.ipv6.isNotBlank() && peer.tcp6 > 0) add(Triple("IPv6/TCP", peer.ipv6, peer.tcp6))
-        }
+        }.distinctBy { Triple(it.first, it.second, it.third) }
         if (endpoints.isEmpty()) {
             emit(sessionId, "P2P_SESSION_FAILED", role, installationId,
                 result = "no_candidates", errorReason = "No usable peer endpoints")

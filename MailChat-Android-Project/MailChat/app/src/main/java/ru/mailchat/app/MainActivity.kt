@@ -2004,7 +2004,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun udpEndpointsForCandidates(candidates: McP2PDiagnostics.Candidates): List<InetSocketAddress> =
-        listOf("IPv4/UDP", "IPv6/UDP").mapNotNull { udpEndpointFor(it, candidates) }.distinct()
+        buildList {
+            if (candidates.hostIpv4.isNotBlank() && candidates.hostUdp4 in 1..65535) {
+                runCatching { InetSocketAddress(InetAddress.getByName(candidates.hostIpv4), candidates.hostUdp4) }
+                    .getOrNull()?.let(::add)
+            }
+            listOf("IPv4/UDP", "IPv6/UDP").mapNotNullTo(this) { udpEndpointFor(it, candidates) }
+        }.distinct()
 
     private fun configureP2PDataChannel(
         sessionId: String,
@@ -2183,7 +2189,8 @@ class MainActivity : ComponentActivity() {
     private fun registerP2PPeerProbeHandler(
         sessionId: String,
         peer: String,
-        advertisedCandidates: McP2PDiagnostics.Candidates
+        advertisedCandidates: McP2PDiagnostics.Candidates,
+        allowObservedSessionSource: Boolean = false
     ) {
         val pinned = identity.trustedPeerPublicKey(peer) ?: return
         val expectedAddresses = listOf(advertisedCandidates.ipv4, advertisedCandidates.ipv6)
@@ -2192,8 +2199,12 @@ class MainActivity : ComponentActivity() {
         p2pDiagnostics.registerPeerProbeHandler(sessionId) { source ->
             // The UDP source port may differ under NAT, but its address must match
             // an address advertised in the signed/authenticated Gmail invitation.
-            if (expectedAddresses.none { it == source.address }) {
+            if (!allowObservedSessionSource && expectedAddresses.none { it == source.address }) {
                 logger.warn("P2P_PEER_PROBE_SOURCE_REJECTED session=$sessionId peer=$peer source=$source reason=address_not_advertised")
+                return@registerPeerProbeHandler
+            }
+            if (allowObservedSessionSource && p2pUiSessionId != sessionId) {
+                logger.warn("P2P_PEER_PROBE_SOURCE_REJECTED session=$sessionId peer=$peer source=$source reason=stale_local_session")
                 return@registerPeerProbeHandler
             }
             if (p2pPeerPath?.sessionId == sessionId) return@registerPeerProbeHandler
@@ -2234,6 +2245,13 @@ class MainActivity : ComponentActivity() {
             logger.info("P2P_CANDIDATE_SIGNAL_VERIFIED session=$sessionId peer=$remote source=$source candidates=${verified.candidates.toJson()}")
             lifecycleScope.launch {
                 try {
+                    // Give the responder's already-running B->A probes priority.
+                    delay(1_200L)
+                    if (p2pPeerPath?.sessionId == sessionId || p2pDiagnostics.hasDirectDataChannel(sessionId)) {
+                        logger.info("P2P_REVERSE_PROBES_SKIPPED session=$sessionId reason=peer_initiated_path_observed")
+                        p2pReverseProbeSessions.remove(sessionId)
+                        return@launch
+                    }
                     runInitiatorCandidateProbes(sessionId, remote, verified.candidates, "udp_candidate_signal")
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -2252,6 +2270,11 @@ class MainActivity : ComponentActivity() {
         peerCandidates: McP2PDiagnostics.Candidates,
         source: String
     ) {
+        if (p2pPeerPath?.sessionId == sessionId || p2pDiagnostics.hasDirectDataChannel(sessionId)) {
+            logger.info("P2P_REVERSE_PROBES_SKIPPED session=$sessionId reason=peer_initiated_path_observed")
+            p2pReverseProbeSessions.remove(sessionId)
+            return
+        }
         if (p2pUiSessionId != sessionId || !p2pUiPeer.equals(peer, true)) {
             p2pReverseProbeSessions.remove(sessionId)
             logger.info("P2P_CANDIDATE_REVERSE_PROBE_IGNORED_STALE session=$sessionId peer=$peer")
@@ -2451,6 +2474,12 @@ class MainActivity : ComponentActivity() {
                 val snapshot = networkDiagnostics.refreshNow()
                 val candidates = p2pDiagnostics.startListeners(snapshot, sessionId, "initiator", diagnostics.installationId)
                 p2pLocalCandidates = candidates
+                // Register before sending the invitation: B probes as soon as its listener is ready.
+                registerP2PPeerProbeHandler(
+                    sessionId, peer, McP2PDiagnostics.Candidates("", "", 0, 0, 0, 0),
+                    allowObservedSessionSource = true
+                )
+                registerP2PCandidateSignalHandler(sessionId, peer)
                 val localReport = snapshot.toReport() + "\n\n" + p2pDiagnostics.localSocketReport()
                 activeP2PTest = ActiveP2PTest(sessionId, peer, System.currentTimeMillis())
                 p2pDiagnostics.traceLifecycle(sessionId, "P2P_SESSION_BEGIN", "initiator", diagnostics.installationId, "started", snapshot.networkType)
@@ -2776,6 +2805,8 @@ class MainActivity : ComponentActivity() {
                             val pinned = identity.trustedPeerPublicKey(parsed.sender)
                                 ?: throw IllegalStateException("Ключ инициатора не закреплён")
                             configureP2PDataChannel(sessionId, parsed.sender, endpoint, pinned, backupEndpoints)
+                            logger.info("P2P_B_TO_A_PATH_SELECTED session=$sessionId peer=${parsed.sender} endpoint=$endpoint")
+                            beginP2PHandshake(sessionId, parsed.sender)
                         } else {
                             p2pDiagnostics.updateDirectDataChannelBackups(sessionId, backupEndpoints)
                         }
@@ -2898,6 +2929,7 @@ class MainActivity : ComponentActivity() {
         val remoteReport = payload.optString("report")
         p2pRemoteReport = remoteReport.take(12_000)
         val peerHasCandidate =
+            (peerCandidates.hostIpv4.isNotBlank() && peerCandidates.hostUdp4 > 0) ||
             (peerCandidates.ipv4.isNotBlank() && (peerCandidates.tcp4 > 0 || peerCandidates.udp4 > 0)) ||
             (peerCandidates.ipv6.isNotBlank() && (peerCandidates.tcp6 > 0 || peerCandidates.udp6 > 0))
         if (!peerHasCandidate) {

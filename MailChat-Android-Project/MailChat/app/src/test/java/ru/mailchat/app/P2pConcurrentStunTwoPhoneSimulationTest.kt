@@ -194,7 +194,7 @@ class P2pConcurrentStunTwoPhoneSimulationTest {
                                         resultA.complete(
                                             phoneA.testPeer(
                                                 sessionId,
-                                                McP2PDiagnostics.Candidates(host, "", 0, remotePort, 0, 0),
+                                                McP2PDiagnostics.Candidates("", "", 0, 0, 0, 0, host, remotePort),
                                                 "initiator", "virtual-phone-A"
                                             )
                                         )
@@ -218,7 +218,7 @@ class P2pConcurrentStunTwoPhoneSimulationTest {
                                         resultB.complete(
                                             phoneB.testPeer(
                                                 sessionId,
-                                                McP2PDiagnostics.Candidates(host, "", 0, remotePort, 0, 0),
+                                                McP2PDiagnostics.Candidates("", "", 0, 0, 0, 0, host, remotePort),
                                                 "responder", "virtual-phone-B"
                                             )
                                         )
