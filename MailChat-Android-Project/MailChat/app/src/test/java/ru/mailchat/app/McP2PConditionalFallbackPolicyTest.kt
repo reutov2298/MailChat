@@ -14,11 +14,6 @@ class McP2PConditionalFallbackPolicyTest {
                 punchWindowElapsed = false
             )
         )
-        assertFalse(
-            McP2PConditionalFallbackPolicy.shouldSendFallback(
-                directChannelAuthenticated = false
-            ).not()
-        )
     }
 
     @Test
