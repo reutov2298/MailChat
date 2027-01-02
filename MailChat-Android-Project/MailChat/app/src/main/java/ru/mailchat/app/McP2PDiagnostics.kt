@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -206,7 +207,9 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     )
     private data class UdpExchangeResult(
         val peerSource: SocketAddress?,
-        val sendAttempts: Int
+        val sendAttempts: Int,
+        val durationMs: Long,
+        val firstSendDelayMs: Long?
     )
 
     private val listenerJobs = CopyOnWriteArrayList<Job>()
@@ -1051,26 +1054,35 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         }
         val bytes = payload.toByteArray(Charsets.UTF_8)
         val attempts = AtomicInteger(0)
+        val exchangeStartedNs = System.nanoTime()
+        val firstSendNs = AtomicLong(0L)
         val sender = scope.launch {
-            val startedAt = System.nanoTime()
             while (isActive && McP2PUdpPunchPolicy.shouldRetry(
                     waiting.isCompleted,
-                    (System.nanoTime() - startedAt) / 1_000_000L,
+                    (System.nanoTime() - exchangeStartedNs) / 1_000_000L,
                     timeoutMs
                 )
             ) {
                 runCatching {
                     server.send(DatagramPacket(bytes, bytes.size, target))
                     attempts.incrementAndGet()
+                    firstSendNs.compareAndSet(0L, System.nanoTime())
                 }
                 delay(UDP_PUNCH_RETRY_INTERVAL_MS)
             }
         }
         return try {
             val source = withTimeoutOrNull(timeoutMs) { waiting.await() }
-            UdpExchangeResult(source, attempts.get())
+            val finishedNs = System.nanoTime()
+            val first = firstSendNs.get()
+            UdpExchangeResult(
+                source,
+                attempts.get(),
+                (finishedNs - exchangeStartedNs) / 1_000_000L,
+                if (first == 0L) null else (first - exchangeStartedNs) / 1_000_000L
+            )
         } finally {
-            sender.cancel()
+            sender.cancelAndJoin()
             udpWaiters.remove(payload, waiting)
         }
     }
@@ -1267,6 +1279,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 errorReason = if (handshakeResult.peerSource == null) "No peer echo within " + UDP_PUNCH_WINDOW_MS + "ms" else null,
                 extras = JSONObject().put("peerObservedSource", handshakeResult.peerSource?.toString() ?: JSONObject.NULL)
                     .put("sendAttempts", handshakeResult.sendAttempts)
+                    .put("firstProbeDelayMs", handshakeResult.firstSendDelayMs ?: JSONObject.NULL)
+                    .put("exchangeDurationMs", handshakeResult.durationMs)
                     .put("windowMs", UDP_PUNCH_WINDOW_MS)
                     .put("sameAdvertisedListenerSocket", true))
             if (handshakeResult.peerSource == null) {
