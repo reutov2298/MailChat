@@ -230,7 +230,7 @@ class GmailTwoPhoneSimulationTest {
     }
 
     @Test
-    fun p2pSetupUsesImmediateGmailControlRepliesWithoutASecondUserMessage() = runBlocking {
+    fun p2pSetupUsesExactlyOneGmailReportPerPhoneAndKeepsHandshakeOffGmail() = runBlocking {
         val generator = KeyPairGenerator.getInstance("Ed25519", McCrypto.provider)
         val keysA = generator.generateKeyPair()
         val keysB = generator.generateKeyPair()
@@ -244,17 +244,13 @@ class GmailTwoPhoneSimulationTest {
 
         val request = """{"kind":"request","sessionId":"virtual-session-no-user-reply","createdAt":1,"candidates":{"ipv4":"192.0.2.1","udp4":41001}}"""
         val response = """{"kind":"response","sessionId":"virtual-session-no-user-reply","createdAt":2,"candidates":{"ipv4":"192.0.2.2","udp4":41002}}"""
-        val offer = """{"sessionId":"virtual-session-no-user-reply","offer":"signed-offer"}"""
-        val handshakeResponse = """{"sessionId":"virtual-session-no-user-reply","response":"signed-response"}"""
-
-        // A's first user message starts P2P. B sends the report response as a
-        // standalone signed UT control email; no B-authored chat message is needed.
+        // A's first user message carries its single signed report request.
+        // B returns its single signed report response. The Ed25519 handshake is
+        // performed over the already verified direct UDP data channel, never Gmail.
         exchange(phoneA, phoneB, mailbox, "Первое сообщение A → B", 1L, p2pSignal = request)
         exchange(phoneB, phoneA, mailbox, response, 1L, messageType = "p2p_report_response")
-        exchange(phoneA, phoneB, mailbox, offer, 2L, messageType = "p2p_handshake_offer")
-        exchange(phoneB, phoneA, mailbox, handshakeResponse, 2L, messageType = "p2p_handshake_response")
 
-        assertEquals("All four signalling transfers must be delivered without a second user message", 4, mailbox.sentCount())
+        assertEquals("Only one Gmail report transfer is allowed from each phone", 2, mailbox.sentCount())
         phoneA.adapter.shutdown()
         phoneB.adapter.shutdown()
     }
