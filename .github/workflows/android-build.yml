@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
   pull_request:
   push:
-    branches: [main, work/p2p-fast-connect-1-3, test/email-body-template, test/gmail-sync-v2, test/sync-lock-recovery, test/diagnostics-notifications-reliability, feature/automatic-diagnostics, fix/mc-diag-02-upload-reliability, feature/mc-auto-update, feature/mc-auto-update-settings, fix/mc-upd-03, test/chat-list-auto-scroll-build79, test/self-send-build80, test/network-diagnostics-live, recovery/mc-build86-adaptive-polling, test/p2p-diagnostics-v2, feature/ut-core-v1-foundation, feature/ut-inbound-pipeline-v1, fix/upd-04-release-prefilter, integration/mc-profiles-on-build111, merge/ut-audio-into-integration-20261220, fix/acoustic-ut-reliability-20261220, feature/acoustic-monitor-handshake-20261220, feature/acoustic-hello-morse-test-20261220, feature/acoustic-dmt-modem-20261220, fix/acoustic-audio-output-20261220, fix/acoustic-hello-playback-timeout-20261220, feature/acoustic-chat-transport-20261220, feature/acoustic-first-contact-keys-20261220, feature/acoustic-connection-manager-20261220, feature/acoustic-roger-framing-20261220, fix/acoustic-first-contact-trust-gate-20261220, fix/acoustic-first-contact-monitor-20261220, fix/acoustic-tdd-handshake-build157, feature/ut-acoustic-protocol-v2-20261221, feature/ut-acoustic-settings-roger-beep-20261221, feature/ut-acoustic-10-audible-roger-beep-20261221, feature/ut-acoustic-11-rendezvous-stop-wait-20261221, feature/ut-acoustic-12-training-stop-wait-20261221, fix/acoustic-monitor-live-ui-20261221, fix/acoustic-identity-rx-diagnostics-20261221, feature/ut-acoustic-13-phy-monitor-20261221, fix/ut-acoustic-14-stage-watchdogs-monitor-20261221, fix/ut-acoustic-15-live-audio-graphs-20261221, feature/ut-acoustic-16-high-frequency-beacon-20261221, feature/ut-acoustic-17-channel-survey-20261222, feature/ut-acoustic-18-survey-reliability-beacon-restore-20261222, feature/ut-acoustic-19-survey-exclusive-arbitration-20261222, feature/ut-acoustic-20-auto-survey-before-training-20261222, feature/ut-acoustic-21-survey-receiver-readiness-20261222, feature/ut-acoustic-23-rendezvous-confirm-ack-20261223, test/ut-acoustic-inbox-e2e-20261223, test/ut-acoustic-audio-cues-build185, test/ut-acoustic-carrier-history-build190]
+    branches: [main, fix/update-download-race-build213, work/p2p-fast-connect-1-3, test/email-body-template, test/gmail-sync-v2, test/sync-lock-recovery, test/diagnostics-notifications-reliability, feature/automatic-diagnostics, fix/mc-diag-02-upload-reliability, feature/mc-auto-update, feature/mc-auto-update-settings, fix/mc-upd-03, test/chat-list-auto-scroll-build79, test/self-send-build80, test/network-diagnostics-live, recovery/mc-build86-adaptive-polling, test/p2p-diagnostics-v2, feature/ut-core-v1-foundation, feature/ut-inbound-pipeline-v1, fix/upd-04-release-prefilter, integration/mc-profiles-on-build111, merge/ut-audio-into-integration-20261220, fix/acoustic-ut-reliability-20261220, feature/acoustic-monitor-handshake-20261220, feature/acoustic-hello-morse-test-20261220, feature/acoustic-dmt-modem-20261220, fix/acoustic-audio-output-20261220, fix/acoustic-hello-playback-timeout-20261220, feature/acoustic-chat-transport-20261220, feature/acoustic-first-contact-keys-20261220, feature/acoustic-connection-manager-20261220, feature/acoustic-roger-framing-20261220, fix/acoustic-first-contact-trust-gate-20261220, fix/acoustic-first-contact-monitor-20261220, fix/acoustic-tdd-handshake-build157, feature/ut-acoustic-protocol-v2-20261221, feature/ut-acoustic-settings-roger-beep-20261221, feature/ut-acoustic-10-audible-roger-beep-20261221, feature/ut-acoustic-11-rendezvous-stop-wait-20261221, feature/ut-acoustic-12-training-stop-wait-20261221, fix/acoustic-monitor-live-ui-20261221, fix/acoustic-identity-rx-diagnostics-20261221, feature/ut-acoustic-13-phy-monitor-20261221, fix/ut-acoustic-14-stage-watchdogs-monitor-20261221, fix/ut-acoustic-15-live-audio-graphs-20261221, feature/ut-acoustic-16-high-frequency-beacon-20261221, feature/ut-acoustic-17-channel-survey-20261222, feature/ut-acoustic-18-survey-reliability-beacon-restore-20261222, feature/ut-acoustic-19-survey-exclusive-arbitration-20261222, feature/ut-acoustic-20-auto-survey-before-training-20261222, feature/ut-acoustic-21-survey-receiver-readiness-20261222, feature/ut-acoustic-23-rendezvous-confirm-ack-20261223, test/ut-acoustic-inbox-e2e-20261223, test/ut-acoustic-audio-cues-build185, test/ut-acoustic-carrier-history-build190]
 
 jobs:
   build:
@@ -37,6 +37,34 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
+
+      - name: Compare published build 211 and 212 signing certificates
+        if: github.ref == 'refs/heads/fix/update-download-race-build213' && github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS="$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          SIGNER="$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner"
+          CERT_211=""
+          CERT_212=""
+          for BUILD in 211 212; do
+            TAG="mc-v1.2.${BUILD}-build${BUILD}-test"
+            APK="$RUNNER_TEMP/mc-build-${BUILD}.apk"
+            curl --fail --location --silent --show-error --retry 3 \
+              "https://github.com/reutov2298/MailChat-Releases/releases/download/$TAG/app-debug.apk" \
+              --output "$APK"
+            test -s "$APK"
+            CERT="$("$SIGNER" verify --verbose --print-certs "$APK" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+            test -n "$CERT"
+            echo "BUILD_${BUILD}_CERT_SHA256=$CERT"
+            if [ "$BUILD" = "211" ]; then CERT_211="$CERT"; else CERT_212="$CERT"; fi
+          done
+          if [ "$CERT_211" != "$CERT_212" ]; then
+            echo "HISTORICAL_SIGNERS_MATCH=false"
+            echo "Build 211 and 212 were signed with different certificates."
+            exit 1
+          fi
+          echo "HISTORICAL_SIGNERS_MATCH=true"
+          echo "MC_HISTORICAL_CERT_SHA256=$CERT_211" >> "$GITHUB_ENV"
 
       - name: Verify diagnostics token and repository write access
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
@@ -155,6 +183,13 @@ jobs:
           EXPECTED="$(keytool -list -v -keystore "$RUNNER_TEMP/mc-release.jks" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" | sed -n 's/.*SHA256: //p' | head -1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
           test -n "$EXPECTED" || { echo "Could not read signing certificate from keystore"; exit 1; }
           test "$ACTUAL" = "$EXPECTED" || { echo "Signing certificate mismatch"; exit 1; }
+          if [ -n "${MC_HISTORICAL_CERT_SHA256:-}" ]; then
+            test "$ACTUAL" = "$MC_HISTORICAL_CERT_SHA256" || {
+              echo "Current APK signer differs from the published build 211/212 signer."
+              exit 1
+            }
+            echo "Historical release signer continuity verified: $ACTUAL"
+          fi
           echo "APK identity, test versionName=$EXPECTED_VERSION_NAME, versionCode=$VERSION_CODE and permanent signing certificate verified."
 
       - name: Restore legacy build 74 asset name for build 73 updater
