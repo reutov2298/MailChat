@@ -388,6 +388,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         current.keepAliveJob?.cancel()
         current.standbyProbeJob?.cancel()
         utFrameHandlers.remove(sessionId)
+        candidateSignalHandlers.remove(sessionId)
         pendingDataAcks.entries.filter { it.value.sessionId == sessionId }.forEach { (id, pending) ->
             pending.completion.complete(false)
             pendingDataAcks.remove(id, pending)
@@ -952,6 +953,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         }
         directDataChannels.clear()
         utFrameHandlers.clear()
+        candidateSignalHandlers.clear()
         pendingDataAcks.values.forEach { it.completion.complete(false) }
         pendingDataAcks.clear()
         closeListenerSocketsPreservingSessions()
