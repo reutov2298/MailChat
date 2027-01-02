@@ -217,6 +217,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     private val listenerJobs = CopyOnWriteArrayList<Job>()
     private val listenerMutex = Mutex()
     private val udpWaiters = ConcurrentHashMap<String, CompletableDeferred<SocketAddress>>()
+    private val candidateSignalHandlers = ConcurrentHashMap<String, suspend (String, InetSocketAddress) -> Unit>()
     private val stunWaiters = ConcurrentHashMap<String, StunWaiter>()
     private data class PendingDataAck(
         val sessionId: String,
@@ -312,6 +313,19 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
 
     internal fun unregisterUtFrameHandler(sessionId: String) {
         utFrameHandlers.remove(sessionId)
+    }
+
+    /** Registers the authenticated, session-scoped handler for signed UDP candidate updates. */
+    internal fun registerCandidateSignalHandler(
+        sessionId: String,
+        handler: suspend (wire: String, source: InetSocketAddress) -> Unit
+    ) {
+        require(sessionId.isNotBlank())
+        candidateSignalHandlers[sessionId] = handler
+    }
+
+    internal fun unregisterCandidateSignalHandler(sessionId: String) {
+        candidateSignalHandlers.remove(sessionId)
     }
 
     internal fun markDirectDataChannelAuthenticated(sessionId: String): Boolean {
@@ -1024,7 +1038,27 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 handleDirectDataPacket(server, packet)
 
                 val value = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
-                if (value.startsWith("MC-P2P|") || value.startsWith("MC-P2P-DATA|")) {
+                if (value.startsWith("MC-P2P-CANDIDATES|")) {
+                    val source = packet.socketAddress as? InetSocketAddress
+                    if (source != null) {
+                        // The session handler verifies signature, pinned peer, recipient and session.
+                        // Echoing the exact datagram confirms reachability to the sender.
+                        val sessionId = runCatching {
+                            val encoded = value.substringAfter('|')
+                            JSONObject(String(Base64.getDecoder().decode(encoded), Charsets.UTF_8)).optString("sessionId")
+                        }.getOrDefault("")
+                        candidateSignalHandlers[sessionId]?.let { handler ->
+                            scope.launch(Dispatchers.IO) {
+                                runCatching { handler(value, source) }
+                                    .onFailure { failure ->
+                                        trace("P2P_CANDIDATE_SIGNAL_REJECTED session=$sessionId reason=${failure.javaClass.simpleName}")
+                                    }
+                            }
+                        }
+                        val bytes = value.toByteArray(Charsets.UTF_8)
+                        server.send(DatagramPacket(bytes, bytes.size, packet.socketAddress))
+                    }
+                } else if (value.startsWith("MC-P2P|") || value.startsWith("MC-P2P-DATA|")) {
                     val waiting = udpWaiters.remove(value)
                     if (waiting != null) {
                         waiting.complete(packet.socketAddress)
