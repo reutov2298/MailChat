@@ -6084,6 +6084,10 @@ class MainActivity : ComponentActivity() {
                             "${p2pTransport.ifBlank { "UDP — поиск пути" }} · RTT ${p2pRttMs?.let { "${it} мс" } ?: "—"} · TX ${p2pPacketsSent} · RX ${p2pPacketsReceived} · потери ${p2pLostPackets}",
                             color = Color(0xFF9FB8C7), fontSize = 9.sp, maxLines = 1
                         )
+                        Text(
+                            "Время ${if (p2pStartedAt > 0L) "${((System.currentTimeMillis() - p2pStartedAt).coerceAtLeast(0L) / 1000L)}с" else "—"} · данные ${formatP2PBytes(p2pBytesSent)}/${formatP2PBytes(p2pBytesReceived)} · скорость ${formatP2PRate(p2pSendBytesPerSecond)}/${formatP2PRate(p2pReceiveBytesPerSecond)}",
+                            color = Color(0xFF8DA8B8), fontSize = 9.sp, maxLines = 1
+                        )
                         if (p2pLogExpanded) {
                             Spacer(Modifier.height(5.dp))
                             LazyColumn(
