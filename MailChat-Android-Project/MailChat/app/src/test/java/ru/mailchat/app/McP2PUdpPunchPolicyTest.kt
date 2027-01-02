@@ -15,6 +15,14 @@ class McP2PUdpPunchPolicyTest {
     }
 
     @Test
+    fun initialPunchBurstUsesFasterRetryThenReturnsToSteadyInterval() {
+        assertTrue(McP2PUdpPunchPolicy.retryIntervalMs(0L) == 100L)
+        assertTrue(McP2PUdpPunchPolicy.retryIntervalMs(1_999L) == 100L)
+        assertTrue(McP2PUdpPunchPolicy.retryIntervalMs(2_000L) == 200L)
+        assertTrue(McP2PUdpPunchPolicy.retryIntervalMs(14_999L) == 200L)
+    }
+
+    @Test
     fun detectsUnchangedAndChangedStunMappings() {
         val original = McStunBinding.Mapping("198.51.100.10", 42000)
         assertTrue(McP2PUdpPunchPolicy.mappingUnchanged(original, original))

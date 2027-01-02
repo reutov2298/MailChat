@@ -121,8 +121,13 @@ internal object McP2PCandidateAddressPolicy {
 internal object McP2PUdpPunchPolicy {
     // Gmail report delivery can be delayed; keep both peers sending long enough to overlap.
     const val PUNCH_WINDOW_MS = 15_000L
+    const val FAST_RETRY_INTERVAL_MS = 100L
+    const val FAST_RETRY_WINDOW_MS = 2_000L
     const val RETRY_INTERVAL_MS = 200L
     const val DATA_ACK_TIMEOUT_MS = 2_500L
+
+    fun retryIntervalMs(elapsedMs: Long): Long =
+        if (elapsedMs < FAST_RETRY_WINDOW_MS) FAST_RETRY_INTERVAL_MS else RETRY_INTERVAL_MS
     const val STUN_KEEPALIVE_INTERVAL_MS = 15_000L
     const val STUN_KEEPALIVE_TIMEOUT_MS = 2_500L
 
@@ -648,6 +653,80 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
     }
 
 
+    /** Test seam for loopback two-phone and fake-STUN integration tests. */
+    internal fun attachUdpListenerForTesting(socket: DatagramSocket) {
+        require(!socket.isClosed)
+        socket.soTimeout = 100
+        udpServers += socket
+        listenerJobs += scope.launch { udpLoop(socket) }
+    }
+
+    /**
+     * Performs one STUN transaction through the already-running P2P UDP receive loop.
+     * Each endpoint owns its transaction ID and timeout; concurrent requests safely
+     * share the listener without concurrent DatagramSocket.receive() calls.
+     */
+    internal suspend fun probeStunOnListener(
+        socket: DatagramSocket,
+        network: Network?,
+        endpoint: McStunBinding.Endpoint,
+        addressFamily: Int,
+        sessionId: String,
+        role: String,
+        installationId: String
+    ): McStunBinding.Probe {
+        val started = System.nanoTime()
+        var resolved = ""
+        return try {
+            val dnsStarted = System.nanoTime()
+            val addresses = if (network != null) network.getAllByName(endpoint.host)
+                else InetAddress.getAllByName(endpoint.host)
+            val target = addresses.firstOrNull {
+                if (addressFamily == 6) it is Inet6Address else it is Inet4Address
+            } ?: return McStunBinding.Probe(
+                endpoint, "", "no_address_for_family", null,
+                (System.nanoTime() - started) / 1_000_000L, "DNS did not return requested address family"
+            )
+            val dnsElapsedMs = (System.nanoTime() - dnsStarted) / 1_000_000L
+            resolved = target.hostAddress?.substringBefore('%').orEmpty()
+            val transactionId = ByteArray(12).also { SecureRandom().nextBytes(it) }
+            val key = transactionId.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            val completion = CompletableDeferred<McStunBinding.Mapping?>()
+            val waiter = StunWaiter(transactionId, InetSocketAddress(target, endpoint.port), completion)
+            if (stunWaiters.putIfAbsent(key, waiter) != null) {
+                return McStunBinding.Probe(endpoint, resolved, "duplicate_transaction", null,
+                    (System.nanoTime() - started) / 1_000_000L, "Duplicate STUN transaction ID")
+            }
+            try {
+                val request = McStunBinding.createBindingRequest(transactionId)
+                socket.send(DatagramPacket(request, request.size, waiter.target))
+                val mapping = withTimeoutOrNull(STUN_PROBE_TIMEOUT_MS) { completion.await() }
+                val elapsed = (System.nanoTime() - started) / 1_000_000L
+                val result = McStunBinding.Probe(
+                    endpoint, resolved, if (mapping == null) "timeout" else "success",
+                    mapping, elapsed,
+                    if (mapping == null) "STUN response timeout or invalid response" else ""
+                )
+                trace("P2P_STUN_DNS_RESULT session=${sessionId} endpoint=${endpoint} durationMs=${dnsElapsedMs} address=${resolved}")
+                trace("P2P_STUN_PROBE_RESULT session=${sessionId} endpoint=${endpoint} status=${result.status} elapsedMs=${elapsed} mapping=${mapping ?: "none"}")
+                result
+            } finally {
+                stunWaiters.remove(key, waiter)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: java.net.UnknownHostException) {
+            val elapsed = (System.nanoTime() - started) / 1_000_000L
+            trace("P2P_STUN_DNS_RESULT session=${sessionId} endpoint=${endpoint} durationMs=${elapsed} status=failed")
+            McStunBinding.Probe(endpoint, resolved, "dns_failed", null, elapsed,
+                e.message ?: "DNS resolution failed")
+        } catch (e: Exception) {
+            McStunBinding.Probe(endpoint, resolved, "io_error", null,
+                (System.nanoTime() - started) / 1_000_000L,
+                e.javaClass.simpleName + ": " + (e.message ?: "STUN probe failed").take(160))
+        }
+    }
+
     /**
      * Opens listeners on the active Android network and gathers STUN mappings
      * on the exact UDP/IPv4 listener socket that will subsequently serve P2P.
@@ -706,8 +785,24 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 }.getOrNull() else null
                 val udp6 = if (local6.isNotBlank()) createUdpListener(local6, activeNetwork) else null
 
-                // Both STUN providers are queried through the actual IPv4 P2P UDP socket.
-                val stun4 = udp4?.let { McStunBinding.probe(it, activeNetwork, addressFamily = 4) }.orEmpty()
+                // Start the receive loop before STUN so all independent providers can
+                // share the advertised P2P socket and route replies by Transaction ID.
+                udp4?.let {
+                    it.soTimeout = 1000
+                    udpServers += it
+                    listenerJobs += scope.launch { udpLoop(it) }
+                }
+                // Query independent STUN providers concurrently. A timeout at one provider
+                // must not delay a successful mapping from another provider.
+                val stun4 = udp4?.let { socket ->
+                    coroutineScope {
+                        McStunBinding.DEFAULT_ENDPOINTS.map { endpoint ->
+                            async(Dispatchers.IO) {
+                                probeStunOnListener(socket, activeNetwork, endpoint, 4, sessionId, role, installationId)
+                            }
+                        }.awaitAll()
+                    }
+                }.orEmpty()
                 val mapped4 = stun4.firstNotNullOfOrNull { probe ->
                     val mapping = probe.mapping ?: return@firstNotNullOfOrNull null
                     val publicAddress = McP2PCandidateAddressPolicy.publicIpv4(mapping.address)
@@ -733,7 +828,8 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
                 )
 
                 tcp4?.let { tcpServers += it; listenerJobs += scope.launch { acceptLoop(it) } }
-                udp4?.let { it.soTimeout = 1000; udpServers += it; listenerJobs += scope.launch { udpLoop(it) } }
+                // IPv4 UDP listener was registered before STUN to receive multiplexed
+                // Binding Success responses on the same socket; do not register twice.
                 tcp6?.let { tcpServers += it; listenerJobs += scope.launch { acceptLoop(it) } }
                 udp6?.let { it.soTimeout = 1000; udpServers += it; listenerJobs += scope.launch { udpLoop(it) } }
                 val keepAliveProbe = stun4.firstOrNull {
@@ -1051,27 +1147,30 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         }
         val bytes = payload.toByteArray(Charsets.UTF_8)
         val attempts = AtomicInteger(0)
-        val sender = scope.launch {
-            val startedAt = System.nanoTime()
-            while (isActive && McP2PUdpPunchPolicy.shouldRetry(
-                    waiting.isCompleted,
-                    (System.nanoTime() - startedAt) / 1_000_000L,
-                    timeoutMs
-                )
-            ) {
-                runCatching {
-                    server.send(DatagramPacket(bytes, bytes.size, target))
-                    attempts.incrementAndGet()
+        return coroutineScope {
+            val sender = launch {
+                val startedAt = System.nanoTime()
+                while (isActive && McP2PUdpPunchPolicy.shouldRetry(
+                        waiting.isCompleted,
+                        (System.nanoTime() - startedAt) / 1_000_000L,
+                        timeoutMs
+                    )
+                ) {
+                    runCatching {
+                        server.send(DatagramPacket(bytes, bytes.size, target))
+                        attempts.incrementAndGet()
+                    }
+                    val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+                    delay(McP2PUdpPunchPolicy.retryIntervalMs(elapsedMs))
                 }
-                delay(UDP_PUNCH_RETRY_INTERVAL_MS)
             }
-        }
-        return try {
-            val source = withTimeoutOrNull(timeoutMs) { waiting.await() }
-            UdpExchangeResult(source, attempts.get())
-        } finally {
-            sender.cancel()
-            udpWaiters.remove(payload, waiting)
+            try {
+                val source = withTimeoutOrNull(timeoutMs) { waiting.await() }
+                UdpExchangeResult(source, attempts.get())
+            } finally {
+                sender.cancel()
+                udpWaiters.remove(payload, waiting)
+            }
         }
     }
 
@@ -1253,7 +1352,10 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
             emit(sessionId, "P2P_UDP_ECHO_CHECK_BEGIN", role, installationId, method, localEndpoint, endpoint, result = "started")
             emit(sessionId, "P2P_UDP_HOLE_PUNCH_STARTED", role, installationId, method, localEndpoint, endpoint,
                 result = "retry_burst",
-                extras = JSONObject().put("retryIntervalMs", UDP_PUNCH_RETRY_INTERVAL_MS)
+                extras = JSONObject()
+                    .put("fastRetryIntervalMs", McP2PUdpPunchPolicy.FAST_RETRY_INTERVAL_MS)
+                    .put("fastRetryWindowMs", McP2PUdpPunchPolicy.FAST_RETRY_WINDOW_MS)
+                    .put("steadyRetryIntervalMs", McP2PUdpPunchPolicy.RETRY_INTERVAL_MS)
                     .put("windowMs", UDP_PUNCH_WINDOW_MS)
                     .put("sameAdvertisedListenerSocket", true))
             val handshakeStartedAt = System.nanoTime()
@@ -1566,6 +1668,7 @@ class McP2PDiagnostics(private val trace: (String) -> Unit = {}) {
         const val PACKET_BYTES = 1024
         const val UDP_PUNCH_WINDOW_MS = McP2PUdpPunchPolicy.PUNCH_WINDOW_MS
         const val UDP_PUNCH_RETRY_INTERVAL_MS = McP2PUdpPunchPolicy.RETRY_INTERVAL_MS
+        private const val STUN_PROBE_TIMEOUT_MS = 1_800L
         const val UDP_DATA_ACK_TIMEOUT_MS = McP2PUdpPunchPolicy.DATA_ACK_TIMEOUT_MS
         const val STUN_KEEPALIVE_INTERVAL_MS = McP2PUdpPunchPolicy.STUN_KEEPALIVE_INTERVAL_MS
         const val STUN_KEEPALIVE_TIMEOUT_MS = McP2PUdpPunchPolicy.STUN_KEEPALIVE_TIMEOUT_MS
