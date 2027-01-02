@@ -269,7 +269,13 @@ class McUpdateManager(context: Context) {
             temp.delete()
             throw SecurityException("SHA-256 APK не совпадает с манифестом. Установка отменена.")
         }
-        verifyPackageAndSignature(temp, latest.versionCode, latest.versionName)
+        try {
+            verifyPackageAndSignature(temp, latest.versionCode, latest.versionName)
+        } catch (e: Exception) {
+            // A package/signature failure must not leave a full rejected APK to be resumed.
+            temp.delete()
+            throw e
+        }
         // The temporary APK has passed both integrity and package-signature validation.
         // Only now may an older artifact for this build be replaced.
         if (finalApk.exists() && !finalApk.delete()) {
