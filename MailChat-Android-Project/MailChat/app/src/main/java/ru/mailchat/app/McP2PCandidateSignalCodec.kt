@@ -40,7 +40,7 @@ internal object McP2PCandidateSignalCodec {
     ): String {
         require(runCatching { UUID.fromString(sessionId) }.isSuccess) { "Invalid P2P session ID" }
         val normalizedSender = sender.trim().lowercase(Locale.ROOT)
-        val normalizedRecipient = recipient.trim().lowercase()
+        val normalizedRecipient = recipient.trim().lowercase(Locale.ROOT)
         require(normalizedSender.isNotBlank() && normalizedRecipient.isNotBlank() &&
             normalizedSender != normalizedRecipient) { "Invalid P2P signal peers" }
         val nonce = UUID.randomUUID().toString()
@@ -74,13 +74,13 @@ internal object McP2PCandidateSignalCodec {
         val json = JSONObject(String(Base64.getDecoder().decode(encoded), Charsets.UTF_8))
         require(json.optInt("v", -1) == VERSION) { "Unsupported P2P candidate signal version" }
         val sessionId = json.getString("sessionId")
-        val sender = json.getString("sender").trim().lowercase()
-        val recipient = json.getString("recipient").trim().lowercase()
+        val sender = json.getString("sender").trim().lowercase(Locale.ROOT)
+        val recipient = json.getString("recipient").trim().lowercase(Locale.ROOT)
         val createdAtMs = json.getLong("createdAtMs")
         val nonce = json.getString("nonce")
         require(sessionId == expectedSessionId) { "P2P candidate signal session mismatch" }
-        require(sender == expectedSender.trim().lowercase()) { "P2P candidate signal sender mismatch" }
-        require(recipient == expectedRecipient.trim().lowercase()) { "P2P candidate signal recipient mismatch" }
+        require(sender == expectedSender.trim().lowercase(Locale.ROOT)) { "P2P candidate signal sender mismatch" }
+        require(recipient == expectedRecipient.trim().lowercase(Locale.ROOT)) { "P2P candidate signal recipient mismatch" }
         require(nowMs - createdAtMs in -MAX_FUTURE_SKEW_MS..MAX_AGE_MS) { "P2P candidate signal expired" }
         require(runCatching { UUID.fromString(nonce) }.isSuccess) { "Invalid P2P candidate signal nonce" }
         val candidates = McP2PDiagnostics.Candidates.fromJson(json.getJSONObject("candidates"))
